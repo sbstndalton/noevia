@@ -79,7 +79,7 @@ export function FrameChips({ draft, projects, onAction, onAccept }: {
               value={draft.frame.projectId ?? ''}
               disabled={busy}
               onChange={(e) => onAction({ type: 'setProject', projectId: e.currentTarget.value || null })}
-              className={cn('h-9 w-full min-w-0 rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand')}
+              className={cn('h-line-9 w-full min-w-0 rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand')}
             >
               <option value="">{t('chat.frame.noProject')}</option>
               {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}

@@ -110,6 +110,19 @@
   {"v":1,"id":"9c0d1e2f-1313-4d3c-9f5e-4d3c2b1a0f13","n":0,"event":"piece","at":0,"data":"R0lGODlh"},
   {"v":1,"id":"9c0d1e2f-1313-4d3c-9f5e-4d3c2b1a0f13","n":1,"event":"end"}
  ]},
+{"name":"made",
+ "request":{"v":1,"id":"2f3a4b5c-1616-406f-8c81-706f5e4d3c16","do":"made","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","made":"a_q7m2x9k4ta"},
+ "answer":[
+  {"v":1,"id":"2f3a4b5c-1616-406f-8c81-706f5e4d3c16","n":0,"event":"piece","at":0,"data":"IyBQbGFuCg=="},
+  {"v":1,"id":"2f3a4b5c-1616-406f-8c81-706f5e4d3c16","n":1,"event":"end"}
+ ]},
+{"name":"history with files she made",
+ "request":{"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b16","do":"history","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","limit":50},
+ "answer":[
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b16","n":0,"event":"message","message":"m_04kC7vZp1NxL3rSg9VqAtD","at":"2026-12-28T16:20:00Z","who":"novie","text":"Here is the plan.","cut":false,"pictures":0,"files":[],"shown":[],"made":[{"made":"a_q7m2x9k4ta","name":"plan.md","type":"text/markdown","size":7}]},
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b16","n":1,"event":"page","older":null},
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b16","n":2,"event":"end"}
+ ]},
 {"name":"things",
  "request":{"v":1,"id":"9e4f5a6b-3333-4d4e-8f5a-6b7c8d9e0f33","do":"things","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
  "answer":[
@@ -198,6 +211,31 @@
 {"name":"status with her keys and a request","request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c14","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
   {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c14","n":0,"event":"state","unlocked":true,"until":"2026-12-31T22:00:00Z","novie":"awake","doing":null,"wakes":null,"runs":[],"waiting":[],"steer":true,"added":[],"began":null,"chat":"t_7Qw2eR5tY8uI1oP4aS6dFg","approval":null,"keys":{"most":8,"asking":{"ask":"k_3Fq9sT2vXa7LmC4pRw8JdN","name":"Windows PC","since":"2026-12-31T15:00:00Z","until":"2026-12-31T15:05:00Z"},"list":[{"ask":null,"name":null,"at":null,"noted":true}]}},
   {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c14","n":1,"event":"end"}]},
+{"name":"open her with the password","request":{"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d27","do":"password","step":"open","password":"made-up words that are long","device":"d_4Kp9sT2vXa7LmC4pRw8JdN","name":"Firefox on a PC","from":"at home"},"answer":[
+  {"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d27","n":0,"event":"unlocked","pass":"p_made-up-pass-made-up-pass-made-up-pass-0002","until":"2026-12-29T04:00:00Z","with":"password","session":"s_b3n8c2v6xz1q"},
+  {"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d27","n":1,"event":"end"}]},
+{"name":"open her with the password, the place not known","request":{"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d28","do":"password","step":"open","password":"made-up words that are long","device":"d_4Kp9sT2vXa7LmC4pRw8JdN","name":"Firefox on a PC"},"answer":[
+  {"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d28","n":0,"event":"error","code":"wrong","retry_after":30}]},
+{"name":"set the password","request":{"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e28","do":"password","step":"set","password":"made-up words that are long","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e28","n":0,"event":"password","set":true},
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e28","n":1,"event":"end"}]},
+{"name":"a password the door won't take","request":{"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e29","do":"password","step":"set","password":"short","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e29","n":0,"event":"error","code":"weak","retry_after":null,"why":"short"}]},
+{"name":"remove the password","request":{"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e30","do":"password","step":"remove","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e30","n":0,"event":"password","set":false},
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e30","n":1,"event":"end"}]},
+{"name":"what is open","request":{"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f29","do":"sessions","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f29","n":0,"event":"sessions","list":[{"session":"s_b3n8c2v6xz1q","with":"password","here":false,"opened":"2026-12-29T00:00:00Z","last":"2026-12-29T00:12:00Z","until":"2026-12-29T04:00:00Z","name":"Firefox on a PC","from":"at home","new":true},{"session":"s_q7m2x9k4ta5w","with":"passkey","here":true,"opened":"2026-12-28T23:00:00Z","last":"2026-12-29T00:13:00Z","until":"2026-12-29T11:00:00Z","name":null,"from":null,"new":false}]},
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f29","n":1,"event":"end"}]},
+{"name":"close one","request":{"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f30","do":"sessions","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","step":"close","session":"s_b3n8c2v6xz1q"},"answer":[
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f30","n":0,"event":"sessions","list":[{"session":"s_q7m2x9k4ta5w","with":"passkey","here":true,"opened":"2026-12-28T23:00:00Z","last":"2026-12-29T00:13:00Z","until":"2026-12-29T11:00:00Z","name":null,"from":null,"new":false}]},
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f30","n":1,"event":"end"}]},
+{"name":"close them all","request":{"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f31","do":"sessions","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","step":"close_all"},"answer":[
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f31","n":0,"event":"sessions","list":[]},
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f31","n":1,"event":"end"}]},
+{"name":"status with a password","request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c18","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c18","n":0,"event":"state","unlocked":true,"until":"2026-12-31T22:00:00Z","novie":"awake","doing":null,"wakes":null,"runs":[],"waiting":[],"steer":true,"added":[],"began":null,"chat":"t_7Qw2eR5tY8uI1oP4aS6dFg","approval":null,"keys":{"most":8,"asking":null,"list":[{"ask":null,"name":null,"at":null,"noted":true}]},"password":{"set":true},"with":"passkey","session":"s_q7m2x9k4ta5w","signins":2},
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c18","n":1,"event":"end"}]},
 {"name":"status without a pass",
  "request":{"v":1,"id":"8a9b0c1d-9999-4b1a-8d3c-2b1a0f9e8d11","do":"status"},
  "answer":[
@@ -216,7 +254,8 @@
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":8,"event":"step","step":"s_5Tn2bV8kYq4LwD1rZc6HpM","kind":"terminal","title":"Running a command","detail":"ls photos","since":1798120800000,"state":"started"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":9,"event":"step","step":"s_5Tn2bV8kYq4LwD1rZc6HpM","kind":"terminal","title":"Running a command","detail":"ls photos","since":1798120800000,"state":"update"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":10,"event":"step","step":"s_5Tn2bV8kYq4LwD1rZc6HpM","kind":"terminal","title":"Running a command","detail":"ls photos","since":1798120800000,"state":"failed"},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":11,"event":"step","step":"s_6Uo3cW9mZr5NxE2sBd7JqP","kind":"diary","title":"Reading the Diary","detail":null,"since":1798120801000,"state":"done"}
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":11,"event":"step","step":"s_6Uo3cW9mZr5NxE2sBd7JqP","kind":"diary","title":"Reading the Diary","detail":null,"since":1798120801000,"state":"done"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":12,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","code":null,"text":"Here is the plan.","cut":false,"pictures":0,"shown":[],"made":[{"made":"a_q7m2x9k4ta","name":"plan.md","type":"text/markdown","size":7}],"steps":1,"seconds":3}
 ],
 "why_a_reply_failed":[
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"kept","text":"","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":3},
@@ -253,6 +292,12 @@
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"wrong_number","retry_after":null,"left":2},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"key_known","retry_after":null},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"keys_full","retry_after":null},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"not_offered","retry_after":null}
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"not_offered","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"wrong","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"wrong","retry_after":60},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"weak","retry_after":null,"why":"short"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"weak","retry_after":null,"why":"long"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"weak","retry_after":null,"why":"common"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"need_passkey","retry_after":null}
 ]
 }

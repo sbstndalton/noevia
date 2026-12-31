@@ -469,7 +469,13 @@ function createChatHandler({
     const names = new Set(rows.flatMap((m) => [m.id, m.model_name].filter((x) => typeof x === 'string' && x)));
     return names.size && !names.has(model) ? { code: 'modelNotServed', model } : null;
   }
-  const diaryTalk = require('./diary-talk.cjs').createDiaryTalk({ background: () => modelManager?.enterInferenceBackground?.(), enter: () => modelManager?.enterInference?.() });
+  const diaryTalk = require('./diary-talk.cjs').createDiaryTalk({ background: () => modelManager?.enterInferenceBackground?.(), enter: () => modelManager?.enterInference?.(),
+    // Before an answer that nobody waits for: the account may be locked or gone by now, its Diary or the talk switched off.
+    may: () => {
+      const { userId } = currentWorkspace();
+      const account = authService.listUsers?.().find((u) => u.id === userId);
+      return diaryTalkOn(userId) && authService.diaryEnabled(userId) === true && (!authService.listUsers || (!!account && !account.disabled));
+    } });
   /** The switch of the Diary talk for one account; off means that its Diary is what it was. */
   const diaryTalkOn = (userId) => require('./diary-talk.cjs').talkFor(process.env.NOEVIA_DIARY_TALK, userId);
   /** A POST to the Diary service as the account in scope; the storage secret goes along only when it asks for it (428). */

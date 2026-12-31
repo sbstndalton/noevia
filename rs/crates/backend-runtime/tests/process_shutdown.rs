@@ -203,6 +203,7 @@ async fn fresh_original_account_setup_needs_no_node_initializer(
     let workspace = client
         .get(format!("http://127.0.0.1:{port}/api/workspace"))
         .header("cookie", cookie)
+        .header("sec-fetch-site", "same-origin")
         .send()
         .await?;
     assert_eq!(workspace.status(), 200);

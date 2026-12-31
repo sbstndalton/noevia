@@ -10,14 +10,19 @@
 //!   can say, and a field that is not in them is refused before the door is asked.
 //! - The unlock lives in an HttpOnly cookie of that browser, tied to the session it was made in, and is given back to
 //!   the door at sign-out. The app stores it nowhere.
-//! - Nothing said here is kept: no database, no chat list, no title, no search index, no notification. Log lines are
+//! - Nothing said here is kept, except what he adds as a task ([`tasks`], a switch of its own): no database,
+//!   no chat list, no title, no search index, no notification. Log lines are
 //!   the kind of request, one word for how it went, and milliseconds. Every answer is `no-store`.
 //! - The answer is read to its end by a task of its own ([`follow`]). A page that goes away (a locked phone) changes
 //!   nothing for her. A page that comes back asks `status` and then `history`; the app keeps no copy to hand out.
 
 pub mod door;
+pub mod door_check;
 pub mod hear;
 mod key;
+pub mod made;
+mod password;
+pub mod tasks;
 pub mod things;
 
 use crate::{egress, identity, reply, web_address_routes, App};
@@ -69,6 +74,8 @@ const PICTURES: usize = 4;
 const PICTURE_PLACE: Duration = Duration::from_secs(30);
 /// The largest picture she shows is 5 MB; this is that with some room.
 const PICTURE: usize = 6 * 1024 * 1024;
+/// Files she made, one for each press of his.
+const MADE: usize = 3;
 /// The door ends every answer after three hours.
 const LONGEST_TALK: Duration = Duration::from_secs(3 * 3600 + 600);
 const LONGEST_PASS_S: i64 = 12 * 3600;
@@ -88,6 +95,12 @@ const BETWEEN: Duration = Duration::from_secs(25);
 const LONGEST_FILE: Duration = Duration::from_secs(10 * 60);
 /// Events held for a page that is slow. A page further behind than this has gone (a phone asleep in a pocket).
 const PAGE_BEHIND: usize = 1024;
+/// So many requests may go on by themselves at once, and each for so long: a place, her door, and who he is. The page
+/// asks what became of a write only after more than that (`LEFT_MS` in web/src/v2/data/novie-tasks.ts).
+const GOING: usize = 16;
+const GOES_ON: Duration = Duration::from_secs(50);
+/// How long such a request may take to arrive. It is a few lines of text.
+const ARRIVES: Duration = Duration::from_secs(10);
 
 /// Everything the operator set.
 #[derive(Clone)]
@@ -96,6 +109,8 @@ pub struct Settings {
     line: door::Line,
     /// The listening service, when he may speak into the box.
     hear: Option<hear::Hear>,
+    /// His tasks for her, when they may be kept.
+    tasks: Option<Arc<tasks::Tasks>>,
     silence: Duration,
     talks: Arc<Semaphore>,
     pub(super) shorts: Arc<Semaphore>,
@@ -103,6 +118,9 @@ pub struct Settings {
     carries: Arc<Semaphore>,
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
+    made: Arc<Semaphore>,
+    /// Writes to tasks that go on when his app is shut.
+    going: Arc<Semaphore>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -133,6 +151,7 @@ impl Settings {
             get("PATH"),
         )?;
         let hear = hear::Hear::read(&value, &line, get("PATH"))?;
+        let tasks = tasks::Tasks::read(&value, get("UI_DATA_DIR"))?;
         let silence = match value(SILENCE_ENV).as_str() {
             "" => door::SILENCE,
             v => match v.parse::<u64>() {
@@ -144,6 +163,7 @@ impl Settings {
             account,
             line,
             hear,
+            tasks,
             silence,
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
@@ -151,6 +171,8 @@ impl Settings {
             carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
             pictures: Arc::new(Semaphore::new(PICTURES)),
+            made: Arc::new(Semaphore::new(MADE)),
+            going: Arc::new(Semaphore::new(GOING)),
         }))
     }
 
@@ -163,10 +185,25 @@ impl Settings {
     pub fn hears(&self) -> bool {
         self.hear.is_some()
     }
+
+    /// His tasks for her, when they may be kept.
+    pub fn tasks(&self) -> Option<&Arc<tasks::Tasks>> {
+        self.tasks.as_ref()
+    }
+
+    /// True when `key_file` or `(user, at)` collides with Novie's door or microphone SSH line.
+    pub(crate) fn conflicts_with(&self, key_file: &Path, user: &str, at: SocketAddr) -> bool {
+        self.line.key_file == key_file
+            || (self.line.user == user && self.line.at == at)
+            || self
+                .hear
+                .as_ref()
+                .is_some_and(|h| h.conflicts_with(key_file, user, at))
+    }
 }
 
 /// Reads the three settings of one [`door::Line`]: the address, the key file and the host key file.
-fn line(
+pub(crate) fn line(
     value: &impl Fn(&str) -> String,
     [at_env, key_env, host_env]: [&str; 3],
     alias: &str,
@@ -269,6 +306,85 @@ pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
     asks.then(|| creds(req.method(), req.headers()))
 }
 
+/// The longest a write to a task can be, with its ids.
+const WRITE: usize = 64 * 1024;
+
+/// What he does with a task. Such a request is begun in a task of its own (`serve.rs`) and goes on when his app is shut.
+pub fn is_task_write<B>(req: &Request<B>) -> bool {
+    req.method() == Method::POST && req.uri().path().strip_prefix(PREFIX) == Some("/task")
+}
+
+/// The places for such writes. One that says it is too long takes the ordinary way, which reads no further than a page's
+/// request can be long. It has been begun by itself too, and ends with its answer or when nothing more of it comes.
+pub fn goes_on(app: &App, req: &Request<Body>) -> Option<Arc<Semaphore>> {
+    let settings = app.config.novie_tab.as_ref()?;
+    settings.tasks.as_ref()?;
+    // Without a length it comes in pieces; how much that is shows when it is read.
+    let short = match req.headers().get(header::CONTENT_LENGTH) {
+        Some(long) => long
+            .to_str()
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .is_some_and(|long| long <= WRITE),
+        None => true,
+    };
+    (is_task_write(req) && short).then(|| Arc::clone(&settings.going))
+}
+
+/// Nobody's leaving ends it, so it ends by itself. Only a request of his is read here, and it must come within
+/// [`ARRIVES`]. Then it takes a place, so a sender who dawdles keeps nobody else's, and ends with its answer or after
+/// [`GOES_ON`]. A stranger gets the refusal and none of this.
+pub async fn on_its_own<F, A>(
+    app: &Arc<App>,
+    places: Arc<Semaphore>,
+    req: Request<Body>,
+    answer: F,
+) -> Response<Body>
+where
+    F: FnOnce(Request<Body>) -> A,
+    A: std::future::Future<Output = Response<Body>>,
+{
+    let creds = creds(req.method(), req.headers());
+    let his = who(app, &creds, req.uri().path()).await.is_some();
+    goes_on_for(ARRIVES, GOES_ON, places, his, req, answer).await
+}
+
+async fn goes_on_for<F, A>(
+    arrives: Duration,
+    most: Duration,
+    places: Arc<Semaphore>,
+    his: bool,
+    req: Request<Body>,
+    answer: F,
+) -> Response<Body>
+where
+    F: FnOnce(Request<Body>) -> A,
+    A: std::future::Future<Output = Response<Body>>,
+{
+    let (_place, req) = if his {
+        let (parts, body) = req.into_parts();
+        let read = crate::account_routes::read_body(body, WRITE);
+        let read = match tokio::time::timeout(arrives, read).await {
+            Ok(Ok(read)) if !read.over => read,
+            Ok(Ok(_)) => return refuse(&Refusal::code(Code::TooLarge)),
+            _ => return refuse(&bad_request()),
+        };
+        match place(&places).await {
+            Ok(place) => (
+                Some(place),
+                Request::from_parts(parts, Body::from(read.bytes)),
+            ),
+            Err(why) => return refuse(&why),
+        }
+    } else {
+        (None, req)
+    };
+    match tokio::time::timeout(most, answer(req)).await {
+        Ok(answer) => answer,
+        Err(_) => refuse(&Refusal::Lost),
+    }
+}
+
 pub fn creds(method: &Method, headers: &HeaderMap) -> Creds {
     Creds::from_headers(
         method.as_str(),
@@ -286,6 +402,10 @@ pub struct Him {
 pub async fn who(app: &Arc<App>, creds: &Creds, path: &str) -> Option<Him> {
     // A write needs the CSRF token and the origin (the gate below); a read must not come from another site either.
     if !matches!(creds.sec_fetch_site.as_deref(), None | Some("same-origin")) {
+        return None;
+    }
+    // The page asks with fetch. A form that is sent, or an address that is opened, never says or allows anything here.
+    if creds.method == "POST" && creds.sec_fetch_mode.as_deref() == Some("navigate") {
         return None;
     }
     him(app, creds, path).await
@@ -455,6 +575,8 @@ struct Approval {
     choice: Choice,
     challenge_id: Option<Id>,
     credential: Option<Credentials>,
+    /// The task in whose talk she asks. Without it, it is his open talk.
+    task: Option<String>,
 }
 
 /// What the browser's passkey window gave back. The app looks at its shape and passes it on; the door checks it.
@@ -511,8 +633,11 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
     let (parts, body) = req.into_parts();
     let route = parts.uri.path().strip_prefix(PREFIX).unwrap_or_default();
     let since = Instant::now();
+    // Two switches: the server keeps tasks at all, and this account may try what is new.
+    let kept = settings.tasks.clone();
+    let kept = kept.filter(|_| app.config.try_new.has(&settings.account));
     let (what, answer) = match (parts.method.as_str(), route) {
-        ("GET", "/status") => ("status", status(&settings, pass).await),
+        ("GET", "/status") => ("status", status(&settings, kept.as_ref(), pass).await),
         ("GET", "/history") => (
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -522,6 +647,26 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
         ("GET", "/picture") => (
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("GET", "/made") => (
+            "made",
+            made::get(
+                &settings,
+                pass,
+                parts.uri.query().unwrap_or_default(),
+                &parts.headers,
+            )
+            .await,
+        ),
+        ("GET", "/made-all") => (
+            "made-all",
+            made::all(
+                &settings,
+                kept.as_ref(),
+                pass,
+                parts.uri.query().unwrap_or_default(),
+            )
+            .await,
         ),
         ("GET", "/things") => (
             "things",
@@ -547,7 +692,15 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             key::Told::Quiet(res) => return res,
             key::Told::Said(answer) => ("key", answer),
         },
-        ("POST", "/approval") => ("approval", approval(app, &settings, pass, body).await),
+        ("POST", "/password") => (
+            "password",
+            password::serve(app, &settings, &him, &creds, pass, &parts, body).await,
+        ),
+        ("POST", "/sessions") => ("sessions", password::sessions(&settings, pass, body).await),
+        ("POST", "/approval") => (
+            "approval",
+            approval(app, &settings, &creds, pass, body).await,
+        ),
         ("POST", "/hear") if settings.hears() => {
             let answer = hear::serve(app, &settings, pass, &creds, &parts.headers, body).await;
             match answer {
@@ -558,6 +711,37 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
                     return why.for_page();
                 }
             }
+        }
+        (method, "/tasks" | "/task" | "/task-write") => {
+            let query = parts.uri.query().unwrap_or_default();
+            let (what, answer) = match (kept, method, route) {
+                (Some(kept), "GET", "/tasks") => {
+                    ("tasks", tasks::list(&settings, &kept, pass).await)
+                }
+                (Some(kept), "GET", "/task") => (
+                    "task-one",
+                    tasks::whole(&settings, &kept, pass, query).await,
+                ),
+                (Some(kept), "GET", "/task-write") => (
+                    "task-write",
+                    tasks::arrived(&settings, &kept, pass, query).await,
+                ),
+                (Some(kept), "POST", "/task") => {
+                    ("task-act", tasks::act(&settings, &kept, pass, body).await)
+                }
+                // Not here, by one switch or the other. The page knows the word as "no tasks".
+                _ => {
+                    let none =
+                        json!({"event": "error", "code": "bad_request", "retry_after": null});
+                    return reply::json(StatusCode::NOT_FOUND, &none, true);
+                }
+            };
+            let (how, res) = match answer {
+                Ok(v) => ("ok", reply::json(StatusCode::OK, &v, true)),
+                Err(why) => (why.word(), why.for_page()),
+            };
+            note(what, how, since);
+            return res;
         }
         ("POST", "/send") => match send(&settings, pass, body).await {
             Ok(stream) => return stream,
@@ -590,11 +774,15 @@ fn refuse(why: &Refusal) -> Response<Body> {
     let status = match why {
         Refusal::Door { code, .. } => match code {
             Code::BadRequest => StatusCode::BAD_REQUEST,
-            Code::BadThing => StatusCode::UNPROCESSABLE_ENTITY,
+            Code::BadThing | Code::Weak | Code::WeakBy(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Code::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             // Never 401: that would mean the app's own sign-in is over.
             Code::Locked => StatusCode::LOCKED,
-            Code::TouchRefused => StatusCode::FORBIDDEN,
+            Code::TouchRefused
+            | Code::Wrong
+            | Code::NeedPasskey
+            | Code::CodeNeeded
+            | Code::NeedHttps => StatusCode::FORBIDDEN,
             Code::ChallengeOver
             | Code::NotFound
             | Code::ApprovalOver
@@ -692,8 +880,13 @@ async fn challenge(app: &Arc<App>, event: Event, pressed: Purpose) -> Reply {
     }
 }
 
-async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
+async fn status(
+    settings: &Settings,
+    tasks: Option<&Arc<tasks::Tasks>>,
+    pass: Option<Pass>,
+) -> Reply {
     let _place = place(&settings.shorts).await?;
+    let with_pass = pass.clone();
     let fields = pass.map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
     let Event::State {
         unlocked,
@@ -710,9 +903,18 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
         things,
         whose,
         files,
+        once_touch,
         approval,
         keys,
         choice,
+        password,
+        with,
+        session,
+        signins,
+        own,
+        own_has: _,
+        screen_open: _,
+        made_all,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -720,8 +922,22 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if !unlocked {
         return ok(json!({"unlocked": false}));
     }
+    let mut approval = approval.map(|card| json!(card));
+    let tasks = tasks.filter(|_| own == Some(true));
+    if let (Some(tasks), Some(pass)) = (tasks, &with_pass) {
+        tasks::settle_soon(settings, tasks, pass);
+        if approval.is_none() {
+            approval = tasks.card(&settings.account).await;
+        }
+    }
     let mut state = json!({"unlocked": true, "until": until, "novie": novie, "wakes": wakes, "runs": runs, "waiting": waiting, "doing": doing.map(|d| d.told()),
         "steer": steer.unwrap_or(false), "added": added.unwrap_or_default(), "chat": chat, "files": files.unwrap_or(false), "approval": approval});
+    if let (Some(tasks), Some(state)) = (tasks, state.as_object_mut()) {
+        state.insert("tasks".into(), json!(tasks.number()));
+        if let Some(needs) = tasks.needs_him(&settings.account).await {
+            state.insert("tasks_need_him".into(), json!(needs));
+        }
+    }
     // Null says that there is none. Without the field nobody knows.
     if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
         state.insert("began".into(), json!(began));
@@ -737,8 +953,21 @@ async fn status(settings: &Settings, pass: Option<Pass>) -> Reply {
     if let (Some(choice), Some(state)) = (choice, state.as_object_mut()) {
         state.insert("choice".into(), json!(choice));
     }
+    // An older door says none of these; then nothing about a password is offered.
+    if let (Some(password), Some(with), Some(state)) = (password, with, state.as_object_mut()) {
+        state.insert("password".into(), json!(password));
+        state.insert("with".into(), json!(with));
+        state.insert("session".into(), json!(session));
+        state.insert("signins".into(), json!(signins));
+    }
+    if let (Some(true), Some(state)) = (made_all, state.as_object_mut()) {
+        state.insert("made_all".into(), json!(true));
+    }
     if let (Some(true), Some(state)) = (whose, state.as_object_mut()) {
         state.insert("whose".into(), json!(true));
+    }
+    if let (Some(false), Some(state)) = (once_touch, state.as_object_mut()) {
+        state.insert("once_touch".into(), json!(false));
     }
     ok(state)
 }
@@ -799,9 +1028,26 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
         return Err(bad_request());
     }
     let _place = place(&settings.shorts).await?;
+    let (messages, older) = lines(settings, &pass, None, before, limit).await?;
+    ok(json!({"messages": messages, "older": older}))
+}
+
+/// The messages of a talk, oldest first, and the way to earlier ones. `own`: the talk of one task; without it, his open one.
+async fn lines(
+    settings: &Settings,
+    pass: &Pass,
+    own: Option<&str>,
+    before: Option<Id>,
+    limit: u64,
+) -> Result<(Vec<Value>, Option<Id>), Refusal> {
     let mut fields = json!({"pass": pass.secret(), "limit": limit});
-    if let (Some(before), Some(o)) = (before, fields.as_object_mut()) {
-        o.insert("before".into(), json!(before));
+    if let Some(o) = fields.as_object_mut() {
+        if let Some(before) = before {
+            o.insert("before".into(), json!(before));
+        }
+        if let Some(own) = own {
+            o.insert("own".into(), json!(own));
+        }
     }
     let (mut messages, mut end) = (Vec::new(), None);
     for event in door::once(settings, Ask::new("history", fields)).await? {
@@ -816,17 +1062,19 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
                 files,
                 shown,
                 things,
+                made,
                 began,
+                ..
             } if end.is_none() => {
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
                 if matches!(who, door::Who::Novie) {
-                    if let (Some(things), Some(m)) = (
-                        things.as_ref().filter(|t| !t.is_empty()),
-                        m.as_object_mut(),
-                    ) {
+                    if let (Some(things), Some(m)) =
+                        (things.as_ref().filter(|t| !t.is_empty()), m.as_object_mut())
+                    {
                         m.insert("things".into(), json!(things));
                     }
+                    made::tell(made.as_ref(), &mut m);
                 }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
@@ -838,7 +1086,7 @@ async fn history(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
         }
     }
     let older = end.ok_or(Refusal::Odd)?;
-    ok(json!({"messages": messages, "older": older}))
+    Ok((messages, older))
 }
 
 /// What the page says about a file before it sends it.
@@ -969,6 +1217,7 @@ async fn carry(
             retry_after,
             run,
             left,
+            ..
         } => {
             return Err(Refusal::Door {
                 code,
@@ -1009,6 +1258,7 @@ async fn carry(
                     retry_after,
                     run,
                     left,
+                    ..
                 } => {
                     return Err(Refusal::Door {
                         code,
@@ -1028,6 +1278,7 @@ async fn carry(
             retry_after,
             run,
             left,
+            ..
         } => Err(Refusal::Door {
             code,
             retry_after,
@@ -1118,7 +1369,8 @@ async fn unlock(
                 "unlock",
                 json!({"step": "answer", "challenge_id": challenge_id, "credential": credential.0}),
             );
-            let Event::Unlocked { pass, until } = only(door::once(settings, ask).await?)? else {
+            let Event::Unlocked { pass, until, .. } = only(door::once(settings, ask).await?)?
+            else {
                 return Err(Refusal::Odd);
             };
             let age = until
@@ -1152,14 +1404,44 @@ async fn lock(settings: &Settings, pass: &Pass) -> Result<(), Refusal> {
 async fn stop(settings: &Settings, body: Body) -> Reply {
     let Stop { run } = body_of(body).await?;
     let _place = place(&settings.urgent).await?;
-    match only(door::once(settings, Ask::new("stop", json!({"run": run}))).await?)? {
+    match door::first(settings, Ask::new("stop", json!({"run": run}))).await? {
         Event::Stopping { .. } => ok(json!({"stopping": true})),
         _ => Err(Refusal::Odd),
     }
 }
 
-/// "Deny" in one step and without an unlock; "once" in two, with a touch of its own.
-async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+/// Whether the browser names the app's own address as where this comes from. Anything unclear is a no.
+async fn says_own_origin(app: &Arc<App>, creds: &Creds) -> bool {
+    let (layer, creds) = (Arc::clone(&app.identity), creds.clone());
+    let asked = tokio::task::spawn_blocking(move || layer.says_own_origin_blocking(&creds)).await;
+    matches!(asked, Ok(Ok(true)))
+}
+
+/// Whether her door says now that "once" needs no touch of its own. Asked anew for each such answer: what the page
+/// says about it counts for nothing. The door decides once more when the answer comes.
+async fn once_by_a_tap(settings: &Settings, pass: &Pass) -> Result<bool, Refusal> {
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("status", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::State {
+            unlocked: true,
+            once_touch,
+            ..
+        } => Ok(once_touch == Some(false)),
+        Event::State { .. } => Err(Refusal::code(Code::Locked)),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// "Deny" in one step and without an unlock; "once" in two, with a touch of its own, or in one when her door says that
+/// it needs none.
+async fn approval(
+    app: &Arc<App>,
+    settings: &Settings,
+    creds: &Creds,
+    pass: Option<Pass>,
+    body: Body,
+) -> Reply {
     let Approval {
         step,
         run,
@@ -1168,12 +1450,25 @@ async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body:
         choice,
         challenge_id,
         credential,
+        task,
     } = body_of(body).await?;
+    // An answer counts in the talk she asks in and nowhere else: her door is told which, and it checks that once more.
+    let own = match &settings.tasks {
+        Some(tasks) => {
+            let talk = tasks.talk_of(&settings.account, task.as_deref(), &run);
+            talk.await?
+        }
+        None if task.is_some() => return Err(bad_request()),
+        None => None,
+    };
     let mut fields = json!({"step": match step { Step::Begin => "begin", Step::Answer => "answer" }, "run": run,
         "request": request, "generation": generation, "choice": choice});
     let Some(o) = fields.as_object_mut() else {
         return Err(Refusal::Odd);
     };
+    if let Some(own) = own {
+        o.insert("own".into(), json!(own));
+    }
     let lane = match (step, choice, challenge_id, credential) {
         (Step::Answer, Choice::Deny, None, None) => &settings.urgent,
         (Step::Begin, Choice::Once, None, None) => {
@@ -1186,11 +1481,54 @@ async fn approval(app: &Arc<App>, settings: &Settings, pass: Option<Pass>, body:
             o.insert("credential".into(), credential.0);
             &settings.shorts
         }
-        // A "deny" with a touch, a "once" without one, a "begin" for "deny".
+        (Step::Answer, Choice::Once, None, None) => {
+            // No touch vouches for this one, so the browser must say that it comes from the app's own page.
+            if !says_own_origin(app, creds).await {
+                return Err(bad_request());
+            }
+            let pass = need(pass)?;
+            if !once_by_a_tap(settings, &pass).await? {
+                return Err(Refusal::code(Code::NeedPasskey));
+            }
+            o.insert("pass".into(), json!(pass.secret()));
+            &settings.shorts
+        }
+        // A "deny" with a touch, a "once" with half of one, a "begin" for "deny".
         _ => return Err(bad_request()),
     };
     let _place = place(lane).await?;
-    let event = only(door::once(settings, Ask::new("approval", fields)).await?)?;
+    // Written down before it goes: a Stop after it has to say that this may have run. Only a clear no takes it back, and
+    // these are the clear ones. `away` is none: her door says it, too, when it had passed the yes on and heard nothing.
+    let clear_no = |code: Code| {
+        matches!(
+            code,
+            Code::BadRequest
+                | Code::Locked
+                | Code::TouchRefused
+                | Code::NeedPasskey
+                | Code::ChallengeOver
+                | Code::NotFound
+                | Code::ApprovalOver
+        )
+    };
+    let noted = match (&settings.tasks, &task) {
+        (Some(tasks), Some(id)) if step == Step::Answer && choice == Choice::Once => {
+            let mine = identity::now_ms();
+            let was = tasks.allowed(id, &run, mine).await?;
+            Some((tasks, id, mine, was))
+        }
+        _ => None,
+    };
+    let said = match door::once(settings, Ask::new("approval", fields)).await {
+        Ok(events) => only(events),
+        Err(why) => Err(why),
+    };
+    if let (Some((tasks, id, mine, was)), Err(Refusal::Door { code, .. })) = (noted, &said) {
+        if clear_no(*code) {
+            tasks.not_allowed(id, &run, mine, was).await?;
+        }
+    }
+    let event = said?;
     if step == Step::Begin {
         return challenge(app, event, Purpose::Once).await;
     }

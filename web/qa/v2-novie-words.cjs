@@ -15,6 +15,8 @@ const pw = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 let passed = 0, failed = 0;
 const check = (ok, label, detail = '') => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${label}${detail ? `: ${detail}` : ''}`); };
+// One browser has one clipboard, for all its windows: one size after the other.
+let turn = Promise.resolve(); const alone = (work) => { const mine = turn.then(work); turn = mine.catch(() => {}); return mine; };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitUp(base) {
   for (let i = 0; i < 120; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) return; } catch { /* not yet */ } await wait(100); }
@@ -85,6 +87,8 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   const small = how.phone ? 44 : 24, end = '.nt-scroll';
   const size = (sel) => page.evaluate((s) => { const r = document.querySelector(s).getBoundingClientRect(); return Math.min(r.width, r.height); }, sel);
   const paste = () => page.evaluate(() => navigator.clipboard.readText());
+  // Five sizes run at once in one browser, and it has one clipboard: from the press to the reading it belongs to one of them.
+  const copied = (press, wanted, label) => alone(async () => { await page.evaluate(() => navigator.clipboard.writeText('nothing copied yet')); await press(); let got = await paste(); for (let i = 0; got !== wanted && i < 20; i += 1) { await page.waitForTimeout(100); got = await paste(); } check(got === wanted, label, JSON.stringify(got).slice(0, 120)); });
   const words = (n) => (n % 2 ? `${msg(n)} .msg-u` : `${msg(n)} [data-novie-words] > :first-child`);
   /** Shows the row of a message as he would. */
   const point = async (n) => { if (how.phone) await page.locator(words(n)).first().tap({ position: { x: 12, y: 8 } }); else await page.locator(words(n)).first().hover({ position: { x: 12, y: 8 } }); await quiet(page); await page.waitForTimeout(250); };
@@ -97,9 +101,9 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   const copy = (n) => `${msg(n)} [data-novie-copy]`, last = await inReach(page, copy(6)); check(!last, `${name}: the row of the last message is in reach, above the box`, last);
   check(await size(copy(6)) >= small, `${name}: "Copy" is large enough`, String(await size(copy(6))));
   check(/^\d{1,2}:\d\d/.test(await page.locator(`${msg(6)} time`).innerText()), `${name}: with the time`);
-  if (!last) { await page.locator(copy(6)).click(); check(await paste() === HERS, `${name}: hers is copied as Markdown`); }
+  if (!last) await copied(() => page.locator(copy(6)).click(), HERS, `${name}: hers is copied as Markdown`);
   check(await seen(page) === 1, `${name}: one row, not more`, String(await seen(page)));
-  await page.locator(`${msg(6)} .md-code-bar button`).click(); await page.waitForTimeout(100); check(await paste() === CODE, `${name}: a code block by itself`);
+  await copied(() => page.locator(`${msg(6)} .md-code-bar button`).click(), CODE, `${name}: a code block by itself`);
 
   // His, in the middle of the page: what he reads doesn't move.
   await page.evaluate((s) => { const el = document.querySelector('.nt-scroll'), m = document.querySelector(s); el.scrollTop += m.getBoundingClientRect().top - el.getBoundingClientRect().top - 60; }, msg(3)); await quiet(page); await page.waitForTimeout(150);
@@ -107,7 +111,7 @@ const CASES = Object.entries(SIZES).map(([name, how]) => (b) => one(b, name, how
   const his = await inReach(page, copy(3)); check(!his, `${name}: his has it too`, his);
   const went = was - await topOf(page, words(3)); check(Math.abs(went) <= 1 || (how.h < 400 && went > 0 && went <= 60), `${name}: his message stays where it is, or gives way just as far as its row needs`, String(went));
   if (!how.phone) check(Math.abs(await topOf(page, words(4)) - under) <= 1, `${name}: and so does what follows`);
-  if (!his) { await page.locator(copy(3)).click(); check(await paste() === 'Second question, and how is **she**?', `${name}: his is copied as he typed it`); await page.waitForTimeout(1700); }
+  if (!his) { await copied(() => page.locator(copy(3)).click(), 'Second question, and how is **she**?', `${name}: his is copied as he typed it`); await page.waitForTimeout(1700); }
   if (how.phone) { await point(3); check(await page.locator(`${msg(3)}[data-open]`).count() === 0, `${name}: another tap hides it`); }
   else {
     await page.mouse.move(5, 5); await page.evaluate(() => document.activeElement?.blur()); await page.keyboard.press('Tab'); await page.locator(copy(4)).focus(); await page.waitForTimeout(250);

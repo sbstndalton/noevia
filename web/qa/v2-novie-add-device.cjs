@@ -144,7 +144,7 @@ const whole = (name, newHow, knownHow) => async (browser) => withDoor(browser, n
   if (known.phone && await menu.count()) await menu.first().click();
   await known.page.locator('.nav-i', { hasText: knownHow.locale === 'de-DE' ? 'Was sie öffnet' : 'What opens her' }).click();
   await known.page.locator('[data-novie-keys]').waitFor({ timeout: 8000 });
-  check(await known.page.locator('[data-novie-keys] li').count() === 2, `${name}: the list holds both keys`);
+  check(await known.page.locator('[data-novie-keys] .nt-keys li').count() === 2, `${name}: the list holds both keys`);
   await known.page.waitForTimeout(300);
   await looks(known, `${name}-known-list`);
   const heard = (await door()).heard.filter((x) => x.do === 'add_key');

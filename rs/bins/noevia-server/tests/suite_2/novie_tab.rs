@@ -30,6 +30,10 @@ use tokio::net::{TcpListener, TcpStream};
 
 #[path = "novie_tab_key.rs"]
 mod key;
+#[path = "novie_tab_password.rs"]
+mod password;
+#[path = "novie_tab_tasks.rs"]
+mod tasks;
 
 const EXAMPLES: &str = include_str!("../../../../contracts/novie-door/examples.v1.json");
 const OURS: &str = "http://127.0.0.1:18021";
@@ -490,6 +494,12 @@ fn code(said: &Said) -> (u16, String) {
     )
 }
 
+/// He has answered it. On a slow machine her whole answer is over by then, and its run is gone too.
+fn is_over(said: &Said) -> bool {
+    let (status, why) = code(said);
+    status == 409 && ["approval_over", "not_found"].contains(&why.as_str())
+}
+
 async fn tab() -> (tempfile::TempDir, Door, Him) {
     let data = tempfile::tempdir().unwrap();
     accounts(data.path());
@@ -706,6 +716,9 @@ async fn for_everybody_else_the_address_does_not_exist() {
             ("GET", "/things"),
             ("GET", "/thing?thing=h_q7m2x9k4ta"),
             ("POST", "/thing"),
+            ("GET", "/tasks"),
+            ("GET", "/task?task=k_q7m2x9k4ta"),
+            ("POST", "/task"),
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),
@@ -982,7 +995,8 @@ async fn a_touch_opens_one_thing_once() {
         code(&him.post("/approval", once).await),
         (403, "touch_refused".into())
     );
-    // "Once" without a touch, "deny" with one, and a "begin" for "deny" are no requests at all.
+    // "Once" with half a touch, "deny" with one, and a "begin" for "deny" are no requests at all; "once" without any
+    // needs his passkey.
     let (good, asked) = him.once(&card, &door).await;
     let mut without = good.clone();
     without.as_object_mut().unwrap().remove("credential");
@@ -990,20 +1004,26 @@ async fn a_touch_opens_one_thing_once() {
     deny["choice"] = json!("deny");
     let mut begin = question(&card, "deny");
     begin["step"] = json!("begin");
-    let asked_before = door.heard().len();
-    for body in [question(&card, "once"), without, deny, begin] {
+    let approvals = || {
+        let heard = door.heard();
+        heard.iter().filter(|h| h["do"] == "approval").count()
+    };
+    let asked_before = approvals();
+    for body in [without, deny, begin] {
         assert_eq!(
             code(&him.post("/approval", body).await),
             (400, "bad_request".into())
         );
     }
+    let bare = him.post("/approval", question(&card, "once")).await;
+    assert_eq!(code(&bare), (403, "need_passkey".into()));
     // Another browser of his that isn't unlocked can't allow either.
     assert_eq!(
         code(&fresh.post("/approval", good.clone()).await),
         (423, "locked".into())
     );
     // None of them got as far as the door.
-    assert_eq!(door.heard().len(), asked_before);
+    assert_eq!(approvals(), asked_before);
     // Its own touch, made for this question: she goes on.
     assert_eq!(
         him.post("/approval", good.clone()).await.json(),
@@ -1025,6 +1045,210 @@ async fn a_touch_opens_one_thing_once() {
     assert_eq!(
         code(&him.post("/approval", replay).await),
         (409, "challenge_over".into())
+    );
+}
+
+/// Her door may say that "once" needs no touch of its own. Only then a tap is enough, with the pass, once, and for this
+/// one question.
+#[tokio::test]
+async fn once_by_a_tap_only_while_her_door_says_so() {
+    let (_data, door, him) = tab().await;
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let once = question(&card, "once");
+    let answers = || {
+        let heard = door.heard();
+        heard
+            .iter()
+            .filter(|h| h["do"] == "approval")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let says = || async { him.get("/status").await.json()["once_touch"].clone() };
+
+    // An older door, and anything that is not `false`.
+    for said in [
+        json!({}),
+        json!({"once_touch": true}),
+        json!({"once_touch": null}),
+        json!({"once_touch": "false"}),
+        json!({"once_touch": 0}),
+    ] {
+        door.set(json!({"falsely": {"state": said}}));
+        assert_eq!(says().await, Value::Null, "{said}");
+        let got = him.post("/approval", once.clone()).await;
+        assert_eq!(code(&got), (403, "need_passkey".into()), "{said}");
+    }
+    assert!(answers().is_empty(), "nothing got as far as the door");
+
+    door.set(json!({"falsely": null, "byTap": true}));
+    assert_eq!(says().await, json!(false));
+    // Without the unlock it allows nothing, and half a touch is no request.
+    let fresh = Him::new(him.at);
+    assert_eq!(
+        code(&fresh.post("/approval", once.clone()).await),
+        (423, "locked".into())
+    );
+    let mut half = once.clone();
+    half["challenge_id"] = json!("c_1");
+    assert_eq!(
+        code(&him.post("/approval", half).await),
+        (400, "bad_request".into())
+    );
+    // Another question, and other words under the same number.
+    for (key, other) in [
+        ("request", json!(format!("a_{}", "x".repeat(22)))),
+        ("generation", json!(8)),
+    ] {
+        let mut wrong = once.clone();
+        wrong[key] = other;
+        assert_eq!(
+            code(&him.post("/approval", wrong).await),
+            (409, "approval_over".into()),
+            "{key}"
+        );
+    }
+
+    let before = answers().len();
+    assert_eq!(
+        him.post("/approval", once.clone()).await.json(),
+        json!({"choice": "once"})
+    );
+    let sent = answers().split_off(before);
+    assert_eq!(sent.len(), 1);
+    for (key, is) in [("step", "answer"), ("choice", "once")] {
+        assert_eq!(sent[0][key], is);
+    }
+    for key in ["run", "request", "generation"] {
+        assert_eq!(sent[0][key], once[key], "{key}");
+    }
+    assert!(sent[0].get("challenge_id").is_none() && sent[0].get("credential").is_none());
+    // Not a second time.
+    let late = him.post("/approval", once.clone()).await;
+    assert!(is_over(&late), "{} {}", late.status, late.text);
+
+    // The door takes it back: from then on a touch, as ever.
+    let (next, _rest) = him.say_until("#command", "approval").await;
+    door.set(json!({"byTap": false}));
+    let bare = || him.post("/approval", question(&next, "once"));
+    assert_eq!(code(&bare().await), (403, "need_passkey".into()));
+    // It says so in its state, and still refuses this one (a talk of his Diary): its word counts.
+    door.set(json!({"byTap": true, "needKey": true}));
+    assert_eq!(says().await, json!(false));
+    assert_eq!(code(&bare().await), (403, "need_passkey".into()));
+    let (good, _) = him.once(&next, &door).await;
+    assert_eq!(
+        him.post("/approval", good).await.json(),
+        json!({"choice": "once"})
+    );
+}
+
+/// Everything about the tap is right but one thing: where it comes from, who sends it, or what it asks for.
+#[tokio::test]
+async fn a_tap_counts_only_from_his_own_page_and_session() {
+    let (_data, door, him) = tab().await;
+    door.set(json!({"byTap": true}));
+    let (card, _rest) = him.say_until("#command", "approval").await;
+    let once = question(&card, "once");
+    let answers = || {
+        let heard = door.heard();
+        heard.iter().filter(|h| h["do"] == "approval").count()
+    };
+    let pass = him.cookie.strip_prefix(ADMIN).unwrap()[2..].to_owned();
+    let with = |who: &str| format!("{who}; {pass}");
+    let (member, other, nobody) = (with(MEMBER), with(OTHER_ADMIN), pass.clone());
+    let as_he = him.headers();
+    // His own headers with one of them said otherwise, or left out.
+    let but = |name: &'static str, value: Option<&'static str>| {
+        let mut h: Headers = as_he.clone();
+        h.retain(|(k, _)| *k != name);
+        h.extend(value.map(|v| (name, v)));
+        h
+    };
+    let from = |cookie: &'static str| but("cookie", Some(cookie));
+    let member: &'static str = Box::leak(member.into_boxed_str());
+    let other: &'static str = Box::leak(other.into_boxed_str());
+    let nobody: &'static str = Box::leak(nobody.into_boxed_str());
+    let mut form = but("x-csrf-token", None);
+    form.push(("sec-fetch-mode", "navigate"));
+    form.push(("content-type", "application/x-www-form-urlencoded"));
+    let mut silent = but("origin", None);
+    silent.retain(|(k, _)| *k != "sec-fetch-site");
+    let mut navigation = as_he.clone();
+    navigation.push(("sec-fetch-mode", "navigate"));
+    let refused: Vec<(&str, Headers)> = vec![
+        ("signed out, with his pass", from(nobody)),
+        ("a member with his pass", from(member)),
+        ("another admin with his pass", from(other)),
+        ("another site", but("sec-fetch-site", Some("cross-site"))),
+        ("a sister site", but("sec-fetch-site", Some("same-site"))),
+        ("a typed address", but("sec-fetch-site", Some("none"))),
+        ("another origin", but("origin", Some("https://evil.test"))),
+        ("no origin", but("origin", None)),
+        ("an empty origin", but("origin", Some(""))),
+        ("an origin that is hidden", but("origin", Some("null"))),
+        (
+            "our address with another port",
+            but("origin", Some("http://127.0.0.1:18022")),
+        ),
+        ("neither origin nor site", silent),
+        ("no token", but("x-csrf-token", None)),
+        ("a form", form),
+        ("a navigation that has everything else", navigation),
+    ];
+    let path = "/api/novie-tab/approval";
+    for (who, headers) in &refused {
+        let said = call(him.at, "POST", path, headers, &once.to_string()).await;
+        assert!(said.status >= 400, "{who}: {} {}", said.status, said.text);
+        assert!(!said.text.contains("once"), "{who}: {}", said.text);
+        assert_eq!(answers(), 0, "{who}");
+    }
+    for method in ["GET", "PUT"] {
+        let said = call(him.at, method, path, &as_he, &once.to_string()).await;
+        assert!(said.status >= 400, "{method}: {}", said.status);
+    }
+    // With a touch, and for "Deny", the rule is the one of every other write: the browser's "same-origin" is enough.
+    let mut begin = once.clone();
+    begin["step"] = json!("begin");
+    let shared = but("origin", None);
+    let said = call(him.at, "POST", path, &shared, &begin.to_string()).await;
+    assert_eq!(said.status, 200, "{}", said.text);
+    assert_eq!(answers(), 1, "that was the question for a touch");
+    // Nothing that lasts.
+    for wide in ["always", "session", "approve_all", "Once", ""] {
+        let mut ask = once.clone();
+        ask["choice"] = json!(wide);
+        assert_eq!(
+            code(&him.post("/approval", ask).await),
+            (400, "bad_request".into()),
+            "{wide}"
+        );
+    }
+    assert_eq!(answers(), 1, "none of them got as far as the door");
+    let mut elsewhere = once.clone();
+    elsewhere["run"] = json!(format!("r_{}", "x".repeat(22)));
+    assert!(him.post("/approval", elsewhere).await.status >= 400);
+    // Sent twice in the same breath, and once more later: she hears one yes.
+    let (one, two) = tokio::join!(
+        him.post("/approval", once.clone()),
+        him.post("/approval", once.clone())
+    );
+    let mut both = [one.status, two.status];
+    both.sort_unstable();
+    assert_eq!(both, [200, 409], "{} {}", one.text, two.text);
+    let late = him.post("/approval", once).await;
+    assert!(is_over(&late), "{} {}", late.status, late.text);
+    // And his yes was for that question alone.
+    let (next, _rest) = him.say_until("#command", "approval").await;
+    let mut replay = question(&card, "once");
+    assert_eq!(him.post("/approval", replay.clone()).await.status, 409);
+    replay["run"] = next["run"].clone();
+    assert_eq!(
+        code(&him.post("/approval", replay).await),
+        (409, "approval_over".into())
+    );
+    assert_eq!(
+        him.post("/approval", question(&next, "deny")).await.json(),
+        json!({"choice": "deny"})
     );
 }
 
@@ -1163,6 +1387,50 @@ async fn an_answer_for_another_question_or_choice_is_none() {
             assert_eq!(code(&said), (503, "door_failed".into()));
         }
     }
+}
+
+/// Her door takes a Stop at once, and what became of the helpers she had sent it says much later. The route has answered by
+/// then, longer than a page waits or not, and so the next Stop goes out, too. The door does its part though nobody listens.
+#[tokio::test]
+async fn a_stop_is_answered_as_soon_as_the_door_has_taken_it() {
+    let (_data, door, him) = tab().await;
+    for ms in [7_000, 7_000, 25_000] {
+        door.set(json!({"helpsMs": ms}));
+        let (started, mut slow) = him.say_until("#slow", "accepted").await;
+        let since = std::time::Instant::now();
+        let said = him.post("/stop", json!({"run": started["run"]})).await;
+        assert_eq!(said.json(), json!({"stopping": true}), "{ms}");
+        assert!(since.elapsed() < Duration::from_secs(4), "{ms}");
+        assert_eq!(until(&mut slow, "reply").await["result"], "stopped");
+    }
+    let helped = || door.test(json!({"test": "state"}))["helped"].clone();
+    for _ in 0..200 {
+        if helped() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(helped(), 2, "the door goes on by itself");
+}
+
+/// Only `stopping` is an answer. An end without it, a line that breaks before it and a refusal are none, as ever.
+#[tokio::test]
+async fn a_stop_that_the_door_has_not_taken_is_not_answered_as_one() {
+    let (_data, door, him) = tab().await;
+    let (started, mut slow) = him.say_until("#slow", "accepted").await;
+    let run = json!({"run": started["run"]});
+    for (odd, why) in [
+        (json!({"falsely": "ends"}), "door_failed"),
+        (json!({"falsely": "breaks"}), "lost"),
+        (json!({"fail": "door_failed"}), "door_failed"),
+    ] {
+        door.set(odd.clone());
+        let said = him.post("/stop", run.clone()).await;
+        assert_eq!((said.status, &said.json()["code"]), (503, &json!(why)), "{odd}");
+        door.set(json!({"falsely": null, "fail": null}));
+    }
+    assert_eq!(him.post("/stop", run).await.status, 200);
+    assert_eq!(until(&mut slow, "reply").await["result"], "stopped");
 }
 
 #[tokio::test]
@@ -1768,11 +2036,60 @@ async fn her_status_says_what_she_is_doing_elsewhere() {
         him.get("/status").await.json()["doing"],
         json!({"kind": "own", "words": "Drawing", "done": null, "of": null, "since": 7, "step": "drawing", "where": null, "thread": null})
     );
+    // While she answers him: since when and at which step, so that both are right after a reload and on a second device, and nothing else.
+    door.set(json!({"doing": {"kind": "here", "words": "Fixing the search", "done": 1, "of": 2, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"}}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "here", "words": null, "done": null, "of": null, "since": 7, "step": "browsing", "where": null, "thread": null})
+    );
     assert_eq!(
         Him::new(him.at).get("/status").await.json(),
         json!({"unlocked": false})
     );
     door.set(json!({"older": true}));
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+}
+
+/// The step of the answer she writes for him, for a page that doesn't read its line: the kind alone, `thinking` between two steps, none while she waits for him, and none with an older door.
+#[tokio::test]
+async fn her_status_says_the_step_of_the_answer_she_writes_for_him() {
+    async fn at(him: &Him, want: Value, began: bool) {
+        let mut doing = Value::Null;
+        for _ in 0..200 {
+            doing = him.get("/status").await.json()["doing"].take();
+            if doing["kind"] == "here" && doing["step"] == want {
+                assert_eq!(doing["since"].is_u64(), began, "{doing}");
+                for none in ["words", "done", "of", "where", "thread"] {
+                    assert_eq!(doing[none], Value::Null, "{none}");
+                }
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("never at {want}, last {doing}");
+    }
+    // The time is her first sign in this answer, and the first after a sleep: none before that.
+    for (words, first, step, began) in [
+        ("#thinks", "accepted", json!("thinking"), false),
+        ("#tillstop", "step", json!("terminal"), true),
+        ("#command", "approval", Value::Null, true),
+        ("#dozes", "asleep", json!("thinking"), false),
+    ] {
+        let (_data, _door, him) = tab().await;
+        let _line = him.say_until(words, first).await;
+        at(&him, step, began).await;
+    }
+    let (_data, door, him) = tab().await;
+    door.set(json!({"noStep": true}));
+    let _line = him.say_until("#tillstop", "step").await;
+    at(&him, Value::Null, true).await;
+    // Asleep and away she isn't at his answer, though it is still open.
+    door.set(json!({"novie": "asleep"}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "night", "words": null, "done": null, "of": null, "since": null, "step": null, "where": null, "thread": null})
+    );
+    door.set(json!({"novie": "awake", "away": true}));
     assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
 }
 
@@ -1915,7 +2232,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 16, "{keys:?}");
+    assert_eq!(keys.len(), 21, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -2071,6 +2388,278 @@ async fn her_pictures_come_back_as_pictures_and_as_nothing_else() {
     let old = him.get("/history").await.json();
     assert_eq!(old["messages"][1]["shown"], json!([]));
     assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+}
+
+fn header<'a>(said: &'a Said, name: &str) -> &'a str {
+    let found = said.headers.iter().find(|(k, _)| k == name);
+    found.map_or("", |(_, v)| v)
+}
+
+impl Him {
+    /// A file she made, asked for with the name to save it under, written like a query.
+    async fn made(&self, id: &str, name: &str) -> Said {
+        let mut headers = self.headers();
+        headers.push(("x-novie-file", name));
+        let path = format!("/api/novie-tab/made?made={id}");
+        call(self.at, "GET", &path, &headers, "").await
+    }
+}
+
+/// Whatever is in a file she made, it leaves as something to save, of a type from our own list: a page and a drawing
+/// of hers never as what they are.
+#[tokio::test]
+async fn what_she_made_comes_as_something_to_save_and_never_as_a_page() {
+    let (_data, door, him) = tab().await;
+    let said = him.say("#files please").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    let made = reply["made"].as_array().unwrap();
+    let names: Vec<_> = made.iter().map(|m| (&m["name"], &m["type"])).collect();
+    assert_eq!(
+        json!(names),
+        json!([
+            ["plan.md", "text/markdown"],
+            ["counter.html", "text/html"],
+            ["lemon.svg", "image/svg+xml"],
+            ["plan.pdf", "application/pdf"],
+            ["seeds.bin", "application/octet-stream"]
+        ])
+    );
+    let history = him.get("/history").await.json();
+    assert_eq!(
+        history["messages"][0].get("made"),
+        None,
+        "not under his own"
+    );
+    assert_eq!(history["messages"][1]["made"], reply["made"]);
+    for (file, kind) in made.iter().zip([
+        "text/plain; charset=utf-8",
+        "text/plain; charset=utf-8",
+        "text/plain; charset=utf-8",
+        "application/pdf",
+        "application/octet-stream",
+    ]) {
+        let id = file["made"].as_str().unwrap();
+        let got = him.made(id, "name=Pl%C3%A4ne.md").await;
+        assert_eq!(got.status, 200, "{file}");
+        assert_eq!(header(&got, "content-type"), kind, "{file}");
+        assert_eq!(header(&got, "x-content-type-options"), "nosniff");
+        assert_eq!(
+            header(&got, "content-security-policy"),
+            "default-src 'none'; sandbox"
+        );
+        assert_eq!(header(&got, "x-frame-options"), "DENY");
+        assert!(header(&got, "cache-control").starts_with("no-store"));
+        assert_eq!(
+            header(&got, "content-disposition"),
+            "attachment; filename=\"Pl_ne.md\"; filename*=UTF-8''Pl%C3%A4ne.md"
+        );
+        if file["name"] != "seeds.bin" {
+            assert_eq!(json!(got.text.len()), file["size"]);
+        }
+    }
+    // The name in the header is his page's word: nothing in it can add a header, turn letters or lead anywhere.
+    let id = made[1]["made"].as_str().unwrap();
+    for (name, whole) in [
+        (
+            "name=..%2F..%2Fx%22%3B%0D%0AX-Bad%3A%201.html",
+            "x%22%3BX-Bad%3A%201.html",
+        ),
+        ("name=photo%E2%80%AEgpj.exe", "photogpj.exe"),
+        ("name=%2F", "file"),
+        ("nothing", "file"),
+        ("", "file"),
+    ] {
+        let got = him.made(id, name).await;
+        let said = header(&got, "content-disposition");
+        assert!(said.starts_with("attachment; filename=\""), "{said}");
+        assert!(
+            said.ends_with(&format!("\"; filename*=UTF-8''{whole}")),
+            "{said}"
+        );
+        assert_eq!(said.matches('"').count(), 2, "{said}");
+        assert_eq!(header(&got, "x-bad"), "");
+        assert_eq!(header(&got, "content-type"), "text/plain; charset=utf-8");
+    }
+    let bare = him.get(&format!("/made?made={id}")).await;
+    assert!(header(&bare, "content-disposition").ends_with("''file"));
+
+    // Only by an id, only unlocked, and nothing else reaches the door.
+    let heard = door.heard().len();
+    for wrong in [
+        "/made",
+        "/made?made=../x",
+        "/made?made=a_1&path=x",
+        "/made?picture=a_1",
+        "/made?made=",
+    ] {
+        assert_eq!(code(&him.get(wrong).await), (400, "bad_request".into()));
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.made(id, "").await), (423, "locked".into()));
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+}
+
+/// Everything she gave him in one list: the newest first, a page at a time, only for him and only unlocked. What her
+/// door says of it is read each time and kept nowhere.
+#[tokio::test]
+async fn all_she_made_is_one_list_for_him_alone() {
+    let (data, door, him) = tab().await;
+    assert_eq!(him.get("/status").await.json()["made_all"], json!(true));
+    let none = him.get("/made-all").await;
+    assert_eq!(
+        none.json(),
+        json!({"list": [], "older": null, "complete": true})
+    );
+    assert!(header(&none, "cache-control").starts_with("no-store"));
+    let said = him.say("#files please").await;
+    let made = said.iter().find(|e| e["event"] == "reply").unwrap()["made"].clone();
+    let first = him.get("/made-all?limit=2").await.json();
+    let names = |v: &Value| -> Vec<Value> {
+        let list = v["list"].as_array().unwrap();
+        list.iter().map(|x| x["name"].clone()).collect()
+    };
+    assert_eq!(names(&first), [json!("seeds.bin"), json!("plan.pdf")]);
+    let one = &first["list"][1];
+    assert_eq!(
+        (&one["made"], &one["type"], &one["size"]),
+        (&made[3]["made"], &made[3]["type"], &made[3]["size"])
+    );
+    assert_eq!((&one["gone"], &one["task"]), (&json!(false), &json!(null)));
+    assert!(one["at"].is_string());
+    // Only what the page uses: neither which chat it was, nor whether his Diary was in that.
+    assert_eq!(one.as_object().unwrap().len(), 7, "{one}");
+    let older = first["older"].as_str().unwrap();
+    let rest = him
+        .get(&format!("/made-all?limit=50&before={older}"))
+        .await
+        .json();
+    assert_eq!(
+        names(&rest),
+        [json!("lemon.svg"), json!("counter.html"), json!("plan.md")]
+    );
+    assert_eq!(rest["older"], json!(null));
+    let asked = door.heard();
+    let last = asked.iter().rfind(|h| h["do"] == "made_all").unwrap();
+    assert_eq!(
+        (&last["limit"], &last["before"]),
+        (&json!(50), &json!(older))
+    );
+    // The file is gone, its name stays; a place in the list that is gone says so, and the page begins again.
+    door.set(json!({"forgetMade": true}));
+    let gone = him.get("/made-all").await.json();
+    assert_eq!(gone["list"][4]["name"], "plan.md");
+    assert_eq!(gone["list"][4]["gone"], json!(true));
+    let lost = him.get("/made-all?before=a_nowhere").await;
+    assert_eq!(code(&lost), (409, "not_found".into()));
+
+    // Nothing else reaches the door, and nobody else is answered.
+    let heard = door.heard().len();
+    for wrong in [
+        "/made-all?limit=0",
+        "/made-all?limit=51",
+        "/made-all?limit=x",
+        "/made-all?before=../x",
+        "/made-all?own=x",
+    ] {
+        assert_eq!(code(&him.get(wrong).await), (400, "bad_request".into()));
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.get("/made-all").await), (423, "locked".into()));
+    let path = "/api/novie-tab/made-all";
+    let mut other = him.headers();
+    other[0] = ("cookie", "cowork_session=other-admin-token");
+    let nowhere = call(him.at, "GET", "/api/novie-tab-made-all", &other, "").await;
+    let hidden = call(him.at, "GET", path, &other, "").await;
+    assert_eq!(hidden.status, nowhere.status, "{}", hidden.text);
+    assert_ne!(hidden.status, 200);
+    assert_ne!(him.post("/made-all", json!({})).await.status, 200);
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    drop(data);
+}
+
+/// What her door says is read entry by entry. One that can't be read makes the list incomplete, and never breaks it.
+#[tokio::test]
+async fn a_list_of_what_she_made_says_when_it_is_not_all() {
+    let (_data, door, him) = tab().await;
+    let at = "2026-12-30T09:41:00Z";
+    door.set(json!({"madeList": [
+        {"made": "a_1", "name": "../../\u{202e}plan\u{0}.md", "type": "text/markdown", "size": 12, "at": at, "gone": false, "diary": true, "chat": "t_1", "words": "no field of ours"},
+        {"made": "a_2", "name": "old.png", "type": null, "size": null, "at": at, "gone": true, "diary": false, "chat": "t_2"},
+        {"made": "a_1", "name": "twice.md", "type": "text/markdown", "size": 12, "at": at, "gone": false, "diary": false, "chat": "t_1"},
+        {"made": "a_3", "name": "odd.html", "type": "text/x-new", "size": 3, "at": at, "gone": false, "diary": false, "own": "MadeUpKeyOfATaskThatIsNotHisAnyMore"}
+    ]}));
+    let all = him.get("/made-all").await;
+    assert_eq!(
+        all.json(),
+        json!({"complete": true, "older": null, "list": [
+            {"made": "a_1", "name": "plan.md", "type": "text/markdown", "size": 12, "at": at, "gone": false, "task": null},
+            {"made": "a_2", "name": "old.png", "type": "application/octet-stream", "size": 0, "at": at, "gone": true, "task": null},
+            {"made": "a_3", "name": "odd.html", "type": "application/octet-stream", "size": 3, "at": at, "gone": false, "task": null}
+        ]})
+    );
+    assert!(!all.text.contains("MadeUpKey"), "a key stays here");
+    door.set(json!({"madeList": [{"made": "a_1", "name": "plan.md", "type": "text/markdown", "size": 12, "at": "yesterday"}]}));
+    assert_eq!(
+        him.get("/made-all").await.json(),
+        json!({"list": [], "older": null, "complete": false})
+    );
+    door.set(json!({"madeList": [], "madeUnlisted": true}));
+    assert_eq!(him.get("/made-all").await.json()["complete"], json!(false));
+    // A door from before it: the page isn't told of a list, and asking gets a plain no.
+    door.set(json!({"noMadeAll": true}));
+    assert_eq!(him.get("/status").await.json().get("made_all"), None);
+    assert_eq!(
+        code(&him.get("/made-all").await),
+        (400, "bad_request".into())
+    );
+}
+
+/// The size is counted as it comes, a broken line is no file, and one that is gone says so.
+#[tokio::test]
+async fn a_file_of_hers_is_whole_and_no_larger_than_five_megabytes_or_none() {
+    let (_data, door, him) = tab().await;
+    const MOST: usize = 5 * 1024 * 1024;
+    // The first is one she could give him; a door that isn't hers any more says little of the others.
+    door.set(json!({"attach": [
+        {"name": "most.txt", "fill": MOST},
+        {"name": "more.txt", "fill": MOST + 1, "says": {"size": 10}},
+        {"name": "endless.txt", "fill": MOST * 4, "says": {"size": 10}},
+        {"name": "empty.txt", "data": ""},
+    ]}));
+    let said = him.say("four, please").await;
+    let made = &said.iter().find(|e| e["event"] == "reply").unwrap()["made"];
+    let id = |n: usize| made[n]["made"].as_str().unwrap();
+    let most = him.made(id(0), "").await;
+    assert_eq!((most.status, most.text.len()), (200, MOST));
+    for over in [1, 2] {
+        let got = him.made(id(over), "").await;
+        assert_eq!(code(&got), (413, "too_large".into()));
+        assert!(got.text.len() < 200);
+    }
+    let empty = him.made(id(3), "").await;
+    assert_eq!((empty.status, empty.text.as_str()), (200, ""));
+    for (how, word) in [("piece", "door_failed"), ("breaks", "lost")] {
+        door.set(json!({"falsely": how}));
+        let got = him.made(id(0), "").await;
+        assert_eq!(code(&got), (503, word.into()));
+        assert!(got.text.len() < 200, "nothing of it is handed on");
+    }
+    door.set(json!({"falsely": null, "forgetMade": true}));
+    assert_eq!(code(&him.made(id(0), "").await), (409, "not_found".into()));
+    let still = him.get("/history").await.json();
+    assert_eq!(still["messages"][1]["made"][0]["name"], "most.txt");
+
+    // A door from before this: no field, and the talk goes on.
+    door.set(json!({"older": "made"}));
+    assert_eq!(
+        code(&him.made(id(0), "").await),
+        (400, "bad_request".into())
+    );
+    let old = him.get("/history").await.json();
+    assert_eq!(old["messages"][1].get("made"), None);
+    let said = him.say("#files").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(reply.get("made"), None);
 }
 
 /// noevia#4689: tab A asked with the unlock from before her door started again, tab B unlocked meanwhile, and A's answer
@@ -2236,10 +2825,12 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
             .await;
         told.push(("send", said));
     }
-    let (card, _rest) = him
+    let (card, rest) = him
         .say_until(&format!("{MARKER} #command"), "approval")
         .await;
     told.push(("deny", him.post("/approval", question(&card, "deny")).await));
+    // To its end: what she attaches below belongs to the answer after this one.
+    rest.collect().await.unwrap();
     // Refused, with the word in it: the answer must not quote it.
     for (route, body) in [
         (
@@ -2268,6 +2859,19 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
     assert!(history.text.contains(MARKER), "she does remember");
     told.push(("history", history));
     told.push(("status", him.get("/status").await));
+    // A file she made, with the word in its name and in it, fetched and refused.
+    let attach = json!([{"name": format!("{MARKER}.html"), "data": format!("<p>{MARKER}</p>")}]);
+    door.set(json!({"attach": attach}));
+    let said = him.say("one file").await;
+    let reply = said.iter().find(|e| e["event"] == "reply").unwrap();
+    let made_id = reply["made"][0]["made"].as_str().unwrap().to_owned();
+    let name = format!("name={MARKER}.html");
+    let made = him.made(&made_id, &name).await;
+    assert!(made.status == 200 && made.text.contains(MARKER));
+    told.push(("made", made));
+    let bad = him.made(&format!("{MARKER}/"), &name).await;
+    assert!(bad.status == 400 && !bad.text.contains(MARKER));
+    told.push(("made", bad));
     // A further device: its name, the number and the key it brings.
     let (asked, made) = key::ask(&him, &door, MARKER).await;
     let new_key = made["credential"]["id"].as_str().unwrap().to_owned();
@@ -2319,6 +2923,7 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         DOORS_MARKER,
         pass.as_str(),
         new_key.as_str(),
+        made_id.as_str(),
         "Bertha",
         "made-up-folder",
         "rm -rf",
@@ -2355,6 +2960,8 @@ async fn nothing_he_or_she_says_is_left_in_the_app() {
         "stop not_found",
         "key ok",
         "key bad_request",
+        "made ok",
+        "made bad_request",
     ] {
         assert!(ours.iter().any(|l| l.contains(want)), "{want}: {ours:?}");
     }
@@ -2660,6 +3267,12 @@ async fn the_microphone_is_open_on_his_page_only() {
             for path in ["/", "/chat"] {
                 let said = call(at, "GET", path, &h, "").await;
                 assert_eq!(said.status, 200, "{path}");
+                // Nor can any other page put it in a frame and lay something over "Allow".
+                let has = |name: &str, what: &str| {
+                    let mut all = said.headers.iter();
+                    all.any(|(k, v)| k == name && v.contains(what))
+                };
+                assert!(has("content-security-policy", "frame-ancestors 'none'"));
                 let open = policy(&said).contains("microphone=(self)");
                 assert_eq!(open, on, "{path} {site}: {}", policy(&said));
                 assert!(policy(&said).contains("camera=()"));
@@ -2741,11 +3354,17 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         .clone();
     assert!(cache.starts_with("no-store"), "{cache}");
     let snap = fetched.json();
-    assert_eq!((&snap["rev"], &snap["by"], &snap["back"]), (&json!(1), &json!("her"), &json!(false)));
+    assert_eq!(
+        (&snap["rev"], &snap["by"], &snap["back"]),
+        (&json!(1), &json!("her"), &json!(false))
+    );
 
     // Step back at rev 1 has nothing before it -> bad_thing (422).
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 1, "back": true})).await),
+        code(
+            &him.post("/thing", json!({"thing": tid, "base": 1, "back": true}))
+                .await
+        ),
         (422, "bad_thing".into())
     );
 
@@ -2832,7 +3451,10 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         .await;
     assert_eq!(conflict.status, 409, "{}", conflict.text);
     let cj = conflict.json();
-    assert_eq!((&cj["changed"], &cj["rev"], &cj["by"]), (&json!(true), &json!(5), &json!("her")));
+    assert_eq!(
+        (&cj["changed"], &cj["rev"], &cj["by"]),
+        (&json!(true), &json!(5), &json!("her"))
+    );
     assert_eq!(cj["look"]["title"], "Garden shed");
     assert_eq!(cj["last"]["added"], json!(["Roof felt, 5 m"]));
 
@@ -2892,8 +3514,17 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         (413, "too_large".into())
     );
     let heard = door.heard().len();
-    for bad_q in ["/thing", "/thing?thing=../x", "/thing?thing=h_1&x=1", "/things?x=1"] {
-        assert_eq!(code(&him.get(bad_q).await), (400, "bad_request".into()), "{bad_q}");
+    for bad_q in [
+        "/thing",
+        "/thing?thing=../x",
+        "/thing?thing=h_1&x=1",
+        "/things?x=1",
+    ] {
+        assert_eq!(
+            code(&him.get(bad_q).await),
+            (400, "bad_request".into()),
+            "{bad_q}"
+        );
     }
     let locked = Him::new(him.at);
     assert_eq!(code(&locked.get("/things").await), (423, "locked".into()));
@@ -2902,10 +3533,18 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
         (423, "locked".into())
     );
     assert_eq!(
-        code(&locked.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        code(
+            &locked
+                .post("/thing", json!({"thing": tid, "base": 5, "back": true}))
+                .await
+        ),
         (423, "locked".into())
     );
-    assert_eq!(door.heard().len(), heard, "bad/locked requests must not reach door");
+    assert_eq!(
+        door.heard().len(),
+        heard,
+        "bad/locked requests must not reach door"
+    );
 
     // HTML/URL/script strings in title/label/item stay plain text and nothing of them is stored on disk.
     let hostile_said = him.say("#list-hostile").await;
@@ -2913,26 +3552,47 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
     let h_id = h_reply["things"][0]["thing"].as_str().unwrap().to_owned();
     let h_got = him.get(&format!("/thing?thing={h_id}")).await;
     assert_eq!(h_got.status, 200);
-    assert!(h_got.json()["look"]["title"].as_str().unwrap().contains("<script>"));
+    assert!(h_got.json()["look"]["title"]
+        .as_str()
+        .unwrap()
+        .contains("<script>"));
     assert!(files_with(data.path().to_owned(), "Garden shed").is_empty());
     assert!(files_with(data.path().to_owned(), "Roof felt").is_empty());
 
     // Mismatched answers from the door (wrong thing id, rev < base on set, rev == base on back or changed) are rejected.
     door.set(json!({"falsely": "thing-id"}));
-    assert_eq!(code(&him.get(&format!("/thing?thing={tid}")).await), (503, "door_failed".into()));
+    assert_eq!(
+        code(&him.get(&format!("/thing?thing={tid}")).await),
+        (503, "door_failed".into())
+    );
     door.set(json!({"falsely": "thing-old-rev"}));
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})
+            )
+            .await
+        ),
         (503, "door_failed".into())
     );
     door.set(json!({"falsely": "thing-same-changed"}));
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})).await),
+        code(
+            &him.post(
+                "/thing",
+                json!({"thing": tid, "base": 5, "set": {"items": cj["values"]["items"]}})
+            )
+            .await
+        ),
         (503, "door_failed".into())
     );
     door.set(json!({"falsely": "thing-back-same"}));
     assert_eq!(
-        code(&him.post("/thing", json!({"thing": tid, "base": 5, "back": true})).await),
+        code(
+            &him.post("/thing", json!({"thing": tid, "base": 5, "back": true}))
+                .await
+        ),
         (503, "door_failed".into())
     );
     door.set(json!({"falsely": null}));
@@ -2946,7 +3606,13 @@ async fn live_things_follow_section_15_and_refuse_planted_faults() {
 
     // Older door (no things): status omits `things`, routes return 400 bad_request, normal chat works.
     door.set(json!({"older": true}));
-    assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("things"));
+    assert!(!him
+        .get("/status")
+        .await
+        .json()
+        .as_object()
+        .unwrap()
+        .contains_key("things"));
     assert_eq!(code(&him.get("/things").await), (400, "bad_request".into()));
     assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
 }
@@ -2964,18 +3630,35 @@ async fn a_line_of_hers_is_never_ticked_by_him() {
         items.iter().map(|i| i["whose"].clone()).collect()
     };
     let snap = him.get(&format!("/thing?thing={tid}")).await.json();
-    assert_eq!(marks(&snap), [json!(null), json!("him"), json!("her"), json!(null)]);
+    assert_eq!(
+        marks(&snap),
+        [json!(null), json!("him"), json!("her"), json!(null)]
+    );
     let items = snap["values"]["items"].as_array().unwrap().clone();
     assert!(!items[0].as_object().unwrap().contains_key("whose"));
-    let sets = || door.heard().iter().filter(|h| h["do"] == "thing-set").count();
-    let send = |base: u64, items: Vec<Value>| him.post("/thing", json!({"thing": tid, "base": base, "set": {"items": items}}));
+    let sets = || {
+        door.heard()
+            .iter()
+            .filter(|h| h["do"] == "thing-set")
+            .count()
+    };
+    let send = |base: u64, items: Vec<Value>| {
+        him.post(
+            "/thing",
+            json!({"thing": tid, "base": base, "set": {"items": items}}),
+        )
+    };
 
     // Hers ticked, also under another mark: refused here, and her door is never asked to save it.
     for whose in [json!("her"), json!("him"), json!("both"), json!("unknown")] {
         let mut his = items.clone();
         his[2]["done"] = json!(true);
         his[2]["whose"] = whose.clone();
-        assert_eq!(code(&send(1, his).await), (422, "bad_thing".into()), "{whose}");
+        assert_eq!(
+            code(&send(1, his).await),
+            (422, "bad_thing".into()),
+            "{whose}"
+        );
     }
     assert_eq!(sets(), 0, "her door was asked to save a tick on hers");
 
@@ -2986,7 +3669,16 @@ async fn a_line_of_hers_is_never_ticked_by_him() {
     let saved = send(1, his).await;
     assert_eq!(saved.status, 200, "{}", saved.text);
     let v2 = saved.json();
-    assert_eq!(marks(&v2), [json!(null), json!("him"), json!("her"), json!(null), json!("him")]);
+    assert_eq!(
+        marks(&v2),
+        [
+            json!(null),
+            json!("him"),
+            json!("her"),
+            json!(null),
+            json!("him")
+        ]
+    );
 
     // A word this server doesn't know: the list stays, that line can't be ticked, and it goes back to her door as it came.
     door.set(json!({"herThingEdit": {"thing": tid, "values": {"items": [
@@ -3009,15 +3701,34 @@ async fn a_line_of_hers_is_never_ticked_by_him() {
     assert_eq!(last["set"]["items"][0]["whose"], "the-neighbor");
 
     // One step back takes marks and ticks along, hers too.
-    let back = him.post("/thing", json!({"thing": tid, "base": 4, "back": true})).await;
+    let back = him
+        .post("/thing", json!({"thing": tid, "base": 4, "back": true}))
+        .await;
     assert_eq!(back.json()["values"], v3["values"]);
 
     // The door from before the marks: nothing says it could, a list without marks works, and "only mine" is refused with nothing saved.
     door.set(json!({"older": "unmarked", "openThing": {"id": "h_unmarked01", "title": "Errands", "values": {"items": [{"text": "Basil", "done": false}]}}}));
-    assert!(!him.get("/status").await.json().as_object().unwrap().contains_key("whose"));
-    let plain = |items: Value, base: u64| him.post("/thing", json!({"thing": "h_unmarked01", "base": base, "set": {"items": items}}));
-    let mine = json!([{"text": "Basil", "done": false}, {"text": "Card", "done": false, "whose": "him"}]);
+    assert!(!him
+        .get("/status")
+        .await
+        .json()
+        .as_object()
+        .unwrap()
+        .contains_key("whose"));
+    let plain = |items: Value, base: u64| {
+        him.post(
+            "/thing",
+            json!({"thing": "h_unmarked01", "base": base, "set": {"items": items}}),
+        )
+    };
+    let mine =
+        json!([{"text": "Basil", "done": false}, {"text": "Card", "done": false, "whose": "him"}]);
     assert_eq!(code(&plain(mine, 1).await), (422, "bad_thing".into()));
     assert_eq!(him.get("/thing?thing=h_unmarked01").await.json()["rev"], 1);
-    assert_eq!(plain(json!([{"text": "Basil", "done": true}]), 1).await.status, 200);
+    assert_eq!(
+        plain(json!([{"text": "Basil", "done": true}]), 1)
+            .await
+            .status,
+        200
+    );
 }

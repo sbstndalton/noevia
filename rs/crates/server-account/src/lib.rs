@@ -40,6 +40,7 @@ pub mod mfa;
 pub mod novie_key;
 mod open;
 pub mod operator;
+mod other_password;
 mod passkeys;
 mod service_tokens;
 mod sharing;
@@ -48,6 +49,7 @@ pub mod vault_mirror;
 
 pub use files::{tool_prefs, try_tool_prefs, ToolPrefs};
 use js_json::JValue;
+pub use other_password::{same_as_sign_in, SameAsSignIn};
 pub use passkeys::{other_lock_options, other_lock_verify, OtherLock};
 use server_auth::{Authenticator, Creds};
 use server_store::{RustAuth, StoreError, Writer};

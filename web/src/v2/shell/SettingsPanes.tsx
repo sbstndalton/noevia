@@ -89,7 +89,7 @@ export function PreferencesSection({ act, part }: { act: (fn: () => Promise<unkn
         <span role="radiogroup" aria-label={t('settings.prefs.sendWith')} className="inline-flex rounded-md p-0.5 text-sm bg-field">
           {([['enter', 'Enter'], ['mod-enter', '⌘/Ctrl+Enter']] as const).map(([id, label]) => (
             <button key={id} type="button" role="radio" aria-checked={prefs.sendKey === id} onClick={() => void act(() => savePreferences({ sendKey: id }), t('settings.prefs.sendSaved'))}
-              className={cn('h-7 rounded-sm px-2.5', prefs.sendKey === id ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{label}</button>
+              className={cn('h-line-7 rounded-sm px-2.5', prefs.sendKey === id ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{label}</button>
           ))}
         </span>
       </Row>

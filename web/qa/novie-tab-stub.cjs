@@ -7,7 +7,9 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422 };
+const STATUS = { bad_request: 400, too_large: 413, bad_type: 415, pdf_not_yet: 415, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
+/** What the stub's account signs in to Noevia with (v2-stub-server.cjs): the front refuses it for Novie. */
+const NOEVIAS = 'qa-v2-password';
 
 /** Mirrors rs/bins/noevia-server/src/novie_tab/things.rs so QA planted-fault checks match the real front. */
 function validThingSnapshot(t) {
@@ -40,6 +42,11 @@ function validThingSnapshot(t) {
 }
 
 /** What the front tells a page of whose line it is: his, hers, nothing for both, and `unknown` for any other word. */
+/** What our server lets through of what she is doing (rs/bins/noevia-server/src/novie_tab/door.rs, `Doing::told`): while she answers him the time and the step, at night nothing. */
+const doingTold = (d) => {
+  const hers = d.kind === 'own' || d.kind === 'elsewhere', at = hers || d.kind === 'here', elsewhere = d.kind === 'elsewhere', words = hers && String(d.words ?? '').trim() ? d.words : null;
+  return { kind: d.kind, done: words ? d.done ?? null : null, of: words ? d.of ?? null : null, words, since: at ? d.since ?? null : null, step: at && d.step !== 'diary' ? d.step ?? null : null, where: elsewhere ? d.where ?? null : null, thread: elsewhere && String(d.thread ?? '').trim() ? d.thread : null };
+};
 const told = (t) => ({ ...t, values: Object.fromEntries(Object.entries(t.values).map(([name, items]) => [name, items.map(({ whose, ...item }) => ({ ...item, ...(whose === undefined || whose === 'both' ? {} : { whose: ['him', 'her'].includes(whose) ? whose : 'unknown' }) }))])) });
 /** As the front does (`his_change` in things.rs): what he sends is held against the door's own version, and his marks are never believed. Null: not his to make. */
 const hisChange = (now, set) => {
@@ -65,11 +72,32 @@ function pageHeaders(open) {
 // no (any of its codes, `lost`, or `ok` again), {"set":{"closed":true}} serves the next page without leave for the microphone.
 module.exports = (on, port, hears = false) => {
   if (!on) return { flag: {}, serve: () => false, hear: () => false, page: () => ({}) };
-  const { makeDoor, signed, cbor, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
+  const { makeDoor, signed, cbor, kindOf, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
   const ears = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-hear', 'made-up-ear.cjs'));
-  let gone = false, ear = 'ok', closed = false;
+  let gone = false, ear = 'ok', closed = false, place = 'internet';
   const sounds = [];
+  // His tasks (qa/made-up-tasks.cjs). One whose words hold a `#` goes to the made-up door, in a talk of its own as the front does it; the others wait for what a script says.
+  const { madeUpTasks } = require('./made-up-tasks.cjs'), tasks = madeUpTasks({
+    flags: {
+      tell: process.env.QA_NOVIE_TASK_TELL === '1',
+      line: process.env.QA_NOVIE_TASK_LINE === '1',
+      files: process.env.QA_NOVIE_TASK_FILES === '1',
+      versions: process.env.QA_NOVIE_TASK_VERSIONS === '1',
+    },
+  }), cards = new Map();
+  const toHer = (t, pass, text) => {
+    const own = `made-up-key-of-${t.task}`, mine = t.round;
+    ask({ do: 'send', pass, own, message_id: crypto.randomUUID(), text }, (l) => {
+      if (t.round !== mine) return;
+      if (l.event === 'accepted' || l.event === 'queued') t.run = l.run;
+      if (l.event === 'approval') { const { event, ...card } = l; cards.set(t.task, { ...card, task: t.task }); tasks.hers.wantsToRun(t.task); }
+      if (l.event === 'approval_over') { cards.delete(t.task); tasks.hers.is(t.task, 'working'); }
+      if (l.event !== 'reply') return;
+      const [, before, question, rest] = /^([^]*?)(?:^|\n)TASK-QUESTION: (.+)((?:\n- .+)*)$/.exec(l.text) ?? [];
+      if (l.result === 'stopped') tasks.hers.is(t.task, 'stopped'); else if (l.result === 'failed') tasks.hers.is(t.task, 'failed', { why: l.code }); else if (question) tasks.hers.asks(t.task, question, rest.split('\n- ').slice(1), before.trim() || null); else tasks.hers.ends(t.task, l.text);
+    }, () => {});
+  };
   /** The challenges for a passkey of a new device, each good once. */
   const given = new Map();
   /** The door's lines for one request, without what belongs to the line itself. */
@@ -93,7 +121,21 @@ module.exports = (on, port, hears = false) => {
     const one = async (fields, good) => { const [first] = await all(fields); if (first.event === 'error') refuse(first); else { const { event, for: _, ...rest } = first; good(rest); } };
     // As the front does: his passkey never signs the door's own bytes.
     const toSign = (purpose, x) => ({ ...x, options: { ...x.options, challenge: signed(purpose, Buffer.from(x.options.challenge, 'base64url')).toString('base64url') } });
-    if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => said(200, s)); return; }
+    if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => {
+      const its = s.unlocked && tasks.on ? { tasks: tasks.number, approval: s.approval ?? [...cards.values()][0] ?? null } : {}, { own, own_busy: _, ...rest } = s;
+      said(200, { ...rest, ...its, ...(s.doing ? { doing: doingTold(s.doing) } : {}) });
+    }); return; }
+    if (['GET /tasks', 'GET /task', 'GET /task-write', 'GET /task-version', 'POST /task'].includes(route)) {
+      if (gone) { refuse({ event: 'error', code: 'lost', retry_after: null }); return; }
+      const [now] = await all({ do: 'status', ...(pass ? { pass } : {}) }), old = tasks.all().find((t) => t.task === b?.task), was = old?.round, [status, v] = tasks.handle(...route.split(' '), Object.fromEntries(query), b, now.unlocked === true);
+      said(status, v);
+      const t = v.task && tasks.all().find((x) => x.task === v.task.task);
+      if (route !== 'POST /task' || !t || status !== 200) return;
+      if (b.act === 'stop' && t.run && t.stopping) { await all({ do: 'stop', own: `made-up-key-of-${t.task}`, run: t.run }); return; }
+      const words = t.talk.findLast((l) => l.who === 'him').text;
+      if (t.round !== was && words.includes('#')) toHer(t, pass, words);
+      return;
+    }
     if (route === 'GET /history') {
       if (!pass) { locked(); return; }
       const lines = await all({ do: 'history', pass, limit: Number(query.get('limit') || 50), ...(query.get('before') ? { before: query.get('before') } : {}) });
@@ -112,6 +154,10 @@ module.exports = (on, port, hears = false) => {
     if (route === 'POST /file') {
       if (!pass) { locked(); return; }
       const f = new URLSearchParams(String(req.headers['x-novie-file'])), bytes = Buffer.concat(req.qaBytes ?? []);
+      if (f.get('for') === 'task') {
+        const bad = tasks.checkUpload(String(req.headers['x-novie-file'] ?? ''));
+        if (bad) { refuse({ event: 'error', code: bad, retry_after: null }); return; }
+      }
       const lines = [];
       await new Promise((r) => {
         const line = door.handle(JSON.stringify({ v: 1, id: crypto.randomUUID(), do: 'file', pass, name: f.get('name'), size: Number(f.get('size')), sha256: f.get('sha256') }), (x) => lines.push(JSON.parse(x)), r);
@@ -127,6 +173,24 @@ module.exports = (on, port, hears = false) => {
       if (lines[0].event === 'error') { refuse(lines[0]); return; }
       const bytes = Buffer.concat(lines.filter((l) => l.event === 'piece').map((l) => Buffer.from(l.data, 'base64')));
       res.writeHead(200, { 'content-type': bytes[0] === 0x47 ? 'image/gif' : bytes[0] === 0x89 ? 'image/png' : 'image/jpeg', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; sandbox" });
+      res.end(bytes);
+      return;
+    }
+    if (route === 'GET /made-all') {
+      if (!pass) { locked(); return; }
+      await one({ do: 'made_all', pass, limit: Number(query.get('limit') || 30), ...(query.get('before') ? { before: query.get('before') } : {}) }, ({ list, ...more }) => said(200, { ...more, list: list.map(({ own, chat: _, diary: __, ...x }) => ({ ...x, task: own?.replace('made-up-key-of-', '') ?? null })) }));
+      return;
+    }
+    if (route === 'GET /made') {
+      if (!pass) { locked(); return; }
+      const lines = await all({ do: 'made', pass, made: query.get('made') });
+      if (lines.at(-1).event === 'error') { refuse(lines.at(-1)); return; }
+      const bytes = Buffer.concat(lines.filter((l) => l.event === 'piece').map((l) => Buffer.from(l.data, 'base64')));
+      if (bytes.length > 5 * 1024 * 1024) { refuse({ event: 'error', code: 'too_large', retry_after: null }); return; }
+      // As the front (made.rs, `served_as`): by the bytes alone, and never as a page or a drawing.
+      const words = () => { try { return !new TextDecoder('utf-8', { fatal: true }).decode(bytes).includes('\0'); } catch { return false; } };
+      const type = kindOf(bytes) ?? (bytes.subarray(0, 5).toString('latin1') === '%PDF-' ? 'application/pdf' : words() ? 'text/plain; charset=utf-8' : 'application/octet-stream');
+      res.writeHead(200, { 'content-type': type, 'content-length': bytes.length, 'content-disposition': 'attachment; filename="file"', 'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; sandbox" });
       res.end(bytes);
       return;
     }
@@ -153,6 +217,30 @@ module.exports = (on, port, hears = false) => {
         return;
       }
       await one({ do: 'add_key', ...b, ...(pass && !['wait', 'drop'].includes(step) ? { pass } : {}), ask: which }, (x) => said(200, x.options ? toSign('add-key', x) : x.state ? { state: x.state } : step === 'answer' ? { name: x.name, at: x.at, count: x.count } : { [step === 'refuse' ? 'refused' : 'noted']: true }));
+      return;
+    }
+    if (route === 'POST /password') {
+      const { step, password, device, name } = b, flat = (keys) => Object.keys(b).sort().join() === keys;
+      if (step === 'can' && flat('step')) { const [x] = await all({ do: 'sessions', pass: `p_${'0'.repeat(40)}` }); if (x.code === 'locked' || x.code === 'bad_request') said(200, { can: x.code === 'locked' }); else refuse(x); return; }
+      if (step === 'open' && flat('device,name,password,step')) {
+        await one({ do: 'password', step, password, device, name, from: place }, (x) => said(200, { until: x.until, with: x.with }, { 'set-cookie': cookies(x.pass, 14400) }));
+        return;
+      }
+      if (!((step === 'set' && flat('password,step')) || (step === 'remove' && flat('step')))) { refuse({ event: 'error', code: 'bad_request', retry_after: null }); return; }
+      if (!pass) { locked(); return; }
+      if (step === 'set') {
+        const [now] = await all({ do: 'status', pass });
+        if (now.event === 'error') { refuse(now); return; }
+        if (!now.unlocked) { locked(); return; }
+        if (now.with !== 'passkey') { refuse({ event: 'error', code: 'need_passkey', retry_after: null }); return; }
+        if (password.trim() === NOEVIAS) { refuse({ event: 'error', code: 'weak', retry_after: null, why: 'noevia' }); return; }
+      }
+      await one({ do: 'password', step, pass, ...(step === 'set' ? { password } : {}) }, (x) => said(200, { set: x.set }));
+      return;
+    }
+    if (route === 'POST /sessions') {
+      if (!pass) { locked(); return; }
+      await one({ do: 'sessions', pass, ...(b.step === 'list' ? {} : b) }, (x) => said(200, { list: x.list }));
       return;
     }
     if (route === 'GET /things') {
@@ -196,7 +284,8 @@ module.exports = (on, port, hears = false) => {
     }
     if (route === 'POST /approval') {
       if (b.choice === 'once' && !pass) { locked(); return; }
-      await one({ do: 'approval', ...b, ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : toSign('once', x)));
+      const { task, ...rest } = b;
+      await one({ do: 'approval', ...rest, ...(task ? { own: `made-up-key-of-${task}` } : {}), ...(b.choice === 'once' ? { pass } : {}) }, (x) => said(200, x.choice ? { choice: x.choice } : toSign('once', x)));
       return;
     }
     if (route !== 'POST /send') { said(404, { error: 'Not found' }); return; }
@@ -207,7 +296,8 @@ module.exports = (on, port, hears = false) => {
   }
 
   return {
-    flag: { novieTab: true, ...(hears ? { novieHears: true } : {}) },
+    // QA_TRY_NEW=1: the server names this account among those who may try what is new.
+    flag: { novieTab: true, ...(process.env.QA_TRY_NEW === '1' ? { tryNew: true } : {}), ...(hears ? { novieHears: true } : {}) },
     page: () => (hears ? pageHeaders(!closed) : {}),
     /** Before the stub reads a body as text: this one is sound. */
     hear(req, res, p) {
@@ -232,9 +322,13 @@ module.exports = (on, port, hears = false) => {
     },
     serve(req, res, p, b) {
       if (p === '/api/qa-novie-tab') {
-        if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; if ('ear' in b.set) ear = b.set.ear; if ('closed' in b.set) closed = b.set.closed; }
+        // `tasks`: what happens to them, one after the other: ["add", title] or what she does, by name (qa/made-up-tasks.cjs). `withTasks`: whether the server has them at all.
+        for (const [what, ...more] of b.set?.tasks ?? []) if (what === 'add') tasks.add(...more); else tasks.hers[what](...more);
+        if ('withTasks' in (b.set ?? {})) tasks.on = b.set.withTasks;
+        if (b.set?.taskFlags && typeof b.set.taskFlags === 'object') Object.assign(tasks.flags, b.set.taskFlags);
+        if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; if ('ear' in b.set) ear = b.set.ear; if ('closed' in b.set) closed = b.set.closed; if ('place' in b.set) place = b.set.place; }
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ sounds, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined })), touches: door.touches, history: door.history, dropped: door.dropped, things: [...door.things.values()].map((e) => e.versions[e.versions.length - 1]) }));
+        res.end(JSON.stringify({ sounds, tasks: tasks.all(), acts: tasks.acts, asked: tasks.asked, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined, ...(h.password ? { password: 'yes', signs: [...h.password].length } : {}) })), touches: door.touches, history: door.history, dropped: door.dropped, things: [...door.things.values()].map((e) => e.versions[e.versions.length - 1]) }));
         return true;
       }
       if (!p.startsWith(`${PREFIX}/`)) return false;

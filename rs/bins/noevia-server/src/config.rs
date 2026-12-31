@@ -153,6 +153,9 @@ pub struct Config {
     /// Autorouter v2.1 shadow mode (`NOEVIA_AUTOROUTER_V2_SHADOW`, strict, off by default):
     /// fire-and-forget counts-only comparison beside v1 (skips Diary/journal and temporary chats).
     pub autorouter_v2_shadow: bool,
+    /// Part 8 task offer signal (`NOEVIA_TASK_OFFER`, strict, off by default): read-only
+    /// `POST /api/chat/task-offer` gated by `try_new` membership.
+    pub task_offer: bool,
     /// Brain Handover + Mode 1<->2 + Bounded Mind harness (`NOEVIA_BRAIN_HANDOVER_V1`, strict, off by default):
     /// admin-only read-only `/api/brain/harness/{now,feed,mind,memories,who}` and atomic local handover store.
     pub brain_handover_v1: bool,
@@ -265,11 +268,23 @@ pub struct Config {
     /// `NOEVIA_NOVIE_TAB=1` and its four settings: the Agents tab is a chat with Novie for one account
     /// (novie_tab.rs). Default off.
     pub novie_tab: Option<crate::novie_tab::Settings>,
+    /// `NOEVIA_TRY_NEW_ACCOUNTS`: who may try what is new (try_new.rs). Default nobody.
+    pub try_new: crate::try_new::Accounts,
+    /// `NOEVIA_NEXT_PAGE_ACCOUNT`: who is shown the new page (next_page.rs). Default nobody.
+    pub next_page: crate::next_page::Account,
     /// `NOEVIA_NOVIE_DOOR=1` and its six settings: Novie reads one account's projects, on a listener of its own
     /// (novie_door.rs). Default off.
     pub novie_door: Option<crate::novie_door::Settings>,
+    /// `NOEVIA_FORK_DOOR=1` and its settings: isolated second-host door to the fork workspace
+    /// (fork_door.rs). Default off.
+    pub fork_door: Option<crate::fork_door::Settings>,
+    /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
+    /// (mail_connect.rs). Default off.
+    pub mail_connect: Option<crate::mail_connect::Settings>,
     /// `NOEVIA_LIVE_STATUS=1`: a running answer's newest state goes with `POST /api/chat/running` (live_state.rs).
     pub live_status: bool,
+    /// `NOEVIA_DRAW_BLOCKS=1`: enables `POST /api/draw/blocks` for `try_new` accounts (draw_blocks.rs). Default off.
+    pub draw_blocks: bool,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
@@ -858,7 +873,10 @@ impl Config {
         if get("UI_DATA_DIR").is_none_or(|v| v.is_empty()) {
             return Err("UI_DATA_DIR is required: the front owns sign-in, the account and the front read routes (#1071)".into());
         }
-        let auth = server_auth::AuthConfig::from_lookup(&get);
+        let mut auth = server_auth::AuthConfig::from_lookup(&get);
+        if let (Ok(auth), Some(dir)) = (&mut auth, get("UI_DATA_DIR")) {
+            auth.settle_old_cookie_names(&get, std::path::Path::new(&dir));
+        }
         if let Err(e) = &auth {
             return Err(format!(
                 "invalid native auth environment (the front owns sign-in, #1071): {e}"
@@ -994,6 +1012,10 @@ impl Config {
         let autorouter_v2_shadow = crate::node_presence::parse_strict(
             crate::autorouter_shadow::SWITCH,
             get(crate::autorouter_shadow::SWITCH).as_deref(),
+        )?;
+        let task_offer = crate::node_presence::parse_strict(
+            crate::task_offer_routes::SWITCH,
+            get(crate::task_offer_routes::SWITCH).as_deref(),
         )?;
         let brain_handover_v1 = crate::node_presence::parse_strict(
             crate::brain_harness::SWITCH,
@@ -1412,9 +1434,17 @@ impl Config {
         )?;
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
+        let try_new =
+            crate::try_new::Accounts::parse(get(crate::try_new::ACCOUNTS_ENV).as_deref())?;
+        let next_page =
+            crate::next_page::Account::parse(get(crate::next_page::ACCOUNT_ENV).as_deref())?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
+        let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
+        let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
+        let draw_blocks =
+            crate::draw_blocks::parse_switch(get(crate::draw_blocks::SWITCH).as_deref())?;
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -1475,8 +1505,13 @@ impl Config {
             workspace_novies_place,
             novie_screen,
             novie_tab,
+            try_new,
+            next_page,
             novie_door,
+            fork_door,
+            mail_connect,
             live_status,
+            draw_blocks,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,
@@ -1519,6 +1554,7 @@ impl Config {
             model_library,
             memory_v2,
             autorouter_v2_shadow,
+            task_offer,
             brain_handover_v1,
             brain_views_v1,
             framing_suggest_native,
@@ -3306,6 +3342,29 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().autorouter_v2_shadow);
+        for bad in ["true", "on", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn task_offer_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().task_offer);
+        let key = crate::task_offer_routes::SWITCH;
+        for v in ["", "0"] {
+            let mut off = base.to_vec();
+            off.push((key, v));
+            assert!(!lookup(&off).unwrap().task_offer, "{v:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().task_offer);
         for bad in ["true", "on", "2", " 1", "01"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));

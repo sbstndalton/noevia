@@ -67,7 +67,7 @@ const WAYS = {
   'a reload': ({ d }) => d.act(async () => { d.w.dispatchEvent(new d.w.Event('pagehide')); }),
   'a lock': ({ d, tab }) => d.act(async () => { tab.lock(); }),
   'a sign-out': ({ d, tab }) => d.act(async () => { tab.close(); await d.mount(d.React.createElement('p', null, 'sign in')); }),
-  'her answer beginning': ({ d, tab }) => d.act(async () => { tab.set({ live: { run: 'r', text: '', aside: '', tool: null, asleepUntil: null, stopping: false, attached: true, lost: false } }); }),
+  'her answer beginning': ({ d, tab }) => d.act(async () => { tab.set({ live: { run: 'r', text: '', aside: '', steps: [], left: null, since: null, quiet: 0, asleepUntil: null, stopping: false, attached: true, lost: false } }); }),
 };
 /** What he said so far is kept by these two, once it listened. */
 const KEEPS = ['a hidden page', 'her answer beginning'];

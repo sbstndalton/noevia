@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { Fragment, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { plainError } from '../lib/errors';
 import { Activity, ChevronDown, ChevronRight, Plus, TriangleAlert, X } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -694,7 +694,7 @@ function TelemetryStrip({
     <div className="flex flex-col justify-center gap-1.5">
       <span className={cn('flex gap-x-3 text-xs tabular-nums', pct == null ? 'flex-col gap-y-1' : 'justify-between')}>
         <span className="font-medium text-fg">{label}</span>
-        <span title={tip} className="font-mono text-fg-muted">{value.split(' · ').map((v, i) => <span key={i} className="whitespace-nowrap">{i ? ' · ' : ''}{v}</span>)}</span>
+        <span title={tip} className="font-mono text-fg-muted">{value.split(' · ').map((v, i) => <Fragment key={i}>{i > 0 && <wbr />}<span className="whitespace-nowrap">{i ? ' · ' : ''}{v}</span></Fragment>)}</span>
       </span>
       {pct != null && <Progress value={Math.min(100, Math.max(0, pct))} aria-label={label} />}
     </div>

@@ -34,7 +34,9 @@ const FILL = ['The harbour was quiet when the last boat came in.', 'Seven lanter
   const share = (a, f, t, wide = 1) => ruler.evaluate(async ([x, y, z, w]) => { const i = new Image(); i.src = `data:image/png;base64,${x}`; await i.decode(); const c = new OffscreenCanvas(i.width, i.height); const g = c.getContext('2d'); g.drawImage(i, 0, 0); const p = g.getImageData(0, Math.floor(i.height * y), Math.floor(i.width * w), Math.floor(i.height * (z - y))).data; let n = 0; for (let k = 0; k < p.length; k += 4) if (p[k] + p[k + 1] + p[k + 2] === 0) n++; return Math.round(n / (p.length / 4) * 1000) / 10; }, [a.toString('base64'), f, t, wide]);
   const context = async (browser, phone, mode, store = {}) => {
     const ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 }, colorScheme: mode, reducedMotion: 'reduce', ...(phone ? { ...(browser.browserType().name() === 'firefox' ? {} : { isMobile: true }), hasTouch: true } : {}) });
-    await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    const signIn = () => ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    // A busy computer can cut the connection before anything is answered. Once more then, and only then: a second cut, or any other fault, ends the run.
+    await signIn().catch((e) => { if (!/socket hang up|ECONNRESET/.test(String(e))) throw e; console.log('NOTE: the sign-in was cut off, tried once more'); return signIn(); });
     await ctx.addInitScript((s) => { if (sessionStorage.getItem('qa-set')) return; sessionStorage.setItem('qa-set', '1'); for (const [k, v] of Object.entries(s)) localStorage.setItem(`noevia.v2.${k}`, JSON.stringify(v)); }, { theme: mode, ...store });
     return ctx;
   };

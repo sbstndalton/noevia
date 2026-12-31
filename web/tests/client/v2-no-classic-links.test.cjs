@@ -56,12 +56,14 @@ test('Classic only names the in-app mode, never the retired screen', () => {
     if (rel === 'lib/settings-search.ts') text = text.replace(/\bsans classic inter\b/, 'sans inter');
     // The slim menu's tables are keyed by the same mode names.
     if (rel === 'shell/SlimMenu.tsx') text = text.replace(/\bclassic: /g, '');
+    // The one navigation and the next front end's frame name their places by the same mode names.
+    if (['next/Frame.tsx', 'next/side/NextSideBar.tsx', 'shell/AppShell.tsx', 'shell/HeaderEnd.tsx', 'shell/OneNav.tsx', 'shell/SlimMenu.tsx', 'shell/nav-list.ts', 'shell/shell-context.tsx'].includes(rel)) text = text.replace(/'classic'|\bclassic: |MODE_LABEL\.classic\b/g, '');
     return /["'`>][^"'`<\n]*\b[Cc]lassic\b[^"'`<\n]*["'`<]/.test(text);
   }).map((f) => f.rel);
   assert.deepEqual(hits, []);
 });
 
-test('the only href="/" in v2 is the Open Noevia button of the device approval page', () => {
+test('the only href="/" in v2 are the Open Noevia button of the device approval page and the next front end\'s way back to today\'s', () => {
   const hits = files.filter((f) => /href=["'{`]+\/["'}`]/.test(f.text)).map((f) => f.rel);
-  assert.deepEqual(hits, ['shell/DeviceApprovalPage.tsx']);
+  assert.deepEqual(hits.sort(), ['next/side/SidePlaces.tsx', 'shell/DeviceApprovalPage.tsx']);
 });

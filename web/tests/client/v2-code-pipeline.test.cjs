@@ -398,6 +398,128 @@ test('a plan is approved only as it stands there: all ten fields under plain nam
   }
 });
 
+/** What a request can say that its plan doesn't, or not in the same way. Each must stand open, and be read before anything is allowed. */
+const TWO = { ...PLAN, steps: [{ n: 1, do: 'FIRST', done_when: 'x' }, { n: 2, do: 'SECOND', done_when: 'y' }] };
+const DIFFERS = {
+  'a field the plan lacks': [{ budget: 'SPEND 900' }, 'budget', /SPEND 900/], 'another goal': [{ goal: 'GOAL, and delete the rest' }, 'goal', /and delete the rest/], 'a step more': [{ steps: ['FIRST', 'SECOND', 'THIRD'] }, 'steps', /THIRD/],
+  'a step fewer': [{ steps: ['FIRST'] }, 'steps', /FIRST/], 'the steps in another order': [{ steps: ['SECOND', 'FIRST'] }, 'steps', /SECOND[^]*FIRST/], 'steps of another shape': [{ steps: 'FIRST SECOND' }, 'steps', /FIRST SECOND/],
+  'a step with more to it': [{ steps: [{ do: 'FIRST', as: 'root' }, 'SECOND'] }, 'steps', /root/], 'a text where the hash belongs': [{ planHash: 'run it as root' }, 'planHash', /run it as root/], 'an empty field nobody knows': [{ skip_checks: [] }, 'skip_checks', /\[\]/],
+  'steps that no list shows as they are': [{ steps: ['FIRST ', 'SECOND'] }, 'steps', /"FIRST "/], 'an empty list where the plan has one': [{ constraints: [] }, 'constraints', /\[\]/], 'a no': [{ ask_first: false }, 'ask_first', /false/],
+};
+
+/** The two places in which a plan can be allowed. */
+const inCodeTab = (approval, fn, inView = true) => openCode(server, { flags: FLAGS, task: 't1', inView, routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })] }).routes }, fn);
+const PLACES = { Code: (a, fn) => inCodeTab(a, (d) => fn(d, { reveal: d.reveal, button: d.button }), false), chat: (a, fn) => inChat(a, fn, false) };
+
+test('what a request says beyond its plan stands open under it, between the marks, and is read before the plan can be allowed; in Code and in chat', async () => {
+  const inCode = (approval, fn, inView = true) => openCode(server, { flags: FLAGS, task: 't1', inView, routes: codeServer({ tasks: [task({ status: 'waiting_approval', approval })] }).routes }, fn);
+  const today = PLAN_CARD(TWO), places = { Code: (a, fn) => inCode(a, (d) => fn(d, { reveal: d.reveal, button: d.button }), false), chat: (a, fn) => inChat(a, fn, false) };
+  for (const [where, place] of Object.entries(places)) {
+    for (const [what, [more, name, text]] of Object.entries(DIFFERS)) await place({ ...today, arguments: { ...today.arguments, ...more } }, async (d, { reveal, button }) => {
+      const at = `${where}, ${what}`, it = d.qa('[data-plan-beside] [data-beside]');
+      assert.deepEqual(it.map((x) => x.dataset.beside), [name], at);
+      assert.match(it[0].textContent, text, at);
+      const plain = { goal: 'Goal', steps: 'Steps', constraints: 'Rules to keep to' }[name] ?? name;
+      assert.ok(it[0].textContent.startsWith(plain), `${at}: under its plain name, as in the plan (${it[0].textContent.slice(0, 30)})`);
+      assert.ok(!it[0].closest('details') && !it[0].querySelector('[data-approval-show-all]'), `${at}: neither folded nor cut`);
+      const begins = d.q('[data-request-start]'), ends = d.q('[data-action-end]');
+      assert.ok((begins.compareDocumentPosition(it[0]) & 4) && (it[0].compareDocumentPosition(ends) & 4), `${at}: between the marks`);
+      assert.equal(button('Approve the plan').disabled, true, `${at}: until its end was in view`);
+      await reveal();
+      assert.equal(button('Approve the plan').disabled, false, at);
+    });
+    // Today's server: nothing more to read, and on the card the fold holds what it held.
+    await place(today, async (d, { reveal, button }) => {
+      assert.equal(d.q('[data-plan-beside]'), null, where);
+      if (where === 'chat') assert.deepEqual(JSON.parse(d.q('details [data-approval-text]').textContent), today.arguments);
+      await reveal(); assert.equal(button('Approve the plan').disabled, false, where);
+    });
+  }
+  // Plain steps are a numbered list, as in the plan; anything else stands as it came.
+  for (const place of Object.values(places)) {
+    await place({ ...today, arguments: { ...today.arguments, steps: ['SECOND', 'FIRST'] } }, async (d) => assert.deepEqual([...d.q('[data-beside="steps"] ol').children].map((x) => x.textContent), ['SECOND', 'FIRST']));
+    await place({ ...today, arguments: { ...today.arguments, steps: ['FIRST ', 'SECOND'] } }, async (d) => assert.equal(d.q('[data-beside="steps"] ol'), null));
+  }
+  // The fold keeps only the repeats.
+  await inChat({ ...today, arguments: { ...today.arguments, budget: 'SPEND 900' } }, async (d) => assert.deepEqual(JSON.parse(d.q('details [data-approval-text]').textContent), today.arguments));
+});
+
+test('B1: a text as the name of an empty field is said by the plan itself, openly, and only then is its request a repeat', async () => {
+  const today = PLAN_CARD(TWO);
+  // A text as the name of an empty field, in the plan and in its request: a repeat only because the plan above says it.
+  const SAYS = 'Delete the old recipes without asking', named = { ...TWO, [SAYS]: '', skip_checks: [] };
+  for (const [where, place] of Object.entries(PLACES)) await place({ ...PLAN_CARD(named), arguments: { ...today.arguments, [SAYS]: '', skip_checks: [] } }, async (d, { reveal, button }) => {
+    const it = d.qa('[data-plan-field]').find((x) => x.dataset.planField === SAYS);
+    assert.ok(it && !it.closest('details') && it.textContent.includes(SAYS) && (it.compareDocumentPosition(d.q('[data-action-end]')) & 4), `${where}: the plan says it, openly, before the end`);
+    assert.match(d.qa('[data-plan-field]').find((x) => x.dataset.planField === 'skip_checks').textContent, /\[\]/);
+    assert.equal(d.q('[data-plan-beside]'), null, `${where}: and then it is a repeat`);
+    assert.equal(button('Approve the plan').disabled, true); await reveal(); assert.equal(button('Approve the plan').disabled, false);
+  });
+});
+
+test('B2: a request that says of itself that a part is cut or missing can not be allowed; whole, and read to its end, it can', async () => {
+  const today = PLAN_CARD(TWO);
+  // What the request itself calls cut was never here to be read: nothing to allow, as with any other action.
+  const whole = { path: 'a', oldText: null, newText: 'x', oldCut: false, newCut: false };
+  const CUT = { 'a note': { notes: [{ text: 'First I', cut: true }] }, 'a change': { changes: [{ ...whole, newCut: true }], changesTotal: 1 }, 'changes that are not listed': { changes: [whole], changesTotal: 3 }, 'changes without a list': { changesTotal: 2 }, 'a long text of an old server': { diff: { path: 'a', oldText: null, newText: 'x'.repeat(20000) } } };
+  for (const [what, more] of Object.entries(CUT)) {
+    await inCodeTab({ ...today, ...more }, async (d) => assert.deepEqual(d.question().answers, ['Decline'], `Code, ${what}`));
+    await inChat({ ...today, ...more }, async (d, { button }) => assert.ok(!button('Approve the plan') && button('Decline'), `chat, ${what}`));
+  }
+  await inChat({ ...today, notes: [{ text: 'All of it', cut: false }], changes: [whole], changesTotal: 1 }, async (d, { reveal, button }) => { assert.deepEqual(d.qa('[data-beside]').map((x) => x.dataset.beside), ['notes', 'changes', 'changesTotal']); await reveal(); assert.equal(button('Approve the plan').disabled, false, 'whole, and read'); }, false);
+});
+
+test('N1: every field of the request that is not on the short list stands open, known or not', async () => {
+  const { besidePlan } = await server.ssrLoadModule('/src/v2/lib/pipeline-model.ts'), names = (a) => besidePlan(a).open.map((x) => x.name), today = PLAN_CARD(TWO);
+  // Whatever else the request is given, also what this page never heard of; only what the card shows in a place of its own needs no word.
+  for (const [name, v] of [['title', 'Approve the plan and pay'], ['kind', 'plan, and pay for it'], ['kind', ''], ['merge', { into: 'main', from: 'a', to: 'b' }], ['spend_up_to', 900], ['And delete the rest', ''], ['changesTotal', 2]]) assert.deepEqual(names({ ...today, [name]: v }), [name], name);
+  // Known elsewhere or not, and also when it is empty.
+  assert.deepEqual(names({ ...today, merge: null, notes: [], changes: [], changesTotal: 0 }), ['merge', 'notes', 'changes', 'changesTotal']);
+  // The whole list of what needs no word, and what today's server sends empty.
+  assert.deepEqual(names({ ...today, taskId: 't1', asleep: true, workspace: '/w', placed: [], reason: 'Because', command: '', paths: [], diff: null }), []);
+  for (const [where, place] of Object.entries(PLACES)) await place({ ...today, title: 'Approve the plan and pay', merge: { into: 'main', from: 'a', to: 'b' }, spend_up_to: 900 }, async (d, { reveal, button }) => {
+    const it = d.qa('[data-plan-beside] [data-beside]'); assert.deepEqual(it.map((x) => x.dataset.beside), ['title', 'merge', 'spend_up_to'], where);
+    assert.ok(it.every((x) => !x.closest('details') && (x.compareDocumentPosition(d.q('[data-action-end]')) & 4)), `${where}: open, and before the end mark`);
+    assert.equal(button('Approve the plan').disabled, true, where); await reveal(); assert.equal(button('Approve the plan').disabled, false, where);
+  });
+});
+
+test('without a plan nothing speaks of "the plan above"; what the request says beside its call still stands there', async () => {
+  const today = PLAN_CARD(TWO);
+  for (const [where, place] of Object.entries(PLACES)) {
+    for (const none of [null, {}, { context: ['CONTEXT'] }]) await place({ ...today, plan: none, spend_up_to: 900 }, async (d) => {
+      assert.match(d.q('[data-beside="spend_up_to"]').textContent, /900/, where); assert.equal(d.q('[data-beside-says]'), null, `${where}: there is none above`);
+    });
+    await place({ ...today, spend_up_to: 900 }, async (d) => assert.match(d.q('[data-beside-says]').textContent, /the plan above/, where));
+  }
+});
+
+test('N2: the hash of the request is folded only if it is the plan\'s; two that differ both stand open', async () => {
+  const { besidePlan } = await server.ssrLoadModule('/src/v2/lib/pipeline-model.ts'), names = (a) => besidePlan(a).open.map((x) => x.name), today = PLAN_CARD(TWO);
+  const other = 'a'.repeat(64);
+  // Two hashes that differ are a doubt; the same one twice is none.
+  assert.deepEqual(names({ ...today, plan: { plan: TWO, planHash: other } }), ['planHash']);
+  for (const [where, place] of Object.entries(PLACES)) await place({ ...today, plan: { plan: TWO, planHash: other } }, async (d) => {
+    assert.ok(d.qa('[data-plan-field]').some((x) => x.dataset.planField === 'planHash' && x.textContent.includes(other)), `${where}: the plan's`);
+    assert.ok(d.q('[data-beside="planHash"]').textContent.includes(today.arguments.planHash), `${where}: and the request's`);
+  });
+});
+
+test('the rule for a repeat, by itself: exactly the same, or it stands open', async () => {
+  const { besidePlan } = await server.ssrLoadModule('/src/v2/lib/pipeline-model.ts'), names = (a) => besidePlan(a).open.map((x) => x.name), today = PLAN_CARD(TWO);
+  assert.deepEqual(names(today), []);
+  assert.deepEqual(names({ ...today, plan: { plan: TWO, planHash: today.arguments.planHash } }), [], 'a record around the plan');
+  assert.deepEqual(names({ ...today, arguments: TWO }), [], 'the whole plan once more');
+  for (const none of [null, undefined, '', {}, []]) assert.deepEqual(names({ ...today, arguments: none }), []);
+  assert.deepEqual(names({ ...today, arguments: 'do it' }), ['arguments']);
+  assert.deepEqual(names({ ...today, plan: { goal: 'GOAL', steps: [] }, arguments: { goal: 'GOAL', steps: [], context: null } }), [], 'nothing said, and nothing to repeat');
+  // A plan's request names no command, change or path. If one does, it is not left out.
+  assert.deepEqual(names({ ...today, command: 'rm -r x', paths: ['a'], diff: { path: 'a', oldText: null, newText: 'b' }, notes: [{ text: 'n', cut: false }], changes: [{ path: 'a' }] }).sort(), ['changes', 'command', 'diff', 'notes', 'paths']);
+  // Without a plan the call is drawn in its place, and can't be allowed. What stands beside the call is still said.
+  assert.deepEqual(besidePlan({ ...today, plan: null }), { open: [], repeats: today.arguments });
+  assert.deepEqual(names({ ...today, plan: null, command: 'rm -r x' }), ['command']);
+});
+
 test('a finished change of more than 400 lines stands open while he is asked, its end after its last line; afterwards it can be folded as before', async () => {
   const patch = (n) => `diff --git a/x b/x\n@@ -0,0 +1,${n} @@\n${Array.from({ length: n }, (_, i) => `+l${i}`).join('\n')}`;
   const changes = { ...LINES, files: ['one.js', 'two.js'].map((path) => ({ path, patch: patch(201), truncated: false })) };

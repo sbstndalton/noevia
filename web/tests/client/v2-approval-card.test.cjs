@@ -53,9 +53,9 @@ test('only ApprovalCard draws the look, and a card written by the model cannot r
 test('nothing in web/src but ApprovalCard.tsx gives `nv-approval` or `data-approval`: the look, the amber light and "an approval is open" come from one place', () => {
   // The exact names. data-approval-files, data-approval-call and the like mark parts inside a card and carry no look; the Code tab's question has names of its own (data-question).
   const GIVES = /(?<![\w-])(?:nv-approval|data-approval)(?![\w-])|\bdataset\.approval\b|\bdataset\[\s*['"`]approval['"`]/;
-  const bare = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
+  const bare = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1').replace(/\[data-approval(?:="open")?\](?=[,\s'"`:\])])/g, ''); // a selector looks for one and gives none (lib/focus-return.ts)
   for (const yes of ['<div data-approval="open">', '<div data-approval>', "cn('p-4 nv-approval', x)", "el.setAttribute('data-approval', 'open')", "{ 'data-approval': 'open' }", "el.dataset.approval = 'open'", "el.dataset['approval']"]) assert.match(bare(yes), GIVES, yes);
-  for (const no of ['<section data-approval-files="">', '<dl data-approval-call>', '<section data-question="" className="question">', '// never use `nv-approval` here', '/* data-approval */']) assert.doesNotMatch(bare(no), GIVES, no);
+  for (const no of ['<section data-approval-files="">', '<dl data-approval-call>', '<section data-question="" className="question">', '// never use `nv-approval` here', '/* data-approval */', `const ASKS = '[data-approval="open"],[data-question]'`]) assert.doesNotMatch(bare(no), GIVES, no);
   const SRC = path.join(V2, '..');
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)]));
   const files = walk(SRC).filter((f) => /\.(?:[cm]?[jt]sx?|html|svg)$/.test(f));

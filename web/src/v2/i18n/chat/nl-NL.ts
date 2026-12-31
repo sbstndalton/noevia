@@ -238,6 +238,7 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.openEngineToAdd": "Open Modellen om er een toe te voegen",
   "chat.askAdminToAdd": "Vraag een beheerder om er een toe te voegen.",
   "chat.homePlaceholder": "Waar werken we aan?",
+  "chat.homePlaceholderShort": "Vraag iets",
   "chat.suggestions": "Suggesties",
   "chat.archived.one": "{count} ouder bericht gearchiveerd",
   "chat.archived.other": "{count} oudere berichten gearchiveerd",

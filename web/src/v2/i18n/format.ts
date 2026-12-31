@@ -86,3 +86,7 @@ export function formatAgo(ms: number, now = Date.now(), locale: string = activeL
   const [n, unit] = min < 60 ? [min, 'minute' as const] : min < 24 * 60 ? [Math.round(min / 60), 'hour' as const] : [Math.round(min / 1440), 'day' as const];
   return new Intl.RelativeTimeFormat(locale, { style: 'short', numeric: 'always' }).format(-n, unit);
 }
+/** How long something has lasted, short, in one unit: "4 min", "3 h", "2 days". It never breaks between the two. */
+export function formatLasting(n: number, unit: 'minute' | 'hour' | 'day', locale: string = activeLocale()): string {
+  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' }).format(n).replace(/\s/g, '\u00a0');
+}

@@ -8,6 +8,11 @@ import { useT, type V2Key } from '../i18n';
 import '../i18n/settings';
 import { formatCount, formatDateTime } from '../i18n/format';
 import { cn } from '../lib/utils';
+import { useAgentsAvailable } from '../data/agents-availability';
+import { Button } from '../components/ui/button';
+import '../i18n/shell';
+import { useNovieHome } from './novie-home';
+import { goPath } from './routes';
 import { SettingCard, SettingRow } from './settings-ui';
 
 const POLL_MS = 15_000;
@@ -81,6 +86,20 @@ function Body({ s }: { s: AgentStatus }) {
   );
 }
 
+/** Where the tab is Novie's, the tasks of Noevia's own agents have no place in her menu: this is the way to them. */
+function EarlierTasks() {
+  const t = useT();
+  const here = useNovieHome().on, there = useAgentsAvailable();
+  if (!here || !there) return null;
+  return (
+    <SettingCard>
+      <SettingRow label={t('rail.hers.earlier')} hint={t('settings.agent.earlierHint')}>
+        <Button variant="secondary" size="sm" className="pointer-coarse:min-h-touch" data-agent-earlier="" onClick={() => goPath('agents', 'tasks')}>{t('settings.agent.earlierOpen')}</Button>
+      </SettingRow>
+    </SettingCard>
+  );
+}
+
 export function AgentPane() {
   const t = useT();
   const isAdmin = useSession().user.role === 'admin';
@@ -111,9 +130,10 @@ export function AgentPane() {
 
   if (!isAdmin) return <p data-agent-adminonly="" role="status" className="text-sm text-fg-muted">{t('settings.agent.adminOnly')}</p>;
   // A server that reports nothing has no agent to show: the page is then only its switches, without a sentence about what is not there.
-  if (read?.kind === 'missing') return null;
+  if (read?.kind === 'missing') return <EarlierTasks />;
   return (
     <div data-agent-pane="" className="flex flex-col gap-4">
+      <EarlierTasks />
       {read?.kind === 'status' && <p data-agent-hint="" className="text-sm text-fg-muted">{t('settings.agent.hint')}</p>}
       {read?.kind === 'unsupported' && <p data-agent-unsupported="" role="status" className="text-sm text-fg-muted">{t('settings.agent.unsupported')}</p>}
       {read?.kind === 'failed' && <p data-agent-failed="" role="status" className="text-sm text-warning">{t('settings.agent.loadFailed')}</p>}

@@ -260,7 +260,10 @@ async fn the_examples_of_the_format_are_understood() {
             "picture" => "picture",
             "choices" => "choices",
             "choose" => "choose",
+            "made" => "made",
             "add_key" => "add_key",
+            "password" => "password",
+            "sessions" => "sessions",
             "things" => "things",
             "thing" => "thing",
             "thing-set" => "thing-set",
@@ -349,9 +352,10 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(json!(retry_after), line["retry_after"]);
         assert_eq!(events[0].for_page().unwrap()["left"], line["left"]);
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
+        assert_eq!(events[0].for_page().unwrap()["why"], line["why"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 22);
+    assert_eq!(words.len(), 28);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -850,9 +854,25 @@ fn what_she_is_doing_says_only_what_belongs_to_it() {
         ),
         "no place and no thread for something of her own"
     );
-    for quiet in ["here", "night"] {
-        assert_eq!(doing(all(quiet)), line(quiet, json!({})));
+    assert_eq!(
+        doing(all("here")),
+        line("here", json!({"since": 7, "step": "looking"})),
+        "of an answer to him only since when, and the step"
+    );
+    for step in [
+        json!("diary"),
+        json!("moonwalking"),
+        json!("<b>x</b>"),
+        json!(7),
+        json!(null),
+    ] {
+        assert_eq!(
+            doing(json!({"kind": "here", "since": 7, "step": step})),
+            line("here", json!({"since": 7})),
+            "{step}"
+        );
     }
+    assert_eq!(doing(all("night")), line("night", json!({})));
     // Her Diary is no step, and neither is a word from a newer door. The rest still counts; so it does when a field can't be read.
     for step in ["diary", "moonwalking"] {
         let said = json!({"kind": "elsewhere", "since": 7, "step": step, "where": "the moon", "done": "many", "words": "  "});
@@ -892,6 +912,85 @@ fn a_picture_is_what_its_first_bytes_say() {
         b"%PDF-1.7",
     ] {
         assert_eq!(of(none), None);
+    }
+}
+
+/// By the bytes alone: a page and a drawing of hers are words here, whatever they are called.
+#[test]
+fn a_file_of_hers_leaves_with_one_of_our_own_types() {
+    for (bytes, kind) in [
+        (b"\x89PNG\r\n\x1a\n....".as_slice(), "image/png"),
+        (b"\xff\xd8\xff\xe0", "image/jpeg"),
+        (b"GIF89a", "image/gif"),
+        (b"RIFF\x01\x02\x03\x04WEBPVP8 ", "image/webp"),
+        (b"%PDF-1.7", "application/pdf"),
+        (
+            b"<!doctype html><script>1</script>",
+            "text/plain; charset=utf-8",
+        ),
+        (b"<svg onload=x>", "text/plain; charset=utf-8"),
+        (b"<html>GIF89a", "text/plain; charset=utf-8"),
+        (b"", "text/plain; charset=utf-8"),
+        (b"<html>\0", "application/octet-stream"),
+        (b"<html>\xff\xfe", "application/octet-stream"),
+        (b"MZ\x90\0", "application/octet-stream"),
+    ] {
+        assert_eq!(made::served_as(bytes), kind, "{bytes:?}");
+    }
+}
+
+#[test]
+fn the_name_of_a_file_of_hers_hides_nothing_and_leads_nowhere() {
+    let of = |said: &str| String::from(made::FileName::from(said.to_owned()));
+    let long = "ä".repeat(300);
+    for (said, name) in [
+        ("plan.md", "plan.md"),
+        ("Pläne für März.md", "Pläne für März.md"),
+        ("/etc/passwd", "passwd"),
+        ("..\\..\\lemon.exe", "lemon.exe"),
+        ("photo\u{202e}gpj.exe", "photogpj.exe"),
+        ("a\u{2066}b\u{200b}\u{2028}c\r\nX: 1", "abcX: 1"),
+        ("a....b", "a.b"),
+        ("", "file"),
+        ("  ", "file"),
+        ("..", "file"),
+        ("x/", "file"),
+    ] {
+        assert_eq!(of(said), name, "{said:?}");
+    }
+    let cut = of(&format!("{long}.markdown"));
+    assert_eq!(cut.chars().count(), 200);
+    assert!(cut.ends_with("ä.markdown"));
+    assert_eq!(of(&long).chars().count(), 200);
+}
+
+/// What the page is told of a message: known fields only, at most ten, each once; one that can't be read costs only itself.
+#[tokio::test]
+async fn the_files_under_a_message_are_read_one_by_one() {
+    let made = |list: Value| async move {
+        let line = json!({"v": 1, "id": "me", "n": 0, "event": "reply", "run": "r_1", "result": "completed", "text": "Hm.", "cut": false, "pictures": 0, "made": list});
+        let (events, broken) = all("me", &format!("{line}\n")).await;
+        assert_eq!(broken, Some("lost"));
+        let told = events[0].for_page().unwrap();
+        assert_eq!(told["text"], "Hm.");
+        told.get("made").cloned()
+    };
+    let good = json!({"made": "a_1", "name": "plan.md", "type": "text/markdown", "size": 7});
+    let odd = json!({"made": "a_2", "name": "../x\u{202e}y", "type": "text/x-new", "size": 7, "path": "made/x"});
+    let told = made(json!([good, good, odd, {"made": "../a", "name": "x", "type": "text/plain", "size": 1}, {"made": "a_3"}, 7])).await;
+    assert_eq!(
+        told.unwrap(),
+        json!([good, {"made": "a_2", "name": "xy", "type": "application/octet-stream", "size": 7}])
+    );
+    let many: Vec<Value> = (0..12)
+        .map(|n| json!({"made": format!("a_{n}"), "name": "x", "type": "text/plain", "size": 1}))
+        .collect();
+    assert_eq!(
+        made(json!(many)).await.unwrap().as_array().unwrap().len(),
+        10
+    );
+    for none in [json!([]), json!(null), json!("x"), json!([1])] {
+        assert_eq!(made(none).await, None);
     }
 }
 
@@ -1058,4 +1157,85 @@ fn a_choice_that_cannot_be_read_is_not_shown() {
         assert_eq!(said, Value::Null, "{field}");
     }
     assert_eq!(read(json!({"event": "choices"})), Value::Null);
+}
+
+/// What goes on by itself ends by itself: with its answer, or after its time when her door hangs, and gives its place back.
+#[tokio::test]
+async fn what_goes_on_by_itself_is_bounded_in_time_and_number() {
+    let places = Arc::new(Semaphore::new(2));
+    let ask = || Request::new(Body::from("{}"));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let hangs = |_| std::future::pending::<Response<Body>>();
+    let (soon, most) = (Duration::from_secs(5), Duration::from_millis(80));
+    let all = || Arc::clone(&places);
+    let said = goes_on_for(soon, most, all(), true, ask(), quick).await;
+    assert_eq!(said.status(), StatusCode::OK);
+    assert_eq!(places.available_permits(), 2);
+    // Two that hang have both places.
+    for _ in 0..2 {
+        crate::egress::spawn_in_context(goes_on_for(soon, most, all(), true, ask(), hangs));
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(places.available_permits(), 0);
+    // A third waits until one is free.
+    let said = goes_on_for(soon, most, all(), true, ask(), quick).await;
+    assert_eq!(said.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(places.available_permits(), 2, "nothing is left behind");
+    let said = goes_on_for(soon, most, all(), true, ask(), hangs).await;
+    assert_eq!(said.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A stranger's request takes no place and is not read here.
+#[tokio::test]
+async fn a_stranger_takes_no_place() {
+    let places = Arc::new(Semaphore::new(0));
+    let never = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+    let req = Request::new(Body::from_stream(never));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let (soon, most) = (Duration::from_secs(5), Duration::from_secs(5));
+    let said = goes_on_for(soon, most, places, false, req, quick);
+    let said = tokio::time::timeout(Duration::from_secs(1), said).await;
+    assert_eq!(said.unwrap().status(), StatusCode::OK);
+}
+
+/// Who announces a request and never sends it takes no place, and is let go.
+#[tokio::test]
+async fn a_sender_who_dawdles_takes_nobodys_place() {
+    let places = Arc::new(Semaphore::new(1));
+    let never = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+    let slow = Request::new(Body::from_stream(never));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let (soon, most) = (Duration::from_millis(120), Duration::from_secs(5));
+    let one = crate::egress::spawn_in_context(goes_on_for(
+        soon,
+        most,
+        Arc::clone(&places),
+        true,
+        slow,
+        quick,
+    ));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(places.available_permits(), 1);
+    assert_eq!(one.await.unwrap().status(), StatusCode::BAD_REQUEST);
+}
+
+/// No more of a request is read here than a write can be long, whoever sends it.
+#[tokio::test]
+async fn a_write_that_is_too_long_is_not_read() {
+    let places = Arc::new(Semaphore::new(1));
+    let (soon, most) = (Duration::from_secs(5), Duration::from_secs(5));
+    for (long, status) in [
+        (WRITE, StatusCode::OK),
+        (WRITE + 1, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let said = |req: Request<Body>| async move {
+            let got = crate::account_routes::read_body(req.into_body(), BODY).await;
+            assert_eq!(got.map(|b| b.bytes.len()), Ok(WRITE));
+            Response::new(Body::empty())
+        };
+        let req = Request::new(Body::from(vec![b'x'; long]));
+        let answer = goes_on_for(soon, most, Arc::clone(&places), true, req, said).await;
+        assert_eq!(answer.status(), status, "{long}");
+    }
 }
