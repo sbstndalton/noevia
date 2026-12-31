@@ -19,8 +19,11 @@ html[data-front="next"] [data-nav="next"] .run [data-next-chat-ground] [data-nex
 html[data-front="next"] [data-next-chat] .chat-home {
   max-width: min(100%, 720px);
   min-height: 100%;
-  padding: var(--sky-h, 14px) max(16px, calc((100% - 680px) / 2)) 0;
+  padding: 14px max(16px, calc((100% - 680px) / 2)) 0;
   justify-content: stretch;
+}
+html[data-front="next"] [data-next-chat-ground][data-sky-on] [data-next-chat] .chat-home {
+  padding-top: var(--start, var(--sky-h, 14px));
 }
 @media (min-width: 900px) {
   html[data-front="next"] [data-next-chat] .chat-home {
@@ -107,7 +110,10 @@ html[data-front="next"] [data-next-chat] .run-talk {
 html[data-front="next"] [data-next-chat] .run-talk .thread {
   max-width: none;
   gap: 14px;
-  padding: var(--sky-h, 14px) max(16px, calc((100% - 680px) / 2)) 24px;
+  padding: 14px max(16px, calc((100% - 680px) / 2)) 24px;
+}
+html[data-front="next"] [data-next-chat-ground][data-sky-on] [data-next-chat] .run-talk .thread {
+  padding-top: var(--start, var(--sky-h, 14px));
 }
 @media (min-width: 900px) {
   html[data-front="next"] [data-next-chat] .run-talk .thread {
