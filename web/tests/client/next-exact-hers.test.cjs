@@ -340,4 +340,9 @@ test('large letters (320/de/200%): model chat approval and steer/queue buttons w
   assert.equal(endSpan['white-space'], 'normal');
   assert.equal(endSpan.overflow, 'visible');
   assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-main-row > textarea:placeholder-shown')['text-overflow'], 'ellipsis');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-main-row > textarea::placeholder')['text-overflow'], 'ellipsis');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-main-row > textarea')['max-height'], 'min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.35))');
+  const chips = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer > ul');
+  assert.equal(chips['max-height'], 'calc(var(--visible-viewport-height, 100dvh) * 0.15)');
+  assert.equal(chips['overflow-y'], 'auto');
 });

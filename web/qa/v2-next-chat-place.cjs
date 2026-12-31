@@ -403,9 +403,9 @@ async function walk(browser, at, phone) {
       await page.waitForTimeout(400);
       await page.screenshot({ path: path.join(OUT, 'chat-new-320-light.png') });
 
-      // 320 px, German (de-DE), 200% root font size, streaming with Steer + Queue + Stop.
+      // 320 x 640, German (de-DE), 200% root font size, streaming with Steer + Queue + Stop and many words (+ attached files).
       const deCtx = await browser.newContext({
-        viewport: { width: 320, height: 700 },
+        viewport: { width: 320, height: 640 },
         isMobile: true,
         hasTouch: true,
         deviceScaleFactor: 2,
@@ -425,6 +425,33 @@ async function walk(browser, at, phone) {
       await dePage.screenshot({ path: path.join(OUT, 'chat-stop-320-de-200.png') });
       const deInfo = await inspect(dePage, true);
       check(!!deInfo.stopInsideBox?.ok, '320px de 200%: Stop stays completely inside box while writing', deInfo.stopInsideBox);
+      // Many words while streaming: box top must stay at or below header.top bottom.
+      await dePage.locator('[data-next-chat] .nxr-main-row textarea').fill('Noch eine sehr lange Frage mit vielen Wörtern. '.repeat(35));
+      await dePage.waitForTimeout(300);
+      await dePage.screenshot({ path: path.join(OUT, 'chat-many-words-320-de-200.png') });
+      const boxVsHeader = await dePage.evaluate(() => {
+        const box = document.querySelector('[data-next-chat] .nxr-composer > .composer')?.getBoundingClientRect();
+        const head = document.querySelector('header.top')?.getBoundingClientRect();
+        return box && head ? { boxTop: Math.round(box.top), boxH: Math.round(box.height), headBottom: Math.round(head.bottom), ok: box.top >= head.bottom - 1 } : null;
+      });
+      check(!!boxVsHeader?.ok, '320x640 de 200%: many words while writing keep box top at or below header.top bottom', boxVsHeader);
+      // Same place with two files attached (best-effort if file input is present).
+      const fileInput = dePage.locator('[data-next-chat] input[type="file"]');
+      if (await fileInput.count()) {
+        await fileInput.first().setInputFiles([
+          { name: 'erste-notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('Test 1') },
+          { name: 'zweite-notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('Test 2') },
+        ]).catch(() => {});
+        await dePage.waitForTimeout(500);
+        await dePage.screenshot({ path: path.join(OUT, 'chat-many-words-files-320-de-200.png') });
+        const withFiles = await dePage.evaluate(() => {
+          const box = document.querySelector('[data-next-chat] .nxr-composer > .composer')?.getBoundingClientRect();
+          const head = document.querySelector('header.top')?.getBoundingClientRect();
+          const chips = document.querySelectorAll('[data-next-chat] .nxr-composer > .composer > ul > li').length;
+          return box && head ? { chips, boxTop: Math.round(box.top), boxH: Math.round(box.height), headBottom: Math.round(head.bottom), ok: box.top >= head.bottom - 1 } : null;
+        });
+        check(!!withFiles?.ok, '320x640 de 200%: many words with files attached keep box top at or below header.top bottom', withFiles);
+      }
       // Planted fault: pushing Stop outside the box must be caught (disable CSS transition for synchronous read).
       const stopFaultCaught = await dePage.evaluate(() => {
         const stop = document.querySelector('[data-next-chat] .send.stop');

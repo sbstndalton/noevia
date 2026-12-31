@@ -621,11 +621,16 @@ html[data-front="next"] [data-next-chat] .nxr-main-row {
   gap: 6px;
   min-width: 0;
 }
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer > ul {
+  max-height: calc(var(--visible-viewport-height, 100dvh) * 0.15);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 html[data-front="next"] [data-next-chat] .nxr-main-row > textarea {
   flex: 1 1 8rem;
   min-width: 8rem;
   min-height: var(--tap);
-  max-height: 12rem;
+  max-height: min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.35));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 10px 6px;
