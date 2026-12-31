@@ -235,6 +235,12 @@ impl Gate {
         self.lane_headers(crate::inference_queue::Lane::User, ticket)
     }
 
+    /// Background-lane headers (`x-noevia-class: background`, `x-noevia-class-token` when
+    /// configured, `x-noevia-ticket`) for non-interactive callers such as `/api/draw/blocks`.
+    pub(crate) fn background_lane_headers(&self, ticket: &str) -> Vec<(&'static str, HeaderValue)> {
+        self.lane_headers(crate::inference_queue::Lane::Background, ticket)
+    }
+
     /// Whether the user lane's own secret is set and valid as an HTTP header value.
     pub fn has_user_token(&self) -> bool {
         self.user_token

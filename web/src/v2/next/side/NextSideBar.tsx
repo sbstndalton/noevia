@@ -28,7 +28,7 @@ export interface NextSideBarProps extends SidePlacesProps {
   tasksCount?: number | null;
 }
 
-const PLACE_ICON: Record<Exclude<SidePlace, 'settings'>, NextIconName | 'logo'> = {
+const PLACE_ICON: Record<Exclude<SidePlace, 'settings' | 'search'>, NextIconName | 'logo'> = {
   diary: 'diary',
   chat: 'chat',
   novie: 'logo',
@@ -36,14 +36,14 @@ const PLACE_ICON: Record<Exclude<SidePlace, 'settings'>, NextIconName | 'logo'> 
   code: 'code',
 };
 
-const PLACE_HASH: Record<Exclude<SidePlace, 'settings'>, string> = {
+const PLACE_HASH: Record<Exclude<SidePlace, 'settings' | 'search'>, string> = {
   diary: '#/diary',
   chat: '#/chat',
   novie: '#/agents',
   tasks: '#/agents/our-tasks',
   code: '#/code',
 };
-const hashFor = (id: Exclude<SidePlace, 'settings'>, hers: boolean): string => (id === 'code' && hers ? '#/agents/more/code' : PLACE_HASH[id]);
+const hashFor = (id: Exclude<SidePlace, 'settings' | 'search'>, hers: boolean): string => (id === 'code' && hers ? '#/agents/more/code' : PLACE_HASH[id]);
 
 export function placeHeading(place: SidePlace, t: ReturnType<typeof useT>): string {
   switch (place) {
@@ -53,6 +53,7 @@ export function placeHeading(place: SidePlace, t: ReturnType<typeof useT>): stri
     case 'tasks': return t('next.bar.tasks');
     case 'code': return surfaceLabel(t, 'code');
     case 'settings': return t('common.settings');
+    case 'search': return t('next.menu.search');
   }
 }
 
@@ -103,11 +104,11 @@ export function NextSideBar({
     window.location.hash = target;
   };
 
-  const switcherPlaces: Exclude<SidePlace, 'settings'>[] = [
+  const switcherPlaces: Exclude<SidePlace, 'settings' | 'search'>[] = [
     'diary',
     'chat',
     ...(hers ? ['novie' as const, 'tasks' as const] : []),
-    'code',
+    ...(places.code !== false ? ['code' as const] : []),
   ];
 
   const bodyProps: SidePlacesProps = { hers, locked, page, sub, app, places, apps, query, onGo };
@@ -136,16 +137,18 @@ export function NextSideBar({
           )}
         </div>
 
-        <label className="nx-side-search" data-side-search="">
-          <Search aria-hidden="true" strokeWidth={1.8} />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={searchPlaceholder}
-            aria-label={searchPlaceholder}
-          />
-        </label>
+        {place !== 'search' && (
+          <label className="nx-side-search" data-side-search="">
+            <Search aria-hidden="true" strokeWidth={1.8} />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
+            />
+          </label>
+        )}
 
         {/* Place switcher only on desktop (on a phone the bottom bar already chooses). */}
         {!phone && (
@@ -190,6 +193,7 @@ export function NextSideBar({
           {place === 'tasks' && <TasksSideBody locked={locked} query={query} onGo={onGo} />}
           {place === 'code' && <CodeSideBody page={page} sub={sub} query={query} onGo={onGo} />}
           {place === 'settings' && <SettingsSideBody query={query} onBack={handleBack} onGo={onGo} />}
+          {place === 'search' && <div data-side-body="search" />}
 
           {/* Quiet Stop line at the end of the list, rendered only while something really runs. AgentStopSection stops both her answer and tasks, asks first, and reports failures. */}
           <div className="nx-side-stop-line">

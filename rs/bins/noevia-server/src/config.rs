@@ -153,6 +153,9 @@ pub struct Config {
     /// Autorouter v2.1 shadow mode (`NOEVIA_AUTOROUTER_V2_SHADOW`, strict, off by default):
     /// fire-and-forget counts-only comparison beside v1 (skips Diary/journal and temporary chats).
     pub autorouter_v2_shadow: bool,
+    /// Part 8 task offer signal (`NOEVIA_TASK_OFFER`, strict, off by default): read-only
+    /// `POST /api/chat/task-offer` gated by `try_new` membership.
+    pub task_offer: bool,
     /// Brain Handover + Mode 1<->2 + Bounded Mind harness (`NOEVIA_BRAIN_HANDOVER_V1`, strict, off by default):
     /// admin-only read-only `/api/brain/harness/{now,feed,mind,memories,who}` and atomic local handover store.
     pub brain_handover_v1: bool,
@@ -280,6 +283,8 @@ pub struct Config {
     pub mail_connect: Option<crate::mail_connect::Settings>,
     /// `NOEVIA_LIVE_STATUS=1`: a running answer's newest state goes with `POST /api/chat/running` (live_state.rs).
     pub live_status: bool,
+    /// `NOEVIA_DRAW_BLOCKS=1`: enables `POST /api/draw/blocks` for `try_new` accounts (draw_blocks.rs). Default off.
+    pub draw_blocks: bool,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
@@ -1008,6 +1013,10 @@ impl Config {
             crate::autorouter_shadow::SWITCH,
             get(crate::autorouter_shadow::SWITCH).as_deref(),
         )?;
+        let task_offer = crate::node_presence::parse_strict(
+            crate::task_offer_routes::SWITCH,
+            get(crate::task_offer_routes::SWITCH).as_deref(),
+        )?;
         let brain_handover_v1 = crate::node_presence::parse_strict(
             crate::brain_harness::SWITCH,
             get(crate::brain_harness::SWITCH).as_deref(),
@@ -1434,6 +1443,8 @@ impl Config {
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
+        let draw_blocks =
+            crate::draw_blocks::parse_switch(get(crate::draw_blocks::SWITCH).as_deref())?;
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -1500,6 +1511,7 @@ impl Config {
             fork_door,
             mail_connect,
             live_status,
+            draw_blocks,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,
@@ -1542,6 +1554,7 @@ impl Config {
             model_library,
             memory_v2,
             autorouter_v2_shadow,
+            task_offer,
             brain_handover_v1,
             brain_views_v1,
             framing_suggest_native,
@@ -3329,6 +3342,29 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().autorouter_v2_shadow);
+        for bad in ["true", "on", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn task_offer_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().task_offer);
+        let key = crate::task_offer_routes::SWITCH;
+        for v in ["", "0"] {
+            let mut off = base.to_vec();
+            off.push((key, v));
+            assert!(!lookup(&off).unwrap().task_offer, "{v:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().task_offer);
         for bad in ["true", "on", "2", " 1", "01"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));

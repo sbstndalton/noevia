@@ -11,6 +11,12 @@
 .ap-panel { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; padding: var(--sp-1) 0 var(--sp-5) }
 .ap-panel[hidden] { display: none }
 
+html[data-front="next"] .ap-groups > section { border-bottom-color: var(--nx-line) }
+html[data-front="next"] .ap-mode { background: var(--nx-card); box-shadow: var(--nx-edge) }
+html[data-front="next"] .ap-mode button[aria-pressed="true"] { background: var(--nx-me); box-shadow: var(--nx-edge) }
+@container (min-width: 560px) {
+  html[data-front="next"] .ap [aria-expanded="true"] { background: var(--nx-on2); box-shadow: var(--nx-edge) }
+}
 .ap-mode { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-half); padding: var(--sp-half); border-radius: var(--radius-lg); background: var(--surface) }
 .ap-mode button { min-height: var(--tap); border-radius: var(--radius-lg); font-size: 0.9375rem; color: var(--text-muted) }
 .ap-mode button[aria-pressed="true"] { background: var(--bubble, var(--selected)); color: var(--text); font-weight: 600 }
@@ -41,6 +47,10 @@
 .swatch i em::after { content: ""; position: absolute; right: 4px; top: 50%; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); translate: 0 -50% }
 
 .ap-dots { margin-top: var(--sp-4) }
+.ap-draw { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3) }
+.ap-draw-choices { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.ap-draw-choices button[aria-checked="true"] { background: var(--bubble, var(--selected)); color: var(--text); font-weight: 600 }
+.ap-draw-photo { display: flex; flex-wrap: wrap; gap: var(--sp-3) }
 .ap-line { display: flex; align-items: center; gap: var(--sp-3); min-height: var(--tap); font-size: 0.9375rem }
 .ap-hex { width: 9ch; min-height: var(--tap); background: transparent; text-align: right; font-family: var(--mono-font); font-size: 0.875rem; color: var(--text-muted); border-radius: var(--radius-sm) }
 .ap-color { flex: none; width: 32px; height: 32px; padding: 0; border-radius: var(--radius-md); background: transparent; cursor: pointer; box-shadow: 0 0 0 1px var(--border-strong) }

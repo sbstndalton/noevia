@@ -1,2 +1,4 @@
-/* "Your answer" under a question of hers (HisAnswer.tsx). */
-html[data-front="next"] .nx-his { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-top: 4px; color: var(--text-muted); font-size: 0.875rem }
+/* "Your answer" under or beside a question of hers (HisAnswer.tsx). */
+html[data-front="next"] .nx-ask-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px }
+html[data-front="next"] .nx-his { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin-top: 0; color: var(--text-muted); font-size: 0.875rem }
+html[data-front="next"] .nx-his .nx-chip-quiet { min-height: var(--tap); padding-inline: 6px }

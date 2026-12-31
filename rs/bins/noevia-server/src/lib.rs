@@ -103,6 +103,8 @@ pub mod diary_place;
 pub mod diary_routes;
 pub mod diary_tag_suggest;
 pub mod document_workers;
+pub mod draw_blocks;
+pub mod draw_blocks_routes;
 pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
@@ -296,6 +298,7 @@ pub mod novies_place_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
 pub mod sweep_host;
+pub mod task_offer_routes;
 pub mod task_routes;
 #[cfg(feature = "rust-storage-reads")]
 pub mod text_write_op;
@@ -1934,7 +1937,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                     | routes::Native::ToolboxesPermitted
                     | routes::Native::ToolApprovals
                     | routes::Native::ChatFramingSuggest
+                    | routes::Native::DrawBlocks
                     | routes::Native::ChatTurn
+                    | routes::Native::TaskOffer
             )
         ) {
             native = on_whatwg;
@@ -2085,7 +2090,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             | routes::Native::ToolboxesPermitted
             | routes::Native::ToolApprovals
             | routes::Native::ChatFramingSuggest
-            | routes::Native::ChatTurn,
+            | routes::Native::DrawBlocks
+            | routes::Native::ChatTurn
+            | routes::Native::TaskOffer,
         )
         | Some(routes::Native::Constitution)
         | None => false,
@@ -2414,6 +2421,18 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             chat_framing_suggest::serve(&app, req, p).await
+        }
+        Some(routes::Native::TaskOffer) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            task_offer_routes::serve(&app, req, p).await
+        }
+        Some(routes::Native::DrawBlocks) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            draw_blocks_routes::serve(&app, req, p).await
         }
         Some(routes::Native::ChatTurn) => {
             let Some(p) = whatwg else {

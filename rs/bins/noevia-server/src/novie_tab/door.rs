@@ -1072,6 +1072,9 @@ pub enum Event {
         /// What it can do beyond that, by name.
         #[serde(default, deserialize_with = "if_good")]
         own_has: Option<Vec<String>>,
+        /// Whether the door says the screen may be shown right now. Absent or unreadable is treated as closed.
+        #[serde(default, deserialize_with = "if_good")]
+        screen_open: Option<bool>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
@@ -1518,11 +1521,20 @@ pub async fn first_of(settings: &Settings, ask: Ask) -> Result<(Event, Answer), 
 
 /// A short request: everything it answered before its `end`, or why not.
 pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> {
+    once_within(settings, ask, SHORT).await
+}
+
+/// A short request bounded by `wait` end-to-end and per line. Fails closed with [`Refusal::Lost`] when late.
+pub async fn once_within(
+    settings: &Settings,
+    ask: Ask,
+    wait: Duration,
+) -> Result<Vec<Event>, Refusal> {
     let all = async {
         let mut answer = open(settings, ask).await?;
         let mut events = Vec::new();
         loop {
-            match good(answer.next(SHORT).await?)? {
+            match good(answer.next(wait).await?)? {
                 Event::End => return Ok(events),
                 event => events.push(event),
             }
@@ -1531,7 +1543,7 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
             }
         }
     };
-    timeout(SHORT, all).await.unwrap_or(Err(Refusal::Lost))
+    timeout(wait, all).await.unwrap_or(Err(Refusal::Lost))
 }
 
 #[derive(Deserialize)]

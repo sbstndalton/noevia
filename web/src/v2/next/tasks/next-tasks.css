@@ -26,7 +26,7 @@
   line-height: 1.1;
   text-shadow: var(--nx-text-glow);
 }
-.nxt-sub { margin: 4px 0 14px; color: var(--text-muted); }
+.nxt-sub { margin: 4px 0 14px; color: var(--text-muted); text-shadow: var(--nx-text-halo); }
 @media (max-height: 620px) {
   .nxt-big { font-size: 1.625rem; }
 }
@@ -45,14 +45,18 @@
   color: var(--text);
   font: inherit;
 }
-.nxt-search::placeholder { color: var(--text-muted); opacity: 1; }
+.nxt-search::placeholder { color: var(--nx-placeholder); opacity: 1; }
+.nxt-search:focus-visible { outline: none; box-shadow: var(--nx-focus-ring); }
+@media (forced-colors: active) {
+  .nxt-search:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 .nxt-plan { margin-top: 8px; }
 
 /* Concept .board .cols */
 .nxt-cols { display: block; }
 .nxt-col { min-width: 0; }
 html[data-front="next"] .nxt-h2 {
-  margin: 20px 0 4px;
+  margin: 18px 0 4px;
   font-family: var(--display-font);
   font-size: 1rem;
   font-weight: 600;
@@ -171,30 +175,29 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   font-weight: 600;
   overflow-wrap: anywhere;
   text-wrap: balance;
+  text-shadow: var(--nx-text-glow);
   outline: none;
 }
 .nxt-state {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: block;
   margin: 5px 0 12px;
   color: var(--text-muted);
+  text-shadow: var(--nx-text-halo);
 }
 .nxt-em { font-style: normal; font-weight: 600; color: var(--text); }
-.nxt-em[data-state="needs_you"] { color: var(--warning); }
-.nxt-em[data-state="ready"] { color: var(--success); }
 .nxt-em[data-state="waiting"],
 .nxt-em[data-state="done"] { color: var(--text-muted); }
-.nxt-line { margin: 0 0 12px; }
-.nxt-later { margin: 0 0 12px; color: var(--text-muted); font-size: 0.875rem; }
+.nxt-line { margin: 0 0 12px; text-shadow: var(--nx-text-halo); }
+.nxt-later { margin: 0 0 12px; color: var(--text-muted); font-size: 0.875rem; text-shadow: var(--nx-text-halo); }
 .nxt-no-line { width: 100%; max-width: var(--prose-max); margin: 0 auto 8px; padding-inline: 16px; }
+.nxt-line-why { margin: 2px 0 6px; color: var(--text-muted); font-size: 0.875rem; line-height: 1.4; }
 .nxt-acts {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin: 8px 0 12px;
 }
-html[data-front="next"] .nxt-ask {
+html[data-front="next"] .nx-group.nxt-ask {
   padding: 10px 14px 12px;
   margin-bottom: 14px;
 }
@@ -205,8 +208,10 @@ html[data-front="next"] .nxt-ask {
   white-space: pre-wrap;
   font-family: inherit;
   font-weight: 600;
+  text-shadow: var(--nx-text-glow);
 }
-.nxt-ask .nxt-acts { margin: 8px 0 0; }
+.nxt-ask .nx-ask-acts { margin: 8px 0 0; }
+html[data-front="next"] .nxt-ask .nx-ask-acts .nx-actions { margin: 0; }
 /* The page is a `.nt` too, so that her question gets the clothes it has in the talk (next/chat/question.css). What scrolls keeps its own distance from the header. */
 html[data-front="next"] .nt.nxt { padding-block: 0; }
 html[data-front="next"] .nxt > .nt-foot-run > .nt-docked ~ * { display: none; }
@@ -220,15 +225,173 @@ html[data-front="next"]:root .nt.nxt .nt-docked.nv-approval { padding-bottom: 14
 
 /* The message box is the look's (.nx-box), as in Chat; here only that it grows with his words. */
 html[data-front="next"] .nxt-box .nx-box-row { align-items: flex-end; }
-html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, calc(var(--visible-viewport-height, 100dvh) * 0.4)); padding: 10px; overflow-y: auto; line-height: 1.5; }
+html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, calc(var(--visible-viewport-height, 100dvh) * 0.4)); padding: 10px; overflow-y: auto; line-height: 1.45; }
 
 /* No word here is pink: what folds out or leads on stands back. */
 html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: var(--text-muted); }
 
+/* Concept one task: steps so far (.worked, ol), who helps (.crew), and messages sent while she worked. */
+.nxt-steps { margin: 4px 0 10px; }
+.nxt-worked {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--nx-line);
+  margin: 0 0 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.9375rem;
+  text-align: start;
+}
+.nxt-step-list {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 10px;
+  font-size: 0.9375rem;
+}
+.nxt-step-list > li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.nxt-step-list > li.is-now { color: var(--text); font-weight: 500; }
+.nxt-step-list > li.is-failed { color: var(--text); }
+.nxt-step-state { font-size: 0.875rem; color: var(--text-muted); flex-shrink: 0; }
+.nxt-step-more { font-size: 0.875rem; font-style: italic; }
+
+.nxt-crew {
+  margin: 2px 0 12px;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+.nxt-crew > p {
+  margin: 0;
+  padding: 4px 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.nxt-crew b { color: var(--text); font-weight: 500; }
+
+.nxt-told {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+.nxt-told-item {
+  border-radius: var(--nx-radius-chip);
+  padding: 8px 12px;
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+.nxt-told-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.nxt-told-state { margin: 4px 0 0; font-size: 0.875rem; color: var(--text-muted); }
+
+/* Inside a task, the talk wears the concept's bubble, glow and card tokens instead of today's flat grey. */
+html[data-front="next"] .nxt-one .nk-record { gap: 14px; }
+html[data-front="next"] .nxt-one .nk-entry[data-who="him"] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-self: stretch;
+  max-width: 100%;
+}
+/* No visible "You" label above his bubble; the article's aria-label keeps who spoke and when for screen readers. */
+html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-whose[aria-hidden] { display: none; }
+html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-words {
+  width: fit-content;
+  max-width: 82%;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: var(--nx-radius-bubble);
+  background: var(--nx-me);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  font-size: 1rem;
+  line-height: 1.45;
+}
+html[data-front="next"] .nxt-one .nk-entry[data-who="her"] > .nk-words {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.45;
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] .nxt-one .nk-whose {
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+/* Files inside a task match the concept's 20 px .shot card with a bottom frosted caption bar (no blur outside tokens.css). */
+html[data-front="next"] .nxt-one .nt-made {
+  max-width: 520px;
+  gap: 12px;
+}
+@media (min-width: 900px) {
+  html[data-front="next"] .nxt-one .nt-made { max-width: 380px; }
+}
+html[data-front="next"] .nxt-one .nt-made > li {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  min-height: 84px;
+  padding: 8px;
+  gap: 0 8px;
+  border: 0;
+  border-radius: var(--nx-radius-shot);
+  background: var(--nx-card);
+  box-shadow: var(--nx-drop);
+}
+html[data-front="next"] .nxt-one .nt-made > li::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: var(--nx-edge);
+  pointer-events: none;
+}
+html[data-front="next"] .nxt-one .nt-made-look {
+  min-height: var(--tap);
+  padding: 8px 14px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-cap-bg);
+  box-shadow: var(--nx-cap-edge);
+  color: var(--nx-cap-fg);
+}
+html[data-front="next"] .nxt-one .nt-made-look > svg { color: var(--nx-cap-fg); }
+html[data-front="next"] .nxt-one .nt-made-what small { color: var(--nx-cap-muted); }
+html[data-front="next"] .nxt-one .nt-made-save {
+  align-self: end;
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-cap-bg);
+  box-shadow: var(--nx-cap-edge);
+  color: var(--nx-cap-fg);
+}
+html[data-front="next"] .nxt-one .nt-made-says {
+  padding: 6px 6px 0;
+  color: var(--text-muted);
+}
+@media (forced-colors: active) {
+  html[data-front="next"] .nxt-one .nk-entry[data-who="him"] > .nk-words,
+  html[data-front="next"] .nxt-one .nt-made > li,
+  html[data-front="next"] .nxt-one :is(.nt-made-look, .nt-made-save) { border: 1px solid CanvasText; }
+}
+
 /* Beside the talk (TasksBeside): one narrow column, whatever the width of the window. */
 .nxt-beside-name { margin: 4px 0; text-shadow: var(--nx-text-glow); font-family: var(--display-font); font-size: 1.375rem; font-weight: 600; line-height: 1.1; }
 .nxt-beside .nxt-cols { display: block; }
-.nxt-beside .nxt-board-page { padding-inline: 16px; }
+.nxt-beside .nxt-board-page { padding: 16px 18px 18px; }
 
 /* Concept responsive split: phone shows one view; desktop shows multi-column board or list beside task. */
 .nxt[data-inside] .nxt-list { display: none; }
@@ -253,10 +416,18 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
   /* The list begins as far down as the task beside it: the picture is over both. */
   [data-sky-on] .nxt-list .nxt-board-page:not(:has(> [data-sky-stage]), .nxt-beside *) { padding-top: var(--start); }
   html[data-front="next"] .nxt[data-inside] .nxt-cols > :first-child > .nxt-h2 { margin-top: 4px; }
-  /* The cards reach 4 px over the edge of their words on both sides. */
-  .nxt[data-inside] .nxt-list { margin-inline: -4px; }
-  .nxt[data-inside] .nxt-board-page { padding-inline: 4px; }
-  .nxt[data-inside] .nxt-tv { padding-inline: 4px; }
+  /* Keep the workspace's flat 24 px page padding; .nx-group owns its own 4 px card overhang. */
+  .nxt[data-inside] .nxt-board-page,
+  .nxt[data-inside] .nxt-tv { padding-inline: 0; }
+  /* Give each scroll box room inside for card overhangs (-4 px) and glow without moving cards or the dot picture center. */
+  .nxt[data-inside] .nxt-list > .nxt-scroll {
+    margin-inline: -24px -14px;
+    padding-inline: 24px 14px;
+  }
+  .nxt[data-inside] .nxt-one > .nxt-scroll {
+    margin-inline: -14px;
+    padding-inline: 14px;
+  }
   .nxt[data-inside] .nxt-big,
   .nxt[data-inside] .nxt-sub { display: none; }
 }

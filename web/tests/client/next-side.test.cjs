@@ -36,6 +36,8 @@ test('sidePlaceOf maps every route to its exact place', () => {
   assert.equal(model.sidePlaceOf('agents', ['more', 'made'], null, true), 'novie');
   assert.equal(model.sidePlaceOf('agents', ['more', 'opens'], null, true), 'novie');
   assert.equal(model.sidePlaceOf('agents', ['more', 'earlier'], null, true), 'novie');
+  assert.equal(model.sidePlaceOf('agents', ['more', 'search'], null, true), 'search');
+  assert.equal(model.sidePlaceOf('agents', ['more', 'search'], null, false), 'search');
   assert.equal(model.sidePlaceOf('agents', ['tasks'], null, true), 'novie');
   assert.equal(model.sidePlaceOf(null, [], 'novie-computer', true), 'novie');
   assert.equal(model.sidePlaceOf(null, [], 'novies-place', true), 'novie');
@@ -218,4 +220,45 @@ test('a question over Settings lies over the side bar, and her screen keeps the 
   const foot = read('next/chat/foot.css');
   assert.match(foot, /\.nx-screen-scroll:has\(\.her-screen:is\(\[data-full\], \[data-typing\], \[data-has-it="mine"\]\)\)\) ~ \.nx-foot \{ display: none \}/);
   assert.match(foot, /max-height: 480px\) \{ [^{]*\.nx-screen-scroll:has\(\.her-screen\)\) ~ \.nx-foot \{ display: none \}/);
+});
+
+test('side-3: search heading has no lit switcher place, code is gated, channels splits All/New, Earlier chats matches in all 9 languages, everyday phone bar shares width without Code', () => {
+  const frameSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/Frame.tsx'), 'utf8');
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const channelsSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/menu/channels/index.tsx'), 'utf8');
+
+  // 1. Everyday phone bar without Code fills the bar width; her own bar stays 5 slotted.
+  assert.match(frameSrc, /isOwn = places\.some\(\(p\) => p\.id === 'back'\)/);
+  assert.match(frameSrc, /slotOf = \(p: NavPlace, i: number\) => \(isOwn \? SLOT\[p\.id\] \?\? i : i\)/);
+  assert.match(frameSrc, /n = isOwn \? 5 : places\.length/);
+
+  // 2. Desktop switcher gates Code on account capability.
+  assert.match(frameSrc, /hasCode = lines\.places\.code \?\? nav\.menu\.first\.some\(\(p\) => p\.id === 'code'\)/);
+  assert.match(frameSrc, /places=\{\{ \.\.\.lines\.places, code: hasCode \}\}/);
+  assert.match(barSrc, /\.\.\.\(places\.code !== false \? \['code' as const\] : \[\]\)/);
+
+  // 3. Channels splits "All channels" (lit on list) and "New channel" (opens create form, never lit on list).
+  assert.match(placesSrc, /id="channels" to=\{more\('channels'\)\} lit=\{at === 'channels'\} onGo=\{onGo\}>\{t\('next\.menu\.allChannels'\)\}/);
+  assert.match(placesSrc, /data-next-line="channels-new"/);
+  assert.match(placesSrc, /requestNewChannel\(\)/);
+  assert.match(channelsSrc, /export function requestNewChannel\(\)/);
+
+  // 4. Earlier chats line and page heading match verbatim in all 9 languages, with no "tasks" claim.
+  const locales = ['en-GB', 'de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE'];
+  const taskWords = /\b(tasks?|aufgaben|tareas|tâches|attività|oppgaver|taken|tarefas|uppgifter)\b/i;
+  for (const loc of locales) {
+    const nextFile = fs.readFileSync(path.resolve(__dirname, `../../src/v2/i18n/next/${loc}.ts`), 'utf8');
+    const menuFile = fs.readFileSync(path.resolve(__dirname, `../../src/v2/i18n/nextMenu/${loc}.ts`), 'utf8');
+    const lineLabel = nextFile.match(/"next\.menu\.earlierTalks":\s*"([^"]+)"/)?.[1];
+    const pageTitle = menuFile.match(/"nextMenu\.earlier\.title":\s*"([^"]+)"/)?.[1];
+    assert.ok(lineLabel && pageTitle, `${loc} defines both earlier keys`);
+    assert.equal(lineLabel, pageTitle, `${loc}: side line and page title must match`);
+    assert.doesNotMatch(lineLabel, taskWords, `${loc}: must not claim tasks`);
+  }
+
+  // 5. Search everything has its own side place so no switcher place is lit and the heading says Search.
+  assert.match(barSrc, /\{place !== 'search' && \(\s*<label className="nx-side-search" data-side-search="">/);
+  assert.match(barSrc, /case 'search': return t\('next\.menu\.search'\);/);
+  assert.match(barSrc, /\{place === 'search' && <div data-side-body="search" \/>\}/);
 });

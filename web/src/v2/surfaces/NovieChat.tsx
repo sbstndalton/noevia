@@ -29,6 +29,7 @@ import { Message, OwnRow, QuoteButton, quoteIntoBox } from './NovieWords';
 import { front } from '../front';
 import { ChatBoxEnd, ChatTools, StopSign, notNow, stopOf, type Stops, type When } from '../next/chat/ChatTools';
 import { ChatWaiting } from '../next/chat/ChatWaiting';
+import { TaskOfferCard } from '../next/chat/TaskOfferCard';
 import { Locked as NextLocked } from '../next/chat/Locked';
 import { MessageActs } from '../next/chat/MessageActs';
 import { OpensHerWanted } from '../next/chat/OpensHerWanted';
@@ -531,6 +532,7 @@ function Talk({ state, tab, name, awayAt, side, covered, beneath }: { state: Nov
             </Fragment>
           ))}
           {next && <ChatWaiting state={state} tab={tab} />}
+          {next && !covered && <TaskOfferCard state={state} tab={tab} />}
           {/* Under the log it is silent: that has a quiet line of its own. */}
           {!beneath && <DoingSaid state={state} tab={tab} />}
           <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>

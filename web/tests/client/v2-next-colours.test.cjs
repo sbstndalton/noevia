@@ -12,7 +12,7 @@ const { startServer, withDom } = require('./v2-dom-harness.cjs');
 const V2 = path.join(__dirname, '..', '..', 'src', 'v2');
 const TOKENS = fs.readFileSync(path.join(V2, 'tokens.css'), 'utf8');
 const PRESETS = ['burgundy', 'slate', 'cobalt', 'terracotta', 'pine', 'violet', 'espresso', 'rose', 'graphite', 'matcha'];
-const OWN_SAMPLES = ['#2f7d5b', '#000000', '#ffffff', '#ff0000', '#0000ff', '#ffff00', '#00ff00', '#005e00', '#881f38'];
+const OWN_SAMPLES = ['#2f7d5b', '#000000', '#ffffff', '#ff0000', '#bf0000', '#7000ff', '#0000ff', '#ffff00', '#00ff00', '#005e00', '#881f38'];
 
 function rulesOf(css) {
   const text = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@[\w-]+[^;{}]*;/g, '');
@@ -192,6 +192,12 @@ test('every text role passes AA (4.5:1) across all 10 presets (dark, true black,
     checkPair('var(--nx-cap-fg)', capBg, 'cap-fg on cap-bg');
     checkPair('var(--nx-cap-muted)', capBg, 'cap-muted on cap-bg');
     checkPair('var(--accent-fg)', resolve('var(--accent)', vars), 'accent-fg on accent');
+    if (c.nxOwn) {
+      checkPair('var(--accent)', elevated, 'accent on elevated');
+      checkPair('var(--accent)', card, 'accent on nx-card');
+      checkPair('var(--accent)', pane, 'accent on nx-pane');
+      checkPair('var(--text-subtle)', elevated, 'subtle on elevated');
+    }
   }
   assert.deepEqual(issues, [], issues.join('\n'));
   assert.ok(checked >= 500, `checked ${checked} pairs`);
