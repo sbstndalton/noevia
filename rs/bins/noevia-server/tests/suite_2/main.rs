@@ -7,6 +7,7 @@ mod budget_watch;
 mod chat_fence_inprocess;
 mod chat_move;
 mod classify_ask_oracle;
+mod code_task_auth_sweep;
 mod decision_client_oracle;
 mod diary;
 mod embedding_config_state;
