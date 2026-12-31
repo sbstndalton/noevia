@@ -117,3 +117,24 @@ test('D2: dirty-rect pad covers thick-glass frost stamps at the planet edge', ()
   const src = read('lib/dots/engine.ts');
   assert.match(src, /const dx = x \* d, dy = y \* d, pad = Math\.max\(s \+ 4, 12\) \* d;/);
 });
+
+test('approval wait stops sky drift, task-light orbit, and shooting stars completely', () => {
+  const behind = read('next/SkyBehind.tsx');
+  assert.match(behind, /still=\{!known \|\| asks\}/);
+  const { e, run } = start();
+  e.concept = true;
+  e.place(390, 844, { x: 0, y: 54, w: 390, h: 300 }, 844);
+  e.show(parts.PICTURES.planet);
+  e.tasks([{ id: 't1', state: 'working' }], [], false);
+  e.working = true;
+  e.go();
+  run(1000, 60);
+  e.working = false;
+  e.still = true;
+  e.go();
+  run(1000, 60);
+  const skyBefore = e.sky;
+  run(2000, 60);
+  assert.equal(e.sky, skyBefore, 'sky clock stands completely still when still=true even with active task lights');
+  assert.equal(e.star, null, 'no shooting star spawns while still=true');
+});
