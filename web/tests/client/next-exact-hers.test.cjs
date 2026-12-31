@@ -258,22 +258,30 @@ test('large letters (320/de/200%): header title, status and chip cap cleanly on 
   assert.equal(word.hyphens, 'none');
   const status = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-name p');
   assert.equal(status['font-size'], 'min(0.875rem, 16px)');
-  const chip = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-waits > .nx-chip');
+  // Must include html[data-front="next"] so it beats look.css :is(.nx-btn, .nx-chip).
+  const chip = mediaDeclsFor(css, /max-width:\s*480px/, 'html[data-front="next"] .nx-waits > .nx-chip');
   assert.equal(chip['font-size'], 'min(0.9375rem, 17px)');
-  assert.ok(chip['padding-inline'].includes('clamp(10px'));
+  assert.ok(chip['padding-inline'].includes('clamp(8px'));
 });
 
-test('large letters (320/de/200%): no-picture Her screen frame grows with its words instead of clipping', () => {
+test('large letters (320/de/200%): no-picture Her screen frame grows with its words instead of clipping or overlapping', () => {
+  const raw = read('src/v2/next/menu/hers.css');
   const css = parse('src/v2/next/menu/hers.css');
   const base = 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen]))';
+  // Must sit after the [data-touch] media rule so aspect-ratio: auto wins at equal specificity.
+  const touchAt = raw.indexOf('.her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-room');
+  const noPicAt = raw.indexOf(base);
+  assert.ok(touchAt > -1 && noPicAt > touchAt, 'no-picture rule must follow the [data-touch] .her-screen-room rule');
   const room = declsFor(css, base);
   assert.equal(room.height, 'auto');
+  assert.equal(room['min-height'], 'min-content');
   assert.equal(room['aspect-ratio'], 'auto');
   assert.equal(room['container-type'], 'normal');
   const frame = declsFor(css, `${base} .her-screen-frame`);
   assert.equal(frame.position, 'relative');
   assert.equal(frame.display, 'grid');
   assert.equal(frame.height, 'auto');
+  assert.equal(frame['min-height'], 'min-content');
   assert.equal(frame['aspect-ratio'], 'var(--screen-w) / var(--screen-h)');
   assert.equal(declsFor(css, `${base} .her-screen-scroll`).display, 'none');
   const off = declsFor(css, `${base} .her-screen-off:not([data-over])`);
@@ -282,6 +290,8 @@ test('large letters (320/de/200%): no-picture Her screen frame grows with its wo
   assert.equal(off['overflow-wrap'], 'break-word');
   const over = declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-off[data-over]');
   assert.equal(over['overflow-y'], 'auto');
+  // Framed offline box with no picture must not receive inline left/top/width/height from useHerFingers.
+  assert.match(read('src/v2/surfaces/NovieComputer.tsx'), /style=\{live \|\| still \|\| mine \|\| !framed \? frame : undefined\}/);
 });
 
 test('large letters (320/de/200%): message box textarea truncates placeholder with an ellipsis instead of chopping off its last letter', () => {
@@ -304,4 +314,5 @@ test('large letters (320/de/200%): menu pages cap long titles and wrap long butt
   const opens = parse('src/v2/next/menu/opens/opens.css');
   assert.equal(mediaDeclsFor(opens, /max-width:\s*480px/, 'html[data-front="next"] .nx-opens > .nx-title')['font-size'], 'min(2rem, 36px)');
   assert.equal(mediaDeclsFor(opens, /max-width:\s*480px/, 'html[data-front="next"] .nx-opens :is(.nx-btn, .nx-chip)')['white-space'], 'normal');
+  assert.equal(declsFor(menu, 'html[data-front="next"] .nxm-find-input:placeholder-shown')['text-overflow'], 'ellipsis');
 });

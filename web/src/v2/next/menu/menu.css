@@ -35,6 +35,7 @@ html[data-front="next"] .nxm-find-input {
   font: inherit;
 }
 html[data-front="next"] .nxm-find-input:focus-visible { box-shadow: var(--nx-focus-ring); }
+html[data-front="next"] .nxm-find-input:placeholder-shown { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-front="next"] .nxm-find-input::placeholder { color: var(--nx-placeholder); opacity: 1; }
 html[data-front="next"] .nxm-row-wrap {
   display: flex;
