@@ -1,14 +1,26 @@
 use autorouter::agent_picker::{
     pick_agent, AgentPerfStats, AgentPickDecision, AgentPickRequest, AgentPicker,
     AgentPickerConfig, AgentPickerError, AgentPickerPolicy, AgentPickerShadowMetrics, LedgerInput,
-    LedgerStats, QuotaInput, QuotaReadingRecord, DEFAULT_AGENT_PICKER_POLICY_JSON,
+    LedgerStats, PolicyCellEntry, QuotaInput, QuotaReadingRecord, DEFAULT_AGENT_PICKER_POLICY_JSON,
     DEFAULT_AGENT_PICKER_POLICY_SHA256,
 };
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const PARITY_FIXTURES_JSON: &str = include_str!("fixtures/agent_picker_parity.json");
 const AGENT_PICKER_SOURCE: &str = include_str!("../src/agent_picker.rs");
+const AGENT_PICKER_TESTS_SOURCE: &str = include_str!("agent_picker_tests.rs");
+
+/// Fixture IDs whose `blind_pair_required` expectation (`false`) in the pre-ruling Python
+/// fixture bundle was superseded by the 2026-12-31 04:09 AM ET Coordinator ruling requiring
+/// `blind_pair_required: true` universally for all `door_security` `judge` reviews (pending
+/// `H03` regeneration of `agent_picker_parity.json`). All other fields on these fixtures
+/// must still match 100% verbatim.
+const SUPERSEDED_DOOR_SECURITY_BLIND_PAIR_FIXTURES: [&str; 3] = [
+    "wall_door_security_dual_claude_ok",
+    "wall_door_security_builder_neon_excluded",
+    "quota_claude_5h_present_88_allows_opus_door",
+];
 
 #[derive(Debug, Deserialize)]
 struct ParityBundle {
@@ -77,6 +89,84 @@ fn load_policy_or_fail() -> Option<AgentPickerPolicy> {
     res.ok()
 }
 
+fn policy_local_agent(policy: &AgentPickerPolicy) -> Option<(String, String)> {
+    policy
+        .agents
+        .iter()
+        .find(|(_, info)| info.is_local)
+        .map(|(ag, info)| (ag.clone(), info.provider.clone()))
+}
+
+fn policy_cloud_providers(policy: &AgentPickerPolicy) -> Vec<String> {
+    policy
+        .agents
+        .values()
+        .filter(|info| !info.is_local)
+        .map(|info| info.provider.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn make_reading(
+    provider: &str,
+    window: &str,
+    window_minutes: i64,
+    used_pct: f64,
+    observed_at: &str,
+    resets_at: &str,
+) -> QuotaReadingRecord {
+    QuotaReadingRecord {
+        kind: Some("reading".to_owned()),
+        provider: Some(provider.to_owned()),
+        window: Some(window.to_owned()),
+        window_minutes: Some(window_minutes),
+        scope: None,
+        used_pct: Some(used_pct),
+        resets_at: Some(resets_at.to_owned()),
+        observed_at: Some(observed_at.to_owned()),
+        status: Some("ok".to_owned()),
+        reason: None,
+    }
+}
+
+fn healthy_cloud_quota(policy: &AgentPickerPolicy) -> QuotaInput {
+    let mut recs = Vec::new();
+    for prov in policy_cloud_providers(policy) {
+        recs.push(make_reading(
+            &prov,
+            "5h",
+            300,
+            15.0,
+            "2026-12-31T06:55:00Z",
+            "2026-12-31T10:00:00Z",
+        ));
+        recs.push(make_reading(
+            &prov,
+            "7d",
+            10_080,
+            20.0,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ));
+    }
+    QuotaInput::Readings(recs)
+}
+
+fn table_cell<'a>(
+    policy: &'a AgentPickerPolicy,
+    area: &str,
+    role: &str,
+    difficulty: &str,
+) -> &'a [PolicyCellEntry] {
+    policy
+        .table
+        .get(area)
+        .and_then(|by_role| by_role.get(role))
+        .and_then(|by_diff| by_diff.get(difficulty))
+        .map_or(&[], Vec::as_slice)
+}
+
 fn build_request(inp: &ParityInput) -> AgentPickRequest {
     let quota_readings = match inp.quota_kind.as_str() {
         "missing_file" => QuotaInput::MissingFile,
@@ -120,10 +210,17 @@ fn assert_matches_expected(case_id: &str, got: &AgentPickDecision, exp: &ParityE
     assert_eq!(got.second, exp.second, "[{case_id}] second");
     assert_eq!(got.third, exp.third, "[{case_id}] third");
     assert_eq!(got.pair, exp.pair, "[{case_id}] pair");
-    assert_eq!(
-        got.blind_pair_required, exp.blind_pair_required,
-        "[{case_id}] blind_pair_required"
-    );
+    if SUPERSEDED_DOOR_SECURITY_BLIND_PAIR_FIXTURES.contains(&case_id) {
+        assert!(
+            got.blind_pair_required,
+            "[{case_id}] Coordinator 04:09 AM ET ruling requires universal blind_pair_required=true on door_security judge"
+        );
+    } else {
+        assert_eq!(
+            got.blind_pair_required, exp.blind_pair_required,
+            "[{case_id}] blind_pair_required"
+        );
+    }
     assert_eq!(got.walls_applied, exp.walls_applied, "[{case_id}] walls_applied");
     assert_eq!(got.quota_mode, exp.quota_mode, "[{case_id}] quota_mode");
     assert_eq!(got.quota_status, exp.quota_status, "[{case_id}] quota_status");
@@ -207,30 +304,72 @@ fn embedded_policy_sha256_and_dynamic_loading_match_reference() {
 }
 
 #[test]
-fn zero_hardcoded_model_names_in_rust_source() {
-    let lower = AGENT_PICKER_SOURCE.to_ascii_lowercase();
-    let forbidden_model_tokens = [
-        "qwen",
-        "gguf",
-        "q4_k_m",
-        "gpt-",
-        "gpt6",
-        "claude-opus",
-        "claude-sonnet",
-        "gemini-4",
-        "gemini-helium",
-        "opus-5",
-        "sonnet-5",
-        "astra-6",
-        "llama-",
-        "deepseek",
-        "mistral",
-    ];
-    for tok in forbidden_model_tokens {
-        assert!(
-            !lower.contains(tok),
-            "hard-coded model name token '{tok}' must not appear in src/agent_picker.rs"
-        );
+fn zero_hardcoded_model_names_in_rust_source_and_tests() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+
+    // Dynamically derive forbidden model tokens and quoted agent literals from the loaded
+    // JSON policy so zero model or agent names are hard-coded in Rust source OR tests.
+    let mut forbidden_model_tokens: BTreeSet<String> = BTreeSet::new();
+    for info in policy.agents.values() {
+        let model_lc = info.t3_model.to_ascii_lowercase();
+        forbidden_model_tokens.insert(model_lc.clone());
+        if let Some(tail) = model_lc.rsplit(':').next() {
+            if !tail.is_empty() {
+                forbidden_model_tokens.insert(tail.to_owned());
+                if let Some(prefix) = tail.split('-').next() {
+                    if prefix.len() >= 4 && prefix.chars().any(|c| c.is_ascii_digit()) {
+                        forbidden_model_tokens.insert(prefix.to_owned());
+                    }
+                }
+                if let Some(suffix) = tail.rsplit('-').next() {
+                    if suffix.len() >= 5 && suffix.contains('_') {
+                        forbidden_model_tokens.insert(suffix.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    for alias in policy.agent_aliases.keys() {
+        let alias_lc = alias.to_ascii_lowercase();
+        if alias_lc.len() >= 4
+            && alias_lc
+                .chars()
+                .any(|c| c == '-' || c == '_' || c == '.' || c.is_ascii_digit())
+        {
+            forbidden_model_tokens.insert(alias_lc);
+        }
+    }
+    assert!(
+        forbidden_model_tokens.len() >= 15,
+        "expected policy-derived forbidden model token set, got {}",
+        forbidden_model_tokens.len()
+    );
+
+    let quoted_agent_literals: Vec<String> = policy
+        .agents
+        .keys()
+        .map(|ag| format!("\"{}\"", ag.to_ascii_lowercase()))
+        .collect();
+
+    for (label, source) in [
+        ("src/agent_picker.rs", AGENT_PICKER_SOURCE),
+        ("tests/agent_picker_tests.rs", AGENT_PICKER_TESTS_SOURCE),
+    ] {
+        let lower = source.to_ascii_lowercase();
+        for tok in &forbidden_model_tokens {
+            assert!(
+                !lower.contains(tok.as_str()),
+                "hard-coded model token '{tok}' must not appear in {label}"
+            );
+        }
+        for quoted_ag in &quoted_agent_literals {
+            assert!(
+                !lower.contains(quoted_ag.as_str()),
+                "hard-coded agent literal {quoted_ag} must not appear in {label}"
+            );
+        }
     }
 }
 
@@ -252,13 +391,22 @@ fn golden_parity_100_percent_with_python_pick_agent_cli() {
     );
 
     let mut matched = 0usize;
+    let mut superseded_seen = 0usize;
     for case in &bundle.cases {
         let req = build_request(&case.input);
         let got = pick_agent(&req, &policy);
         assert_matches_expected(&case.id, &got, &case.expected);
+        if SUPERSEDED_DOOR_SECURITY_BLIND_PAIR_FIXTURES.contains(&case.id.as_str()) {
+            superseded_seen += 1;
+        }
         matched += 1;
     }
     assert_eq!(matched, bundle.cases.len(), "must achieve 100% fixture parity");
+    assert_eq!(
+        superseded_seen,
+        SUPERSEDED_DOOR_SECURITY_BLIND_PAIR_FIXTURES.len(),
+        "all explicitly superseded fixture IDs must exist in bundle"
+    );
 }
 
 #[test]
@@ -266,44 +414,21 @@ fn all_at_home_per_task_override_enforces_local_only_zero_cloud() {
     let Some(policy) = load_policy_or_fail() else {
         return;
     };
-    let healthy_quota = QuotaInput::Readings(vec![
-        QuotaReadingRecord {
-            kind: Some("reading".to_owned()),
-            provider: Some("antigravity".to_owned()),
-            window: Some("7d".to_owned()),
-            window_minutes: Some(10_080),
-            scope: None,
-            used_pct: Some(15.0),
-            resets_at: Some("2027-01-04T07:00:00Z".to_owned()),
-            observed_at: Some("2026-12-31T06:55:00Z".to_owned()),
-            status: Some("ok".to_owned()),
-            reason: None,
-        },
-        QuotaReadingRecord {
-            kind: Some("reading".to_owned()),
-            provider: Some("claude".to_owned()),
-            window: Some("7d".to_owned()),
-            window_minutes: Some(10_080),
-            scope: None,
-            used_pct: Some(20.0),
-            resets_at: Some("2027-01-04T07:00:00Z".to_owned()),
-            observed_at: Some("2026-12-31T06:55:00Z".to_owned()),
-            status: Some("ok".to_owned()),
-            reason: None,
-        },
-        QuotaReadingRecord {
-            kind: Some("reading".to_owned()),
-            provider: Some("codex".to_owned()),
-            window: Some("7d".to_owned()),
-            window_minutes: Some(10_080),
-            scope: None,
-            used_pct: Some(5.0),
-            resets_at: Some("2027-01-07T07:00:00Z".to_owned()),
-            observed_at: Some("2026-12-31T06:55:00Z".to_owned()),
-            status: Some("ok".to_owned()),
-            reason: None,
-        },
-    ]);
+    let local_opt = policy_local_agent(&policy);
+    assert!(local_opt.is_some(), "policy must define a local agent");
+    let Some((local_agent, local_provider)) = local_opt else {
+        return;
+    };
+    let cloud_opt = policy
+        .agents
+        .iter()
+        .find(|(_, info)| !info.is_local && !info.scarce)
+        .map(|(ag, _)| ag.clone());
+    assert!(cloud_opt.is_some(), "policy must define a non-scarce cloud agent");
+    let Some(cloud_agent) = cloud_opt else {
+        return;
+    };
+    let healthy_quota = healthy_cloud_quota(&policy);
 
     // 1. Standard cloud-eligible task with all_at_home=true -> local only (zero cloud)
     let r_home = pick_agent(
@@ -321,8 +446,8 @@ fn all_at_home_per_task_override_enforces_local_only_zero_cloud() {
         &policy,
     );
     assert!(!r_home.refused);
-    assert_eq!(r_home.chosen.as_deref(), Some("home"));
-    assert_eq!(r_home.provider.as_deref(), Some("local"));
+    assert_eq!(r_home.chosen.as_deref(), Some(local_agent.as_str()));
+    assert_eq!(r_home.provider.as_deref(), Some(local_provider.as_str()));
     assert!(r_home.second.is_none());
     assert!(r_home.third.is_none());
     assert!(!r_home.private);
@@ -338,7 +463,7 @@ fn all_at_home_per_task_override_enforces_local_only_zero_cloud() {
             role: "build".to_owned(),
             private: false,
             all_at_home: true,
-            owner_pick: Some("neon".to_owned()),
+            owner_pick: Some(cloud_agent),
             quota_readings: healthy_quota.clone(),
             now_unix_s: 1_798_700_400,
             ..AgentPickRequest::default()
@@ -360,7 +485,7 @@ fn all_at_home_per_task_override_enforces_local_only_zero_cloud() {
             role: "build".to_owned(),
             private: false,
             all_at_home: true,
-            owner_pick: Some("home".to_owned()),
+            owner_pick: Some(local_agent.clone()),
             quota_readings: healthy_quota.clone(),
             now_unix_s: 1_798_700_400,
             ..AgentPickRequest::default()
@@ -368,8 +493,11 @@ fn all_at_home_per_task_override_enforces_local_only_zero_cloud() {
         &policy,
     );
     assert!(!r_local_pick.refused);
-    assert_eq!(r_local_pick.chosen.as_deref(), Some("home"));
-    assert_eq!(r_local_pick.provider.as_deref(), Some("local"));
+    assert_eq!(r_local_pick.chosen.as_deref(), Some(local_agent.as_str()));
+    assert_eq!(
+        r_local_pick.provider.as_deref(),
+        Some(local_provider.as_str())
+    );
 
     // 4. all_at_home=true + door_security/judge fails closed (<2 local reviewers)
     let r_door = pick_agent(
@@ -410,37 +538,52 @@ fn structured_quota_readings_and_ledger_stats_api() {
     let Some(policy) = load_policy_or_fail() else {
         return;
     };
+    let one_file_cell = table_cell(&policy, "server", "build", "one_file");
+    let hard_cell = table_cell(&policy, "server", "build", "hangs_together");
+    let entries_opt = (
+        one_file_cell.first(),
+        one_file_cell.get(1),
+        hard_cell.first(),
+    );
+    assert!(
+        entries_opt.0.is_some() && entries_opt.1.is_some() && entries_opt.2.is_some(),
+        "expected server/build cells in policy table"
+    );
+    let (Some(fast_entry), Some(strong_entry), Some(hard_top)) = entries_opt else {
+        return;
+    };
+    let fast_agent = fast_entry.agent.clone();
+    let strong_agent = strong_entry.agent.clone();
+    let hard_top_agent = hard_top.agent.clone();
+    let pool_prov_opt = policy.agents.get(&fast_agent).map(|a| a.provider.clone());
+    assert!(pool_prov_opt.is_some(), "fast agent must exist in policy.agents");
+    let Some(pool_provider) = pool_prov_opt else {
+        return;
+    };
+
     let fresh_readings = QuotaInput::Readings(vec![
-        QuotaReadingRecord {
-            kind: Some("reading".to_owned()),
-            provider: Some("antigravity".to_owned()),
-            window: Some("5h".to_owned()),
-            window_minutes: Some(300),
-            scope: None,
-            used_pct: Some(25.0),
-            resets_at: Some("2026-12-31T10:00:00Z".to_owned()),
-            observed_at: Some("2026-12-31T06:55:00Z".to_owned()),
-            status: Some("ok".to_owned()),
-            reason: None,
-        },
-        QuotaReadingRecord {
-            kind: Some("reading".to_owned()),
-            provider: Some("antigravity".to_owned()),
-            window: Some("7d".to_owned()),
-            window_minutes: Some(10_080),
-            scope: None,
-            used_pct: Some(30.0),
-            resets_at: Some("2026-12-31T17:00:00Z".to_owned()),
-            observed_at: Some("2026-12-31T06:55:00Z".to_owned()),
-            status: Some("ok".to_owned()),
-            reason: None,
-        },
+        make_reading(
+            &pool_provider,
+            "5h",
+            300,
+            25.0,
+            "2026-12-31T06:55:00Z",
+            "2026-12-31T10:00:00Z",
+        ),
+        make_reading(
+            &pool_provider,
+            "7d",
+            10_080,
+            30.0,
+            "2026-12-31T06:55:00Z",
+            "2026-12-31T17:00:00Z",
+        ),
     ]);
 
-    // 2 consecutive failures -> escalate helium -> neon
+    // 2 consecutive failures -> escalate baseline to next stronger model
     let mut esc_map = BTreeMap::new();
     esc_map.insert(
-        "helium".to_owned(),
+        fast_agent.clone(),
         AgentPerfStats {
             total: 2,
             first_passes: 0,
@@ -466,13 +609,17 @@ fn structured_quota_readings_and_ledger_stats_api() {
         &policy,
     );
     assert!(!r_esc.refused);
-    assert_eq!(r_esc.chosen.as_deref(), Some("neon"));
-    assert!(r_esc.reason.contains("escalated from helium to neon"));
+    assert_eq!(r_esc.chosen.as_deref(), Some(strong_agent.as_str()));
+    assert!(
+        r_esc
+            .reason
+            .contains(&format!("escalated from {fast_agent} to {strong_agent}"))
+    );
 
-    // 3 consecutive first-try passes -> step down neon -> helium
+    // 3 consecutive first-try passes -> step down stronger model to faster/cheaper model
     let mut step_map = BTreeMap::new();
     step_map.insert(
-        "neon".to_owned(),
+        hard_top_agent.clone(),
         AgentPerfStats {
             total: 3,
             first_passes: 3,
@@ -498,8 +645,12 @@ fn structured_quota_readings_and_ledger_stats_api() {
         &policy,
     );
     assert!(!r_step.refused);
-    assert_eq!(r_step.chosen.as_deref(), Some("helium"));
-    assert!(r_step.reason.contains("stepped down from neon to helium"));
+    assert_eq!(r_step.chosen.as_deref(), Some(fast_agent.as_str()));
+    assert!(
+        r_step
+            .reason
+            .contains(&format!("stepped down from {hard_top_agent} to {fast_agent}"))
+    );
 }
 
 #[test]
@@ -526,9 +677,17 @@ fn telemetry_row_and_shadow_metrics_never_leak_raw_text_or_paths() {
     let Some(policy) = load_policy_or_fail() else {
         return;
     };
+    let local_opt = policy_local_agent(&policy);
+    assert!(local_opt.is_some(), "policy must define a local agent");
+    let Some((local_agent, _)) = local_opt else {
+        return;
+    };
     let canary_path = "/var/lib/noevia-diary/entries/SECRET_CANARY_DIARY_WORDS_999.md";
     let canary_area = "PRIVATE_CHAT_LEAK_CANARY_777";
+    let canary_role = "SECRET_ROLE_CANARY_888";
+    let canary_diff = "SECRET_DIFF_CANARY_666";
     let canary_exclude = "SECRET_EXCLUDE_CANARY_555";
+    let canary_builder = "SECRET_BUILDER_CANARY_444";
 
     let mut metrics = AgentPickerShadowMetrics::default();
 
@@ -544,7 +703,7 @@ fn telemetry_row_and_shadow_metrics_never_leak_raw_text_or_paths() {
         },
         &policy,
     );
-    assert_eq!(d1.chosen.as_deref(), Some("home"));
+    assert_eq!(d1.chosen.as_deref(), Some(local_agent.as_str()));
     assert!(d1.private);
     metrics.record(&d1);
 
@@ -571,44 +730,905 @@ fn telemetry_row_and_shadow_metrics_never_leak_raw_text_or_paths() {
     assert!(d3.refused);
     metrics.record(&d3);
 
-    for d in [&d1, &d2, &d3] {
+    // Early Novie-model area refusal with unvalidated role & difficulty must sanitize
+    // BEFORE constructing decision or telemetry row (zero raw/lowercased canary leaks).
+    let d4 = pick_agent(
+        &AgentPickRequest {
+            area: "novie_model".to_owned(),
+            role: canary_role.to_owned(),
+            difficulty: canary_diff.to_owned(),
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(d4.refused);
+    assert_eq!(d4.wall_violation.as_deref(), Some("novie_model_wall"));
+    assert_eq!(d4.area, "novie_model");
+    assert_eq!(d4.role, "<invalid>");
+    assert_eq!(d4.difficulty, "<invalid>");
+    metrics.record(&d4);
+
+    // Early Novie-model path refusal with unvalidated area, role, difficulty, builder.
+    let d5 = pick_agent(
+        &AgentPickRequest {
+            area: canary_area.to_owned(),
+            role: canary_role.to_owned(),
+            difficulty: canary_diff.to_owned(),
+            builder: Some(canary_builder.to_owned()),
+            files: vec!["deploy/models.ini".to_owned()],
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(d5.refused);
+    assert_eq!(d5.wall_violation.as_deref(), Some("novie_model_wall"));
+    assert_eq!(d5.area, "<invalid>");
+    assert_eq!(d5.role, "<invalid>");
+    assert_eq!(d5.difficulty, "<invalid>");
+    metrics.record(&d5);
+
+    let all_canaries = [
+        "SECRET_CANARY_DIARY_WORDS_999",
+        "noevia-diary",
+        "models.ini",
+        canary_area,
+        canary_role,
+        canary_diff,
+        canary_exclude,
+        canary_builder,
+    ];
+
+    for d in [&d1, &d2, &d3, &d4, &d5] {
         let d_json = serde_json::to_string(d).unwrap_or_default();
         let row_json = serde_json::to_string(&d.to_telemetry_row(1_798_700_400)).unwrap_or_default();
         for payload in [&d_json, &row_json] {
-            assert!(!payload.contains("SECRET_CANARY_DIARY_WORDS_999"));
-            assert!(!payload.contains("noevia-diary"));
-            assert!(!payload.contains(canary_area));
-            assert!(!payload.contains(canary_exclude));
+            let payload_lc = payload.to_ascii_lowercase();
+            for canary in all_canaries {
+                assert!(
+                    !payload.contains(canary),
+                    "original-case canary '{canary}' leaked into payload: {payload}"
+                );
+                assert!(
+                    !payload_lc.contains(&canary.to_ascii_lowercase()),
+                    "lowercased canary '{canary}' leaked into payload: {payload}"
+                );
+            }
         }
     }
 
     let metrics_json = serde_json::to_string(&metrics).unwrap_or_default();
-    assert_eq!(metrics.picks_total, 3);
-    assert_eq!(metrics.refused_total, 2);
+    let metrics_lc = metrics_json.to_ascii_lowercase();
+    assert_eq!(metrics.picks_total, 5);
+    assert_eq!(metrics.refused_total, 4);
     assert_eq!(metrics.local_only_wall_total, 1);
-    assert!(!metrics_json.contains("SECRET_CANARY"));
-    assert!(!metrics_json.contains(canary_area));
-    assert!(!metrics_json.contains(canary_exclude));
+    for canary in all_canaries {
+        assert!(!metrics_json.contains(canary));
+        assert!(!metrics_lc.contains(&canary.to_ascii_lowercase()));
+    }
 }
 
 #[test]
-fn invalid_policy_and_malformed_regex_fail_closed() {
+fn dynamic_policy_validation_and_duplicate_candidate_defense() {
+    // Malformed JSON and empty structure fail closed.
     assert!(matches!(
         AgentPickerPolicy::from_json_str("{not json"),
         Err(AgentPickerError::Json(_))
     ));
     assert!(matches!(
         AgentPickerPolicy::from_json_str(
-            r#"{"thresholds":{},"valid_areas":[],"valid_roles":[],"valid_difficulties":[],"agents":{},"table":{}}"#
+            r#"{"schema_version":1,"thresholds":{},"valid_areas":[],"valid_roles":[],"valid_difficulties":[],"agents":{},"table":{}}"#
         ),
         Err(AgentPickerError::InvalidPolicy(_))
     ));
-    let bad_regex_policy = DEFAULT_AGENT_PICKER_POLICY_JSON.replace(
-        r#"(?:^|/)models\\.ini$"#,
-        r#"(?:unclosed["#,
-    );
+
+    let base_val_res: Result<serde_json::Value, _> =
+        serde_json::from_str(DEFAULT_AGENT_PICKER_POLICY_JSON);
+    assert!(base_val_res.is_ok(), "embedded policy must parse as Value");
+    let Some(base_val) = base_val_res.ok() else {
+        return;
+    };
+
+    // 1. Unsupported schema_version (2) and missing schema_version fail closed.
+    let mut bad_ver = base_val.clone();
+    if let Some(obj) = bad_ver.as_object_mut() {
+        obj.insert("schema_version".to_owned(), serde_json::json!(2));
+    }
+    let bad_ver_json = serde_json::to_string(&bad_ver).unwrap_or_default();
     assert!(matches!(
-        AgentPickerPolicy::from_json_str(&bad_regex_policy),
-        Err(AgentPickerError::InvalidPattern { .. })
+        AgentPickerPolicy::from_json_str(&bad_ver_json),
+        Err(AgentPickerError::InvalidPolicy(_))
     ));
+
+    let mut missing_ver = base_val.clone();
+    if let Some(obj) = missing_ver.as_object_mut() {
+        obj.remove("schema_version");
+    }
+    let missing_ver_json = serde_json::to_string(&missing_ver).unwrap_or_default();
+    assert!(matches!(
+        AgentPickerPolicy::from_json_str(&missing_ver_json),
+        Err(AgentPickerError::InvalidPolicy(_))
+    ));
+
+    // 2. Missing or empty private_path_patterns / novie_model_path_patterns fail closed.
+    for field in ["private_path_patterns", "novie_model_path_patterns"] {
+        let mut removed = base_val.clone();
+        if let Some(obj) = removed.as_object_mut() {
+            obj.remove(field);
+        }
+        let removed_json = serde_json::to_string(&removed).unwrap_or_default();
+        assert!(
+            matches!(
+                AgentPickerPolicy::from_json_str(&removed_json),
+                Err(AgentPickerError::InvalidPolicy(_))
+            ),
+            "missing {field} must fail closed"
+        );
+
+        let mut emptied = base_val.clone();
+        if let Some(obj) = emptied.as_object_mut() {
+            obj.insert(field.to_owned(), serde_json::json!([]));
+        }
+        let emptied_json = serde_json::to_string(&emptied).unwrap_or_default();
+        assert!(
+            matches!(
+                AgentPickerPolicy::from_json_str(&emptied_json),
+                Err(AgentPickerError::InvalidPolicy(_))
+            ),
+            "empty {field} must fail closed"
+        );
+    }
+
+    // 3. Duplicate candidate agent inside a table cell fails closed at load time.
+    let mut dup_policy = base_val.clone();
+    if let Some(cell) = dup_policy
+        .pointer_mut("/table/door_security/judge/one_file")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        if let Some(first_entry) = cell.first().cloned() {
+            cell.push(first_entry);
+        }
+    }
+    let dup_json = serde_json::to_string(&dup_policy).unwrap_or_default();
+    assert!(matches!(
+        AgentPickerPolicy::from_json_str(&dup_json),
+        Err(AgentPickerError::InvalidPolicy(_))
+    ));
+
+    // 4. Unknown candidate agent inside a table cell fails closed at load time.
+    let mut unk_policy = base_val;
+    if let Some(cell) = unk_policy
+        .pointer_mut("/table/server/build/one_file")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        cell.push(serde_json::json!({"agent": "phantom_agent", "thinking": "high"}));
+    }
+    let unk_json = serde_json::to_string(&unk_policy).unwrap_or_default();
+    assert!(matches!(
+        AgentPickerPolicy::from_json_str(&unk_json),
+        Err(AgentPickerError::InvalidPolicy(_))
+    ));
+
+    // 5. Defensive runtime pair invariant: even if a policy table is mutated in memory to
+    // contain duplicate candidates `[first, first]`, door_security/judge must NEVER emit a
+    // same-agent pair (pair.0 == pair.1).
+    let Some(mut mutated) = load_policy_or_fail() else {
+        return;
+    };
+    let sole_opt = table_cell(&mutated, "door_security", "judge", "one_file")
+        .first()
+        .map(|e| e.agent.clone());
+    assert!(sole_opt.is_some(), "door_security/judge/one_file must be non-empty");
+    let Some(sole_reviewer) = sole_opt else {
+        return;
+    };
+    if let Some(cell) = mutated
+        .table
+        .get_mut("door_security")
+        .and_then(|r| r.get_mut("judge"))
+        .and_then(|d| d.get_mut("one_file"))
+    {
+        *cell = vec![
+            PolicyCellEntry {
+                agent: sole_reviewer.clone(),
+                thinking: "high".to_owned(),
+            },
+            PolicyCellEntry {
+                agent: sole_reviewer.clone(),
+                thinking: "high".to_owned(),
+            },
+        ];
+    }
+    let other_agents: Vec<String> = mutated
+        .agents
+        .keys()
+        .filter(|ag| ag.as_str() != sole_reviewer.as_str())
+        .cloned()
+        .collect();
+    let d_dup = pick_agent(
+        &AgentPickRequest {
+            area: "door_security".to_owned(),
+            role: "judge".to_owned(),
+            difficulty: "one_file".to_owned(),
+            exclude: other_agents,
+            quota_readings: healthy_cloud_quota(&mutated),
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &mutated,
+    );
+    assert!(d_dup.refused, "duplicate-only cell must refuse instead of same-agent pair");
+    assert_eq!(
+        d_dup.wall_violation.as_deref(),
+        Some("door_security_insufficient_reviewers")
+    );
+    assert!(d_dup.pair.is_none());
+}
+
+#[test]
+fn regex_hardening_dot_segment_normalization_and_unicode_case() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let local_opt = policy_local_agent(&policy);
+    assert!(local_opt.is_some(), "policy must define a local agent");
+    let Some((local_agent, _)) = local_opt else {
+        return;
+    };
+
+    // 1. Dot-segment & backslash traversal attempts must NOT bypass private_path_patterns.
+    for private_traversal in [
+        "safe/../var/lib/noevia-diary/x",
+        "/safe/../var/lib/noevia-diary/x",
+        "foo/./home/novie/notes",
+        "a\\b\\..\\..\\var\\lib\\noevia-diary\\entry.md",
+        "var/lib/noevia-diary/../public.txt",
+        "CAFÉ/../HOME/NOVIE/Notes",
+    ] {
+        let d = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                files: vec![private_traversal.to_owned()],
+                quota_readings: healthy_cloud_quota(&policy),
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(
+            !d.refused && d.private && d.chosen.as_deref() == Some(local_agent.as_str()),
+            "traversal path '{private_traversal}' must trigger private home-only wall: {d:?}"
+        );
+    }
+
+    // 2. Dot-segment traversal attempts must NOT bypass novie_model_path_patterns.
+    for novie_traversal in [
+        "safe/../models.ini",
+        "foo/./models.ini",
+        "models.ini/.",
+        "foo/./novie/bar/../own_model.json",
+    ] {
+        let d = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                files: vec![novie_traversal.to_owned()],
+                quota_readings: healthy_cloud_quota(&policy),
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(
+            d.refused && d.wall_violation.as_deref() == Some("novie_model_wall"),
+            "traversal path '{novie_traversal}' must trigger novie_model_wall: {d:?}"
+        );
+    }
+
+    // 3. Invalid regexes, unknown escapes, deep nesting, and excessive quantifiers fail at load.
+    let base_val_res: Result<serde_json::Value, _> =
+        serde_json::from_str(DEFAULT_AGENT_PICKER_POLICY_JSON);
+    assert!(base_val_res.is_ok());
+    let Some(base_val) = base_val_res.ok() else {
+        return;
+    };
+
+    let deep_nest = format!("{}a{}", "(".repeat(40), ")".repeat(40));
+    let state_blowup = "((a{20}){20}){20}".to_owned();
+    let bad_patterns = [
+        "(?:unclosed[".to_owned(),
+        r"(?:^|/)\x41secret".to_owned(),
+        r"\bsecret\b".to_owned(),
+        r"\qsecret".to_owned(),
+        r"[\x]".to_owned(),
+        deep_nest,
+        "a{9999}".to_owned(),
+        "a{1,9999}".to_owned(),
+        state_blowup,
+    ];
+    for pat in bad_patterns {
+        let mut custom = base_val.clone();
+        if let Some(obj) = custom.as_object_mut() {
+            obj.insert("private_path_patterns".to_owned(), serde_json::json!([pat]));
+        }
+        let custom_json = serde_json::to_string(&custom).unwrap_or_default();
+        assert!(
+            matches!(
+                AgentPickerPolicy::from_json_str(&custom_json),
+                Err(AgentPickerError::InvalidPattern { .. })
+            ),
+            "pattern '{pat}' must be rejected as InvalidPattern"
+        );
+    }
+
+    // 4. Unicode case-insensitive regex matching on non-ASCII policy patterns.
+    let mut unicode_val = base_val;
+    if let Some(obj) = unicode_val.as_object_mut() {
+        obj.insert(
+            "private_path_patterns".to_owned(),
+            serde_json::json!(["(?:^|/)privé/über(?:/|$)"]),
+        );
+    }
+    let unicode_json = serde_json::to_string(&unicode_val).unwrap_or_default();
+    let unicode_pol_res = AgentPickerPolicy::from_json_str(&unicode_json);
+    assert!(unicode_pol_res.is_ok(), "Unicode pattern must compile cleanly");
+    if let Ok(unicode_pol) = unicode_pol_res {
+        let d_uni = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                files: vec!["docs/PRIVÉ/ÜBER/note.md".to_owned()],
+                quota_readings: healthy_cloud_quota(&unicode_pol),
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &unicode_pol,
+        );
+        assert!(d_uni.private);
+        assert_eq!(d_uni.chosen.as_deref(), Some(local_agent.as_str()));
+    }
+}
+
+#[test]
+fn instance_only_agent_identifiers_fail_closed() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let quota = healthy_cloud_quota(&policy);
+
+    for bad_token in ["#1", "#", "  #2  "] {
+        let d_builder = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "judge".to_owned(),
+                difficulty: "one_file".to_owned(),
+                builder: Some(bad_token.to_owned()),
+                quota_readings: quota.clone(),
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(d_builder.refused);
+        assert_eq!(
+            d_builder.wall_violation.as_deref(),
+            Some("invalid_builder"),
+            "builder='{bad_token}' must fail closed"
+        );
+
+        let d_exclude = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                exclude: vec![bad_token.to_owned()],
+                quota_readings: quota.clone(),
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(d_exclude.refused);
+        assert_eq!(
+            d_exclude.wall_violation.as_deref(),
+            Some("invalid_exclude"),
+            "exclude=['{bad_token}'] must fail closed"
+        );
+
+        let d_owner = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(bad_token.to_owned()),
+                quota_readings: quota.clone(),
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(d_owner.refused);
+        assert_eq!(
+            d_owner.wall_violation.as_deref(),
+            Some("invalid_owner_pick"),
+            "owner_pick='{bad_token}' must fail closed"
+        );
+    }
+}
+
+#[test]
+fn rounding_boundary_matches_python_bankers_rounding_at_reserve_threshold() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let reserved_ag_opt = table_cell(&policy, "door_security", "judge", "one_file")
+        .first()
+        .map(|e| e.agent.clone());
+    assert!(
+        reserved_ag_opt.is_some(),
+        "expected reserved agent in door_security/judge/one_file"
+    );
+    let Some(reserved_agent) = reserved_ag_opt else {
+        return;
+    };
+    let reserved_prov_opt = policy.agents.get(&reserved_agent).map(|a| a.provider.clone());
+    assert!(reserved_prov_opt.is_some(), "reserved agent must exist");
+    let Some(reserved_provider) = reserved_prov_opt else {
+        return;
+    };
+    let specialist_opt = policy
+        .agents
+        .iter()
+        .find(|(_, info)| !info.is_local && info.scarce && info.provider != reserved_provider)
+        .map(|(ag, info)| (ag.clone(), info.provider.clone()));
+    assert!(
+        specialist_opt.is_some(),
+        "policy must define a non-reserved scarce specialist agent"
+    );
+    let Some((specialist_agent, specialist_provider)) = specialist_opt else {
+        return;
+    };
+    let pool_prov_opt = policy
+        .agents
+        .values()
+        .find(|info| !info.is_local && !info.scarce)
+        .map(|info| info.provider.clone());
+    assert!(pool_prov_opt.is_some(), "policy must define a primary pool provider");
+    let Some(pool_provider) = pool_prov_opt else {
+        return;
+    };
+
+    // Python round(75.00005, 4) == 75.0001 (> 75.0 reserve threshold -> NOT under reserve)
+    // because binary64 75.00005 is 75.0000500000000016598...; naive (x * 10000).round_ties_even()
+    // double-rounded to 75.0 and diverged from Python.
+    let quota_over = QuotaInput::Readings(vec![
+        make_reading(
+            &pool_provider,
+            "7d",
+            10_080,
+            20.0,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+        make_reading(
+            &reserved_provider,
+            "7d",
+            10_080,
+            96.0,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+        make_reading(
+            &specialist_provider,
+            "7d",
+            10_080,
+            75.00005,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+    ]);
+    let d_over = pick_agent(
+        &AgentPickRequest {
+            area: "ui_look".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "several".to_owned(),
+            quota_readings: quota_over,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(!d_over.refused);
+    assert_ne!(
+        d_over.chosen.as_deref(),
+        Some(specialist_agent.as_str()),
+        "75.00005 rounds to 75.0001 (>75.0) like Python; specialist must NOT promote over reserve"
+    );
+
+    // At 75.00004 (rounds to 75.0 <= 75.0), specialist IS under reserve and promotes.
+    let quota_under = QuotaInput::Readings(vec![
+        make_reading(
+            &pool_provider,
+            "7d",
+            10_080,
+            20.0,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+        make_reading(
+            &reserved_provider,
+            "7d",
+            10_080,
+            96.0,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+        make_reading(
+            &specialist_provider,
+            "7d",
+            10_080,
+            75.00004,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+    ]);
+    let d_under = pick_agent(
+        &AgentPickRequest {
+            area: "ui_look".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "several".to_owned(),
+            quota_readings: quota_under,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(!d_under.refused);
+    assert_eq!(
+        d_under.chosen.as_deref(),
+        Some(specialist_agent.as_str()),
+        "75.00004 rounds to 75.0 (<=75.0); specialist should promote under reserve"
+    );
+
+    // Similarly, Python round(80.00005, 4) == 80.0001 (> 80.0 5h throttle threshold).
+    let quota_5h_over = QuotaInput::Readings(vec![
+        make_reading(
+            &pool_provider,
+            "5h",
+            300,
+            80.00005,
+            "2026-12-31T06:55:00Z",
+            "2026-12-31T10:00:00Z",
+        ),
+        make_reading(
+            &pool_provider,
+            "7d",
+            10_080,
+            30.0,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+    ]);
+    let d_throttle = pick_agent(
+        &AgentPickRequest {
+            area: "reading".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            quota_readings: quota_5h_over,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(!d_throttle.refused);
+    assert!(
+        d_throttle.reason.contains("5h pacing"),
+        "80.00005 rounds to 80.0001 (>80.0) and must trigger 5h pacing: {}",
+        d_throttle.reason
+    );
+}
+
+#[test]
+fn cloud_owner_pick_fails_closed_on_missing_stale_or_exhausted_quota() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let local_opt = policy_local_agent(&policy);
+    assert!(local_opt.is_some(), "policy must define a local agent");
+    let Some((local_agent, _)) = local_opt else {
+        return;
+    };
+    let cloud_opt = policy
+        .agents
+        .iter()
+        .find(|(_, info)| !info.is_local && !info.scarce)
+        .map(|(ag, info)| (ag.clone(), info.provider.clone()));
+    assert!(cloud_opt.is_some(), "policy must define a cloud agent");
+    let Some((cloud_agent, cloud_provider)) = cloud_opt else {
+        return;
+    };
+
+    // 1. Omitted quota without allow_offline_policy -> fails closed.
+    let d_omitted = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            owner_pick: Some(cloud_agent.clone()),
+            quota_readings: QuotaInput::Omitted,
+            allow_offline_policy: false,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(d_omitted.refused);
+    assert_eq!(
+        d_omitted.wall_violation.as_deref(),
+        Some("owner_pick_quota_unavailable")
+    );
+    assert!(d_omitted
+        .walls_applied
+        .iter()
+        .any(|w| w == "owner_pick_quota_wall"));
+
+    // 2. Missing quota file without allow_offline_policy -> fails closed.
+    let d_missing = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            owner_pick: Some(cloud_agent.clone()),
+            quota_readings: QuotaInput::MissingFile,
+            allow_offline_policy: false,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(d_missing.refused);
+    assert_eq!(
+        d_missing.wall_violation.as_deref(),
+        Some("owner_pick_quota_unavailable")
+    );
+
+    // 3. Stale quota (>15m) without allow_offline_policy -> fails closed.
+    let stale_quota = QuotaInput::Readings(vec![make_reading(
+        &cloud_provider,
+        "7d",
+        10_080,
+        20.0,
+        "2026-12-31T06:30:00Z",
+        "2027-01-04T07:00:00Z",
+    )]);
+    let d_stale = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            owner_pick: Some(cloud_agent.clone()),
+            quota_readings: stale_quota.clone(),
+            allow_offline_policy: false,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(d_stale.refused);
+    assert_eq!(
+        d_stale.wall_violation.as_deref(),
+        Some("owner_pick_quota_stale")
+    );
+
+    // 4. Stale / omitted quota WITH allow_offline_policy=true -> allowed.
+    for q in [QuotaInput::Omitted, stale_quota] {
+        let d_off = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(cloud_agent.clone()),
+                quota_readings: q,
+                allow_offline_policy: true,
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(!d_off.refused);
+        assert_eq!(d_off.chosen.as_deref(), Some(cloud_agent.as_str()));
+        assert_eq!(d_off.quota_status, "offline_policy");
+    }
+
+    // 5. >=95% exhausted cloud quota -> ALWAYS refused (even with allow_offline_policy=true).
+    let exhausted_quota = QuotaInput::Readings(vec![make_reading(
+        &cloud_provider,
+        "7d",
+        10_080,
+        96.0,
+        "2026-12-31T06:55:00Z",
+        "2027-01-04T07:00:00Z",
+    )]);
+    for offline in [false, true] {
+        let d_exh = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(cloud_agent.clone()),
+                quota_readings: exhausted_quota.clone(),
+                allow_offline_policy: offline,
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(d_exh.refused);
+        assert_eq!(
+            d_exh.wall_violation.as_deref(),
+            Some("owner_pick_quota_exhausted")
+        );
+        assert_eq!(d_exh.quota_status, "exhausted");
+    }
+
+    // 6. Local owner_pick still succeeds when cloud quota is omitted.
+    let d_local = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            owner_pick: Some(local_agent.clone()),
+            quota_readings: QuotaInput::Omitted,
+            allow_offline_policy: false,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(!d_local.refused);
+    assert_eq!(d_local.chosen.as_deref(), Some(local_agent.as_str()));
+}
+
+#[test]
+fn door_security_judge_requires_blind_pair_universally() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let reserved_ag_opt = table_cell(&policy, "door_security", "judge", "one_file")
+        .first()
+        .map(|e| e.agent.clone());
+    assert!(
+        reserved_ag_opt.is_some(),
+        "door_security/judge/one_file must be non-empty"
+    );
+    let Some(reserved_agent) = reserved_ag_opt else {
+        return;
+    };
+    let reserved_prov_opt = policy.agents.get(&reserved_agent).map(|a| a.provider.clone());
+    assert!(reserved_prov_opt.is_some(), "reserved agent must exist");
+    let Some(reserved_provider) = reserved_prov_opt else {
+        return;
+    };
+    let pool_prov_opt = policy
+        .agents
+        .values()
+        .find(|info| !info.is_local && !info.scarce)
+        .map(|info| info.provider.clone());
+    assert!(pool_prov_opt.is_some(), "policy must define a primary pool provider");
+    let Some(pool_provider) = pool_prov_opt else {
+        return;
+    };
+
+    // 1. Healthy reserved provider -> distinct pair AND blind_pair_required=true.
+    let d_dual = pick_agent(
+        &AgentPickRequest {
+            area: "door_security".to_owned(),
+            role: "judge".to_owned(),
+            difficulty: "several".to_owned(),
+            quota_readings: healthy_cloud_quota(&policy),
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(!d_dual.refused);
+    assert!(d_dual.blind_pair_required);
+    assert!(
+        d_dual.pair.is_some(),
+        "door_security judge must return a reviewer pair"
+    );
+    if let Some(ref pair) = d_dual.pair {
+        assert_eq!(pair.len(), 2);
+        assert_ne!(pair.first(), pair.get(1));
+    }
+
+    // 2. Exhausted reserved provider -> blind instance pair AND blind_pair_required=true.
+    let d_blind = pick_agent(
+        &AgentPickRequest {
+            area: "door_security".to_owned(),
+            role: "judge".to_owned(),
+            difficulty: "several".to_owned(),
+            quota_readings: QuotaInput::Readings(vec![
+                make_reading(
+                    &pool_provider,
+                    "7d",
+                    10_080,
+                    20.0,
+                    "2026-12-31T06:55:00Z",
+                    "2027-01-04T07:00:00Z",
+                ),
+                make_reading(
+                    &reserved_provider,
+                    "7d",
+                    10_080,
+                    96.0,
+                    "2026-12-31T06:55:00Z",
+                    "2027-01-04T07:00:00Z",
+                ),
+            ]),
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(!d_blind.refused);
+    assert!(d_blind.blind_pair_required);
+    assert!(
+        d_blind.pair.is_some(),
+        "door_security blind judge must return a reviewer pair"
+    );
+    if let Some(ref pair) = d_blind.pair {
+        assert_eq!(pair.len(), 2);
+        assert_ne!(pair.first(), pair.get(1));
+    }
+
+    // 3. owner_pick on door_security judge -> distinct pair AND blind_pair_required=true.
+    let d_owner_dual = pick_agent(
+        &AgentPickRequest {
+            area: "door_security".to_owned(),
+            role: "judge".to_owned(),
+            difficulty: "several".to_owned(),
+            owner_pick: Some(reserved_agent),
+            quota_readings: healthy_cloud_quota(&policy),
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(!d_owner_dual.refused);
+    assert!(d_owner_dual.blind_pair_required);
+    assert!(
+        d_owner_dual.pair.is_some(),
+        "owner_pick door_security judge must return a reviewer pair"
+    );
+    if let Some(ref pair) = d_owner_dual.pair {
+        assert_eq!(pair.len(), 2);
+        assert_ne!(pair.first(), pair.get(1));
+    }
+
+    // 4. Non-judge roles on door_security keep blind_pair_required=false.
+    for non_judge_role in ["build", "plan"] {
+        let d_other = pick_agent(
+            &AgentPickRequest {
+                area: "door_security".to_owned(),
+                role: non_judge_role.to_owned(),
+                difficulty: "several".to_owned(),
+                quota_readings: healthy_cloud_quota(&policy),
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(!d_other.refused);
+        assert!(
+            !d_other.blind_pair_required,
+            "door_security/{non_judge_role} must keep blind_pair_required=false"
+        );
+        assert!(d_other.pair.is_none());
+    }
 }

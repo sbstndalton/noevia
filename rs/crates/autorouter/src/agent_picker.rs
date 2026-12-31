@@ -231,9 +231,9 @@ struct RawPolicy {
     #[serde(default)]
     pub refused_areas: Vec<String>,
     #[serde(default)]
-    pub novie_model_path_patterns: Vec<String>,
+    pub novie_model_path_patterns: Option<Vec<String>>,
     #[serde(default)]
-    pub private_path_patterns: Vec<String>,
+    pub private_path_patterns: Option<Vec<String>>,
     pub agents: BTreeMap<String, PolicyAgent>,
     #[serde(default)]
     pub agent_aliases: BTreeMap<String, String>,
@@ -306,14 +306,81 @@ impl AgentPickerPolicy {
     pub fn from_json_str(raw: &str) -> Result<Self, AgentPickerError> {
         let parsed: RawPolicy =
             serde_json::from_str(raw).map_err(|e| AgentPickerError::Json(e.to_string()))?;
+
+        match parsed.schema_version {
+            Some(SCHEMA_VERSION) => {}
+            Some(other) => {
+                return Err(AgentPickerError::InvalidPolicy(format!(
+                    "unsupported schema_version {other} (expected {SCHEMA_VERSION})"
+                )));
+            }
+            None => {
+                return Err(AgentPickerError::InvalidPolicy(format!(
+                    "missing required schema_version (expected {SCHEMA_VERSION})"
+                )));
+            }
+        }
+
         if parsed.agents.is_empty() || parsed.table.is_empty() {
             return Err(AgentPickerError::InvalidPolicy(
                 "policy must define non-empty agents and table".to_owned(),
             ));
         }
 
-        let mut novie_model_patterns = Vec::with_capacity(parsed.novie_model_path_patterns.len());
-        for pat in &parsed.novie_model_path_patterns {
+        if parsed.valid_areas.is_empty()
+            || parsed.valid_roles.is_empty()
+            || parsed.valid_difficulties.is_empty()
+        {
+            return Err(AgentPickerError::InvalidPolicy(
+                "policy must define non-empty valid_areas, valid_roles, and valid_difficulties"
+                    .to_owned(),
+            ));
+        }
+
+        let raw_novie_patterns = parsed
+            .novie_model_path_patterns
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                AgentPickerError::InvalidPolicy(
+                    "policy must define non-empty novie_model_path_patterns".to_owned(),
+                )
+            })?;
+
+        let raw_private_patterns = parsed
+            .private_path_patterns
+            .as_deref()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                AgentPickerError::InvalidPolicy(
+                    "policy must define non-empty private_path_patterns".to_owned(),
+                )
+            })?;
+
+        for (area, by_role) in &parsed.table {
+            for (role, by_diff) in by_role {
+                for (diff, entries) in by_diff {
+                    let mut seen_agents: BTreeSet<&str> = BTreeSet::new();
+                    for entry in entries {
+                        if !parsed.agents.contains_key(&entry.agent) {
+                            return Err(AgentPickerError::InvalidPolicy(format!(
+                                "table cell {area}/{role}/{diff} references unknown agent '{}'",
+                                entry.agent
+                            )));
+                        }
+                        if !seen_agents.insert(entry.agent.as_str()) {
+                            return Err(AgentPickerError::InvalidPolicy(format!(
+                                "table cell {area}/{role}/{diff} contains duplicate candidate agent '{}'",
+                                entry.agent
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut novie_model_patterns = Vec::with_capacity(raw_novie_patterns.len());
+        for pat in raw_novie_patterns {
             novie_model_patterns.push(MiniRegex::compile(pat).map_err(|message| {
                 AgentPickerError::InvalidPattern {
                     pattern: pat.clone(),
@@ -322,8 +389,8 @@ impl AgentPickerPolicy {
             })?);
         }
 
-        let mut private_path_patterns = Vec::with_capacity(parsed.private_path_patterns.len());
-        for pat in &parsed.private_path_patterns {
+        let mut private_path_patterns = Vec::with_capacity(raw_private_patterns.len());
+        for pat in raw_private_patterns {
             private_path_patterns.push(MiniRegex::compile(pat).map_err(|message| {
                 AgentPickerError::InvalidPattern {
                     pattern: pat.clone(),
@@ -335,7 +402,7 @@ impl AgentPickerPolicy {
         let roles = derive_roles(&parsed);
 
         Ok(Self {
-            schema_version: parsed.schema_version.unwrap_or(SCHEMA_VERSION),
+            schema_version: SCHEMA_VERSION,
             thresholds: parsed.thresholds,
             valid_areas: parsed.valid_areas.into_iter().collect(),
             valid_roles: parsed.valid_roles.into_iter().collect(),
@@ -355,6 +422,9 @@ impl AgentPickerPolicy {
     }
 
     /// Normalize a raw agent identifier (strips `#instance` suffix and applies policy aliases).
+    ///
+    /// Instance-only inputs such as `"#1"` or `"#"` do NOT normalize to `None`; they are
+    /// returned as unknown tokens so callers (`builder`, `exclude`, `owner_pick`) fail closed.
     #[must_use]
     pub fn normalize_agent(&self, raw: &str) -> Option<String> {
         let token = raw.trim().to_ascii_lowercase();
@@ -366,7 +436,7 @@ impl AgentPickerPolicy {
             .next()
             .map_or("", str::trim);
         if base.is_empty() {
-            return None;
+            return Some(token);
         }
         if self.agents.contains_key(base) {
             return Some(base.to_owned());
@@ -890,13 +960,33 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
     let diff_norm = req.difficulty.trim().to_ascii_lowercase();
     let mut walls_applied: Vec<String> = Vec::new();
 
+    // Sanitize enum fields BEFORE constructing any refusal decision or telemetry row so
+    // unvalidated caller text can never leak into `area`, `role`, `difficulty`, or `reason`.
+    let safe_area = if policy.valid_areas.contains(&area_norm)
+        || policy.refused_areas.contains(&area_norm)
+    {
+        area_norm.as_str()
+    } else {
+        "<invalid>"
+    };
+    let safe_role = if policy.valid_roles.contains(&role_norm) {
+        role_norm.as_str()
+    } else {
+        "<invalid>"
+    };
+    let safe_diff = if policy.valid_difficulties.contains(&diff_norm) {
+        diff_norm.as_str()
+    } else {
+        "<invalid>"
+    };
+
     // --- HARD WALL 0: Never select or change Novie's own model ---
     if policy.refused_areas.contains(&area_norm) {
         walls_applied.push("novie_model_wall".to_owned());
         return refusal_result(RefusalParams {
-            area: &area_norm,
-            role: &role_norm,
-            difficulty: &diff_norm,
+            area: safe_area,
+            role: safe_role,
+            difficulty: safe_diff,
             private: req.private,
             all_at_home: req.all_at_home,
             wall_violation: "novie_model_wall",
@@ -911,9 +1001,9 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
     if policy.matches_novie_model_path(&req.files) {
         walls_applied.push("novie_model_wall".to_owned());
         return refusal_result(RefusalParams {
-            area: &area_norm,
-            role: &role_norm,
-            difficulty: &diff_norm,
+            area: safe_area,
+            role: safe_role,
+            difficulty: safe_diff,
             private: req.private,
             all_at_home: req.all_at_home,
             wall_violation: "novie_model_wall",
@@ -930,16 +1020,6 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
 
     // Validate enums after Novie-model refusal check (never echo raw unvalidated text)
     if !policy.valid_areas.contains(&area_norm) {
-        let safe_role = if policy.valid_roles.contains(&role_norm) {
-            role_norm.as_str()
-        } else {
-            "<invalid>"
-        };
-        let safe_diff = if policy.valid_difficulties.contains(&diff_norm) {
-            diff_norm.as_str()
-        } else {
-            "<invalid>"
-        };
         return refusal_result(RefusalParams {
             area: "<invalid>",
             role: safe_role,
@@ -956,11 +1036,6 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
         });
     }
     if !policy.valid_roles.contains(&role_norm) {
-        let safe_diff = if policy.valid_difficulties.contains(&diff_norm) {
-            diff_norm.as_str()
-        } else {
-            "<invalid>"
-        };
         return refusal_result(RefusalParams {
             area: &area_norm,
             role: "<invalid>",
@@ -1372,7 +1447,9 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
         {
             continue;
         }
-        eligible.push(ag.clone());
+        if !eligible.iter().any(|existing| existing == ag) {
+            eligible.push(ag.clone());
+        }
     }
 
     if let Some(sp) = specialist_ag {
@@ -1477,18 +1554,107 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
         }
     };
 
-    // --- OWNER PICK OVERRIDE (always wins inside hard walls) ---
+    // --- OWNER PICK OVERRIDE (always wins inside hard walls & cloud quota fail-closed) ---
     if let Some(owner) = owner_norm {
         walls_applied.push("owner_pick".to_owned());
         let owner_info = policy.agents.get(&owner);
+        let owner_is_local = owner_info.is_some_and(|i| i.is_local);
         let owner_thinking = thinking_by_agent.get(&owner).cloned().unwrap_or_else(|| {
             owner_info.map_or_else(|| "high".to_owned(), |i| i.default_thinking.clone())
         });
         let owner_pq = owner_info.and_then(|i| quotas.get(&i.provider));
-        let quota_note = match owner_pq {
-            Some(pq) if !pq.available => format!(" (quota override: {})", pq.reason),
-            _ => String::new(),
-        };
+
+        // Cloud owner_pick quota wall (Coordinator ruling 2026-12-31 04:09 AM ET):
+        // Fail closed whenever cloud quota is missing/stale/unavailable (unless
+        // `allow_offline_policy` allows offline fallback) or >=95% exhausted (always refused).
+        if !owner_is_local {
+            let owner_reserved_5h_blocked = reserved_5h_fail_closed
+                && owner_info.is_some_and(|i| reserved_prov == Some(i.provider.as_str()))
+                && !req.allow_offline_policy;
+            match owner_pq {
+                Some(pq) if !pq.available => {
+                    walls_applied.push("owner_pick_quota_wall".to_owned());
+                    let (wall_violation, reason) = match pq.quota_status.as_str() {
+                        "exhausted" => (
+                            "owner_pick_quota_exhausted",
+                            format!(
+                                "refused: owner-pick '{owner}' blocked by exhausted cloud quota ({})",
+                                pq.reason
+                            ),
+                        ),
+                        "stale" => (
+                            "owner_pick_quota_stale",
+                            format!(
+                                "refused: owner-pick '{owner}' blocked by stale cloud quota ({}; set allow_offline_policy to override)",
+                                pq.reason
+                            ),
+                        ),
+                        _ => (
+                            "owner_pick_quota_unavailable",
+                            format!(
+                                "refused: owner-pick '{owner}' blocked by missing/unavailable cloud quota ({})",
+                                pq.reason
+                            ),
+                        ),
+                    };
+                    return refusal_result(RefusalParams {
+                        area: &area_norm,
+                        role: &role_norm,
+                        difficulty: &diff_norm,
+                        private: is_private,
+                        all_at_home: req.all_at_home,
+                        wall_violation,
+                        reason,
+                        walls_applied,
+                        quota_mode: &quota_mode,
+                        quota_status: pq.quota_status.as_str(),
+                        provider_quota_status,
+                        time_budget_min,
+                    });
+                }
+                None => {
+                    walls_applied.push("owner_pick_quota_wall".to_owned());
+                    return refusal_result(RefusalParams {
+                        area: &area_norm,
+                        role: &role_norm,
+                        difficulty: &diff_norm,
+                        private: is_private,
+                        all_at_home: req.all_at_home,
+                        wall_violation: "owner_pick_quota_unavailable",
+                        reason: format!(
+                            "refused: owner-pick '{owner}' blocked by unknown cloud provider quota"
+                        ),
+                        walls_applied,
+                        quota_mode: &quota_mode,
+                        quota_status: "unknown",
+                        provider_quota_status,
+                        time_budget_min,
+                    });
+                }
+                Some(pq) if owner_reserved_5h_blocked => {
+                    walls_applied.push("owner_pick_quota_wall".to_owned());
+                    return refusal_result(RefusalParams {
+                        area: &area_norm,
+                        role: &role_norm,
+                        difficulty: &diff_norm,
+                        private: is_private,
+                        all_at_home: req.all_at_home,
+                        wall_violation: "owner_pick_quota_unavailable",
+                        reason: format!(
+                            "refused: owner-pick '{owner}' blocked by unknown reserved-provider 5h quota ({})",
+                            pq.reason
+                        ),
+                        walls_applied,
+                        quota_mode: &quota_mode,
+                        quota_status: pq.quota_status.as_str(),
+                        provider_quota_status,
+                        time_budget_min,
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+
         let mut others: Vec<String> = eligible
             .iter()
             .filter(|a| a.as_str() != owner.as_str())
@@ -1507,22 +1673,28 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
         }
 
         if dual_review {
-            if let Some(partner) = others.first().cloned() {
-                let third = others.get(1).cloned();
+            if let Some(partner) = others.iter().find(|a| a.as_str() != owner.as_str()).cloned() {
+                let third = others
+                    .iter()
+                    .find(|a| a.as_str() != owner.as_str() && a.as_str() != partner.as_str())
+                    .cloned();
                 let reason = format!(
-                    "owner-pick override: {owner}{quota_note}; paired with distinct reviewer {partner}"
+                    "owner-pick override: {owner}; paired with distinct reviewer {partner}"
                 );
-                return build_success(
-                    owner.clone(),
-                    owner_thinking,
-                    Some(partner.clone()),
-                    third,
-                    reason,
-                    Some(vec![owner, partner]),
-                    false,
-                    false,
-                    walls_applied,
-                );
+                // Defensive pair invariant + universal door_security blind-pair wall.
+                if owner != partner {
+                    return build_success(
+                        owner.clone(),
+                        owner_thinking,
+                        Some(partner.clone()),
+                        third,
+                        reason,
+                        Some(vec![owner, partner]),
+                        true,
+                        false,
+                        walls_applied,
+                    );
+                }
             }
             if policy.roles.blind_pair_agent.as_deref() == Some(owner.as_str())
                 && passes_hard_walls(&owner)
@@ -1531,19 +1703,21 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
                 let p2 = format!("{owner}#2");
                 let titled = title_case(&owner);
                 let reason = format!(
-                    "owner-pick override: {owner}{quota_note}; two separate blind {titled} instances required"
+                    "owner-pick override: {owner}; two separate blind {titled} instances required"
                 );
-                return build_success(
-                    p1.clone(),
-                    owner_thinking,
-                    Some(p2.clone()),
-                    None,
-                    reason,
-                    Some(vec![p1, p2]),
-                    true,
-                    false,
-                    walls_applied,
-                );
+                if p1 != p2 {
+                    return build_success(
+                        p1.clone(),
+                        owner_thinking,
+                        Some(p2.clone()),
+                        None,
+                        reason,
+                        Some(vec![p1, p2]),
+                        true,
+                        false,
+                        walls_applied,
+                    );
+                }
             }
             return refusal_result(RefusalParams {
                 area: &area_norm,
@@ -1564,7 +1738,7 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
 
         let second = others.first().cloned();
         let third = others.get(1).cloned();
-        let reason = format!("owner-pick override: {owner}{quota_note}");
+        let reason = format!("owner-pick override: {owner}");
         return build_success(
             owner,
             owner_thinking,
@@ -1578,12 +1752,13 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
         );
     }
 
-    // --- SPECIAL HARD WALL: door_security + judge requires TWO distinct reviewers ---
+    // --- SPECIAL HARD WALL: door_security + judge requires TWO distinct blind reviewers ---
     if dual_review {
         if local_only_wall {
-            let local_reviewers: Vec<&String> = eligible
+            let local_reviewers: BTreeSet<&str> = eligible
                 .iter()
                 .filter(|a| policy.agents.get(a.as_str()).is_some_and(|i| i.is_local))
+                .map(String::as_str)
                 .collect();
             if local_reviewers.len() < 2 {
                 let reason = if is_private {
@@ -1645,46 +1820,62 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
                     let reason = format!(
                         "{reason_prefix}door_security dual blind {titled} pair ({rp_name} {reserved_why})"
                     );
+                    if p1 != p2 {
+                        return build_success(
+                            p1.clone(),
+                            thinking,
+                            Some(p2.clone()),
+                            fallback_third,
+                            reason,
+                            Some(vec![p1, p2]),
+                            true,
+                            false,
+                            walls_applied,
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some(first) = eligible.first().cloned() {
+            if let Some(second) = eligible
+                .iter()
+                .skip(1)
+                .find(|a| a.as_str() != first.as_str())
+                .cloned()
+            {
+                let third = eligible
+                    .iter()
+                    .find(|a| a.as_str() != first.as_str() && a.as_str() != second.as_str())
+                    .cloned();
+                let reason_prefix = if area_completed_count < few_min {
+                    "baseline policy table (few results); "
+                } else {
+                    ""
+                };
+                let thinking = thinking_by_agent
+                    .get(&first)
+                    .cloned()
+                    .unwrap_or_else(|| "high".to_owned());
+                let reason = format!(
+                    "{reason_prefix}door_security dual distinct reviewers ({first} + {second})"
+                );
+                // Defensive pair invariant + universal door_security blind-pair wall
+                // (Coordinator ruling 2026-12-31 04:09 AM ET).
+                if first != second {
                     return build_success(
-                        p1.clone(),
+                        first.clone(),
                         thinking,
-                        Some(p2.clone()),
-                        fallback_third,
+                        Some(second.clone()),
+                        third,
                         reason,
-                        Some(vec![p1, p2]),
+                        Some(vec![first, second]),
                         true,
                         false,
                         walls_applied,
                     );
                 }
             }
-        }
-
-        if let (Some(first), Some(second)) = (eligible.first().cloned(), eligible.get(1).cloned()) {
-            let third = eligible.get(2).cloned();
-            let reason_prefix = if area_completed_count < few_min {
-                "baseline policy table (few results); "
-            } else {
-                ""
-            };
-            let thinking = thinking_by_agent
-                .get(&first)
-                .cloned()
-                .unwrap_or_else(|| "high".to_owned());
-            let reason = format!(
-                "{reason_prefix}door_security dual distinct reviewers ({first} + {second})"
-            );
-            return build_success(
-                first.clone(),
-                thinking,
-                Some(second.clone()),
-                third,
-                reason,
-                Some(vec![first, second]),
-                false,
-                false,
-                walls_applied,
-            );
         }
 
         return refusal_result(RefusalParams {
@@ -3076,11 +3267,14 @@ fn title_case(s: &str) -> String {
     }
 }
 
+/// IEEE 754 exact decimal banker's rounding (round-half-to-even), matching Python
+/// `round(val, decimals)` verbatim without intermediate `val * 10^d` double-rounding.
 fn py_round(val: f64, decimals: u32) -> f64 {
-    let factor = 10_f64.powi(i32::try_from(decimals).unwrap_or(0));
-    let scaled = val * factor;
-    let rounded = scaled.round_ties_even();
-    rounded / factor
+    if !val.is_finite() || val.abs() >= 4_503_599_627_370_496.0 {
+        return val;
+    }
+    let prec = usize::try_from(decimals).unwrap_or(0);
+    format!("{val:.prec$}").parse::<f64>().unwrap_or(val)
 }
 
 fn format_py_float(val: f64) -> String {
@@ -3099,7 +3293,7 @@ fn format_py_general(val: f64) -> String {
     }
 }
 
-fn normalize_path(path_str: &str) -> String {
+fn collapse_slashes_lower(path_str: &str) -> String {
     let trimmed = path_str.trim();
     let mut out = String::with_capacity(trimmed.len());
     let mut prev_slash = false;
@@ -3120,10 +3314,55 @@ fn normalize_path(path_str: &str) -> String {
     out
 }
 
+/// Normalize POSIX dot-segments (`.` and `..`), backslashes, duplicate slashes, and
+/// Unicode case before matching path-based security/privacy walls.
+fn normalize_path(path_str: &str) -> String {
+    let collapsed = collapse_slashes_lower(path_str);
+    if collapsed.is_empty() {
+        return collapsed;
+    }
+    let is_abs = collapsed.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in collapsed.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                if let Some(&last) = parts.last() {
+                    if last != ".." {
+                        parts.pop();
+                    } else if !is_abs {
+                        parts.push("..");
+                    }
+                } else if !is_abs {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        if is_abs {
+            "/".to_owned()
+        } else {
+            ".".to_owned()
+        }
+    } else if is_abs {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
+}
+
 fn matches_any_pattern(paths: &[String], patterns: &[MiniRegex]) -> bool {
     for p in paths {
         let norm = normalize_path(p);
         if patterns.iter().any(|rx| rx.is_match(&norm)) {
+            return true;
+        }
+        // Fail closed on raw slash-collapsed form too (guards against symlink traversal
+        // like `var/lib/noevia-diary/../other`).
+        let raw = collapse_slashes_lower(p);
+        if raw != norm && patterns.iter().any(|rx| rx.is_match(&raw)) {
             return true;
         }
     }
@@ -3246,6 +3485,18 @@ const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 // Zero-dependency linear-time Thompson NFA regex engine for policy path walls
 // ---------------------------------------------------------------------------
 
+/// Maximum group nesting depth permitted in policy regex patterns.
+const MAX_REGEX_DEPTH: usize = 32;
+
+/// Maximum explicit `{m,n}` repeat bound permitted in policy regex patterns.
+const MAX_REGEX_REPEAT: usize = 64;
+
+/// Maximum compiled NFA states per pattern (prevents multiplicative quantifier blowup).
+const MAX_NFA_STATES: usize = 2_048;
+
+/// Maximum per-match NFA state steps before failing closed (`true`).
+const MAX_NFA_MATCH_STEPS: usize = 10_000;
+
 #[derive(Debug, Clone)]
 enum CharMatcher {
     AnyNonNewline,
@@ -3271,14 +3522,17 @@ impl CharMatcher {
             Self::AnyNonNewline => ch != '\n',
             Self::Literal(expected) => ch == *expected,
             Self::Digit(neg) => ch.is_ascii_digit() ^ *neg,
-            Self::Word(neg) => (ch.is_ascii_alphanumeric() || ch == '_') ^ *neg,
+            Self::Word(neg) => (ch.is_alphanumeric() || ch == '_') ^ *neg,
             Self::Space(neg) => ch.is_whitespace() ^ *neg,
             Self::Class { negated, items } => {
                 let hit = items.iter().any(|item| match item {
                     ClassItem::Single(c) => ch == *c,
-                    ClassItem::Range(lo, hi) => ch >= *lo && ch <= *hi,
+                    ClassItem::Range(lo, hi) => {
+                        (ch >= *lo && ch <= *hi)
+                            || ch.to_uppercase().any(|u| u >= *lo && u <= *hi)
+                    }
                     ClassItem::Digit(n) => ch.is_ascii_digit() ^ *n,
-                    ClassItem::Word(n) => (ch.is_ascii_alphanumeric() || ch == '_') ^ *n,
+                    ClassItem::Word(n) => (ch.is_alphanumeric() || ch == '_') ^ *n,
                     ClassItem::Space(n) => ch.is_whitespace() ^ *n,
                 });
                 hit ^ *negated
@@ -3314,7 +3568,8 @@ enum Ast {
 
 /// Linear-time case-insensitive regex matcher supporting the full regular subset used by
 /// `policy.json` path walls (`(?:...)`, `|`, `^`, `$`, `.`, `[...]`, `\d`, `\w`, `\s`,
-/// `*`, `+`, `?`, `{m,n}`) with zero backtracking and zero external crate dependencies.
+/// `*`, `+`, `?`, `{m,n}`) with explicit depth, state, and step limits and zero external
+/// crate dependencies.
 #[derive(Debug, Clone)]
 struct MiniRegex {
     states: Vec<NfaState>,
@@ -3324,18 +3579,25 @@ struct MiniRegex {
 impl MiniRegex {
     fn compile(pattern: &str) -> Result<Self, String> {
         let chars: Vec<char> = pattern.chars().collect();
-        let mut parser = RegexParser { chars, pos: 0 };
+        let mut parser = RegexParser {
+            chars,
+            pos: 0,
+            depth: 0,
+        };
         let ast = parser.parse_alt()?;
         if parser.pos < parser.chars.len() {
             return Err(format!("unexpected trailing character at {}", parser.pos));
         }
         let mut states = Vec::new();
-        let accept = push_state(&mut states, NfaState::Match);
-        let start = compile_ast(&ast, accept, &mut states);
+        let accept = push_state(&mut states, NfaState::Match)?;
+        let start = compile_ast(&ast, accept, &mut states, 0)?;
         Ok(Self { states, start })
     }
 
     /// Case-insensitive substring search (matching Python `re.search(..., re.IGNORECASE)`).
+    ///
+    /// Enforces `MAX_NFA_MATCH_STEPS` per match and fails closed (`true`) if exceeded so
+    /// pathological inputs can never bypass path-based security/privacy walls.
     fn is_match(&self, text: &str) -> bool {
         let chars: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
         let len = chars.len();
@@ -3343,12 +3605,13 @@ impl MiniRegex {
         let mut current = vec![false; num_states];
         let mut next = vec![false; num_states];
         let mut stack = Vec::with_capacity(num_states);
+        let mut steps: usize = 0;
 
         for pos in 0..=len {
             if let Some(slot) = current.get_mut(self.start) {
                 *slot = true;
             }
-            if self.epsilon_closure(&mut current, &mut stack, pos == 0, pos == len) {
+            if self.epsilon_closure(&mut current, &mut stack, pos == 0, pos == len, &mut steps) {
                 return true;
             }
             let Some(&ch) = chars.get(pos) else {
@@ -3358,6 +3621,10 @@ impl MiniRegex {
             for (idx, active) in current.iter().enumerate() {
                 if !*active {
                     continue;
+                }
+                steps = steps.saturating_add(1);
+                if steps > MAX_NFA_MATCH_STEPS {
+                    return true;
                 }
                 if let Some(NfaState::Consume(matcher, out)) = self.states.get(idx) {
                     if matcher.matches(ch) {
@@ -3378,6 +3645,7 @@ impl MiniRegex {
         stack: &mut Vec<usize>,
         at_start: bool,
         at_end: bool,
+        steps: &mut usize,
     ) -> bool {
         stack.clear();
         for (idx, is_on) in active.iter().enumerate() {
@@ -3386,6 +3654,10 @@ impl MiniRegex {
             }
         }
         while let Some(idx) = stack.pop() {
+            *steps = steps.saturating_add(1);
+            if *steps > MAX_NFA_MATCH_STEPS {
+                return true;
+            }
             match self.states.get(idx) {
                 Some(NfaState::Match) => return true,
                 Some(NfaState::Jump(dst)) => {
@@ -3433,43 +3705,58 @@ impl MiniRegex {
     }
 }
 
-fn push_state(states: &mut Vec<NfaState>, st: NfaState) -> usize {
+fn push_state(states: &mut Vec<NfaState>, st: NfaState) -> Result<usize, String> {
+    if states.len() >= MAX_NFA_STATES {
+        return Err(format!(
+            "compiled regex exceeds maximum NFA state limit ({MAX_NFA_STATES})"
+        ));
+    }
     let idx = states.len();
     states.push(st);
-    idx
+    Ok(idx)
 }
 
-fn compile_ast(ast: &Ast, next: usize, states: &mut Vec<NfaState>) -> usize {
+fn compile_ast(
+    ast: &Ast,
+    next: usize,
+    states: &mut Vec<NfaState>,
+    depth: usize,
+) -> Result<usize, String> {
+    if depth > MAX_REGEX_DEPTH + 16 {
+        return Err(format!(
+            "regex AST compilation depth exceeds limit ({MAX_REGEX_DEPTH})"
+        ));
+    }
     match ast {
-        Ast::Empty => next,
+        Ast::Empty => Ok(next),
         Ast::Atom(m) => push_state(states, NfaState::Consume(m.clone(), next)),
         Ast::AnchorStart => push_state(states, NfaState::AnchorStart(next)),
         Ast::AnchorEnd => push_state(states, NfaState::AnchorEnd(next)),
         Ast::Seq(items) => {
             let mut cur = next;
             for item in items.iter().rev() {
-                cur = compile_ast(item, cur, states);
+                cur = compile_ast(item, cur, states, depth + 1)?;
             }
-            cur
+            Ok(cur)
         }
         Ast::Alt(branches) => {
             let mut iter = branches.iter().rev();
             let Some(last) = iter.next() else {
-                return next;
+                return Ok(next);
             };
-            let mut cur = compile_ast(last, next, states);
+            let mut cur = compile_ast(last, next, states, depth + 1)?;
             for branch in iter {
-                let b_start = compile_ast(branch, next, states);
-                cur = push_state(states, NfaState::Split(b_start, cur));
+                let b_start = compile_ast(branch, next, states, depth + 1)?;
+                cur = push_state(states, NfaState::Split(b_start, cur))?;
             }
-            cur
+            Ok(cur)
         }
         Ast::Repeat { inner, min, max } => {
             let mut tail = next;
             match max {
                 None => {
-                    let split = push_state(states, NfaState::Jump(next));
-                    let body = compile_ast(inner, split, states);
+                    let split = push_state(states, NfaState::Jump(next))?;
+                    let body = compile_ast(inner, split, states, depth + 1)?;
                     if let Some(slot) = states.get_mut(split) {
                         *slot = NfaState::Split(body, next);
                     }
@@ -3478,15 +3765,15 @@ fn compile_ast(ast: &Ast, next: usize, states: &mut Vec<NfaState>) -> usize {
                 Some(max_n) => {
                     let opt_count = max_n.saturating_sub(*min);
                     for _ in 0..opt_count {
-                        let body = compile_ast(inner, tail, states);
-                        tail = push_state(states, NfaState::Split(body, tail));
+                        let body = compile_ast(inner, tail, states, depth + 1)?;
+                        tail = push_state(states, NfaState::Split(body, tail))?;
                     }
                 }
             }
             for _ in 0..*min {
-                tail = compile_ast(inner, tail, states);
+                tail = compile_ast(inner, tail, states, depth + 1)?;
             }
-            tail
+            Ok(tail)
         }
     }
 }
@@ -3494,6 +3781,7 @@ fn compile_ast(ast: &Ast, next: usize, states: &mut Vec<NfaState>) -> usize {
 struct RegexParser {
     chars: Vec<char>,
     pos: usize,
+    depth: usize,
 }
 
 impl RegexParser {
@@ -3548,6 +3836,12 @@ impl RegexParser {
             '$' => Ok(Ast::AnchorEnd),
             '.' => Ok(Ast::Atom(CharMatcher::AnyNonNewline)),
             '(' => {
+                self.depth += 1;
+                if self.depth > MAX_REGEX_DEPTH {
+                    return Err(format!(
+                        "regex nesting depth exceeds limit ({MAX_REGEX_DEPTH})"
+                    ));
+                }
                 if self.peek() == Some('?') {
                     self.pos += 1;
                     if self.next() != Some(':') {
@@ -3558,12 +3852,25 @@ impl RegexParser {
                 if self.next() != Some(')') {
                     return Err("unclosed group '('".to_owned());
                 }
+                self.depth -= 1;
                 Ok(inner)
             }
             '[' => self.parse_class(),
             '\\' => self.parse_escape(),
             '*' | '+' | '?' => Err(format!("unexpected quantifier '{ch}'")),
-            other => Ok(Ast::Atom(CharMatcher::Literal(to_lower_char(other)))),
+            other => {
+                let lowered: Vec<char> = other.to_lowercase().collect();
+                if let [single] = lowered.as_slice() {
+                    Ok(Ast::Atom(CharMatcher::Literal(*single)))
+                } else {
+                    Ok(Ast::Seq(
+                        lowered
+                            .into_iter()
+                            .map(|c| Ast::Atom(CharMatcher::Literal(c)))
+                            .collect(),
+                    ))
+                }
+            }
         }
     }
 
@@ -3581,7 +3888,10 @@ impl RegexParser {
             'n' => CharMatcher::Literal('\n'),
             'r' => CharMatcher::Literal('\r'),
             't' => CharMatcher::Literal('\t'),
-            other => CharMatcher::Literal(to_lower_char(other)),
+            other if other.is_ascii_punctuation() => CharMatcher::Literal(other),
+            other => {
+                return Err(format!("unsupported regex escape '\\{other}'"));
+            }
         };
         Ok(Ast::Atom(matcher))
     }
@@ -3603,44 +3913,61 @@ impl RegexParser {
                 break;
             }
             first = false;
-            let item = if ch == '\\' {
+            let (raw_single, item) = if ch == '\\' {
                 let Some(esc) = self.next() else {
                     return Err("dangling escape in character class".to_owned());
                 };
                 match esc {
-                    'd' => ClassItem::Digit(false),
-                    'D' => ClassItem::Digit(true),
-                    'w' => ClassItem::Word(false),
-                    'W' => ClassItem::Word(true),
-                    's' => ClassItem::Space(false),
-                    'S' => ClassItem::Space(true),
-                    'n' => ClassItem::Single('\n'),
-                    'r' => ClassItem::Single('\r'),
-                    't' => ClassItem::Single('\t'),
-                    other => ClassItem::Single(to_lower_char(other)),
+                    'd' => (None, ClassItem::Digit(false)),
+                    'D' => (None, ClassItem::Digit(true)),
+                    'w' => (None, ClassItem::Word(false)),
+                    'W' => (None, ClassItem::Word(true)),
+                    's' => (None, ClassItem::Space(false)),
+                    'S' => (None, ClassItem::Space(true)),
+                    'n' => (Some('\n'), ClassItem::Single('\n')),
+                    'r' => (Some('\r'), ClassItem::Single('\r')),
+                    't' => (Some('\t'), ClassItem::Single('\t')),
+                    other if other.is_ascii_punctuation() => {
+                        (Some(other), ClassItem::Single(other))
+                    }
+                    other => {
+                        return Err(format!(
+                            "unsupported regex escape '\\{other}' in character class"
+                        ));
+                    }
                 }
             } else {
-                ClassItem::Single(to_lower_char(ch))
+                (Some(ch), ClassItem::Single(to_lower_char(ch)))
             };
 
-            if let ClassItem::Single(lo) = item {
+            if let Some(lo_raw) = raw_single {
                 if self.peek() == Some('-') && self.chars.get(self.pos + 1) != Some(&']') {
                     self.pos += 1;
-                    let Some(hi_raw) = self.next() else {
+                    let Some(hi_raw_ch) = self.next() else {
                         return Err("unclosed range in character class".to_owned());
                     };
-                    let hi = if hi_raw == '\\' {
+                    let hi_raw = if hi_raw_ch == '\\' {
                         let Some(esc) = self.next() else {
                             return Err("dangling escape in range".to_owned());
                         };
-                        to_lower_char(esc)
+                        match esc {
+                            'n' => '\n',
+                            'r' => '\r',
+                            't' => '\t',
+                            other if other.is_ascii_punctuation() => other,
+                            other => {
+                                return Err(format!(
+                                    "unsupported regex escape '\\{other}' in character class range"
+                                ));
+                            }
+                        }
                     } else {
-                        to_lower_char(hi_raw)
+                        hi_raw_ch
                     };
-                    if lo > hi {
+                    if lo_raw > hi_raw {
                         return Err("reversed range in character class".to_owned());
                     }
-                    items.push(ClassItem::Range(lo, hi));
+                    items.push(ClassItem::Range(lo_raw, hi_raw));
                     continue;
                 }
             }
@@ -3669,11 +3996,12 @@ impl RegexParser {
             '{' => {
                 let saved = self.pos;
                 self.pos += 1;
-                if let Some(bounds) = self.try_parse_brace_quantifier() {
-                    bounds
-                } else {
-                    self.pos = saved;
-                    return Ok(atom);
+                match self.parse_brace_quantifier()? {
+                    Some(bounds) => bounds,
+                    None => {
+                        self.pos = saved;
+                        return Ok(atom);
+                    }
                 }
             }
             _ => return Ok(atom),
@@ -3694,38 +4022,46 @@ impl RegexParser {
         })
     }
 
-    fn try_parse_brace_quantifier(&mut self) -> Option<(usize, Option<usize>)> {
-        let min = self.parse_digits()?;
-        if min > 64 {
-            return None;
-        }
-        match self.peek()? {
-            '}' => {
+    fn parse_brace_quantifier(&mut self) -> Result<Option<(usize, Option<usize>)>, String> {
+        let saved = self.pos;
+        let Some(min_digits) = self.scan_digit_str() else {
+            self.pos = saved;
+            return Ok(None);
+        };
+        match self.peek() {
+            Some('}') => {
                 self.pos += 1;
-                Some((min, Some(min)))
+                let min = parse_bounded_repeat(&min_digits)?;
+                Ok(Some((min, Some(min))))
             }
-            ',' => {
+            Some(',') => {
                 self.pos += 1;
                 if self.peek() == Some('}') {
                     self.pos += 1;
-                    Some((min, None))
+                    let min = parse_bounded_repeat(&min_digits)?;
+                    Ok(Some((min, None)))
                 } else {
-                    let max = self.parse_digits()?;
-                    if max > 64 {
-                        return None;
+                    let Some(max_digits) = self.scan_digit_str() else {
+                        self.pos = saved;
+                        return Ok(None);
+                    };
+                    if self.next() != Some('}') {
+                        self.pos = saved;
+                        return Ok(None);
                     }
-                    if self.next() == Some('}') {
-                        Some((min, Some(max)))
-                    } else {
-                        None
-                    }
+                    let min = parse_bounded_repeat(&min_digits)?;
+                    let max = parse_bounded_repeat(&max_digits)?;
+                    Ok(Some((min, Some(max))))
                 }
             }
-            _ => None,
+            _ => {
+                self.pos = saved;
+                Ok(None)
+            }
         }
     }
 
-    fn parse_digits(&mut self) -> Option<usize> {
+    fn scan_digit_str(&mut self) -> Option<String> {
         let start = self.pos;
         while self.peek().is_some_and(|c| c.is_ascii_digit()) {
             self.pos += 1;
@@ -3733,9 +4069,20 @@ impl RegexParser {
         if self.pos == start {
             return None;
         }
-        let s: String = self.chars.get(start..self.pos)?.iter().collect();
-        s.parse::<usize>().ok()
+        Some(self.chars.get(start..self.pos)?.iter().collect())
     }
+}
+
+fn parse_bounded_repeat(digits: &str) -> Result<usize, String> {
+    let val = digits.parse::<usize>().map_err(|_| {
+        format!("quantifier bound '{digits}' exceeds maximum ({MAX_REGEX_REPEAT})")
+    })?;
+    if val > MAX_REGEX_REPEAT {
+        return Err(format!(
+            "quantifier bound '{val}' exceeds maximum ({MAX_REGEX_REPEAT})"
+        ));
+    }
+    Ok(val)
 }
 
 fn to_lower_char(ch: char) -> char {
