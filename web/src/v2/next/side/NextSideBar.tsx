@@ -143,7 +143,7 @@ export function NextSideBar({
           )}
         </div>
 
-        {place !== 'search' && (
+        {place !== 'search' && place !== 'code' && (
           <label className="nx-side-search" data-side-search="">
             <Search aria-hidden="true" strokeWidth={1.8} />
             <input

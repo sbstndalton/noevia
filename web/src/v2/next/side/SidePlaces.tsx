@@ -7,7 +7,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type
 import { fetchDiaryMonth, fetchDiarySource } from '../../../shared/api';
 import { splitDays } from '../../../shared/diary-data';
 import { useAgentChannels } from '../../data/agents-channels';
-import { useCodeTasks, useCodeTasksFeed } from '../../data/code-tasks';
+import { useCodeTasksFeed } from '../../data/code-tasks';
 import { useEngineStats } from '../../data/engine-status';
 import { useFeature } from '../../data/features';
 import { useHer } from '../../data/novie-mood';
@@ -30,7 +30,8 @@ import { useTaskLights } from '../../lib/dots/task-lights';
 import { requestArchivedList } from '../../lib/entry-routes';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, type SettingsGroupId, type SettingsPageName } from '../../lib/settings-search';
 import { useIsMobile } from '../../lib/use-mobile';
-import { goPath, useSubroute, type Surface } from '../../shell/routes';
+import { CodeList } from '../../shell/CodeList';
+import { useSubroute, type Surface } from '../../shell/routes';
 import { TASKS_SUB } from '../../shell/nav-list';
 import { selectSettingsPage, settingsSlug } from '../../shell/settings-nav';
 import { herState } from '../her-state';
@@ -503,30 +504,11 @@ function TasksCountsList({ store, locked, query, onGo }: { store: ReturnType<typ
   return <TasksStaticList query={query} onGo={onGo} counts={counts} />;
 }
 
-/** Code place: New thread, projects with their threads and states, settled ones. */
+/** Code place: New thread, Open Code, and the full shared CodeList (waiting-first order, project filter, waitsElsewhere, Show all, notes, Try again). */
 export function CodeSideBody({ page, sub, query, onGo }: { page: Surface | null; sub: readonly string[]; query: string; onGo?: () => void }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
   useCodeTasksFeed(true);
-  const { tasks, loaded, failed } = useCodeTasks();
-  const [activeProject = '', activeTask = ''] = page === 'code' ? sub : ['', ''];
-
-  const filtered = useMemo(() => tasks.filter((x) => matchesQuery(`${x.title} ${x.projectName}`, query, t.locale)), [tasks, query, t.locale]);
-  const openByProject = useMemo(() => {
-    const map = new Map<string, { name: string; rows: typeof tasks }>();
-    for (const row of filtered) {
-      if (row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled') continue;
-      const entry = map.get(row.projectId) ?? { name: row.projectName, rows: [] };
-      entry.rows.push(row);
-      map.set(row.projectId, entry);
-    }
-    return [...map.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name));
-  }, [filtered]);
-
-  const settled = useMemo(
-    () => filtered.filter((row) => row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled').slice(0, 10),
-    [filtered],
-  );
 
   return (
     <div data-side-body="code" data-next-code-list="">
@@ -534,44 +516,8 @@ export function CodeSideBody({ page, sub, query, onGo }: { page: Surface | null;
         <Row id="code-new" icon="code" to="#/code/new" lit={page === 'code' && (!sub[0] || sub[0] === 'new')} onGo={onGo}>{t('projects.code.newTask')}</Row>
       )}
       <Row id="code-room" to="#/agents/more/code" lit={page === 'agents' && sub[0] === 'more' && sub[1] === 'code'} onGo={onGo}>{t('next.side.codeHome')}</Row>
-      {!loaded && <p className="nx-side-note">{t('common.loading')}</p>}
-      {failed && <p className="nx-side-note">{t('next.unknown')}</p>}
-      {openByProject.map(([projectId, group]) => (
-        <div key={projectId}>
-          <h2 className="nx-cat">{group.name}</h2>
-          {group.rows.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              className="nx-line nx-side-line"
-              data-next-line={`code-thread:${row.id}`}
-              aria-current={activeProject === row.projectId && activeTask === row.id ? 'page' : undefined}
-              onClick={() => { goPath('code', row.projectId, row.id); onGo?.(); }}
-            >
-              <span className="nx-side-lead" aria-hidden="true"><span className="nx-side-state" data-state={row.status} /></span>
-              <span className="nx-side-label">{row.title || t('projects.active.codeTask')}</span>
-            </button>
-          ))}
-        </div>
-      ))}
-      {settled.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('projects.code.earlier')}</h2>
-          {settled.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              className="nx-line nx-side-line"
-              data-next-line={`code-settled:${row.id}`}
-              aria-current={activeProject === row.projectId && activeTask === row.id ? 'page' : undefined}
-              onClick={() => { goPath('code', row.projectId, row.id); onGo?.(); }}
-            >
-              <span className="nx-side-lead" aria-hidden="true"><span className="nx-side-state" data-state={row.status} /></span>
-              <span className="nx-side-label">{row.title || t('projects.active.codeTask')}</span>
-            </button>
-          ))}
-        </>
-      )}
+      <div className="nx-side-sep" aria-hidden="true" />
+      <CodeList surface={page} onNavigate={onGo} member={!isAdmin} />
     </div>
   );
 }

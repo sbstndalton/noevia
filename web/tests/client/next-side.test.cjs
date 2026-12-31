@@ -258,7 +258,7 @@ test('side-3: search heading has no lit switcher place, code is gated, channels 
   }
 
   // 5. Search everything has its own side place so no switcher place is lit and the heading says Search.
-  assert.match(barSrc, /\{place !== 'search' && \(\s*<label className="nx-side-search" data-side-search="">/);
+  assert.match(barSrc, /\{place !== 'search' && place !== 'code' && \(\s*<label className="nx-side-search" data-side-search="">/);
   assert.match(barSrc, /case 'search': return t\('next\.menu\.search'\);/);
   assert.match(barSrc, /\{place === 'search' && <div data-side-body="search" \/>\}/);
 });
@@ -345,4 +345,14 @@ test('round1 items 4 & 17: Chat side bar paginates projects/buckets, links Earli
   // Planted faults against the real source.
   assert.equal(checkItem17(placesSrc.replace("lit={on('projects') && !sub[0]}", "lit={on('projects')}")), false, 'planted fault: double-lit Projects must fail');
   assert.equal(checkItem4(placesSrc.replace('data-next-line="projects-more"', 'data-removed="projects-more"')), false, 'planted fault: dropped projects Show more must fail');
+});
+
+test('round1 item 7: CodeSideBody reuses the shared CodeList without duplicate search + planted fault', () => {
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+  const checkCode = (ps, bs) => /<CodeList surface=\{page\} onNavigate=\{onGo\} member=\{!isAdmin\} \/>/.test(ps)
+    && /place !== 'search' && place !== 'code'/.test(bs);
+  assert.equal(checkCode(placesSrc, barSrc), true, 'CodeSideBody renders shared CodeList and hides duplicate outer search');
+  assert.equal(checkCode(placesSrc.replace('<CodeList surface={page}', '<div'), barSrc), false, 'planted fault: removing CodeList must fail');
+  assert.equal(checkCode(placesSrc, barSrc.replace(" && place !== 'code'", '')), false, 'planted fault: duplicate outer search must fail');
 });

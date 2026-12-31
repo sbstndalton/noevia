@@ -338,6 +338,41 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   font-size: 0.875rem;
 }
 
+/* Reused CodeList styled calmly inside the translucent frosted side bar (item 7). */
+.nx-side-shell .code-find {
+  padding: 2px 0 6px;
+}
+.nx-side-shell .code-find > label,
+.nx-side-shell .code-only {
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  border-radius: var(--nx-radius-chip);
+  color: var(--nx-side-note);
+  min-height: 44px;
+}
+.nx-side-shell .code-row {
+  border-radius: var(--nx-radius-chip);
+}
+.nx-side-shell .code-row[aria-current] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+}
+.nx-side-shell .code-mark-of {
+  background: var(--nx-on2);
+  color: var(--text);
+}
+.nx-side-shell .code-list-note,
+.nx-side-shell .code-row-words > span + span,
+.nx-side-shell .code-row-end {
+  color: var(--nx-side-note);
+}
+.nx-side-shell .code-row-end[data-stands="waiting"] {
+  color: var(--warning);
+}
+.nx-side-shell .code-row-end[data-stands="working"] {
+  color: var(--text);
+}
+
 /* Task counts: small round badge pill as in the bar. Yellow only for needs, green only for ready, 0 = not rendered. */
 .nx-side-shell .nx-line > .nx-side-count {
   flex: 0 0 auto;
