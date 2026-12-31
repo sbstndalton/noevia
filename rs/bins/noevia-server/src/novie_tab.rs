@@ -1019,8 +1019,15 @@ async fn lines(
             o.insert("own".into(), json!(own));
         }
     }
+    history_messages(door::once(settings, Ask::new("history", fields)).await?, own)
+}
+
+fn history_messages(
+    events: Vec<Event>,
+    own: Option<&str>,
+) -> Result<(Vec<Value>, Option<Id>), Refusal> {
     let (mut messages, mut end) = (Vec::new(), None);
-    for event in door::once(settings, Ask::new("history", fields)).await? {
+    for event in events {
         match event {
             Event::Message {
                 message,
@@ -1051,7 +1058,7 @@ async fn lines(
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
                 }
-                if is_him {
+                if is_him && own.is_none() {
                     if let Some(ids) = laid
                         .map(|v| door::clean_ids(v, door::MAX_LAID))
                         .filter(|v| !v.is_empty())
@@ -1388,7 +1395,7 @@ async fn single_note(settings: &Settings, pass: Option<Pass>, query: &str) -> Re
     }
     let note_id = note_id.ok_or_else(bad_request)?;
     let _place = place(&settings.shorts).await?;
-    let fields = json!({"pass": pass.secret(), "note": note_id});
+    let fields = json!({"pass": pass.secret(), "note": &note_id});
     let Event::Note {
         note,
         title,
@@ -1399,6 +1406,9 @@ async fn single_note(settings: &Settings, pass: Option<Pass>, query: &str) -> Re
     else {
         return Err(Refusal::Odd);
     };
+    if note != note_id {
+        return Err(Refusal::Odd);
+    }
     let (text, trimmed) = door::truncate_utf8(text, door::MAX_NOTE_TEXT_BYTES);
     ok(json!({"note": note, "title": title, "text": text, "cut": cut || trimmed, "names": names}))
 }

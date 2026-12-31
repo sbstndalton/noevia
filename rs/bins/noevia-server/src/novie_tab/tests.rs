@@ -1014,6 +1014,67 @@ fn laid_in_status_and_history_is_closed() {
     }))
     .unwrap();
     assert!(note_ev.for_page().is_none());
+
+    // `laid` in history is kept for his main talk (`own: None`) and omitted for task talks (`own: Some(_)`).
+    let make_history = || -> Vec<Event> {
+        vec![
+            serde_json::from_value(json!({
+                "event": "message",
+                "message": "m_1",
+                "at": "2026-12-31T09:12:07Z",
+                "who": "him",
+                "text": "hi",
+                "cut": false,
+                "pictures": 0,
+                "laid": ["5f0c2a9b71de"]
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({
+                "event": "message",
+                "message": "m_2",
+                "at": "2026-12-31T09:12:08Z",
+                "who": "novie",
+                "text": "hello",
+                "cut": false,
+                "pictures": 0,
+                "laid": ["5f0c2a9b71de"]
+            }))
+            .unwrap(),
+            serde_json::from_value(json!({"event": "page", "older": null})).unwrap(),
+        ]
+    };
+    let (main_msgs, _) = history_messages(make_history(), None).unwrap();
+    assert_eq!(main_msgs[0].get("laid"), Some(&json!(["5f0c2a9b71de"])));
+    assert_eq!(main_msgs[1].get("laid"), None);
+    let (own_msgs, _) = history_messages(make_history(), Some("task-own-key")).unwrap();
+    assert_eq!(own_msgs[0].get("laid"), None);
+    assert_eq!(own_msgs[1].get("laid"), None);
+
+    // Event::Notes.reason: absent and null -> None; known -> Some; unknown non-null -> Err (fails closed to Refusal::Odd).
+    let reason_of = |line: Value| {
+        serde_json::from_value::<Event>(line).map(|ev| match ev {
+            Event::Notes { reason, .. } => reason,
+            _ => unreachable!(),
+        })
+    };
+    assert!(matches!(
+        reason_of(json!({"event": "notes", "mark": "n_1", "same": true})),
+        Ok(None)
+    ));
+    assert!(matches!(
+        reason_of(json!({"event": "notes", "mark": null, "notes": [], "left_out": 0, "reason": null})),
+        Ok(None)
+    ));
+    assert!(matches!(
+        reason_of(json!({"event": "notes", "mark": null, "notes": [], "left_out": 0, "reason": "no_notebook"})),
+        Ok(Some(door::NoteReason::NoNotebook))
+    ));
+    assert!(matches!(
+        reason_of(json!({"event": "notes", "mark": null, "notes": [], "left_out": 0, "reason": "unreadable"})),
+        Ok(Some(door::NoteReason::Unreadable))
+    ));
+    assert!(reason_of(json!({"event": "notes", "mark": null, "notes": [], "left_out": 0, "reason": "future_reason"})).is_err());
+    assert!(reason_of(json!({"event": "notes", "mark": null, "notes": [], "left_out": 0, "reason": 42})).is_err());
 }
 
 /// One damaged note inside `notes` is dropped and counted in `dropped` instead of emptying the list.

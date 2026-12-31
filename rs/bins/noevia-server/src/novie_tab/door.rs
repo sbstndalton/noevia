@@ -1173,7 +1173,7 @@ pub enum Event {
         notes: NotesBatch,
         #[serde(default)]
         left_out: u64,
-        #[serde(default, deserialize_with = "if_good")]
+        #[serde(default)]
         reason: Option<NoteReason>,
     },
     Note {

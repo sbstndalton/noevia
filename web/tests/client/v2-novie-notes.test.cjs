@@ -62,6 +62,7 @@ function makeDeps(handler) {
   return {
     fetch: async (url, init) => handler(url.replace('/api/novie-tab', ''), init),
     touch: async () => ({}),
+    make: async () => ({}),
     uuid: () => 'u-1',
     tab: () => 'tab-1',
     now: () => Date.now(),
@@ -659,6 +660,7 @@ test('laid appears after a live send once history returns exact at', async () =>
         return refuse('not_found', 404);
       },
       touch: async () => ({}),
+      make: async () => ({}),
       uuid: () => 'u-live-1',
       tab: () => 'tab-1',
       now: () => nowMs,

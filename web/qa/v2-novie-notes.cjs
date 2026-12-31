@@ -674,9 +674,18 @@ async function runTouchHitTest(browser, { width, height, phone }) {
     await door(base, {
       notes: notes3,
       noteTexts: {
-        t_1: { text: stackedText, names: ['Balcony garden watering schedule', 'Terracotta pots and drainage notes', 'Winter shelter for citrus trees'], cut: false },
-        t_2: { text: 'Pots body.', names: [], cut: false },
-        t_3: { text: 'Shelter body.', names: [], cut: false },
+        t_1: {
+          title: 'Balcony garden watering schedule',
+          text: stackedText,
+          names: {
+            'Balcony garden watering schedule': 't_1',
+            'Terracotta pots and drainage notes': 't_2',
+            'Winter shelter for citrus trees': 't_3',
+          },
+          cut: false,
+        },
+        t_2: { title: 'Terracotta pots and drainage notes', text: 'Pots body.', names: {}, cut: false },
+        t_3: { title: 'Winter shelter for citrus trees', text: 'Shelter body.', names: {}, cut: false },
       },
     });
     // Return 3 laid links on the user's message via route intercept BEFORE unlock so they wrap onto >= 2 lines at 320, 393, and 820.
@@ -684,8 +693,8 @@ async function runTouchHitTest(browser, { width, height, phone }) {
       const res = await route.fetch();
       const body = await res.json();
       body.messages = [
-        { id: 'm_hit_1', who: 'him', at: '2026-12-20T12:00:00Z', text: 'Check the garden notes.', laid: ['t_1', 't_2', 't_3'] },
-        { id: 'm_hit_2', who: 'novie', at: '2026-12-20T12:00:05Z', text: 'Here you go.' },
+        { message: 'm_hit_1', who: 'him', at: '2026-12-20T12:00:00Z', text: 'Check the garden notes.', cut: false, pictures: 0, laid: ['t_1', 't_2', 't_3'] },
+        { message: 'm_hit_2', who: 'novie', at: '2026-12-20T12:00:05Z', text: 'Here you go.', cut: false, pictures: 0 },
       ];
       await route.fulfill({ response: res, json: body });
     });
