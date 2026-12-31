@@ -185,7 +185,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
                   : <Composer exact showModel={false} placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} sendWhileStreaming onStop={() => void talk.stop()} />}
               </div>
             ) : (
-              <Button variant="outline" className="dt-go-on" data-diary-go-on="" onClick={() => { setGoOn(day); requestAnimationFrame(() => box.current?.focus()); }}>{t('diary.talk.goOn')}</Button>
+              <Button variant="outline" className={top ? 'nx-box dt-go-on' : 'dt-go-on'} data-sky-glass={top ? 'thick' : undefined} data-diary-go-on="" onClick={() => { setGoOn(day); requestAnimationFrame(() => box.current?.focus()); }}>{t('diary.talk.goOn')}</Button>
             )}
           </div>
         </div>

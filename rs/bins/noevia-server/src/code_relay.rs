@@ -66,6 +66,9 @@ pub const STARTUP_LOG: &str =
 pub const LOCAL_STARTUP_LOG: &str = "noevia-server: Code on this machine's engine goes through the relay (NOEVIA_RUST_CODE_RELAY_LOCAL=1)";
 /// How long one target read (the registry row and the roles file) may take before it counts as none.
 pub const TARGET_DEADLINE: Duration = Duration::from_secs(5);
+/// How long the Code relay waits for a stalled client to accept bytes or drain buffered frames
+/// before detaching and freeing its slot (matches chat's `chat_detach::CLIENT_SEND_WAIT`, 15 s).
+pub const CLIENT_SEND_WAIT: Duration = code_engine_relay::bind::CLIENT_SEND_TIMEOUT;
 /// The role names a target was found for, kept for the relay's texts ("Code" / "Smart").
 const ROLE_ENTRIES: usize = 64;
 

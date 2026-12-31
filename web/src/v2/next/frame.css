@@ -48,10 +48,11 @@ html[data-front="next"] [data-nav="next"] .nxc-side:has(> [data-next-beside]) { 
 @media (max-width: 359px) { .nx-waits-two { width: min-content } }
 .nx-waits-two > span { position: relative; white-space: nowrap }
 .nx-waits-two i { position: absolute; inset-inline-start: -14px; width: 14px; font-style: normal; text-align: center }
-/* On narrow phones a word of the title goes to the next line whole, instead of breaking in the middle. */
+/* On narrow phones a word of the title goes to the next line whole, instead of breaking in the middle. At very large letters (e.g. 200 %), cap header chrome so all titles stay on one line while normal letters stay untouched (>= 110 % limits pass design lint). */
 @media (max-width: 480px) {
-  .nx-word { overflow-wrap: break-word; hyphens: none }
-  .nx-waits > .nx-chip { padding-inline: clamp(10px, calc(14px - (1rem - 16px) * 0.25), 14px) }
+  .nx-word { font-size: min(1.1875rem, 21px); overflow-wrap: break-word; hyphens: none }
+  .nx-name p { font-size: min(0.875rem, 16px) }
+  html[data-front="next"] .nx-waits > .nx-chip { padding-inline: clamp(8px, calc(14px - (1rem - 16px) * 0.375), 14px); font-size: min(0.9375rem, 17px) }
   html[data-front="next"] .top .back-btn { flex: 0 1 auto; min-width: var(--tap); max-width: 42%; padding-inline-end: var(--sp-1); overflow: hidden }
   html[data-front="next"] .top .back-btn > span { display: none }
 }
@@ -132,3 +133,28 @@ html[data-front="next"][data-motion="reduce"] :is(.nx-menu[data-next-menu], .nx-
 html[data-front="next"][data-motion="reduce"] .nx-bar::before { transition: none }
 html[data-front="next"][data-motion="reduce"] [data-nav="next"] .nv-route-in { animation: none }
 @media (forced-colors: active) { .nx-place[aria-current], .nx-line[aria-current] { outline: 2px solid Highlight; outline-offset: -2px } .nx-place em { border: 1px solid CanvasText; color: CanvasText } }
+
+/* Inside our Mac app (look only, set by the window only after its own bar has answered).
+ * Pure CSS with no transition so the attribute can appear or vanish at any time (fallback if no bar answers or it crashes).
+ * "strip": hide the everyday bottom bar and give all bottom space (safe area, message box, scroll mask) back to the page.
+ * Keep Hers ([data-hers]: Back, Made, Chat, Tasks, Screen) unless the window also sets data-noevia-app-bar-hers. */
+html[data-front="next"][data-noevia-app-bar="strip"] .nx-bar[data-next-bar]:not([data-hers]),
+html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] .nx-bar[data-next-bar][data-hers] {
+  display: none;
+  margin: 0;
+}
+html[data-front="next"][data-noevia-app-bar="strip"] [data-nav="next"] .phone-page:has(> .nx-bar[data-next-bar]:not([data-hers])),
+html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] [data-nav="next"] .phone-page:has(> .nx-bar[data-next-bar][data-hers]) {
+  --nx-bar: 0px;
+}
+html[data-front="next"][data-noevia-app-bar="strip"] [data-nav="next"] .phone-page:has(> .nx-bar[data-next-bar]:not([data-hers])) main .run,
+html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] [data-nav="next"] .phone-page:has(> .nx-bar[data-next-bar][data-hers]) main .run {
+  --bar-bottom: 0px;
+  margin-bottom: 0;
+}
+html[data-front="next"][data-noevia-app-bar="strip"] .nx-tray {
+  bottom: 10px;
+}
+html[data-front="next"][data-noevia-app-bar="strip"] .pb-safe {
+  padding-bottom: 0;
+}

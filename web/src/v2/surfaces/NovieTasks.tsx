@@ -19,6 +19,7 @@ import { formatLasting, formatMonthDay, formatTime } from '../i18n/format';
 import { Ask } from './NovieChat';
 import { NovieRichText } from './NovieCards';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
+import { NovieScreenCard } from './NovieScreenCard';
 import { CARD_LANG, novieMessagePlainText } from '../lib/novie-cards';
 import '../i18n/common';
 import '../i18n/nextTasks';
@@ -209,6 +210,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
           {it.state === 'put_off' && it.putOff && <p className="nk-words" dir="auto" data-task-put-off="">{plain(it.putOff)}</p>}
           {/* A command she wants to run in this talk: the same card with the same guard as in her open talk (ApprovalCard), and only the one that belongs to this very task. */}
           {her.card?.task === id && <Ask key={her.card.request} card={her.card} state={her} tab={tab} />}
+          <NovieScreenCard shown={it.screenShown === true} task={id} />
           {busy && <p className="nk-says" data-task-chat-waits="">{t('novie.task.chatWaits')}</p>}
           <Talk task={it} store={store} tab={tab} older={one!.loadingOlder || state.lost} />
           {asks && <Question task={it} store={store} />}
@@ -308,10 +310,19 @@ export function TaskBox({ store, state, name, placeholder, asks = null, floor, b
         <Textarea ref={box} rows={1} autoComplete="off" value={draft} placeholder={placeholder} aria-label={placeholder} className={next ? 'nx-box-input' : 'nk-field'} onChange={(e) => store.type(name, e.target.value)}
           onPaste={(e) => { if (!onPasteFiles) return; const pasted = Array.from(e.clipboardData?.files ?? []); if (pasted.length) { e.preventDefault(); onPasteFiles(pasted); } }}
           onKeyDown={(e) => { if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return; e.preventDefault(); go(); }} />
-        {extraTrailing}
         {next
-          ? <Chip kind="main" type="submit" data-task-send="" disabled={!canSend}>{t('common.send')}</Chip>
-          : <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!canSend} />}
+          ? (
+            <span className="nxt-box-acts">
+              {extraTrailing}
+              <Chip kind="main" type="submit" data-task-send="" disabled={!canSend}>{t('common.send')}</Chip>
+            </span>
+          )
+          : (
+            <>
+              {extraTrailing}
+              <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!canSend} />
+            </>
+          )}
       </form>
     </div>
   );

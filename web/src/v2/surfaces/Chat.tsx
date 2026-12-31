@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
-  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, MoreHorizontal, Pencil, PenLine, Play, RotateCcw, Square, SquarePen, TriangleAlert, Wrench, type LucideIcon,
+  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, MoreHorizontal, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { askAtStart, metByHim } from '../lib/ask-at-start';
 import { useRunFoot } from '../lib/run-foot';
@@ -11,7 +11,7 @@ import { QueueStrip } from '../components/QueueStrip';
 import { useSteerQueue, type QueueSendHooks } from '../data/use-steer-queue';
 import { isChatStreaming } from '../data/chat-streams';
 import { AttachmentChips } from '../components/AttachmentChips';
-import { ContextMeter } from '../components/ContextMeter';
+import { ContextMemoryMenuSection, ContextMeter } from '../components/ContextMeter';
 import { useSkillPinOptions } from '../../shared/skill-pin-options';
 import type { SkillPin } from '../../shared/api-contract';
 import { ChatLinks } from '../components/ChatLinks';
@@ -1033,7 +1033,12 @@ function ChatScreen() {
         onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
     </div>
   ) : null;
-  // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat (collapsed behind one quiet button on /next phone, with "File this chat" inside "..." in /next).
+  const memoryMenuBlock = context.show ? (
+    <div className="border-t border-border pt-1.5" data-next-memory-menu-wrap="">
+      <ContextMemoryMenuSection state={context} disabled={chat.historyFailed || chat.tooLong} />
+    </div>
+  ) : null;
+  // Pin, rename, export and move live in the chat's rail menu; the header keeps Copy chat (collapsed behind one quiet button on /next phone, with "Chat memory" and "File this chat" inside "..." in /next) and keeps 1-tap New chat in the header on all sizes.
   const chatActions = messages.length === 0 ? null : next && isMobile ? (
     <Popover>
       <PopoverTrigger asChild>
@@ -1045,24 +1050,23 @@ function ChatScreen() {
       <PopoverContent align="end" className="flex w-72 max-w-(--radix-popover-content-available-width) flex-col gap-1 p-1.5">
         {framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}
         <CopyButton text={transcript} label={t('chat.copyChat')} menuRow />
-        <Button variant="ghost" size="sm" className="w-full justify-start phone:min-h-touch" onClick={() => go('chat')}>
-          <SquarePen /> {t('rail.newChat')}
-        </Button>
+        {memoryMenuBlock}
         {filingMenuBlock}
       </PopoverContent>
     </Popover>
-  ) : next && filingDraft ? (
+  ) : next && (filingDraft || context.show) ? (
     <>
       {framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}
       <CopyButton text={transcript} label={t('chat.copyChat')} />
       <Popover>
         <PopoverTrigger asChild>
-          <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="relative" aria-label={`${t('rail.moreActions')} (${t('chat.frame.aria')}: ${formatCount(filingCount)})`}>
+          <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="relative" aria-label={filingDraft ? `${t('rail.moreActions')} (${t('chat.frame.aria')}: ${formatCount(filingCount)})` : t('rail.moreActions')}>
             <MoreHorizontal />
-            <em data-next-file-dot="" className="nxr-more-badge" aria-hidden="true" />
+            {filingDraft && <em data-next-file-dot="" className="nxr-more-badge" aria-hidden="true" />}
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" className="flex w-80 max-w-(--radix-popover-content-available-width) flex-col gap-1 p-2">
+          {memoryMenuBlock}
           {filingMenuBlock}
         </PopoverContent>
       </Popover>
@@ -1071,7 +1075,7 @@ function ChatScreen() {
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
-    <SurfaceLayout title={title} actions={chatActions} compose={empty || (next && isMobile && messages.length > 0) ? undefined : () => go('chat')} bare runs>
+    <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare runs>
       <div className="relative flex min-h-0 flex-1 flex-col" data-next-chat={next ? '' : undefined} data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">

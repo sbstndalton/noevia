@@ -70,12 +70,26 @@ pub const MAX_CONTROL_BODY: usize = 4096;
 pub const MAX_REQ_BODY: usize = 50 * 1024 * 1024;
 pub const MAX_WS_FRAME_BYTES: u64 = 4 * 1024 * 1024;
 pub const POOL_MAX_CONNS: usize = 6;
-/// 64 concurrent slots + 30 s bounded queue: lets cold Vite builds (many parallel asset files)
-/// load cleanly while still strictly capping open upstream HTTP/SSE responses until EOF.
-pub const HTTP_MAX_OPEN: usize = 64;
+/// Global cap on idle keep-alive SSH pipes across ALL `DoorSession`s combined so multiple
+/// concurrent owner sessions (up to `MAX_DOOR_SESSIONS = 16`) cannot accumulate `6 * 16 = 96`
+/// idle SSH processes against remote `TasksMax=128`.
+pub const GLOBAL_POOL_MAX_IDLE: usize = 6;
+/// Strictly caps concurrent in-flight upstream HTTP/SSE SSH sessions (at ~4 tasks/session on the
+/// remote door slice, 10 HTTP + 8 WS = 18 max active sessions stays well below `TasksMax=128`).
+/// Matches the live-verified `max_conns_per_host 10` cap inside the door instead of relying on Caddy.
+pub const HTTP_MAX_OPEN: usize = 10;
+/// Sub-cap for long-lived `text/event-stream` responses inside `HTTP_MAX_OPEN`, keeping at least
+/// `HTTP_MAX_OPEN - SSE_MAX_OPEN` (6) HTTP slots free so SSE streams cannot starve normal requests.
+pub const SSE_MAX_OPEN: usize = 4;
+/// Bounded wait queue for HTTP requests while all `HTTP_MAX_OPEN` slots are busy. Sized to let a
+/// cold ~144-file Vite load drain cleanly while failing closed with `429` beyond `HTTP_MAX_ADMITTED`.
+pub const HTTP_MAX_QUEUE: usize = 160;
+/// Total active + queued HTTP requests admitted simultaneously (`HTTP_MAX_OPEN + HTTP_MAX_QUEUE`).
+pub const HTTP_MAX_ADMITTED: usize = HTTP_MAX_OPEN + HTTP_MAX_QUEUE;
 pub const WS_MAX_OPEN: usize = 8;
 pub const MAX_URI_LEN: usize = 2048;
-pub const HTTP_QUEUE_TIMEOUT: Duration = Duration::from_secs(30);
+pub const HTTP_QUEUE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const TOO_MANY_RETRY_AFTER: &str = "2";
 pub const IDLE_CONN_TTL: Duration = Duration::from_secs(60);
 pub const DEFAULT_RECHECK_MS: u64 = 15_000;
 pub const DEFAULT_HARD_CUT_MS: u64 = 30_000;

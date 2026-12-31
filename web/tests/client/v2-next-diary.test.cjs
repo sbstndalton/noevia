@@ -122,6 +122,18 @@ test('the header has the page’s name only: the day is the page’s own title, 
   await next(play(), async (t) => { assert.equal(t.q('.dt-day'), null); assert.equal(t.qa('[data-diary-calendar]').length, 1); assert.ok(t.q('[data-diary-top] .nd-date').textContent.length > 6); });
 });
 
+test('yesterday in one line over today: its newest summary, else his last words; it opens that day, and is gone when there is nothing', async () => {
+  const p = play(), y = yest(); p.st.days[y] = [{ xid: '22222222-2222-4222-8222-222222222222', time: '09:00', me: 'Rain all day.', assistant: 'Rain, soup, an early night.' }, { xid: '33333333-3333-4333-8333-333333333333', time: '21:00', me: 'Off to bed.', assistant: '' }];
+  await next(p, async (t) => {
+    const card = () => t.q('[data-diary-yesterday]'); await t.waitFor(card); assert.equal(card().textContent, 'YesterdayRain, soup, an early night.');
+    await t.click(card()); await t.waitFor(() => t.q(`[data-diary-talk="${y}"]`)); assert.equal(!!card(), false, 'only over today');
+    assert.deepEqual([t.q('[data-day-before]').textContent, !!t.q('[data-day-after]').getAttribute('aria-label')], ['', true], 'arrows with a name'); assert.ok(t.q('[data-diary-go-on].nx-box'));
+    const { lineOf } = await t.ssr('/src/v2/next/diary/YesterdayCard.tsx'); assert.deepEqual([lineOf(''), lineOf('## Monday, May 6, 2030\n\nPlanted beans,\nby hand.\n')], ['', 'Planted beans, by hand.']);
+  });
+  await next(play(), async (t) => { await t.settle(300); assert.equal(!!t.q('[data-diary-yesterday]'), false); });
+  await diary(p, async (t) => { await t.settle(300); assert.equal(!!t.q('[data-diary-yesterday], .nx-box'), false, 'today’s front has none'); });
+});
+
 test('opened from outside: at a day, at the calendar, at "On this day", also before the page is there', async () => {
   const p = play(), y = yest(); day(p, y);
   await next(p, async (t) => {
