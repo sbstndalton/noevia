@@ -137,4 +137,9 @@ test('approval wait stops sky drift, task-light orbit, and shooting stars comple
   run(2000, 60);
   assert.equal(e.sky, skyBefore, 'sky clock stands completely still when still=true even with active task lights');
   assert.equal(e.star, null, 'no shooting star spawns while still=true');
+  e.still = false;
+  e.working = true;
+  e.go();
+  run(1000, 60);
+  assert.ok(e.sky > skyBefore, 'sky clock resumes cleanly after approval clears');
 });

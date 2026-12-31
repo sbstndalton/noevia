@@ -606,9 +606,11 @@ html[data-front="next"] [data-next-chat] .nxr-composer > .composer {
 html[data-front="next"] [data-next-chat] .nxr-composer > .composer:focus-within {
   box-shadow: var(--nx-focus-ring), var(--nx-drop);
 }
-/* Beat tokens.css classic send-glow rule ((0,6,0)) so /next Chat keeps its burgundy --nx-pane glass box while typing (tokens.css:631 stays untouched for today's app). */
-html[data-front="next"][data-front="next"][data-front="next"] [data-next-chat] .nxr-composer > .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
-  background: var(--nx-pane);
+/* Beat tokens.css classic send-glow rule ((0,7,0) with :enabled) so /next Chat keeps its burgundy --nx-pane glass box while typing (tokens.css:631 stays untouched for today's app), without overriding forced-colors mode. */
+@media not (forced-colors: active) {
+  html[data-front="next"][data-front="next"][data-front="next"] [data-next-chat] .nxr-composer > .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
+    background: var(--nx-pane);
+  }
 }
 
 /* Main single row: +, words, Talk (only if hearing works), Send. Controls align to the bottom when text grows tall. */
