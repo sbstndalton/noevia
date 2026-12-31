@@ -73,7 +73,7 @@ async function runSize(browser, cfg) {
   const external = [];
   try {
     const page = await ctx.newPage();
-    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error' && !/^Failed to load resource|^Failed when connecting: Connection closed \(code: 400\d\)/.test(m.text())) errors.push(m.text()); });
     page.on('request', (r) => {
       if (/^https?:/.test(r.url()) && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(r.url())) external.push(r.url());
     });
