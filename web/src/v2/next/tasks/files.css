@@ -1,12 +1,22 @@
 /* Files and voice in the Tasks box (row 10), matched to novie-v62/index.html lines 217 & 281-285.
  * Uses only existing tokens from look.css / tokens.css. Zero outlines, calm, 44px touch targets, readable at 200%. */
 
+.nxtf-tray {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 30dvh;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.nxtf-tray:empty { display: none; }
+
 .nxtf-files {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   gap: 6px;
-  max-height: 30dvh;
-  overflow-y: auto;
   padding: 6px 6px 2px;
 }
 .nxtf-files:empty { display: none; }
@@ -88,9 +98,11 @@
 html[data-front="next"] .nxt-box .nx-box-row { flex-wrap: wrap; }
 html[data-front="next"] .nxt-box .nx-box-row > .nx-box-input { flex: 1 1 8.5rem; min-width: min(8.5rem, 100%); }
 html[data-front="next"] .nxt-box .nx-box-row > .nx-box-input:placeholder-shown { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-html[data-front="next"] .nxt-box .nxt-box-acts { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; max-width: 100%; align-items: center; }
+html[data-front="next"] .nxt-box .nx-box-row > .nx-box-input::placeholder { overflow: hidden; color: var(--nx-placeholder); opacity: 1; text-overflow: ellipsis; white-space: nowrap; }
+html[data-front="next"] .nxt-box .nxt-box-acts { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-inline-start: auto; max-width: 100%; align-items: center; }
 
 .nxtf-note {
+  flex: none;
   margin: 0 0 4px;
   padding: 0 6px;
   font-size: 0.875rem;
@@ -101,6 +113,7 @@ html[data-front="next"] .nxt-box .nxt-box-acts { display: flex; flex: 0 1 auto; 
 
 .nxtf-hear {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 10px;

@@ -182,20 +182,45 @@ async function run() {
         }).filter((x) => x.h < 43.5 || x.w < 43.5);
         return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, small };
       });
-      const room = await page.evaluate(() => {
-        const b = document.querySelector('[data-task-box]').getBoundingClientRect();
-        const t = document.querySelector('[data-task-box] textarea').getBoundingClientRect();
-        return {
-          box: [Math.round(b.top), Math.round(b.bottom)],
-          words: [Math.round(t.width), Math.round(t.height)],
-          sees: innerHeight,
-          allRemovableVisible: [...document.querySelectorAll('[data-task-file-remove]')].every((e) => {
-            const r = e.getBoundingClientRect();
-            return r.top >= 0 && r.bottom <= innerHeight;
-          }),
-        };
-      });
-      check(room.words[0] >= 90 && room.box[0] >= 0 && room.allRemovableVisible, `${s.name}: room for his words, box inside viewport, every × in sight`, JSON.stringify(room));
+      const checkBoxAndRemovables = async (stage) => {
+        const res = await page.evaluate(() => {
+          const head = document.querySelector('[data-next-head]');
+          const box = document.querySelector('[data-task-box]').getBoundingClientRect();
+          const textarea = document.querySelector('[data-task-box] textarea').getBoundingClientRect();
+          const headBottom = head ? head.getBoundingClientRect().bottom : 0;
+          const hits = [...document.querySelectorAll('[data-task-file-remove]')].map((el) => {
+            el.scrollIntoView({ block: 'center' });
+            const r = el.getBoundingClientRect();
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            const topEl = document.elementFromPoint(cx, cy);
+            return {
+              label: el.getAttribute('aria-label') || el.textContent.trim(),
+              inView: r.top >= headBottom - 0.5 && r.bottom <= innerHeight + 0.5,
+              hitSelf: !!topEl && (topEl === el || el.contains(topEl)),
+              hitTag: topEl ? `${topEl.tagName.toLowerCase()}.${String(topEl.className || '').trim().split(/\s+/).slice(0, 2).join('.')}` : 'none',
+            };
+          });
+          return {
+            hasHead: !!head,
+            headBottom: Math.round(headBottom),
+            boxTop: Math.round(box.top),
+            boxBottom: Math.round(box.bottom),
+            words: [Math.round(textarea.width), Math.round(textarea.height)],
+            sees: innerHeight,
+            hits,
+          };
+        });
+        check(
+          res.hasHead
+            && res.words[0] >= 90
+            && res.boxTop >= res.headBottom - 0.5
+            && res.hits.every((h) => h.inView && h.hitSelf),
+          `${s.name} (${stage}): box below header, room for his words, every × pressable`,
+          JSON.stringify(res),
+        );
+      };
+      await checkBoxAndRemovables('2 files');
       check(geom.overflow <= 1, `${s.name}: no sideways overflow with chips`, String(geom.overflow));
       if (s.phone) check(geom.small.length === 0, `${s.name}: +, Talk, Send >= 44px`, JSON.stringify(geom.small));
       await page.screenshot({ path: path.join(OUT, `tasks-files-${s.name}.png`), fullPage: false });
@@ -212,6 +237,10 @@ async function run() {
       await page.locator('[data-task-file="pdf_not_yet"]').waitFor({ timeout: 8000 });
       check(s.pdfText.test(await page.locator('[data-task-file="pdf_not_yet"]').innerText()), `${s.name}: PDF refused with clear sentence`);
       check((await page.locator('[data-task-file="pdf_not_yet"] [data-task-file-retry]').count()) === 0, `${s.name}: PDF refusal offers no retry`);
+      await checkBoxAndRemovables('after refused PDF');
+      if (s.name === '320-de-200') {
+        await page.screenshot({ path: path.join(OUT, `tasks-files-${s.name}-pdf.png`), fullPage: false });
+      }
 
       // Clear waiting chips before testing voice on 390-en.
       while (await page.locator('[data-task-file-remove]').count()) {

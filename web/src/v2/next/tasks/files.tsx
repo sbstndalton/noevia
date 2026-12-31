@@ -314,61 +314,65 @@ export function TaskFilesBox({
       data-task-files-on={filesOn ? '1' : '0'}
       data-task-hears={at}
     >
-      {mayHear && (
-        <>
-          <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
-            {hearWhy ? filesText(HEAR_WHY_KEY[hearWhy], undefined, active) : ''}
-          </p>
-          <p role="status" className="sr-only">{hearStatus}</p>
-          {hearStatus && (
-            <div className="nxtf-hear" data-task-hear-bar="">
-              <span className="nxtf-hear-state" aria-hidden>
-                {listening && <i className="nxtf-hear-dot" />}
-                {hearStatus}
-              </span>
-              {listening && (
-                <span className="nxtf-hear-time" role="timer" aria-live="off">
-                  {filesText('voice.time', { time: clock(seconds), max: clock(LONGEST_S) }, active)}
-                </span>
+      {mayHear && <p role="status" className="sr-only">{hearStatus}</p>}
+      {(mayHear || filesOn) && (
+        <div className="nxtf-tray" data-task-tray="">
+          {mayHear && (
+            <>
+              <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
+                {hearWhy ? filesText(HEAR_WHY_KEY[hearWhy], undefined, active) : ''}
+              </p>
+              {hearStatus && (
+                <div className="nxtf-hear" data-task-hear-bar="">
+                  <span className="nxtf-hear-state" aria-hidden>
+                    {listening && <i className="nxtf-hear-dot" />}
+                    {hearStatus}
+                  </span>
+                  {listening && (
+                    <span className="nxtf-hear-time" role="timer" aria-live="off">
+                      {filesText('voice.time', { time: clock(seconds), max: clock(LONGEST_S) }, active)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="nx-chip nx-chip-quiet nxtf-hear-cancel"
+                    data-task-hear-cancel=""
+                    onClick={() => hearing.cancel()}
+                  >
+                    {filesText('voice.cancel', undefined, active)}
+                  </button>
+                </div>
               )}
-              <button
-                type="button"
-                className="nx-chip nx-chip-quiet nxtf-hear-cancel"
-                data-task-hear-cancel=""
-                onClick={() => hearing.cancel()}
-              >
-                {filesText('voice.cancel', undefined, active)}
-              </button>
-            </div>
+            </>
           )}
-        </>
-      )}
 
-      {filesOn && (
-        <>
-          <TaskFilesRow
-            files={files}
-            maxBytes={cap.maxBytes}
-            locale={active}
-            onRemove={(key) => bags.remove(spot, key)}
-            onRetry={(key) => bags.retry(spot, key)}
-          />
-          {tooMany && (
-            <p role="alert" className="nxtf-note" data-task-files-too-many="">
-              {filesText('files.tooMany', { count: cap.maxCount }, active)}
-            </p>
+          {filesOn && (
+            <>
+              <TaskFilesRow
+                files={files}
+                maxBytes={cap.maxBytes}
+                locale={active}
+                onRemove={(key) => bags.remove(spot, key)}
+                onRetry={(key) => bags.retry(spot, key)}
+              />
+              {tooMany && (
+                <p role="alert" className="nxtf-note" data-task-files-too-many="">
+                  {filesText('files.tooMany', { count: cap.maxCount }, active)}
+                </p>
+              )}
+              {(uploading || hasError) && (
+                <p role="status" className="nxtf-note" data-task-files-wait="">
+                  {filesText('files.waitUpload', undefined, active)}
+                </p>
+              )}
+              {needsWords && hasReadyFiles && !draft.trim() && !uploading && !hasError && (
+                <p role="status" className="nxtf-note" data-task-files-need-words="">
+                  {filesText('files.needWords', undefined, active)}
+                </p>
+              )}
+            </>
           )}
-          {(uploading || hasError) && (
-            <p role="status" className="nxtf-note" data-task-files-wait="">
-              {filesText('files.waitUpload', undefined, active)}
-            </p>
-          )}
-          {needsWords && hasReadyFiles && !draft.trim() && !uploading && !hasError && (
-            <p role="status" className="nxtf-note" data-task-files-need-words="">
-              {filesText('files.needWords', undefined, active)}
-            </p>
-          )}
-        </>
+        </div>
       )}
 
       <form

@@ -570,44 +570,46 @@ function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, 
 
   const addFiles = (chosen: File[]) => { if (filesOn && chosen.length) bags.add(name, chosen); };
 
-  const above = (
+  const above = (mayHear || filesOn) ? (
     <>
-      {mayHear && (
-        <>
-          <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
-            {hearWhy ? filesText(HEAR_WHY_KEY[hearWhy], undefined, locale) : ''}
-          </p>
-          <p role="status" className="sr-only">{hearStatus}</p>
-          {hearStatus && (
-            <div className="nxtf-hear" data-task-hear-bar="">
-              <span className="nxtf-hear-state" aria-hidden>
-                {listening && <i className="nxtf-hear-dot" />}
-                {hearStatus}
-              </span>
-              {listening && (
-                <span className="nxtf-hear-time" role="timer" aria-live="off">
-                  {filesText('voice.time', { time: clockOf(seconds), max: clockOf(LONGEST_S) }, locale)}
+      {mayHear && <p role="status" className="sr-only">{hearStatus}</p>}
+      <div className="nxtf-tray" data-task-tray="">
+        {mayHear && (
+          <>
+            <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
+              {hearWhy ? filesText(HEAR_WHY_KEY[hearWhy], undefined, locale) : ''}
+            </p>
+            {hearStatus && (
+              <div className="nxtf-hear" data-task-hear-bar="">
+                <span className="nxtf-hear-state" aria-hidden>
+                  {listening && <i className="nxtf-hear-dot" />}
+                  {hearStatus}
                 </span>
-              )}
-              <button type="button" className="nx-chip nx-chip-quiet nxtf-hear-cancel" data-task-hear-cancel="" onClick={() => hearing.cancel()}>
-                {filesText('voice.cancel', undefined, locale)}
-              </button>
-            </div>
-          )}
-        </>
-      )}
-      {filesOn && (
-        <>
-          <TaskFilesRow files={files} maxBytes={cap.maxBytes} locale={locale} onRemove={(k) => bags.remove(name, k)} onRetry={(k) => bags.retry(name, k)} />
-          {tooMany && <p role="alert" className="nxtf-note" data-task-files-too-many="">{filesText('files.tooMany', { count: cap.maxCount }, locale)}</p>}
-          {(uploading || hasError) && <p role="status" className="nxtf-note" data-task-files-wait="">{filesText('files.waitUpload', undefined, locale)}</p>}
-          {mode !== 'reply' && hasReady && !draft.trim() && !uploading && !hasError && (
-            <p role="status" className="nxtf-note" data-task-files-need-words="">{filesText('files.needWords', undefined, locale)}</p>
-          )}
-        </>
-      )}
+                {listening && (
+                  <span className="nxtf-hear-time" role="timer" aria-live="off">
+                    {filesText('voice.time', { time: clockOf(seconds), max: clockOf(LONGEST_S) }, locale)}
+                  </span>
+                )}
+                <button type="button" className="nx-chip nx-chip-quiet nxtf-hear-cancel" data-task-hear-cancel="" onClick={() => hearing.cancel()}>
+                  {filesText('voice.cancel', undefined, locale)}
+                </button>
+              </div>
+            )}
+          </>
+        )}
+        {filesOn && (
+          <>
+            <TaskFilesRow files={files} maxBytes={cap.maxBytes} locale={locale} onRemove={(k) => bags.remove(name, k)} onRetry={(k) => bags.retry(name, k)} />
+            {tooMany && <p role="alert" className="nxtf-note" data-task-files-too-many="">{filesText('files.tooMany', { count: cap.maxCount }, locale)}</p>}
+            {(uploading || hasError) && <p role="status" className="nxtf-note" data-task-files-wait="">{filesText('files.waitUpload', undefined, locale)}</p>}
+            {mode !== 'reply' && hasReady && !draft.trim() && !uploading && !hasError && (
+              <p role="status" className="nxtf-note" data-task-files-need-words="">{filesText('files.needWords', undefined, locale)}</p>
+            )}
+          </>
+        )}
+      </div>
     </>
-  );
+  ) : undefined;
 
   const leading = filesOn ? (
     <>
