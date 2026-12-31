@@ -4,7 +4,7 @@
 //   - .nx-alive-wash::after paints strictly BEHIND text (z-index: -1 in tokens.css, isolation: isolate)
 //   - 0 tinted glyph centers at peak wash (950 ms = 650 ms delay + 300 ms into 1500 ms curve)
 //   - wash pool IS visibly painted on the background behind text at 950 ms, and 0 at 0/650/2150 ms
-//   - one 74% pool, 650 ms delay, 1500 ms cubic-bezier(0.2, 0, 0.3, 1), pointer-events: none
+//   - amber wash uses 44% mix (>=4.5:1 at peak), ready wash keeps 74% mix, 650 ms delay, 1500 ms cubic-bezier(0.2, 0, 0.3, 1), pointer-events: none
 //   - contrast ratio measured at peak wash on row, card, and box
 //   - no wash on ask/Approval/armed, OS reduced motion, app data-motion="reduce", or initial hydrate
 'use strict';
@@ -196,7 +196,8 @@ async function samplePixels(page, buf, points) {
       check(m.afterDuration === '1.5s', `${m.id}: ::after duration is 1.5s`, { afterDuration: m.afterDuration });
       check(m.afterDelay === '0.65s', `${m.id}: ::after delay is 0.65s`, { afterDelay: m.afterDelay });
       check(m.afterTiming === 'cubic-bezier(0.2, 0, 0.3, 1)', `${m.id}: ::after curve is cubic-bezier(0.2, 0, 0.3, 1)`, { afterTiming: m.afterTiming });
-      check(/0\.74|74%/.test(m.afterBg), `${m.id}: ::after radial pool uses 74% mix`, { afterBg: m.afterBg.slice(0, 120) });
+      const expectedMix = m.variant === 'needs' ? { re: /0\.44|44%/, pct: '44%' } : { re: /0\.74|74%/, pct: '74%' };
+      check(expectedMix.re.test(m.afterBg), `${m.id}: ::after radial pool uses ${expectedMix.pct} mix`, { afterBg: m.afterBg.slice(0, 120) });
       check(m.afterAnimName === 'nx-alive-pool', `${m.id}: ::after animation is nx-alive-pool`, { afterAnimName: m.afterAnimName });
     }
 

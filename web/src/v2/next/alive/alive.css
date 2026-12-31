@@ -17,7 +17,7 @@ html[data-front="next"] .nx-alive-wash::after {
   border-radius: inherit;
   pointer-events: none;
   opacity: 0;
-  background: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--warning) 74%, transparent), transparent 78%);
+  background: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--warning) 44%, transparent), transparent 78%);
   animation: nx-alive-pool var(--nx-dur-pool, 1500ms) var(--nx-ease-pool, cubic-bezier(0.2, 0, 0.3, 1)) both;
   animation-delay: var(--nx-alive-wash-delay, 0ms);
 }

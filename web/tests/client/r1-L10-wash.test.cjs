@@ -16,12 +16,13 @@ test('r1-L10: tokens.css places .nx-alive-wash::after at z-index: -1 with isolat
   assert.match(rule[1], /z-index:\s*-1\b/, '.nx-alive-wash::after must have z-index: -1');
 });
 
-test('r1-L10: alive.css stays clean of z-index and keeps 74% pool, 1500ms cubic-bezier(.2,0,.3,1), pointer-events: none, guards and reduced motion', () => {
+test('r1-L10: alive.css stays clean of z-index and keeps 44% amber / 74% ready pool, 1500ms cubic-bezier(.2,0,.3,1), pointer-events: none, guards and reduced motion', () => {
   const alive = read('next/alive/alive.css');
   assert.doesNotMatch(alive, /z-index/, 'alive.css must obey lint-v2.cjs:48 (no z-index outside tokens.css)');
   assert.match(alive, /\.nx-alive-wash\s*\{[^}]*isolation:\s*isolate/);
   assert.match(alive, /\.nx-alive-wash::after\s*\{[^}]*pointer-events:\s*none/);
-  assert.match(alive, /74%/);
+  assert.match(alive, /color-mix\(in srgb,\s*var\(--warning\)\s*44%,\s*transparent\)/);
+  assert.match(alive, /color-mix\(in srgb,\s*var\(--success\)\s*74%,\s*transparent\)/);
   assert.match(alive, /cubic-bezier\(0\.2,\s*0,\s*0\.3,\s*1\)/);
   assert.match(alive, /prefers-reduced-motion:\s*reduce[\s\S]*\.nx-alive-wash::after[\s\S]*animation:\s*none/);
   assert.match(alive, /\[data-motion="reduce"\][\s\S]*\.nx-alive-wash::after[\s\S]*animation:\s*none/);
