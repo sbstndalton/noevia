@@ -18,6 +18,7 @@ function madeUp() {
       if (line.away) return say({ event: 'error', code: line.away, retry_after: null }, 503);
       if (p === '/status') return say(unlocked ? { unlocked: true, until: new Date(clock() + 3600_000).toISOString(), novie: 'awake', wakes: null, runs: [], waiting: [], doing: null, chat: 't_1', files: false, steer: false, added: [], approval: card, ...(its.on ? { tasks: its.number } : {}) } : { unlocked: false });
       if (p === '/history') return say({ messages: [], older: null });
+      if (p === '/chats') return say({ event: 'error', code: 'bad_request', retry_after: null }, 400);
       if (p === '/approval') { const mine = card && b.task === card.task && b.request === card.request && b.run === card.run; if (!mine) return say({ event: 'error', code: 'not_found' }, 409); if (b.step === 'begin') return say({ challenge_id: 'c_1', options: {}, expires: card.expires }); card = null; return say({ choice: b.choice }); }
       if (line.refuse && p === '/task' && method === 'POST') { const no = line.refuse; line.refuse = null; return say({ event: 'error', retry_after: null, ...no }, no.code === 'locked' ? 423 : 409); }
       if (p === '/task-write' && line.stuck) return say({ event: 'error', code: 'door_failed' }, 503);

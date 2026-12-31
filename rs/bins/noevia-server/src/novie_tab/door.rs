@@ -298,6 +298,12 @@ impl<const MOST: usize> From<String> for Words<MOST> {
     }
 }
 
+impl<const MOST: usize> Words<MOST> {
+    pub fn is_blank(&self) -> bool {
+        self.0.trim().is_empty()
+    }
+}
+
 /// Signs that show nothing and can turn or hide what stands beside them.
 pub(super) fn is_invisible(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
@@ -870,6 +876,28 @@ impl From<Level> for String {
     }
 }
 
+/// One of his talks with her on this page. `began` is null for the one from before there were several.
+#[derive(Serialize, Deserialize)]
+pub struct Talk {
+    chat: Id,
+    began: Option<Time>,
+    last: Time,
+}
+
+/// The most the door lists.
+const TALKS: usize = 100;
+
+/// One that can't be read is left out, and the others stay. A talk of his Diary is never in this list; one that says it
+/// is, is left out all the same.
+fn talks<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Talk>, D::Error> {
+    let ours = |v: &Value| v.get("talk").is_none() && v.get("day").is_none();
+    let all = Vec::<Value>::deserialize(d)?.into_iter().filter(ours);
+    Ok(all
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .take(TALKS)
+        .collect())
+}
+
 /// Where a choice counts. A place this version does not know leaves the whole part out: the page could not say it.
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -974,6 +1002,8 @@ pub enum Code {
     NotRead,
     /// This level isn't in the list, or no longer.
     NotOffered,
+    /// Another talk is open than the one he saw when he pressed: nothing was sent.
+    OtherChat,
     /// Another device asks already.
     Busy,
     /// Not the number the new device shows.
@@ -1019,6 +1049,7 @@ impl Code {
             Code::NoFolder => "no_folder",
             Code::NotRead => "not_read",
             Code::NotOffered => "not_offered",
+            Code::OtherChat => "other_chat",
             Code::Busy => "busy",
             Code::WrongNumber => "wrong_number",
             Code::KeyKnown => "key_known",
@@ -1262,6 +1293,18 @@ pub enum Event {
         #[serde(default, deserialize_with = "note_names")]
         names: BTreeMap<String, Id>,
     },
+    /// His talks on this page, the newest first; `now` is the open one.
+    Chats {
+        now: Id,
+        #[serde(deserialize_with = "talks")]
+        list: Vec<Talk>,
+        #[serde(default)]
+        more: bool,
+    },
+    /// The one that is open from here on.
+    Chat {
+        chat: Id,
+    },
     /// What he can choose and what is set. Which model she runs on is not passed on: there is nothing to choose about it.
     Choices {
         #[serde(default, deserialize_with = "if_good")]
@@ -1319,6 +1362,10 @@ pub enum Event {
         /// The open chat, for `seen`. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         chat: Option<Id>,
+        /// Whether the door itself looks which talk is open before it takes a message or a level (`chat` in `send` and
+        /// `choose`). Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        chat_check: Option<bool>,
         /// Shared notes laid beside his newest message. Missing: older door or unknown; null: none.
         #[serde(default, deserialize_with = "if_said")]
         laid: Option<Option<Box<LaidStatus>>>,
@@ -1508,6 +1555,8 @@ impl Event {
             | Event::Page { .. }
             | Event::Notes { .. }
             | Event::Note { .. }
+            | Event::Chats { .. }
+            | Event::Chat { .. }
             | Event::Choices { .. }
             | Event::Chosen { .. }
             | Event::Running { .. }
