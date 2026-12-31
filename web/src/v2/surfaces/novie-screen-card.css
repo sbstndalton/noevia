@@ -5,16 +5,20 @@
   margin: 4px 0;
   overflow: hidden;
   border: 0;
-  border-radius: var(--nx-radius-card, 14px);
-  background: var(--nx-card, rgba(20, 12, 16, 0.45));
-  box-shadow: var(--nx-edge, none), var(--nx-drop, 0 8px 24px rgba(0, 0, 0, 0.22));
+  border-radius: var(--radius-lg);
+  background: var(--nx-card, var(--surface));
+  box-shadow: var(--nx-edge, none), var(--nx-drop, var(--shadow-raised));
   pointer-events: none;
   user-select: none;
 }
 
+html[data-front="next"] .nsc-card {
+  border-radius: var(--nx-radius-card);
+}
+
 /* Keep the container out of layout until her computer actually sends a picture frame. */
 .nsc-card:not([data-ready]) {
-  position: fixed;
+  position: absolute;
   width: 0;
   height: 0;
   margin: 0;
@@ -24,7 +28,7 @@
 }
 
 /* In /next quiet talk (.nx-shot), let only the frosted strip link ("Open") receive taps; the picture stays view-only. */
-.nsc-card.nx-shot {
+.nsc-card.nx-shot[data-ready] {
   position: relative;
   margin: 4px 0 16px;
 }
@@ -54,14 +58,13 @@
 
 .nsc-frame canvas {
   display: block;
-  width: 100% !important;
-  height: 100% !important;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
   pointer-events: none;
 }
 
 .nsc-cap {
-  z-index: 1;
   flex-wrap: wrap;
   row-gap: 2px;
   text-decoration: none;
@@ -70,12 +73,12 @@
 }
 
 .nsc-cap:focus-visible {
-  outline: 2px solid var(--focus, #fff);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 @media (max-width: 390px) {
   html:not([data-front="next"]) .nsc-card:not(.nx-shot) {
-    border-radius: var(--radius-md, 10px);
+    border-radius: var(--radius-md);
   }
 }

@@ -207,6 +207,7 @@ async function runSize(browser, cfg) {
         white.dataset.qaWhiteFrame = '1';
         white.style.cssText = 'position:absolute;inset:0;background:#ffffff;z-index:0;';
         frame.appendChild(white);
+        const prevCapZ = cap.style.zIndex;
         cap.style.zIndex = '2';
         const out = {
           herScreen: label ? getComputedStyle(label).color : null,
@@ -220,6 +221,7 @@ async function runSize(browser, cfg) {
         }
         window.__qaRestoreCapText = () => {
           for (const [el, v] of prev) el.style.visibility = v;
+          cap.style.zIndex = prevCapZ;
           white.remove();
         };
         return out;
@@ -241,8 +243,10 @@ async function runSize(browser, cfg) {
     await door(base, { screenCard: null });
     await page.locator('[data-novie-screen-card]').waitFor({ state: 'detached', timeout: 8000 });
     check(await page.locator('[data-novie-screen-card] canvas, [data-novie-screen-card-open], [data-still]').count() === 0, `${cfg.name}: no canvas, strip, or still after card goes`);
+    // Let NovieTab observe screenShown: false so NovieScreenCard resets closedForShow before 3b.
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.waitForTimeout(250);
     if (SHOT_DIR && cfg.shot) {
-      await page.waitForTimeout(150);
       await page.screenshot({ path: path.join(SHOT_DIR, `${cfg.shot}-gone.png`), fullPage: false });
     }
 
