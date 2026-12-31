@@ -65,7 +65,7 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
     // In a language with longer words the last one is a sign, and a word again when there is room.
     if (phone) {
       const files = p.locator('[data-diary-files]'), was = await files.textContent(), set = (word) => files.evaluate((e, x) => { e.firstChild.data = x; }, word), sign = (is) => p.waitForFunction((x) => (document.querySelector('[data-diary-find]').dataset.diaryFind === 'sign') === x, is, { timeout: 3000 }).then(() => true, () => false);
-      await set(w === 320 ? 'Dateienxxxx' : 'Filesxxxxxx'); const turned = await sign(true);
+      await set(w === 320 ? 'Dateienxxx' : 'Filesxxx'); const turned = await sign(true);
       const g = await p.evaluate(() => { const all = [...document.querySelectorAll('[data-diary-top] nav:first-of-type button')], find = document.querySelector('[data-diary-find]'), b = find.getBoundingClientRect(); return { rows: new Set(all.map((e) => Math.round(e.getBoundingClientRect().top))).size, name: find.getAttribute('aria-label'), wide: Math.round(b.width), high: Math.round(b.height), sign: !!find.querySelector('svg'), over: b.right > innerWidth - 8 }; });
       check(turned && g.rows === 1 && !!g.name && g.wide >= 44 && g.high >= 44 && g.sign && !g.over, `${at}: without room for its word the last one is a sign with its name, in the same row (${JSON.stringify(g)})`); await shot('1b-sign');
       await set(was); check(await sign(false), `${at}: with room it is a word again`);
