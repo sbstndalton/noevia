@@ -555,7 +555,7 @@ export class NoeviaDots {
     const skyTarget = idle ? MOTION.idleFps : this.concept && !this.skySlow ? MOTION.calmFps : MOTION.skyFps;
     const quietTurn = quietPlanet && !hasMoment && !quietStopped;
     const targetFps = quietTurn ? (this.W <= 820 ? MOTION.skyFps : 24) : (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps);
-    const quietFpsTol = quietTurn ? 1 : 4;
+    const quietFpsTol = quietTurn ? 6 : 4;
     const minGap = 1000 / targetFps;
     if (calm && this.last && gap < minGap - quietFpsTol) {
       if (quietTurn || idle) this.waitThenWake(minGap - gap - 2);

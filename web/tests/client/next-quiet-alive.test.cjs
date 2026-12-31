@@ -169,20 +169,20 @@ function startWithTimers({ reduced = false, concept = true, drawMs = 0, lateMs =
   e.paint(PAINT);
   e.place(390, 844, { x: 0, y: 54, w: 390, h: 300 }, 844);
   const tick = (ms) => {
-    const end = now + ms;
+    const end = now + ms, vsync = 1000 / 60;
     let guard = 0;
     while (now < end && guard < 10_000) {
       guard += 1;
-      const nextStep = Math.min(end, now + 1000 / 60);
-      if (timer && timer.at <= nextStep) {
+      const nextVsync = Math.min(end, Math.floor(now / vsync + 1e-6) * vsync + vsync);
+      if (timer && timer.at <= nextVsync) {
         now = timer.at;
         const fn = timer.fn;
         timer = null;
         fn();
       } else {
-        now = nextStep;
+        now = nextVsync;
       }
-      if (rafCb) {
+      if (rafCb && now >= nextVsync - 1e-6) {
         const cb = rafCb;
         rafCb = null;
         cb(now);
