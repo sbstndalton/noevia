@@ -81,9 +81,18 @@ async function runSize(browser, cfg) {
       if (/^https?:/.test(r.url()) && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(r.url())) external.push(r.url());
     });
     if (cfg.locale) await ctx.addInitScript((loc) => { try { localStorage.setItem('noevia.v2.locale', loc); } catch {} }, cfg.locale);
+    await ctx.addInitScript((scheme) => {
+      try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify(scheme === 'light' ? 'light' : 'dark')); } catch {}
+    }, cfg.scheme);
     await addPasskey(ctx, page, base);
     await page.goto(`${base}/ui-next.html#/agents`, { waitUntil: 'domcontentloaded' });
     await signIn(page);
+
+    // 0. While locked, even if door has screenCard: true, neither card nor "Live" stands on the page.
+    await door(base, { screenCard: true });
+    await page.waitForTimeout(300);
+    check(await page.locator('[data-novie-screen-card], [data-novie-screen-card-open]').count() === 0, `${cfg.name}: card and Live absent while locked`);
+    await door(base, { screenCard: null });
     await unlockIfLocked(page);
 
     // 1. Default: neither card nor memory percent shown.
@@ -98,6 +107,7 @@ async function runSize(browser, cfg) {
     check(!/take over|paused|keyboard|paste/i.test(cardText), `${cfg.name}: card has no takeover or paused words`, cardText);
     const openLink = page.locator('[data-novie-screen-card-open]');
     check(await openLink.count() === 1, `${cfg.name}: frosted strip Open link present`);
+    check(/live|direkte|en direct|en vivo|ao vivo/i.test(await openLink.innerText()), `${cfg.name}: Live shown only while picture answers`);
     check(await openLink.getAttribute('href') === '#/workspace/novie-computer', `${cfg.name}: Open link targets Her screen`);
     const cardOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(cardOverflow <= 1, `${cfg.name}: no horizontal overflow with card`, { cardOverflow });
@@ -111,6 +121,22 @@ async function runSize(browser, cfg) {
       await page.waitForTimeout(150);
       await page.screenshot({ path: path.join(SHOT_DIR, `${cfg.shot}-gone.png`), fullPage: false });
     }
+
+    // 3b. Card and "Live" vanish completely when she locks while card is shown.
+    await door(base, { screenCard: true });
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.locator('[data-novie-screen-card][data-ready] canvas').waitFor({ timeout: 15000 });
+    await page.evaluate(() => fetch('/api/novie-tab/unlock', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ step: 'lock' }),
+    }));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.locator('[data-novie-screen-card]').waitFor({ state: 'detached', timeout: 8000 });
+    check(await page.locator('[data-novie-screen-card], [data-novie-screen-card-open]').count() === 0, `${cfg.name}: card and Live removed on lock`);
+    await page.locator('[data-novie-unlock]').waitFor({ timeout: 10000 });
+    await door(base, { screenCard: null });
+    await unlockIfLocked(page);
 
     // 4. Her place: memory_percent absent draws nothing; present draws meter; German 200% fits.
     await page.goto(`${base}/ui-next.html#/workspace/novies-place`, { waitUntil: 'domcontentloaded' });
