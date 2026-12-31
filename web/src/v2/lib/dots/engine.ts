@@ -38,6 +38,9 @@ export const MOTION = {
   drifts: 60, // s for which lights that only wait drift at full pace in the next face, after they have come or changed
   settles: 4, // the last of those, in which they ease down to the idle pace
   idleRest: 300, // 5 more minutes of slow drift without use, then rest still (0 frames) until touch or real change
+  quietRest: 45, // s after which quiet Saturn slows down softly and stands still (0 frames)
+  quietEase: 4, // s of soft ease-down before standing still
+  quietWake: 1, // s of soft ease-in when waking from rest
   dim: 0.12, // no dot is ever fainter than this but one that goes out, and none right behind a word is brighter
   fewer: 0.58, // so many of the picture's dots step back where the talk lies over it
   under: 0.36, // and the others lose so much of their brightness
@@ -109,6 +112,9 @@ export class NoeviaDots {
   /** For so many seconds more what only waits for him drifts at full pace, then idleLeft more seconds at slow drift before resting still. */
   private drift = 0;
   private idleLeft = 0;
+  private quietLeft = MOTION.quietRest;
+  private quietAge = MOTION.quietWake;
+  private waitTimer = 0;
   /** When the talk last went over it. With a finger on it as well, thirty drawings a second are enough: scrolling comes first. */
   private scrolled = -Infinity;
   /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second drops softness, then points, then sky pace, once each. */
@@ -142,6 +148,7 @@ export class NoeviaDots {
     const r = rng(7);
     for (let i = 0; i < FIELD; i++) this.lives.push([r(), i % 5 < 3 ? Math.pow(r(), 0.9) : 1 + r(), 0.16 + r() * 0.3, 0.9 + r() * 0.7]);
     document.addEventListener('visibilitychange', this.turned);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('keydown', this.nudged, { passive: true });
   }
 
   /** The page's own colours; nothing is mixed here. */
@@ -215,9 +222,21 @@ export class NoeviaDots {
     if (emptied && !document.hidden) this.safely(() => { this.words.look(); this.follow(0); this.draw(); }); // another size empties a canvas: not one picture without the dots
   }
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
-  over(): void { this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.wake(); }
+  over(): void {
+    this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now();
+    if (!this.waits && !this.taskList.some((k) => k.crew.length > 0)) {
+      if (this.quietLeft <= 0) this.quietAge = 0;
+      this.quietLeft = MOTION.quietRest;
+    }
+    this.wake();
+  }
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. Keeps in-flight waves, fading lights, and known state for quick returning switches (< 1.5 s). */
-  leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.last = 0; this.finger = null; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
+  leaveOff(): void {
+    this.away = true; this.leftAt = performance.now(); this.last = 0; this.finger = null;
+    if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0;
+    if (this.waitTimer && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') window.clearTimeout(this.waitTimer);
+    this.waitTimer = 0;
+  }
 
   private ensureDotSprites(): void {
     const d = this.dpr || 1;
@@ -491,38 +510,77 @@ export class NoeviaDots {
   }
 
   // ---- Loop ----
-  private wake(): void { if (!this.raf && this.started && !this.away && this.stamps && !document.hidden) this.raf = requestAnimationFrame(this.frame); }
-  /** Something came or changed, or he is there: the lights drift at full pace for a minute again, then slow drift for five more. */
-  private stir(): void { this.drift = MOTION.drifts; this.idleLeft = MOTION.idleRest; }
+  private wake(): void {
+    if (this.waitTimer && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') { window.clearTimeout(this.waitTimer); this.waitTimer = 0; }
+    if (!this.raf && this.started && !this.away && this.stamps && !document.hidden) this.raf = requestAnimationFrame(this.frame);
+  }
+  private waitThenWake(ms: number): void {
+    if (this.raf || this.waitTimer || !this.started || this.away || !this.stamps || document.hidden) return;
+    if (ms > 12 && typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      this.waitTimer = window.setTimeout(() => { this.waitTimer = 0; this.wake(); }, Math.floor(ms));
+    } else {
+      this.raf = requestAnimationFrame(this.frame);
+    }
+  }
+  /** Something came or changed, or he is there: the lights drift at full pace for a minute again, then slow drift for five more; quiet Saturn wakes softly for 45 s. */
+  private stir(): void {
+    if (this.quietLeft <= 0) this.quietAge = 0;
+    this.drift = MOTION.drifts; this.idleLeft = MOTION.idleRest; this.quietLeft = MOTION.quietRest;
+  }
+  private nudged = (): void => { if (!this.concept || this.reduced || this.still) return; if (this.started && !this.away && !document.hidden) { this.stir(); this.wake(); } };
   /** For a change of `working` or `reduced`. */
   go(): void { this.wake(); }
   private turned = (): void => { this.last = 0; this.wake(); };
   private frame = (now: number): void => this.safely(() => this.next(now));
-  private safely(draws: () => void): void { try { draws(); } catch (error) { document.removeEventListener('visibilitychange', this.turned); this.leaveOff(); this.broken(error); } }
+  private safely(draws: () => void): void {
+    try { draws(); } catch (error) {
+      document.removeEventListener('visibilitychange', this.turned);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') window.removeEventListener('keydown', this.nudged);
+      this.leaveOff(); this.broken(error);
+    }
+  }
   private next(now: number): void {
     this.raf = 0; if (document.hidden || this.away) return;
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
     const active = !this.reduced && !this.still && this.working && !!this.picture.move && !(this.gentle && this.tired), lights = !!this.waits || this.taskList.some((k) => k.crew.length > 0);
-    // What is worked at goes on at full pace. On the next face: 60 s full drift, then 5 min slow drift (~8-10 fps), then rest still (0 frames) until touch/change.
-    const works = active || this.taskList.some((k) => k.state === 'working' && k.crew.length > 0), rests = this.concept && !works && this.drift <= 0, idle = rests && this.idleLeft > 0 && !this.reduced && !this.still, stopped = rests && this.idleLeft <= 0, live = active || (!this.reduced && !this.still && (lights || idle) && !stopped);
+    const workingTask = this.taskList.some((k) => k.state === 'working' && k.crew.length > 0);
+    const quietPlanet = this.concept && active && this.picture.planet === true && !workingTask;
+    const hasMoment = this.waves.length > 0 || this.going.length > 0 || !!this.star || !!this.finger || this.hurry > 0 || this.fade < 1;
+    const quietStopped = quietPlanet && this.quietLeft <= 0 && !hasMoment;
+    // What is worked at goes on at full pace. On the next face: quiet Saturn (with no working task) rests after 45 s (0 frames); lights drift 60 s full, 5 min slow, then rest.
+    const works = (active && !quietPlanet) || workingTask;
+    const rests = this.concept && !works && !quietPlanet && this.drift <= 0;
+    const idle = rests && this.idleLeft > 0 && !this.reduced && !this.still, stopped = quietStopped || (rests && this.idleLeft <= 0);
+    const live = (active && !quietStopped) || (!this.reduced && !this.still && (lights || idle) && !stopped);
     const skyTarget = idle ? MOTION.idleFps : this.concept && !this.skySlow ? MOTION.calmFps : MOTION.skyFps;
-    const quietTurn = active && this.picture.planet === true && !lights && !this.waves.length && !this.going.length && !this.star && !this.finger && this.hurry <= 0 && this.fade >= 1;
+    const quietTurn = quietPlanet && !hasMoment && !quietStopped;
     const targetFps = quietTurn ? (this.W <= 820 ? MOTION.skyFps : 24) : (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps);
-    const quietFpsTol = quietTurn ? 1 : 4;
-    if (calm && this.last && gap < 1000 / targetFps - quietFpsTol) { this.raf = requestAnimationFrame(this.frame); return; }
+    const quietFpsTol = quietTurn ? 6 : 4;
+    const minGap = 1000 / targetFps;
+    if (calm && this.last && gap < minGap - quietFpsTol) {
+      if (quietTurn || idle) this.waitThenWake(minGap - gap - 2);
+      else this.raf = requestAnimationFrame(this.frame);
+      return;
+    }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
-    if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; if (quietTurn) this.span = this.shown = 0; else this.pace(gap); }
+    if (quietPlanet && !quietStopped && this.quietAge < MOTION.quietWake) this.quietAge = Math.min(MOTION.quietWake, this.quietAge + dt);
+    const quietEase = quietPlanet ? Math.min(smooth(this.quietLeft / MOTION.quietEase), smooth(this.quietAge / MOTION.quietWake)) : 1;
+    if (active && !quietStopped) { this.clock += (this.gentle ? dt * MOTION.gentle : dt) * quietEase; if (quietTurn) this.span = this.shown = 0; else this.pace(gap); }
     else if (this.concept && live && !idle && !this.skySlow) { this.pace(gap); }
     this.words.look();
-    if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - Math.min(1, gap / 1000)); else if (live) this.drift -= dt;
-    if (live) { const ease = idle ? MOTION.idlePace : this.concept ? MOTION.idlePace + (1 - MOTION.idlePace) * clamp(this.drift / MOTION.settles, 0, 1) : 1; this.sky += dt * (active ? 1 : MOTION.skyPace) * ease; this.aim(!active || lights); }
+    if (quietPlanet) { if (!hasMoment) this.quietLeft = Math.max(0, this.quietLeft - dt); }
+    else if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - Math.min(1, gap / 1000)); else if (live) this.drift -= dt;
+    if (live) { const ease = quietPlanet ? quietEase : idle ? MOTION.idlePace : this.concept ? MOTION.idlePace + (1 - MOTION.idlePace) * clamp(this.drift / MOTION.settles, 0, 1) : 1; this.sky += dt * (active ? 1 : MOTION.skyPace) * ease; this.aim(!active || lights); }
     // They stand, and something else is drawn (he scrolls): out of the way of words they go as ever, not at once.
     else if (lights && stopped && !this.reduced && !this.still) this.aim();
     // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
     else if (!this.still && (this.waits || this.taskList.length)) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
-    const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
-    if (live || busy || this.waves.length || this.going.length || this.fade < 1) this.wake(); else this.last = this.hurry = 0;
+    const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; if (follows) this.dustDirty = true; this.draw();
+    if (live || busy || this.waves.length || this.going.length || this.fade < 1) {
+      if ((quietTurn || idle) && !busy) this.waitThenWake(minGap - (performance.now() - now) - 8);
+      else this.wake();
+    } else this.last = this.hurry = 0;
   }
   private pace(gap: number): void {
     if (gap > 1000) return; // it was away
@@ -582,7 +640,7 @@ export class NoeviaDots {
     for (const g of this.going) { g.t += dt; const z = clamp(g.t / MOTION.goes, 0, 1); this.a[g.i] = this.ta[g.i] = g.a * (1 - z) * (1 - z); if (g.head) this.s[g.i] = this.ts[g.i] = 4 + 1.5 * z; if (z >= 1) { this.free(g.i); busy = true; } } // one more drawing, as dust
     this.going = this.going.filter((g) => g.t < MOTION.goes);
     for (const v of this.waves) v.t += dt; this.waves = this.waves.filter((v) => v.t < (v.life ?? (v.flow ? MOTION.flow : MOTION.ring).life));
-    if (this.concept && !this.reduced && !this.still && this.working && this.picture.planet === true && !this.lens.some((b) => b.sheet)) {
+    if (this.concept && !this.reduced && !this.still && this.working && this.picture.planet === true && this.quietLeft > MOTION.quietEase && !this.lens.some((b) => b.sheet)) {
       if (this.star) {
         this.star.t += dt;
         this.star.x += this.star.vx * dt;
