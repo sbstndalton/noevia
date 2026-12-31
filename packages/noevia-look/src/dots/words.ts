@@ -41,10 +41,11 @@ class Rows {
   overlaps(x: number, y: number, padX: number, padY: number): boolean {
     if (!this.rows.length) return false;
     const y0 = Math.floor(y - padY), y1 = Math.ceil(y + padY);
+    if (!(y0 <= y1)) return false;
     for (let ry = y0; ; ry += 4) {
       const row = this.row(Math.min(ry, y1));
       if (row) for (let i = 0; i < row.length; i += 2) if (x + padX >= row[i] && x - padX <= row[i + 1]) return true;
-      if (ry >= y1) break;
+      if (!(ry < y1)) break;
     }
     return false;
   }
@@ -104,17 +105,18 @@ function boxesIn(root: Element, x: number, y: number, seen: (top: number, bottom
 export function measure(words: Words, page: Element, talk: Element, x: number, y: number, root?: Element): boolean {
   const v = talk.getBoundingClientRect(), near = (top: number, bottom: number) => bottom > v.top - v.height && top < v.bottom + v.height, still: Box[] = [], moves: Box[] = [];
   const walkSiblings = (from: Element, upTo: Element): boolean => {
+    const acc: Box[] = [];
     let cur: Element | null = from;
     while (cur && cur !== upTo) {
       const parent: Element | null = cur.parentElement;
       if (!parent) return false;
-      for (const e of parent.children) if (e !== cur && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
+      for (const e of parent.children) if (e !== cur && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) acc.push(...boxesIn(e, x, y, () => true));
       cur = parent;
-      if (cur === upTo) return true;
+      if (cur === upTo) { still.push(...acc); return true; }
     }
     return from === upTo;
   };
-  if (!walkSiblings(talk, page)) {
+  if (talk === page || !walkSiblings(talk, page)) {
     for (const e of page.children) if (e !== talk && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
   }
   if (root && root !== page) walkSiblings(page, root);

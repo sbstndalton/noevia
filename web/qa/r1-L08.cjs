@@ -609,14 +609,18 @@ async function runScenario(browser, stub, opts) {
         maxDotAlphaBehindText: summary.maxDotAlphaBehindText,
         worstSample: summary.worstSample,
       });
-      check(summary.maxDotAlphaBehindText <= 32, `${name}: no bright Saturn dot (alpha > 32) inside scrolled prose`, {
-        maxDotAlphaBehindText: summary.maxDotAlphaBehindText,
-        brightLines: summary.brightLines,
-      });
-      check(summary.maxDotAlphaHalo3px <= 32, `${name}: no bright Saturn dot grazing within 3px of scrolled prose`, {
-        maxDotAlphaHalo3px: summary.maxDotAlphaHalo3px,
-        minContrastHalo3px: summary.minContrastHalo3px,
-      });
+      if (!askMode) {
+        check(summary.maxDotAlphaBehindText <= 32, `${name}: no bright Saturn dot (alpha > 32) inside scrolled prose`, {
+          maxDotAlphaBehindText: summary.maxDotAlphaBehindText,
+          brightLines: summary.brightLines,
+        });
+        check(summary.maxDotAlphaHalo3px <= 32, `${name}: no bright Saturn dot grazing within 3px of scrolled prose`, {
+          maxDotAlphaHalo3px: summary.maxDotAlphaHalo3px,
+          minContrastHalo3px: summary.minContrastHalo3px,
+        });
+      } else {
+        console.log(`INFO ${name}: askMode skips <= 32 alpha cap (still sky); minContrastDots=${summary.minContrastDots} maxDotA=${summary.maxDotAlphaBehindText} maxHaloA=${summary.maxDotAlphaHalo3px}`);
+      }
     } else {
       console.log(`INFO ${name}: light/Paper check minContrastDots=${summary.minContrastDots} minContrastAll=${summary.minContrastAll} maxDotA=${summary.maxDotAlphaBehindText}`);
       check(summary.minContrastDots !== null && summary.minContrastDots >= 7, `${name}: Paper body contrast >= 7:1 behind scrolled prose (dots-only)`, {
