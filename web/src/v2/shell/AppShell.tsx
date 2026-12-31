@@ -350,7 +350,7 @@ function Shell() {
     locked: herAt !== 'open' && herAt !== 'unreachable', closed: herClosed,
   });
   // Security-approved read-only badge count on <html> for the app window; cleared at once when locked, signed out, unreachable, or unknown.
-  const tasksWaitingAttr = tasksWaitingAttribute({
+  const tasksWaitingAttr = pageSurface === 'diary' ? null : tasksWaitingAttribute({
     next,
     signedIn: !!sessionUser,
     novieKnown: novie.known,

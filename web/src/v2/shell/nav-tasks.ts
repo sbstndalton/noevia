@@ -20,6 +20,10 @@ export function tellNavTasks(next: NavTasks | null): void {
   told = next && { on: next.on, count: next.count };
   for (const fn of [...readers]) fn();
 }
+/** Clears only the waiting count without fabricating `on: true` for a locked or taskless door. */
+export function clearNavTasksCount(): void {
+  if (told && told.count !== null) tellNavTasks({ on: told.on, count: null });
+}
 const NOTHING = () => null;
 
 /** Before her door has said it, the place is there if it was there the last time, so the bar doesn't move once he unlocks her; it leads to her lock. Never a number then. */

@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import { apiFetch } from '../../shared/api';
 import { asksOver, herIsHeld, tellQuiet, type Her } from './novie-mood';
 import { switchedOn } from './try-new';
-import { tellNavTasks } from '../shell/nav-tasks';
+import { clearNavTasksCount, tellNavTasks } from '../shell/nav-tasks';
 
 /** How often: while she is unlocked here or nobody could say, and after a clear "locked". One asking is given up after `patience`, or one that hangs would end them all. A question waits
  *  five minutes at most. While hidden inside our Mac app (`data-noevia-app-bar`), keep only the Tasks count fresh once a minute and drop it if overdue. Tests shorten them. */
@@ -68,7 +68,7 @@ export function useNovieAsks(on: boolean, userId: string): void {
           lastGoodAt = Date.now();
           // How many of his tasks wait for him, for the menu and app bar: her page may never have been opened in this window, or may be hidden behind Chat/Code. Locked or without them it says nothing.
           if (got.said.unlocked === false) {
-            if (switchedOn('tasks', userId)) tellNavTasks({ on: true, count: null });
+            if (switchedOn('tasks', userId)) clearNavTasksCount();
             next = ASKS_MS.shut;
           } else if (typeof tasks === 'number' && switchedOn('tasks', userId)) {
             tellNavTasks({ on: true, count: typeof need === 'number' ? need : null });
@@ -80,7 +80,7 @@ export function useNovieAsks(on: boolean, userId: string): void {
           }
         } else if (live && hiddenInApp && (lastGoodAt === 0 || Date.now() - lastGoodAt > ASKS_MS.overdue)) {
           // Drop stale Tasks count if an answer is overdue while hidden inside the app.
-          if (switchedOn('tasks', userId)) tellNavTasks({ on: true, count: null });
+          if (switchedOn('tasks', userId)) clearNavTasksCount();
         }
       }
       if (live) { window.clearTimeout(timer); timer = window.setTimeout(() => void ask(), next); }
