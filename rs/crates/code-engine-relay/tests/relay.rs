@@ -78,6 +78,7 @@ struct Fake {
     /// Each answer's channel: its first chunk is sent, then the stream stays open until dropped.
     senders: Mutex<Vec<Sender>>,
     dropped: Mutex<Vec<Arc<AtomicBool>>>,
+    fetch_ready: tokio::sync::Notify,
     /// This many requests are answered "not now" first (the gate's 409), one every two seconds.
     busy: AtomicUsize,
     /// `begin_turn` fails (a running measurement on the machine did not leave in time).
@@ -117,9 +118,14 @@ impl Machines for Fake {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         tx.send(Ok(b"data: {\"choices\":[]}\n\n".to_vec())).unwrap();
-        self.senders.lock().unwrap().push(tx);
         let dropped = Arc::new(AtomicBool::new(false));
-        self.dropped.lock().unwrap().push(Arc::clone(&dropped));
+        {
+            let mut senders = self.senders.lock().unwrap();
+            let mut flags = self.dropped.lock().unwrap();
+            senders.push(tx);
+            flags.push(Arc::clone(&dropped));
+        }
+        self.fetch_ready.notify_waiters();
         let left = self.busy.load(Ordering::SeqCst);
         let busy = left > 0;
         if busy {
@@ -141,6 +147,32 @@ impl Machines for Fake {
             Some(e) => format!("{} could not be reached ({e}).", t.machine_name),
             None => format!("{} did not answer in time.", t.machine_name),
         }
+    }
+}
+
+impl Fake {
+    /// Wait until `fetch()` has published both the sender and the `dropped` flag for 1-based call
+    /// `call_num`, then pop that sender paired with its exact drop flag.
+    async fn take_fetch(&self, call_num: usize) -> (Sender, Arc<AtomicBool>) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let notified = self.fetch_ready.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                {
+                    let mut senders = self.senders.lock().unwrap();
+                    let dropped = self.dropped.lock().unwrap();
+                    if dropped.len() >= call_num && !senders.is_empty() {
+                        let tx = senders.pop().unwrap();
+                        let flag = Arc::clone(&dropped[call_num - 1]);
+                        return (tx, flag);
+                    }
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("timed out waiting for Fake::fetch to publish sender and drop flag")
     }
 }
 
@@ -1928,6 +1960,24 @@ async fn a_slow_but_reading_client_and_slow_upstream_are_not_dropped() {
     lease.close();
 }
 
+async fn read_step(sock: &mut TcpStream, out: &mut Vec<u8>, step: usize) -> bool {
+    let mut got = 0usize;
+    let mut buf = [0u8; 16 * 1024];
+    while got < step {
+        let want = buf.len().min(step - got);
+        let n = tokio::time::timeout(Duration::from_secs(3), sock.read(&mut buf[..want]))
+            .await
+            .expect("read timed out")
+            .expect("read failed");
+        if n == 0 {
+            return false;
+        }
+        out.extend_from_slice(&buf[..n]);
+        got += n;
+    }
+    true
+}
+
 /// L38-Fix (P1): a reader sustaining continuous slow socket write progress while draining a large
 /// buffered frame under full `CLIENT_FRAMES` backpressure for longer than `client_send_timeout`
 /// completes cleanly with all chunks in exact FIFO order and is not disconnected, whereas a reader
@@ -1945,24 +1995,6 @@ async fn a_progressing_reader_draining_large_frame_under_full_fifo_is_not_droppe
     let (addr, relay, fake) = listening(r, limits).await;
     let lease = relay.open("slow-progress-1", None, None).await.unwrap();
 
-    async fn read_step(sock: &mut TcpStream, out: &mut Vec<u8>, step: usize) -> bool {
-        let mut got = 0usize;
-        let mut buf = [0u8; 16 * 1024];
-        while got < step {
-            let want = buf.len().min(step - got);
-            let n = tokio::time::timeout(Duration::from_secs(3), sock.read(&mut buf[..want]))
-                .await
-                .expect("read timed out")
-                .expect("read failed");
-            if n == 0 {
-                return false;
-            }
-            out.extend_from_slice(&buf[..n]);
-            got += n;
-        }
-        true
-    }
-
     // (a) Large initial frame (8 MiB) + 24 follow-up frames (> CLIENT_FRAMES = 16) so `pump`
     // fills the mpsc FIFO while hyper is still writing frame 0. The client reads continuously
     // (128 KiB every 20 ms), taking well over `client_send_timeout` (250 ms) while frame 0 drains
@@ -1972,16 +2004,10 @@ async fn a_progressing_reader_draining_large_frame_under_full_fifo_is_not_droppe
         .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
         .await
         .unwrap();
-    for _ in 0..100 {
-        if fake.turns.load(Ordering::SeqCst) == 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let (tx_a, _dropped_a) = fake.take_fetch(1).await;
     assert_eq!(fake.turns.load(Ordering::SeqCst), 1);
 
     let big_pad = "p".repeat(8 * 1024 * 1024);
-    let tx_a = fake.senders.lock().unwrap().pop().unwrap();
     tx_a.send(Ok(format!("seq=000|{big_pad}|end=000\n").into_bytes()))
         .unwrap();
     for seq in 1..=24u32 {
@@ -2048,15 +2074,8 @@ async fn a_progressing_reader_draining_large_frame_under_full_fifo_is_not_droppe
         .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
         .await
         .unwrap();
-    for _ in 0..100 {
-        if fake.turns.load(Ordering::SeqCst) == 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let (tx_b, dropped_b) = fake.take_fetch(2).await;
     assert_eq!(fake.turns.load(Ordering::SeqCst), 2);
-    let tx_b = fake.senders.lock().unwrap().pop().unwrap();
-    let dropped_b = Arc::clone(fake.dropped.lock().unwrap().last().unwrap());
     tx_b.send(Ok(format!("seq=000|{big_pad}|end=000\n").into_bytes()))
         .unwrap();
     for seq in 1..=24u32 {
@@ -2108,6 +2127,167 @@ async fn a_progressing_reader_draining_large_frame_under_full_fifo_is_not_droppe
     assert!(
         recorded_b.iter().any(|l| l.contains(r#""event":"relay.failed""#)
             && l.contains(r#""taskId":"slow-progress-1""#)
+            && l.contains(r#""code":"slowReader""#)),
+        "expected slowReader log after genuine stall: {recorded_b:?}"
+    );
+    lease.close();
+}
+
+/// L38-Fix-2: when `request_timeout` expires while the FIFO is full, a continuously progressing
+/// reader finishes draining buffered frames to a clean HTTP chunked EOF (`answerCut`, no abrupt
+/// `slowReader` cut) while the upstream and turn are released promptly; a genuinely stalled reader
+/// under the same limits still cuts abruptly with `slowReader` and no clean final chunk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_deadline_under_full_fifo_ends_cleanly_for_progressing_reader_while_stall_cuts() {
+    let request_timeout = Duration::from_millis(600);
+    let r = rig_with(
+        |o| {
+            o.max_concurrent = 1;
+            o.request_timeout = request_timeout;
+        },
+        Fake::default(),
+    );
+    let logs = Arc::clone(&r.logs);
+    let limits = bind::Limits {
+        max_connections: 2,
+        client_send_timeout: Duration::from_millis(250),
+        ..bind::SERVER_LIMITS
+    };
+    let (addr, relay, fake) = listening(r, limits).await;
+    let lease = relay.open("deadline-fifo-1", None, None).await.unwrap();
+
+    // (a) Progressing reader hits `request_timeout` while frame 0 (10 MiB) is still draining and
+    // `CLIENT_FRAMES` (16) is full with 40 follow-up frames waiting in the upstream channel.
+    let mut reader = small_buf_connect(addr).await;
+    reader
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    let (tx_a, dropped_a) = fake.take_fetch(1).await;
+    assert_eq!(fake.turns.load(Ordering::SeqCst), 1);
+
+    let big_pad = "d".repeat(10 * 1024 * 1024);
+    tx_a.send(Ok(format!("seq=000|{big_pad}|end=000\n").into_bytes()))
+        .unwrap();
+    for seq in 1..=40u32 {
+        tx_a.send(Ok(format!("seq={seq:03}\n").into_bytes()))
+            .unwrap();
+    }
+    // Keep `tx_a` alive until after EOF so the stream can only end via `request_timeout`.
+
+    let mut raw_a = Vec::new();
+    let mut dropped_before_eof = false;
+    while read_step(&mut reader, &mut raw_a, 128 * 1024).await {
+        if dropped_a.load(Ordering::SeqCst) {
+            dropped_before_eof = true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        dropped_before_eof,
+        "request deadline must drop upstream while buffered frames are still draining"
+    );
+    assert!(
+        dropped_a.load(Ordering::SeqCst) && fake.released.load(Ordering::SeqCst) >= 1,
+        "upstream and turn must be released on request deadline (released={}, dropped={})",
+        fake.released.load(Ordering::SeqCst),
+        dropped_a.load(Ordering::SeqCst)
+    );
+    drop(tx_a);
+
+    let (head_a, body_a, clean_eof_a) = decode_http_chunked_body(&raw_a);
+    assert!(head_a.starts_with("HTTP/1.1 200"), "{head_a}");
+    assert!(
+        clean_eof_a,
+        "request deadline expiry under full FIFO must preserve clean EOF for progressing reader"
+    );
+    let first = body_a
+        .lines()
+        .find(|l| l.starts_with("seq=000|"))
+        .expect("missing large first chunk");
+    assert!(first.ends_with("|end=000"));
+    assert_eq!(first.len(), "seq=000||end=000".len() + big_pad.len());
+    let seqs: Vec<u32> = body_a
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("seq=")
+                .and_then(|rest| rest.split('|').next())
+                .and_then(|n| n.parse::<u32>().ok())
+        })
+        .collect();
+    assert_eq!(seqs.first(), Some(&0));
+    assert_eq!(seqs, (0..seqs.len() as u32).collect::<Vec<_>>());
+    assert!(
+        !seqs.contains(&40),
+        "deadline must stop pumping queued upstream frames once expired (got {} frames)",
+        seqs.len()
+    );
+
+    let recorded_a: Vec<String> = logs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::stringify(e).unwrap())
+        .collect();
+    assert!(
+        recorded_a.iter().any(|l| l.contains(r#""event":"relay.failed""#)
+            && l.contains(r#""taskId":"deadline-fifo-1""#)
+            && l.contains(r#""code":"answerCut""#)),
+        "expected answerCut log on request deadline: {recorded_a:?}"
+    );
+    assert!(
+        recorded_a.iter().all(|l| !l.contains("slowReader")),
+        "progressing reader hitting request deadline must not log slowReader: {recorded_a:?}"
+    );
+
+    // (b) Under the exact same limits, a genuinely stalled reader (zero reads) hits
+    // `client_send_timeout` (250 ms < 600 ms request_timeout) and still cuts abruptly.
+    let mut stalled = small_buf_connect(addr).await;
+    stalled
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    let (tx_b, dropped_b) = fake.take_fetch(2).await;
+    assert_eq!(fake.turns.load(Ordering::SeqCst), 2);
+    tx_b.send(Ok(format!("seq=000|{big_pad}|end=000\n").into_bytes()))
+        .unwrap();
+    for seq in 1..=40u32 {
+        tx_b.send(Ok(format!("seq={seq:03}\n").into_bytes()))
+            .unwrap();
+    }
+
+    let detached = tokio::time::timeout(Duration::from_secs(2), async {
+        while !(fake.released.load(Ordering::SeqCst) >= 2 && dropped_b.load(Ordering::SeqCst)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        detached.is_ok(),
+        "stalled reader must detach promptly (released={}, dropped={})",
+        fake.released.load(Ordering::SeqCst),
+        dropped_b.load(Ordering::SeqCst)
+    );
+    drop(tx_b);
+
+    let mut stalled_buf = Vec::new();
+    let closed =
+        tokio::time::timeout(Duration::from_secs(2), stalled.read_to_end(&mut stalled_buf)).await;
+    assert!(closed.is_ok(), "stalled socket must close");
+    assert!(
+        !stalled_buf.windows(5).any(|w| w == b"0\r\n\r\n"),
+        "genuine stall must cut abruptly without clean final chunk"
+    );
+
+    let recorded_b: Vec<String> = logs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::stringify(e).unwrap())
+        .collect();
+    assert!(
+        recorded_b.iter().any(|l| l.contains(r#""event":"relay.failed""#)
+            && l.contains(r#""taskId":"deadline-fifo-1""#)
             && l.contains(r#""code":"slowReader""#)),
         "expected slowReader log after genuine stall: {recorded_b:?}"
     );

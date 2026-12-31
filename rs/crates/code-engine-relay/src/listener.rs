@@ -285,8 +285,10 @@ async fn pump<M: Machines>(
                                     break;
                                 }
                                 () = &mut deadline => {
+                                    // Match `Relayed::next()` / Node parity: stop reading upstream,
+                                    // release the turn/slot, and let buffered frames drain to a
+                                    // clean EOF while `TimedWriteStream` still guards against stalls.
                                     relayed.note_failed("answerCut");
-                                    cut = true;
                                     stop = true;
                                     break;
                                 }
