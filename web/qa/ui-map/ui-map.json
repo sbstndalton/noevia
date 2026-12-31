@@ -288,9 +288,6 @@
   "components/model-selector/TraitsPicker.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },
-  "components/model-selector/model-selector.test.tsx": {
-   "place": "Everyday bar > Chat (with a model)"
-  },
   "components/ModelSources.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },
