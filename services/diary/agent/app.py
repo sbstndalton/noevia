@@ -809,6 +809,7 @@ def _build_tenant_state_locked(request, user_id, state_key, storage_header, mana
     fresh = not legacy_owner and not volume and not tenant_db.exists() and not (storage and storage.get("kind") != "local")
     local_root = Path(cfg.get("corpus.local.root") or str(tenant_root / "corpus"))
     fresh = fresh and not (local_root.exists() and any(local_root.iterdir()))
+    just_activated = fresh and not is_managed
     if fresh and not is_managed:
         # D5: activation runs under _tenant_lock, where the writer lock may not be taken. It cannot
         # meet a Rust write: the Rust process declines every write of a tenant that is not active.
@@ -833,8 +834,8 @@ def _build_tenant_state_locked(request, user_id, state_key, storage_header, mana
             _set_cfg(cfg, "corpus." + key, value)
     backend = managed if is_managed else LegacyWriteGuard(create_backend(cfg), managed)
     index_db = tenant_root / "managed-index.db"
-    if is_managed and (fresh or not index_db.exists()):
-        # (`fresh`: the file may be there already, empty, from another first request that is waiting for this one.)
+    if is_managed and (just_activated or not index_db.exists()):
+        # (`just_activated`: the file may be there already, empty, from another first request that is waiting for this one.)
         # D5: this build creates the tenant's index database (a fresh account, or the first build
         # after an import). No Rust write can meet it: the Rust process never creates a database
         # (it opens them read-write) and declines every write of a tenant with no recovered state,
@@ -2105,7 +2106,6 @@ async def api_entries_answer(request: Request):
             if getattr(st, "recovered", True) is not True:
                 raise
             log.warning("the index was not brought up to date before an answer: the account is busy")
-        assembler = None
         evening = day - timedelta(days=1)
         where = {xid: day, **{m.xid: its for m, its in waited}}
         for t in so_far:

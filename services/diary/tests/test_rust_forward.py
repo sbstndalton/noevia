@@ -488,7 +488,7 @@ def test_dirty_state_first_read_is_served_and_recovered_by_python(both, world, m
     Recording.served = []
     # A forged "recovered" header from the client is dropped: Python serves and recovers first.
     first = client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months', {'X-Noevia-Diary-Recovered': '1'}))
-    assert first.status_code == 200 and Recording.served == [False] and calls
+    assert first.status_code == 200 and Recording.served == [False]
     # Recovery clears the marks in the background, after the first answer.
     until = time.monotonic() + 20
     while time.monotonic() < until:
@@ -498,6 +498,7 @@ def test_dirty_state_first_read_is_served_and_recovered_by_python(both, world, m
         time.sleep(0.02)
     else:
         raise AssertionError('the marks are still there')
+    assert calls
     second = client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months'))
     assert Recording.served == [False, True] and second.content == first.content
     # Dirty documents appearing later (a write elsewhere) send reads back to Python.

@@ -1308,8 +1308,9 @@ class CorpusStore:
         """A correction that still waited for the storage is older than what he has just written there himself."""
         for entry in self.journal.unapplied(limit=-1):
             p = entry.payload
-            if entry.kind == "exchange_edit" and not p.get("note_only") and fmt.has_marker(current, p["xid"]) \
-                    and fmt.exchange_text(current, p["xid"]) != fmt.exchange_text(new, p["xid"]):
+            xid = p.get("xid")
+            if entry.kind == "exchange_edit" and not p.get("note_only") and xid and fmt.has_marker(current, xid) \
+                    and fmt.exchange_text(current, xid) != fmt.exchange_text(new, xid):
                 self.journal.quarantine(entry.id, "quarantined: the entry was changed on its page later")
 
     @staticmethod
