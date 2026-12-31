@@ -185,7 +185,7 @@ test('behind the pages of her menu and her screen: their own picture, or what sh
     const sky = async (own, her = {}, tasks = []) => { tellHer({ at: 'open', mood: 'awake', working: false, running: false, asleepOver: false, wrote: false, stop: null, step: null, ...her }); setTaskLights(tasks, true); await d.mount(d.React.createElement(See, { key: n += 1, own })); return [got.picture, got.works, !!got.calm]; };
     const busy = [{ id: 'a', state: 'working' }];
     try {
-      assert.deepEqual(await sky(null), ['rest', false, false]); assert.deepEqual(await sky(null, {}, busy), ['rest', false, false], 'no planet here');
+      assert.deepEqual(await sky(null), ['planet', true, false]); assert.deepEqual(await sky(null, {}, busy), ['planet', true, false], 'living Saturn when quiet or working');
       assert.deepEqual(await sky(null, { step: 'reading' }, busy), ['read', true, false]); assert.deepEqual(await sky(null, { working: true }), ['weigh', true, true], 'she answers'); assert.deepEqual(await sky(null, { mood: 'asleep' }), ['sleep', true, true]);
       for (const her of [{}, { step: 'reading' }, { working: true }, { mood: 'asleep' }]) { assert.deepEqual(await sky('look', her, busy), ['look', false, false], 'Search: the glass, still'); assert.deepEqual(await sky('boat', her, busy), ['boat', false, false]); assert.deepEqual(await sky('code', her, busy), ['code', false, false]); }
       assert.deepEqual(await sky('look', { step: 'searching' }), ['look', true, false], 'it moves while she really looks');

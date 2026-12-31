@@ -716,13 +716,13 @@ test('behind what she made stands the paper boat, still, and it isn\'t the one t
 test('behind the other pages of her menu stands what she is doing, as the header says it, else the sun; never the moon, whatever stood there before', async () => {
   const { behindHer } = await server.ssrLoadModule('/src/v2/lib/dots/steps.ts');
   const none = { tasks: [], known: true }, busy = (known, state = 'working') => ({ known, tasks: [{ id: 'a', state }] }), HER = { at: 'open', mood: 'awake', asks: false, working: false, asleepOver: false, step: null };
-  const REST = { picture: 'rest', works: false }, QUIET = { picture: 'planet', works: true }, is = (her, lights = none) => behindHer({ ...HER, ...her }, lights);
+  const STILL_PLANET = { picture: 'planet', works: false }, QUIET = { picture: 'planet', works: true }, is = (her, lights = none) => behindHer({ ...HER, ...her }, lights);
   assert.deepEqual(is({}), QUIET);
   for (const [step, picture] of [['reading', 'read'], ['searching', 'look'], ['drawing', 'write'], ['planning', 'weigh'], ['terminal', 'code'], ['listening', 'voice']]) { assert.deepEqual(is({ step }), { picture, works: true }, step); }
   for (const step of [null, 'diary', '__proto__']) { assert.deepEqual(is({ step }), QUIET, 'a step without a word shows the living Saturn'); assert.deepEqual(is({ step, working: true }), { picture: 'weigh', works: true, between: true }); }
   assert.deepEqual(is({ mood: 'asleep' }, busy(true)), { picture: 'sleep', works: true, between: true }); assert.deepEqual(is({ asleepOver: true }), { picture: 'sleep', works: true, between: true });
   assert.deepEqual(is({}, busy(true)), { picture: 'planet', works: true }); assert.equal(is({}, busy(false)), null); assert.deepEqual(is({}, busy(true, 'ready')), QUIET);
-  for (const her of [{ asks: true, step: 'reading' }, { at: 'locked', mood: null }, { at: 'checking', mood: null }]) assert.deepEqual(is(her, busy(true)), REST, JSON.stringify(her));
+  for (const her of [{ asks: true, step: 'reading' }, { at: 'locked', mood: null }, { at: 'checking', mood: null }]) assert.deepEqual(is(her, busy(true)), STILL_PLANET, JSON.stringify(her));
   for (const her of [{ mood: null }, { at: 'unreachable', mood: null }]) assert.equal(is(her), null, 'nobody can tell');
   assert.equal(skyBehind.resolveSkyPicture('rest', skyBehind.moonForDay(), true), parts.PICTURES.rest, 'coming from the Diary');
   const page = read('next/menu/index.tsx') + read('next/menu/sky.ts') + read('next/menu/screen/index.tsx'); assert.doesNotMatch(page, /'last'|"last"|'moon'/);

@@ -28,7 +28,7 @@ export function useShown(now: Behind): Behind {
 
 /** Which picture stands on a page that isn't her talk: by what the menus know of her, as the words in the header. Nobody can tell: the last one of this page, still, and the sun if there was none. */
 export function useBehindHer(): Behind {
-  const now = behindHer(useHer(), useTaskLights()), told = useRef<Behind['picture']>('rest');
+  const now = behindHer(useHer(), useTaskLights()), told = useRef<Behind['picture']>('planet');
   if (now) told.current = now.picture;
   return useShown(now ?? { picture: told.current, works: false });
 }
