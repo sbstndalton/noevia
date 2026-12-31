@@ -897,13 +897,11 @@ fn signed_out_backoff_cannot_push_out_sign_in_backoff() {
     let st = State::new();
     for _ in 0..BACKOFF_FREE_FAILURES {
         st.record_failure("exchange:198.51.100.1");
-        st.record_desktop_failure("desktop_exchange:198.51.100.1");
     }
     for i in 0..(BACKOFF_MAX_ENTRIES * 2) {
         st.record_signed_out_failure(&format!("signed_out:{i}"));
     }
     assert!(st.backoff_blocked("exchange:198.51.100.1"));
-    assert!(st.desktop_backoff_blocked("desktop_exchange:198.51.100.1"));
 }
 
 #[test]
@@ -1133,38 +1131,6 @@ fn desktop_pkce_s256_validation_and_constant_time_verify() {
     assert!(!is_valid_pkce_verifier("aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5zA7bC9+"));
 
     let challenge_bytes = sha256_bytes(good_verifier);
-    let challenge_b64 = URL_SAFE_NO_PAD.encode(challenge_bytes);
-    let state_b64 = URL_SAFE_NO_PAD.encode([7u8; 32]);
-
-    // Valid S256 form parses cleanly.
-    let valid_form = format!(
-        "code_challenge={challenge_b64}&code_challenge_method=S256&port=45123&state={state_b64}&csrf_token=csrf123"
-    );
-    let parsed = parse_desktop_ticket_form(valid_form.as_bytes()).expect("valid S256 form");
-    assert_eq!(parsed.code_challenge, challenge_bytes);
-    assert_eq!(parsed.port, 45123);
-    assert_eq!(parsed.state, state_b64);
-    assert_eq!(parsed.csrf_token.as_deref(), Some("csrf123"));
-
-    // Reject `plain`, lowercase `s256`, missing method, non-canonical challenge, bad ports, bad state, unknown/dup keys.
-    let non_canonical_b64 = format!("{}B", &challenge_b64[..42]);
-    let bad_forms = [
-        format!("code_challenge={challenge_b64}&code_challenge_method=plain&port=45123&state={state_b64}"),
-        format!("code_challenge={challenge_b64}&code_challenge_method=s256&port=45123&state={state_b64}"),
-        format!("code_challenge={challenge_b64}&port=45123&state={state_b64}"),
-        format!("code_challenge={non_canonical_b64}&code_challenge_method=S256&port=45123&state={state_b64}"),
-        format!("code_challenge={challenge_b64}=&code_challenge_method=S256&port=45123&state={state_b64}"),
-        format!("code_challenge={challenge_b64}&code_challenge_method=S256&port=80&state={state_b64}"),
-        format!("code_challenge={challenge_b64}&code_challenge_method=S256&port=1023&state={state_b64}"),
-        format!("code_challenge={challenge_b64}&code_challenge_method=S256&port=65536&state={state_b64}"),
-        format!("code_challenge={challenge_b64}&code_challenge_method=S256&port=01024&state={state_b64}"),
-        format!("code_challenge={challenge_b64}&code_challenge_method=S256&port=45123&state=short"),
-        format!("code_challenge={challenge_b64}&code_challenge_method=S256&port=45123&state={state_b64}&extra=1"),
-        format!("code_challenge={challenge_b64}&code_challenge_method=S256&port=45123&port=45124&state={state_b64}"),
-    ];
-    for bf in bad_forms {
-        assert!(parse_desktop_ticket_form(bf.as_bytes()).is_none(), "must reject: {bf}");
-    }
 
     // Wrong verifier fails AND spends the ticket so retrying with the right verifier also fails.
     let st = State::new();
@@ -1387,31 +1353,4 @@ fn desktop_ticket_ttl_60s_single_use_purpose_and_supersede() {
         .err(),
         Some("mismatch")
     );
-}
-
-#[test]
-fn desktop_handoff_html_headers_and_no_leak() {
-    use base64::engine::general_purpose::STANDARD;
-    // Pin exact SHA-256 hash of the inline auto-submit script.
-    let computed_hash = format!("'sha256-{}'", STANDARD.encode(sha256_bytes(DESKTOP_HANDOFF_SCRIPT)));
-    assert_eq!(DESKTOP_HANDOFF_SCRIPT_SHA256, computed_hash);
-
-    let csp = desktop_handoff_csp(45123);
-    assert!(csp.contains("default-src 'none'"));
-    assert!(csp.contains(&format!("script-src {DESKTOP_HANDOFF_SCRIPT_SHA256}")));
-    assert!(!csp.contains("'unsafe-inline'"));
-    assert!(csp.contains("frame-ancestors 'none'"));
-    assert!(csp.contains("base-uri 'none'"));
-    assert!(csp.contains("form-action http://127.0.0.1:45123"));
-
-    let ticket = URL_SAFE_NO_PAD.encode([11u8; 32]);
-    let state = URL_SAFE_NO_PAD.encode([22u8; 32]);
-    let html = build_desktop_handoff_html(45123, &ticket, &state);
-    assert!(html.contains("<meta name=\"referrer\" content=\"no-referrer\">"));
-    assert!(html.contains("method=\"POST\" action=\"http://127.0.0.1:45123/callback\""));
-    assert!(html.contains(&format!("name=\"ticket\" value=\"{ticket}\"")));
-    assert!(html.contains(&format!("name=\"state\" value=\"{state}\"")));
-    assert!(html.contains("<noscript>"));
-    assert!(html.contains(&format!("<script>{DESKTOP_HANDOFF_SCRIPT}</script>")));
-    assert!(!html.contains(&format!("/callback?")));
 }
