@@ -1,0 +1,142 @@
+/* Shared motion rules for @noevia/look.
+ * Hard safety rule: nothing here ever washes, blurs, moves, or fades an approval card or armed button.
+ * Respects both OS prefers-reduced-motion and app [data-motion="reduce"]. */
+
+/* State wash pool inside a task row, question card, or message box. */
+.nx-alive-wash {
+  position: relative;
+  isolation: isolate;
+}
+.nx-alive-wash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--warning) 74%, transparent), transparent 78%);
+  animation: nx-alive-pool var(--nx-dur-pool, 1500ms) var(--nx-ease-pool, cubic-bezier(0.2, 0, 0.3, 1)) both;
+  animation-delay: var(--nx-alive-wash-delay, 0ms);
+}
+.nx-alive-wash-ready::after {
+  background: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--success) 74%, transparent), transparent 78%);
+}
+.nx-row.nx-alive-wash::after {
+  inset: 0 -14px;
+  border-radius: var(--nx-radius-art);
+}
+@keyframes nx-alive-pool {
+  0% { opacity: 0; }
+  14%, 34% { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* Never run a wash on any approval card or ancestor containing one. */
+:is([data-novie-ask], [data-approval], [data-action-end], [data-armed], :has(> [data-novie-ask]))::after {
+  animation: none;
+}
+
+/* State wash tokens for semantic cards/rows. */
+:is(.nx-card-needs, .nx-card-ready, .nx-wash)::before,
+.nx-wash::after {
+  --nx-state-colour: var(--warning);
+  --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--nx-state-colour) var(--nx-glow, 20%), transparent), transparent 78%);
+}
+.nx-card-ready::before,
+.nx-wash-ready::after {
+  --nx-state-colour: var(--success);
+}
+
+/* Newly arrived item (<= 200 ms, <= 6 px). */
+.nx-alive-msg-in {
+  animation: nx-alive-msg-in var(--nx-dur-in, 200ms) cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+@keyframes nx-alive-msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* Subtle in-page sub-view change. */
+.nx-alive-page-in {
+  animation: nx-alive-page-in var(--nx-dur-in, 200ms) var(--nx-ease-in, cubic-bezier(0.2, 0, 0, 1));
+}
+@keyframes nx-alive-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* Status line cross-rise on real state change. */
+.nx-alive-status-in {
+  animation: nx-alive-status-in var(--nx-dur-in, 200ms) cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes nx-alive-status-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+/* Shot card stacking context while FLIP scaling. */
+[data-nx-alive-shot="1"] {
+  position: relative;
+}
+
+/* Logo light transitions (300 ms fade). */
+.nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready) {
+  transition: fill var(--nx-dur-lit, 300ms), opacity var(--nx-dur-lit, 300ms);
+}
+
+/* Segmented toggle press feedback (scale 0.97 / 120 ms). */
+.nx-seg-item:not(:disabled) {
+  transition: transform var(--nx-dur-chip, 120ms), background-color var(--nx-dur-chip, 120ms), color var(--nx-dur-chip, 120ms);
+}
+.nx-seg-item:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* Tactile press feedback on task rows (never on approval cards or armed buttons). */
+.nxt-row:not(:disabled, [data-armed], [data-approval], [data-novie-ask]) {
+  transition: transform var(--nx-dur-chip, 120ms), background-color var(--nx-dur-chip, 120ms), color var(--nx-dur-chip, 120ms);
+}
+.nxt-row:active:not(:disabled, [data-armed], [data-approval], [data-novie-ask]) {
+  transform: scale(0.99);
+}
+
+/* Reduced motion (OS setting OR app setting): turn all movement off cleanly. */
+@media (prefers-reduced-motion: reduce) {
+  .nx-alive-wash::after,
+  .nx-alive-msg-in,
+  .nx-alive-page-in,
+  .nx-alive-status-in {
+    animation: none;
+  }
+  .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready),
+  .nx-seg-item,
+  .nxt-row {
+    transition: none;
+  }
+  .nx-seg-item:active:not(:disabled),
+  .nxt-row:active:not(:disabled) {
+    transform: none;
+  }
+}
+
+[data-motion="reduce"] .nx-alive-wash::after,
+[data-motion="reduce"] .nx-alive-msg-in,
+[data-motion="reduce"] .nx-alive-page-in,
+[data-motion="reduce"] .nx-alive-status-in {
+  animation: none;
+}
+[data-motion="reduce"] .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready),
+[data-motion="reduce"] .nx-seg-item,
+[data-motion="reduce"] .nxt-row {
+  transition: none;
+}
+[data-motion="reduce"] .nx-seg-item:active:not(:disabled),
+[data-motion="reduce"] .nxt-row:active:not(:disabled) {
+  transform: none;
+}
