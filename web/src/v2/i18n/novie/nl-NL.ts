@@ -431,4 +431,5 @@ export const NL_NL_NOVIE: Record<NovieKey, string> = {
   "novie.card.drawing.diagram": "Diagram wordt getekend…",
   "novie.card.bad": "Deze kaart kon niet worden getoond.",
   "novie.card.localOnly": "Vinkjes blijven alleen op dit apparaat. Vraag Novie om een gedeelde lijst als jullie hem samen willen bijhouden.",
+  "novie.screenCard.label": "Novies scherm (alleen kijken)",
 };

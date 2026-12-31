@@ -431,4 +431,5 @@ export const NB_NO_NOVIE: Record<NovieKey, string> = {
   "novie.card.drawing.diagram": "Tegner en flytskisse…",
   "novie.card.bad": "Dette kortet kunne ikke vises.",
   "novie.card.localOnly": "Avkrysninger blir bare på denne enheten. For en delt liste, be Novie om en delt liste.",
+  "novie.screenCard.label": "Novies skjerm (bare visning)",
 };

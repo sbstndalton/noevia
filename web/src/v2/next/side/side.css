@@ -68,6 +68,21 @@ html[data-front="next"] .nx-bar.nx-side[data-next-side] {
   overflow: hidden;
 }
 
+/* Inside our Mac app (look only, set by the window once its own bar has answered).
+ * Never keyed off the user-agent mark alone, so if no bar answers or it crashes, our row comes right back.
+ * Under "strip" (e.g. 768-899 px tablet), hide only the duplicate 5-place row; keep the brand row.
+ * Under "side" (>= 900 px), the app's 246 x 116 px head lies on the top left: hide both the brand
+ * row and the 5-place row, and leave 116 px free at the top for the rest of the side list below it. */
+html[data-front="next"]:is([data-noevia-app-bar="strip"], [data-noevia-app-bar="side"]) .nx-bar.nx-side[data-next-side] .nx-side-places {
+  display: none;
+}
+html[data-front="next"][data-noevia-app-bar="side"] .nx-bar.nx-side[data-next-side] {
+  padding-top: 116px;
+}
+html[data-front="next"][data-noevia-app-bar="side"] .nx-bar.nx-side[data-next-side] .nx-side-brand-row {
+  display: none;
+}
+
 /* Phone: whole-screen sheet, no strip of the page visible at the side. */
 html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-panel {
   inset: 0;

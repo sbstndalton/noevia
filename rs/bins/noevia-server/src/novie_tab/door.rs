@@ -318,6 +318,30 @@ where
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
+/// Only a strict integer JSON number in `0..=100`; floats, strings, booleans, negatives, and larger values are absent.
+fn if_memory_percent<'de, D>(d: D) -> Result<Option<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Value::deserialize(d)?;
+    Ok(v.as_u64()
+        .and_then(|n| u8::try_from(n).ok())
+        .filter(|p| *p <= 100))
+}
+
+/// Whether she currently puts her screen card in the talk (contract: only `{"shown": true}`).
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenCard {
+    shown: bool,
+}
+
+impl ScreenCard {
+    pub fn is_shown(self) -> bool {
+        self.shown
+    }
+}
+
 /// The newest message she began herself, so one that answers nothing he wrote. Its words are in the history only.
 #[derive(Serialize, Deserialize)]
 pub struct Began {
@@ -1089,6 +1113,12 @@ pub enum Event {
         /// What it can do beyond that, by name.
         #[serde(default, deserialize_with = "if_good")]
         own_has: Option<Vec<String>>,
+        /// Her screen card is shown right now (only `{"shown": true}`). Absent otherwise.
+        #[serde(default, deserialize_with = "if_good")]
+        screen: Option<ScreenCard>,
+        /// How full her two memory notes are (integer 0..=100). Absent when it can't be told.
+        #[serde(default, deserialize_with = "if_memory_percent")]
+        memory_percent: Option<u8>,
         /// Whether the door says the screen may be shown right now. Absent or unreadable is treated as closed.
         #[serde(default, deserialize_with = "if_good")]
         screen_open: Option<bool>,
