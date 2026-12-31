@@ -6,7 +6,7 @@
 use super::headers::{classify_upstream_set_cookie, UpstreamCookieAction};
 use super::settings::{
     note, sign_door_assertion, Settings, CONNECT_TIMEOUT, DOOR_AUTH_FIRST_RETRY_MS,
-    DOOR_AUTH_RETRY_MS, GLOBAL_POOL_MAX_IDLE, IDLE_CONN_TTL, POOL_MAX_CONNS, T3_DOOR_SESSION_PATH,
+    DOOR_AUTH_RETRY_MS, IDLE_CONN_TTL, POOL_MAX_CONNS, T3_DOOR_SESSION_PATH,
     T3_SIGNOUT_TIMEOUT, UPSTREAM_HOST,
 };
 use super::wire::{open_http_conn, EofTrackBody, PooledConn};
