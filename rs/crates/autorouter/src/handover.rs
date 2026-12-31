@@ -1041,7 +1041,7 @@ pub enum TaskHandoverDispatchOutcome {
     Disabled,
     /// Request validated and ready for dispatch; optional `ActionKind::Handing` event emitted.
     ReadyForDispatch {
-        request: TaskHandoverRequest,
+        request: Box<TaskHandoverRequest>,
         #[serde(skip_serializing_if = "Option::is_none")]
         action_event: Option<ActionEvent>,
     },
@@ -1146,7 +1146,7 @@ impl TaskHandoverEngine {
             .flatten();
 
         Ok(TaskHandoverDispatchOutcome::ReadyForDispatch {
-            request,
+            request: Box::new(request),
             action_event,
         })
     }

@@ -25,19 +25,22 @@ TWO_STAGE_FILE="rs/crates/autorouter/src/two_stage.rs"
 ACTION_EVENTS_FILE="rs/crates/autorouter/src/action_events.rs"
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/h16-run.XXXXXXXX")"
-cp -p "$HANDOVER_FILE" "$SCRATCH/handover.rs.orig"
-cp -p "$TWO_STAGE_FILE" "$SCRATCH/two_stage.rs.orig"
-cp -p "$ACTION_EVENTS_FILE" "$SCRATCH/action_events.rs.orig"
+cp "$HANDOVER_FILE" "$SCRATCH/handover.rs.orig"
+cp "$TWO_STAGE_FILE" "$SCRATCH/two_stage.rs.orig"
+cp "$ACTION_EVENTS_FILE" "$SCRATCH/action_events.rs.orig"
 
 restore_sources() {
   if [[ -f "$SCRATCH/handover.rs.orig" ]]; then
-    cp -p "$SCRATCH/handover.rs.orig" "$HANDOVER_FILE"
+    cp "$SCRATCH/handover.rs.orig" "$HANDOVER_FILE"
+    touch "$HANDOVER_FILE"
   fi
   if [[ -f "$SCRATCH/two_stage.rs.orig" ]]; then
-    cp -p "$SCRATCH/two_stage.rs.orig" "$TWO_STAGE_FILE"
+    cp "$SCRATCH/two_stage.rs.orig" "$TWO_STAGE_FILE"
+    touch "$TWO_STAGE_FILE"
   fi
   if [[ -f "$SCRATCH/action_events.rs.orig" ]]; then
-    cp -p "$SCRATCH/action_events.rs.orig" "$ACTION_EVENTS_FILE"
+    cp "$SCRATCH/action_events.rs.orig" "$ACTION_EVENTS_FILE"
+    touch "$ACTION_EVENTS_FILE"
   fi
   rm -rf -- "$SCRATCH"
 }
@@ -79,6 +82,7 @@ PY
 }
 
 echo "=== 1. CLEAN PRE-FAULT GREEN ==="
+touch "$HANDOVER_FILE" "$TWO_STAGE_FILE" "$ACTION_EVENTS_FILE"
 run_clean_checks "PRE"
 echo "H16_CLEAN_PRE=PASS"
 
@@ -91,7 +95,7 @@ run_planted_fault() {
   local replacement="$5"
   local test_cmd="$6"
 
-  cp -p "$orig_copy" "$target_file"
+  cp "$orig_copy" "$target_file"
 
   python3 - "$target_file" "$name" "$anchor" "$replacement" <<'PY'
 import pathlib, sys
@@ -105,7 +109,8 @@ PY
 
   local rc=0
   (cd rs && bash -c "$test_cmd") || rc=$?
-  cp -p "$orig_copy" "$target_file"
+  cp "$orig_copy" "$target_file"
+  touch "$target_file"
 
   if [[ "$rc" -eq 0 ]]; then
     echo "ERROR: Planted fault '${name}' unexpectedly PASSED (rc=0)!" >&2
