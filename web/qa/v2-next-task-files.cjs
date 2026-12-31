@@ -309,6 +309,59 @@ async function run() {
       check(external.length === 0, `${s.name}: zero external requests`, external.join('; '));
       await ctx.close();
     }
+
+    // 3. Real built-app screenshot of a version viewer inside an open task (390 dark).
+    const verTaskId = '11111111-2222-4333-8444-555555555555';
+    await stub.door({
+      taskFlags: { versions: true },
+      tasks: [
+        ['add', 'Balcony planter plan', verTaskId],
+        ['ends', verTaskId, 'First draft: place herbs on the sunny rail and basil near the kitchen window.'],
+        ['is', verTaskId, 'working'],
+        ['ends', verTaskId, 'Updated plan: two cedar boxes, basil and mint in shade, rosemary in full sun.'],
+      ],
+    });
+    const ver = await openTasksPage(browser, stub, { width: 390, height: 844, phone: true, locale: 'en-GB' });
+    await ver.page.route('**/api/novie-tab/task-version*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          task: verTaskId,
+          version: 1,
+          round: 1,
+          at: Date.now() - 3600_000,
+          text: 'First draft: place herbs on the sunny rail and basil near the kitchen window.',
+          cut: false,
+          kept: false,
+          gone: false,
+          file_count: 1,
+          files: [{ made: 'made-plan-1', name: 'plan.txt', type: 'text/plain', size: 2048 }],
+        }),
+      });
+    });
+    await ver.page.evaluate((id) => { window.location.hash = `#/agents/our-tasks/${id}`; }, verTaskId);
+    await ver.page.locator('[data-version-open="1"]').waitFor({ timeout: 15000 });
+    await ver.page.locator('[data-version-open="1"]').click();
+    await ver.page.locator('[data-version-viewer="1"]').waitFor({ timeout: 10000 });
+    await ver.page.locator('[data-version-not-kept]').waitFor({ timeout: 10000 });
+    const notKeptText = await ver.page.locator('[data-version-not-kept]').innerText();
+    check(/Novie keeps this version\. It isn’t saved in this app\./.test(notKeptText) && !/\bdoor\b/i.test(notKeptText), 'real task version: plain copy without door', notKeptText);
+    const fileGap = await ver.page.evaluate(() => {
+      const meta = document.querySelector('[data-version-file="made-plan-1"] .nxv-file-meta');
+      const acts = document.querySelector('[data-version-file="made-plan-1"] .nxv-file-acts');
+      if (!meta || !acts) return { ok: false, gap: -1 };
+      const gap = Math.round(acts.getBoundingClientRect().top - meta.getBoundingClientRect().bottom);
+      return { ok: gap >= 0 && gap < 32, gap };
+    });
+    check(fileGap.ok, 'real task version: no vertical hole between meta and Open file', JSON.stringify(fileGap));
+    const verOverflow = await ver.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    check(verOverflow <= 1, 'real task version: no sideways overflow', String(verOverflow));
+    await ver.page.locator('[data-version-viewer="1"]').scrollIntoViewIfNeeded();
+    await wait(250);
+    await ver.page.screenshot({ path: path.join(OUT, 'versions-390-real-task.png'), fullPage: false });
+    check(ver.errors.length === 0, 'real task version: zero page errors', ver.errors.join('; '));
+    await ver.ctx.close();
   } finally {
     if (stub) stub.child.kill();
     await browser.close();
