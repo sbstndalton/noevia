@@ -351,6 +351,15 @@ html[data-front="next"] .nxt-one .nt-made-says {
   /* Keep the workspace's flat 24 px page padding; .nx-group owns its own 4 px card overhang. */
   .nxt[data-inside] .nxt-board-page,
   .nxt[data-inside] .nxt-tv { padding-inline: 0; }
+  /* Give each scroll box room inside for card overhangs (-4 px) and glow without moving cards or the dot picture center. */
+  .nxt[data-inside] .nxt-list > .nxt-scroll {
+    margin-inline: -24px -14px;
+    padding-inline: 24px 14px;
+  }
+  .nxt[data-inside] .nxt-one > .nxt-scroll {
+    margin-inline: -14px;
+    padding-inline: 14px;
+  }
   .nxt[data-inside] .nxt-big,
   .nxt[data-inside] .nxt-sub { display: none; }
 }
