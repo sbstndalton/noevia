@@ -382,19 +382,11 @@ html[data-front="next"]:root [data-next-chat] .nv-approval {
   border: 0;
   border-left: 0;
   border-radius: var(--nx-radius-pane);
-  background: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
-  background-image: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
+  background: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--warning) 18%, transparent), transparent 78%), var(--nx-pane), linear-gradient(var(--bg), var(--bg));
+  background-image: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--warning) 18%, transparent), transparent 78%), var(--nx-pane), linear-gradient(var(--bg), var(--bg));
   box-shadow: var(--nx-edge), var(--nx-drop);
   color: var(--text);
   text-shadow: none;
-}
-html[data-front="next"]:root [data-next-chat] .nv-approval::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: radial-gradient(85% 150% at 10% 0, color-mix(in oklab, var(--warning) 18%, transparent), transparent 78%);
-  pointer-events: none;
 }
 html[data-front="next"] [data-next-chat] .nv-approval p.text-warning {
   gap: 8px;
@@ -433,6 +425,16 @@ html[data-front="next"]:root [data-next-chat] .nv-approval [data-slot="button"] 
 html[data-front="next"]:root [data-next-chat] .nv-approval [data-allow-around]:first-child [data-slot="button"] {
   background: var(--nx-btn-main);
   box-shadow: var(--nx-edge), var(--nx-btn-glow);
+}
+/* "Allow for this chat" gives more than one yes: keep it the quietest (plain text, no filled ground, still 44 px and readable). */
+html[data-front="next"]:root [data-next-chat] .nv-approval [data-allow-around]:not(:first-child) [data-slot="button"] {
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+html[data-front="next"]:root [data-next-chat] .nv-approval [data-allow-around]:not(:first-child) [data-slot="button"]:hover,
+html[data-front="next"]:root [data-next-chat] .nv-approval [data-allow-around]:not(:first-child) [data-slot="button"]:focus-visible {
+  color: var(--text);
 }
 @media (forced-colors: active) {
   html[data-front="next"]:root [data-next-chat] .nv-approval {

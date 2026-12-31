@@ -121,7 +121,7 @@ async function inspect(page, phone) {
       return {
         textShadow: cs.textShadow,
         borderLeftWidth: cs.borderLeftWidth,
-        beforeZIndex: getComputedStyle(apEl, '::before').zIndex,
+        hasAmberLayer: cs.backgroundImage.includes('radial-gradient'),
         hasBgImage: cs.backgroundImage !== 'none',
         textOnBase: contrast(fg, rootBg),
         approveTextOnBase: contrast(approveFg, rootBg),
@@ -298,10 +298,10 @@ async function walk(browser, at, phone) {
     check(openInfo.skyAsks === 'open' && !openInfo.skyWorks && openInfo.skyScene === 'planet', `${at}: approval holds sky completely still`, { asks: openInfo.skyAsks, works: openInfo.skyWorks, scene: openInfo.skyScene });
     // Guard #2: solid foot during open approval.
     check(!!openInfo.footBg && openInfo.footBg.a >= 0.99, `${at}: .run-foot is solid opaque during open approval`, openInfo.footBg);
-    // Guard #3 & Look #1: burgundy approval with no glow, no thick olive left bar, ::before under text (z-index: -1), reachable Approve, AA contrast.
+    // Guard #3 & Look #1: burgundy approval with no glow, no thick olive left bar, amber wash as background layer (under text), reachable Approve, AA contrast.
     check(!!openInfo.apInfo && openInfo.apInfo.textShadow === 'none', `${at}: approval card has text-shadow: none`, openInfo.apInfo);
     check(!!openInfo.apInfo && openInfo.apInfo.borderLeftWidth === '0px', `${at}: approval card drops thick olive left bar`, openInfo.apInfo);
-    check(!!openInfo.apInfo && openInfo.apInfo.beforeZIndex === '-1', `${at}: approval amber wash sits under text (z-index: -1)`, openInfo.apInfo?.beforeZIndex);
+    check(!!openInfo.apInfo && openInfo.apInfo.hasAmberLayer, `${at}: approval amber wash is background layer (below words)`, openInfo.apInfo?.hasAmberLayer);
     check(!!openInfo.apInfo && openInfo.apInfo.approveVisible, `${at}: Approve button visible & reachable`);
     check(!!openInfo.apInfo && openInfo.apInfo.textOnBase !== null && openInfo.apInfo.textOnBase >= 4.5, `${at}: approval text contrast >= 4.5:1 (dark)`, openInfo.apInfo?.textOnBase);
     console.log(`CONTRAST [${at} dark]: approvalText=${openInfo.apInfo?.textOnBase} approveText=${openInfo.apInfo?.approveTextOnBase}`);

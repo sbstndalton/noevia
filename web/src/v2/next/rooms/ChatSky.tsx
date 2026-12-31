@@ -3,6 +3,7 @@
 // real running tool calls drive the scene (look/read/code/weigh), falling back to write.
 // While any tool approval is pending, the sky stands still (asks=true, works=false).
 import { createContext, useState, type ReactNode } from 'react';
+import { useHer } from '../../data/novie-mood';
 import { useBehindHer } from '../../lib/dots/shown';
 import type { SceneName } from '../../lib/dots/pictures';
 import type { ToolCallView } from '../../../shared/types';
@@ -51,15 +52,16 @@ export function chatToolScene(
 }
 
 export function NextChatGround({ children }: { children: ReactNode }) {
+  const herState = useHer();
   const her = useBehindHer();
   const [sky, setSky] = useState<ChatSkyState>({ writing: false, picture: null, asks: null });
   const [header, setHeader] = useState<ChatHeaderState | null>(null);
   const quietPic: SceneName = her.picture === 'rest' ? 'planet' : her.picture;
   const asking = Boolean(sky.asks);
   const activePic: SceneName = asking ? quietPic : sky.writing ? (sky.picture ?? 'write') : quietPic;
-  // Honor c64a374ae & guard #1: stand completely still while a model waits for approval or she asks/checks/is locked.
-  const activeWorks = asking ? false : sky.writing ? true : (!her.between && her.works);
-  const activeCalm = asking ? false : sky.writing ? false : !!her.between;
+  // Novie's lock is hers, not Chat's: in a quiet model chat Saturn turns (still only while an approval waits — Chat's or Novie's — or under reduced motion).
+  const activeWorks = asking || herState.asks ? false : sky.writing ? true : activePic === 'planet' ? true : (!her.between && her.works);
+  const activeCalm = asking || herState.asks ? false : sky.writing ? false : !!her.between;
   return (
     <div
       className="nxm-ground"

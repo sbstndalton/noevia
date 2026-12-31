@@ -86,9 +86,19 @@ export class NoeviaDots {
   private clearBuf: [number, number, number][] = [];
   private quietBuf: number[] = [];
   private leavesSet = new Set<number>();
+  private dustCanvas: HTMLCanvasElement | null = null;
+  private dustPen: CanvasRenderingContext2D | null = null;
+  private dustDirty = true;
+  private dustSky = -Infinity;
+  private dustCount = 0;
+  private dustShown = false;
+  private dirtyRect: [number, number, number, number] | null = null;
   private frost: (HTMLCanvasElement | null)[] = [null, null, null, null];
   private halo: (HTMLCanvasElement | null)[] = [null, null, null, null];
   private stamps: { ink: HTMLCanvasElement; accent: HTMLCanvasElement; yellow: HTMLCanvasElement; green: HTMLCanvasElement; flow: HTMLCanvasElement[]; greenFlow: HTMLCanvasElement[] } | null = null;
+  private dotSprites: (HTMLCanvasElement[] | null)[] = [null, null];
+  private spriteDpr = 0;
+  private spriteCols: [string, string] = ['', ''];
   private picture: Picture = PICTURES.rest;
   private stage: Rect = { x: 0, y: 0, w: 1, h: 1 };
   private W = 0; private H = 0; private floor = 0; private R = 1; private cx = 0; private cy = 0; private dpr = 1;
@@ -155,7 +165,10 @@ export class NoeviaDots {
     this.frost = palette.map((col) => soft(col, [[0, 1], [0.35, 0.72], [0.7, 0.2], [1, 0]]));
     this.halo = palette.map((col) => soft(col, [[0, 0.5], [0.25, 0.24], [0.6, 0.06], [1, 0]]));
     this.stamps = { ink, accent: colours.accent ? stamp(colours.accent) : ink, yellow: stamp(colours.yellow), green: green ? stamp(green) : ink, flow, greenFlow: colours.greenFlow?.length ? colours.greenFlow.map(stamp) : flow };
+    this.spriteCols = [colours.ink, colours.accent ?? colours.ink];
+    this.spriteDpr = 0;
     this.dust = colours.dust;
+    this.dustDirty = true;
     this.wake();
   }
 
@@ -171,6 +184,7 @@ export class NoeviaDots {
       if (b.y + b.h - 5 > y1) y1 = b.y + b.h - 5;
     }
     this.lensMinX = x0; this.lensMaxX = x1; this.lensMinY = y0; this.lensMaxY = y1;
+    this.dustDirty = true;
     this.wake();
   }
 
@@ -187,7 +201,8 @@ export class NoeviaDots {
       this.R = Math.min(tall / whole, stage.w / 3.7); this.cx = stage.x + stage.w / 2; this.cy = stage.y + FITS.above * this.R + (tall - whole * this.R) / 2;
     }
     const d = this.dpr = Math.min(this.points, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
-    if (emptied) { this.back.width = wide; this.back.height = high; this.back.style.width = `${w}px`; this.back.style.height = `${h}px`; }
+    if (emptied) { this.back.width = wide; this.back.height = high; this.back.style.width = `${w}px`; this.back.style.height = `${h}px`; this.dirtyRect = null; }
+    this.dustDirty = true;
     // Away for longer: whatever changed meanwhile makes no fuss, and nothing goes on that was on its way then.
     if (this.away && !returning) { this.known = this.tasksKnown = false; this.putOut(); }
     this.started = true; this.away = false;
@@ -200,26 +215,57 @@ export class NoeviaDots {
     if (emptied && !document.hidden) this.safely(() => { this.words.look(); this.follow(0); this.draw(); }); // another size empties a canvas: not one picture without the dots
   }
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
-  over(): void { this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.wake(); }
+  over(): void { this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.wake(); }
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. Keeps in-flight waves, fading lights, and known state for quick returning switches (< 1.5 s). */
   leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.last = 0; this.finger = null; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
+  private ensureDotSprites(): void {
+    const d = this.dpr || 1;
+    if (this.spriteDpr === d && this.dotSprites[0] && this.dotSprites[1]) return;
+    this.spriteDpr = d;
+    const make = (col: string): HTMLCanvasElement[] => {
+      const list: HTMLCanvasElement[] = [];
+      for (let px = 1; px <= 18; px++) {
+        const c = document.createElement('canvas'); c.width = c.height = px;
+        const p = c.getContext?.('2d');
+        if (p) {
+          p.fillStyle = col;
+          if (px <= 2) p.fillRect(0, 0, px, px);
+          else { p.beginPath(); p.arc(px / 2, px / 2, Math.max(0.8, px / 2 - 0.15), 0, TAU); p.fill(); }
+        }
+        list.push(c);
+      }
+      return list;
+    };
+    this.dotSprites = [make(this.spriteCols[0]), make(this.spriteCols[1])];
+  }
   /** Takes away what is drawn, for a page that has no room for it. */
-  wipe(): void { this.pen.setTransform(1, 0, 0, 1, 0, 0); this.pen.clearRect(0, 0, this.back.width, this.back.height); }
+  wipe(): void {
+    this.pen.setTransform(1, 0, 0, 1, 0, 0); this.pen.clearRect(0, 0, this.back.width, this.back.height);
+    if (this.dustPen && this.dustCanvas) { this.dustPen.setTransform(1, 0, 0, 1, 0, 0); this.dustPen.clearRect(0, 0, this.dustCanvas.width, this.dustCanvas.height); }
+    this.dustShown = false; this.dirtyRect = null; this.dustDirty = true;
+  }
 
   private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w, drop = this.concept ? 6 : FITS.line; return s.y + s.h - drop - l[0] * hill((k - l[1]) / l[2]); }
   /** Where dot k of a picture is now. */
   private spot(p: Picture, k: number): Dot { const o = this.o, d = p.dots[k]; o.u = d.u; o.v = d.v; o.s = d.s; o.a = d.a; o.c = d.c; p.move?.(k, this.clock, o); return o; }
 
   /** Give every dot its place in the present picture. The only place where targets are set. */
-  private aim(): void {
+  private aim(all = true): void {
     const { x: sx, w: sw } = this.stage, maxSize = this.picture.planet ? 6 : 4;
     for (let i = 0; i < PICTURE; i++) {
       const o = this.spot(this.picture, this.slot[i]);
-      this.tx[i] = this.cx + o.u * this.R; this.ty[i] = this.cy + o.v * this.R; this.ta[i] = Math.max(MOTION.dim, o.a); this.ts[i] = clamp(o.s, 0.5, maxSize); this.picColour[i] = o.c === 1 ? 1 : 0;
+      this.tx[i] = clamp(this.cx + o.u * this.R, 3, this.W - 3);
+      this.ty[i] = clamp(this.cy + o.v * this.R, 3, this.H - 3);
+      this.ta[i] = Math.max(MOTION.dim, o.a);
+      this.ts[i] = clamp(o.s, 0.5, maxSize);
+      this.picColour[i] = o.c === 1 ? 1 : 0;
     }
-    for (let k = 0; k < HORIZON; k++) { const i = PICTURE + k, x = sx + ((k + 0.5) / HORIZON) * sw; this.tx[i] = x; this.ty[i] = this.horizon(x); this.ta[i] = 0.2 + 0.5 * hill(((k + 0.5) / HORIZON) * 2 - 1); this.ts[i] = 1.4; }
-    for (let k = 0; k < FIELD; k++) if (!this.lent[DUST + k]) this.rest(DUST + k, k);
+    const needSky = all || this.dustDirty || Math.abs(this.sky - this.dustSky) >= 0.2;
+    if (needSky) {
+      for (let k = 0; k < HORIZON; k++) { const i = PICTURE + k, x = sx + ((k + 0.5) / HORIZON) * sw; this.tx[i] = clamp(x, 3, this.W - 3); this.ty[i] = clamp(this.horizon(x), 3, this.H - 3); this.ta[i] = 0.2 + 0.5 * hill(((k + 0.5) / HORIZON) * 2 - 1); this.ts[i] = 1.4; }
+      for (let k = 0; k < FIELD; k++) if (!this.lent[DUST + k]) this.rest(DUST + k, k);
+    }
     if (this.waits) this.steer(this.waits);
     if (this.taskList.length) {
       const box = { stage: this.stage, W: this.W, H: this.H, R: this.R, cx: this.cx, cy: this.cy, cover: this.cover, sky: this.sky, words: this.words, planet: this.picture.planet === true };
@@ -228,7 +274,9 @@ export class NoeviaDots {
       for (const k of this.taskList) if (k.hidden) for (const i of k.crew) { this.dotColour[i] = 0; this.rest(i, i - DUST); } else steerTask(k, box, out);
     }
     // Nothing may leave the page: a dot off the screen is a dot taken away.
-    for (let i = 0; i < COUNT; i++) { this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3); }
+    if (needSky || this.waits || this.taskList.length) {
+      for (let i = PICTURE; i < COUNT; i++) { this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3); }
+    }
   }
   /** Where a light is: a star among the stars, with a region of the sky in which it wanders, above the words where there is room. Where words stand it goes beside them. */
   private steer(w: { crew: number[]; aside: boolean }): void {
@@ -458,14 +506,17 @@ export class NoeviaDots {
     // What is worked at goes on at full pace. On the next face: 60 s full drift, then 5 min slow drift (~8-10 fps), then rest still (0 frames) until touch/change.
     const works = active || this.taskList.some((k) => k.state === 'working' && k.crew.length > 0), rests = this.concept && !works && this.drift <= 0, idle = rests && this.idleLeft > 0 && !this.reduced && !this.still, stopped = rests && this.idleLeft <= 0, live = active || (!this.reduced && !this.still && (lights || idle) && !stopped);
     const skyTarget = idle ? MOTION.idleFps : this.concept && !this.skySlow ? MOTION.calmFps : MOTION.skyFps;
-    if (calm && this.last && gap < 1000 / (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
+    const quietTurn = active && this.picture.planet === true && !lights && !this.waves.length && !this.going.length && !this.star && !this.finger && this.hurry <= 0 && this.fade >= 1;
+    const targetFps = quietTurn ? (this.W <= 820 ? MOTION.skyFps : 24) : (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps);
+    const quietFpsTol = quietTurn ? 1 : 4;
+    if (calm && this.last && gap < 1000 / targetFps - quietFpsTol) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
     if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; this.pace(gap); }
     else if (this.concept && live && !idle && !this.skySlow) { this.pace(gap); }
     this.words.look();
     if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - Math.min(1, gap / 1000)); else if (live) this.drift -= dt;
-    if (live) { const ease = idle ? MOTION.idlePace : this.concept ? MOTION.idlePace + (1 - MOTION.idlePace) * clamp(this.drift / MOTION.settles, 0, 1) : 1; this.sky += dt * (active ? 1 : MOTION.skyPace) * ease; this.aim(); }
+    if (live) { const ease = idle ? MOTION.idlePace : this.concept ? MOTION.idlePace + (1 - MOTION.idlePace) * clamp(this.drift / MOTION.settles, 0, 1) : 1; this.sky += dt * (active ? 1 : MOTION.skyPace) * ease; this.aim(!active || lights); }
     // They stand, and something else is drawn (he scrolls): out of the way of words they go as ever, not at once.
     else if (lights && stopped && !this.reduced && !this.still) this.aim();
     // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
@@ -555,43 +606,50 @@ export class NoeviaDots {
     if (this.fade < 1) this.fade = Math.min(1, this.fade + dt / 0.24);
     return busy;
   }
-  private draw(): void {
-    const d = this.dpr, { pen, stamps, stats: st, words, dust } = this, cover = this.cover ?? Infinity;
-    const quiet = this.quietBuf; quiet.length = 0;
-    const leaves = this.leavesSet; leaves.clear();
-    const hasGoing = this.going.length > 0;
-    if (hasGoing) for (const g of this.going) leaves.add(g.i);
-    const head = this.waits?.crew[0], planet = this.picture.planet === true, sheet = !this.softOff && this.lens.some((b) => b.sheet);
-    const hasLens = !this.softOff && this.lens.length > 0, hasWaves = this.waves.length > 0;
-    const { lensMinX, lensMaxX, lensMinY, lensMaxY } = this;
-    const clear = this.clearBuf; clear.length = 0;
-    let drawn = 0;
-    if (head !== undefined) clear.push([this.x[head], this.y[head], 14]);
-    for (const k of this.taskList) {
-      if (!k.crew.length || k.behind || k.hidden) continue;
-      if (k.merged) clear.push([this.x[k.crew[0]!], this.y[k.crew[0]!], 14]);
-      else { let sx = 0, sy = 0; for (const i of k.crew) { sx += this.x[i]; sy += this.y[i]; } clear.push([sx / k.crew.length, sy / k.crew.length, planet ? 16 : ROOM]); }
+  private ensureDustLayer(): boolean {
+    const parent = this.back.parentElement;
+    if (!parent || typeof parent.insertBefore !== 'function') return false;
+    if (!this.dustCanvas) {
+      const c = document.createElement('canvas');
+      c.dataset.dots = 'dust';
+      c.setAttribute('aria-hidden', 'true');
+      const p = c.getContext?.('2d');
+      if (!p) return false;
+      this.dustCanvas = c; this.dustPen = p;
     }
-    if (!stamps) return;
-    pen.setTransform(d, 0, 0, d, 0, 0); pen.clearRect(0, 0, this.W, this.H);
-    let lastAlpha = -1;
-    const maxW = this.W - 2, maxH = this.H - 2, hasClear = clear.length > 0;
-    for (let i = 0; i < COUNT; i++) {
+    if (this.dustCanvas.parentElement !== parent) parent.insertBefore(this.dustCanvas, this.back);
+    const d = this.dpr, wide = Math.round(this.W * d), high = Math.round(this.H * d);
+    if (this.dustCanvas.width !== wide || this.dustCanvas.height !== high) {
+      this.dustCanvas.width = wide; this.dustCanvas.height = high;
+      this.dustCanvas.style.width = `${this.W}px`; this.dustCanvas.style.height = `${this.H}px`;
+      this.dustDirty = true;
+    }
+    return true;
+  }
+  private drawDotSlice(pen: CanvasRenderingContext2D, from: number, to: number, cover: number, hasLens: boolean, sheet: boolean, hasClear: boolean, hasWaves: boolean, hasGoing: boolean): number {
+    const { stamps, stats: st, words, dust } = this;
+    if (!stamps) return 0;
+    const quiet = this.quietBuf; quiet.length = 0;
+    const leaves = this.leavesSet;
+    const { lensMinX, lensMaxX, lensMinY, lensMaxY } = this;
+    const clear = this.clearBuf;
+    const maxW = this.W - 2, maxH = this.H - 2;
+    let lastAlpha = -1, drawn = 0;
+    for (let i = from; i < to; i++) {
       let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i], tint = 0, hue: 2 | 3 = 2; const mine = this.lent[i] === 1, leaving = hasGoing && leaves.has(i);
       if (i < DUST && hasClear) for (const q of clear) { const dx = x - q[0], dy = y - q[1], l = Math.hypot(dx, dy); if (l < q[2] && l > 0) { x += (dx / l) * (q[2] - l) * 0.62; y += (dy / l) * (q[2] - l) * 0.62; } } // the picture makes room for a light
       if (!mine && hasWaves) for (const v of this.waves) {
         const dx = x - v.x, dy = y - v.y, r = Math.hypot(dx, dy) || 1, base = v.flow ? MOTION.flow : MOTION.ring, speed = v.speed ?? base.speed, band = v.band ?? base.band, life = v.life ?? base.life, left = 1 - v.t / life;
         if (!v.flow) { const off = Math.abs(r - v.t * speed); if (off < band && !this.reduced) { const f = (1 - off / band) * left; x += (dx / r) * 7 * f; y += (dy / r) * 7 * f; } continue; }
-        // Colour runs out through the dots that are there: a soft front, and each lets go of it as soon as that is past. They hardly move. With reduced motion the near ones take it once.
         let up = Math.exp(-r / 70) * left;
         if (!this.reduced) { const back = (v.t * speed - r) / band; if (back < 0 || back >= 1) continue; up = smooth(back < 0.3 ? back / 0.3 : (1 - back) / 0.7) * Math.sqrt(left) * Math.min(1, left * 3); const push = v.done ? 1 : 1.2; x += (dx / r) * up * push; y += (dy / r) * up * push; }
         if (up > tint) { tint = up; hue = v.hue ?? 2; } a += up * (i < PICTURE ? 0.3 : 0.55); s += up * (i < PICTURE ? 0.35 : 0.8);
       }
       if (y > cover - 26 && i < DUST) {
         const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1;
-        if (i < PICTURE && this.picture.letters && words.inLine(y, this.stage.x, this.stage.x + this.stage.w)) { a = MOTION.dim; x += (part - 0.5) * 44; y += (((i * 0.381966) % 1) - 0.5) * 44; } // letters of dots never stand beside real ones: there they fall apart
+        if (i < PICTURE && this.picture.letters && words.inLine(y, this.stage.x, this.stage.x + this.stage.w)) { a = MOTION.dim; x += (part - 0.5) * 44; y += (((i * 0.381966) % 1) - 0.5) * 44; }
         else if (i < PICTURE) a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z;
-        else { y = Math.min(y + smooth(z) * (part - 0.5) * 110, Math.max(y, this.floor - 4)); a *= 1 - 0.55 * smooth(z); } // under words the line falls apart into dust, so none runs through a sentence; never behind the message box
+        else { y = Math.min(y + smooth(z) * (part - 0.5) * 110, Math.max(y, this.floor - 4)); a *= 1 - 0.55 * smooth(z); }
       }
       x = clamp(x, 2, maxW); y = clamp(y, 2, maxH); a = Math.min(1, a) * this.fade;
       if (!leaving) a = Math.max(MOTION.dim, a);
@@ -601,40 +659,123 @@ export class NoeviaDots {
       const frostStamp = m ? this.frost[tint > 0.4 ? hue : baseIndex] : null;
       const veiled = sheet ? this.frost[mine ? this.dotColour[i] : tint > 0.4 ? hue : baseIndex] : null;
       if (veiled) {
-        const z = s * 1.6 + 4; // as a blur of 2 px would leave it
-        if (Math.abs(a - lastAlpha) > 0.004) { pen.globalAlpha = a; lastAlpha = a; }
+        const z = s * 1.6 + 4;
+        if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
         pen.drawImage(veiled, x - z / 2, y - z / 2, z, z);
       } else if (m && frostStamp) {
         const z = m.thick ? 20 : 9, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
-        if (Math.abs(ma - lastAlpha) > 0.004) { pen.globalAlpha = ma; lastAlpha = ma; }
+        if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
         pen.drawImage(frostStamp, x - z / 2, y - z / 2, z, z);
       } else if (words.behind(x, y)) {
         if (dust === null) continue;
         s = Math.min(s, 1.75); a = Math.min(a, MOTION.dim);
         if (leaving) {
-          if (Math.abs(a - lastAlpha) > 0.004) { pen.globalAlpha = a; lastAlpha = a; }
+          if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
           pen.fillStyle = dust; pen.fillRect(x - s / 2, y - s / 2, s, s);
         } else quiet.push(x, y, s);
       } else {
         const hi = this.dotColour[i];
         if (!this.softOff && this.glow > 0 && mine && (hi === 2 || hi === 3) && this.s[i] > 3.85 && this.halo[hi]) {
           const z = 46 + 22 * this.glow, ha = Math.min(1, a * 0.5 * this.glow);
-          if (Math.abs(ha - lastAlpha) > 0.004) { pen.globalAlpha = ha; lastAlpha = ha; }
+          if (ha !== lastAlpha) { pen.globalAlpha = ha; lastAlpha = ha; }
           pen.drawImage(this.halo[hi]!, x - z / 2, y - z / 2, z, z);
         }
         const ramp = hue === 3 ? stamps.greenFlow : stamps.flow;
         const own = hi === 2 ? stamps.yellow : hi === 3 ? stamps.green : stamps.ink;
         const base = baseIndex === 1 ? stamps.accent : stamps.ink;
-        if (Math.abs(a - lastAlpha) > 0.004) { pen.globalAlpha = a; lastAlpha = a; }
+        if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
         pen.drawImage(mine ? own : tint > 0.04 ? ramp[Math.min(ramp.length - 1, Math.floor(Math.pow(tint, 0.7) * ramp.length))]! : base, x - s / 2, y - s / 2, s, s);
       }
       drawn++; if (!leaving && a < st.faintest) st.faintest = a;
     }
-    // Behind words all in one stroke: where several lie on each other they are together no stronger than one.
     if (quiet.length && dust !== null) {
       pen.globalAlpha = MOTION.dim; pen.fillStyle = dust; pen.beginPath();
       for (let i = 0; i < quiet.length; i += 3) { const s = quiet[i + 2] * 0.89; pen.rect(quiet[i] - s / 2, quiet[i + 1] - s / 2, s, s); }
       pen.fill();
+    }
+    return drawn;
+  }
+  private draw(): void {
+    const d = this.dpr, { pen, stamps, stats: st, words } = this, cover = this.cover ?? Infinity;
+    const leaves = this.leavesSet; leaves.clear();
+    const hasGoing = this.going.length > 0;
+    if (hasGoing) for (const g of this.going) leaves.add(g.i);
+    const head = this.waits?.crew[0], planet = this.picture.planet === true, sheet = !this.softOff && this.lens.some((b) => b.sheet);
+    const hasLens = !this.softOff && this.lens.length > 0, hasWaves = this.waves.length > 0;
+    const clear = this.clearBuf; clear.length = 0;
+    if (head !== undefined) clear.push([this.x[head], this.y[head], 14]);
+    for (const k of this.taskList) {
+      if (!k.crew.length || k.behind || k.hidden) continue;
+      if (k.merged) clear.push([this.x[k.crew[0]!], this.y[k.crew[0]!], 14]);
+      else { let sx = 0, sy = 0; for (const i of k.crew) { sx += this.x[i]; sy += this.y[i]; } clear.push([sx / k.crew.length, sy / k.crew.length, planet ? 16 : ROOM]); }
+    }
+    if (!stamps) return;
+    const canSplit = planet && !hasWaves && !hasGoing && !this.finger && !this.taskList.length && !this.waits && !sheet && !this.star && this.hurry <= 0 && this.fade >= 1 && this.ensureDustLayer();
+    let drawn = 0;
+    if (canSplit && this.dustPen && this.dustCanvas) {
+      this.ensureDotSprites();
+      if (this.dustDirty || !this.dustShown || Math.abs(this.sky - this.dustSky) >= 0.2) {
+        this.dustPen.setTransform(d, 0, 0, d, 0, 0);
+        this.dustPen.clearRect(0, 0, this.W, this.H);
+        this.dustCount = this.drawDotSlice(this.dustPen, PICTURE, COUNT, cover, hasLens, false, false, false, false);
+        this.dustSky = this.sky;
+        this.dustDirty = false;
+        this.dustShown = true;
+      }
+      pen.setTransform(1, 0, 0, 1, 0, 0);
+      if (this.dirtyRect) pen.clearRect(this.dirtyRect[0], this.dirtyRect[1], this.dirtyRect[2], this.dirtyRect[3]);
+      else pen.clearRect(0, 0, this.back.width, this.back.height);
+      const sp0 = this.dotSprites[0]!, sp1 = this.dotSprites[1]!, quiet = this.quietBuf; quiet.length = 0;
+      const { dust } = this, hasL = hasLens, maxW = this.W - 2, maxH = this.H - 2;
+      const { lensMinX, lensMaxX, lensMinY, lensMaxY } = this;
+      let lastAlpha = -1, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let i = 0; i < PICTURE; i++) {
+        let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i];
+        if (y > cover - 26) { const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1; a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z; }
+        x = clamp(x, 2, maxW); y = clamp(y, 2, maxH); a = Math.max(MOTION.dim, Math.min(1, a));
+        const dx = x * d, dy = y * d, pad = (s + 4) * d;
+        if (dx - pad < x0) x0 = dx - pad;
+        if (dx + pad > x1) x1 = dx + pad;
+        if (dy - pad < y0) y0 = dy - pad;
+        if (dy + pad > y1) y1 = dy + pad;
+        const m = hasL && x > lensMinX && x < lensMaxX && y > lensMinY && y < lensMaxY ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
+        if (m) {
+          const baseIndex = this.picColour[i] === 1 ? 1 : 0, frostStamp = this.frost[baseIndex];
+          if (frostStamp) {
+            const z = (m.thick ? 20 : 9) * d, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
+            if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
+            pen.drawImage(frostStamp, dx - z / 2, dy - z / 2, z, z);
+            drawn++; if (a < st.faintest) st.faintest = a; continue;
+          }
+        }
+        if (words.behind(x, y)) {
+          if (dust === null) continue;
+          quiet.push(dx, dy, Math.min(s, 1.75) * d);
+        } else {
+          const sz = Math.max(1, Math.min(18, Math.round(s * d)));
+          const spr = (this.picColour[i] === 1 ? sp1 : sp0)[sz - 1]!;
+          if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
+          pen.drawImage(spr, Math.round(dx - sz / 2), Math.round(dy - sz / 2));
+        }
+        drawn++; if (a < st.faintest) st.faintest = a;
+      }
+      if (quiet.length && dust !== null) {
+        pen.globalAlpha = MOTION.dim; pen.fillStyle = dust; pen.beginPath();
+        for (let i = 0; i < quiet.length; i += 3) { const qz = quiet[i + 2] * 0.89; pen.rect(quiet[i] - qz / 2, quiet[i + 1] - qz / 2, qz, qz); }
+        pen.fill();
+      }
+      const rx0 = Math.max(0, Math.floor(x0)), ry0 = Math.max(0, Math.floor(y0));
+      this.dirtyRect = [rx0, ry0, Math.min(this.back.width, Math.ceil(x1)) - rx0, Math.min(this.back.height, Math.ceil(y1)) - ry0];
+      drawn += this.dustCount;
+    } else {
+      if (this.dustShown && this.dustPen && this.dustCanvas) {
+        this.dustPen.setTransform(1, 0, 0, 1, 0, 0);
+        this.dustPen.clearRect(0, 0, this.dustCanvas.width, this.dustCanvas.height);
+        this.dustShown = false;
+      }
+      this.dirtyRect = null;
+      pen.setTransform(d, 0, 0, d, 0, 0); pen.clearRect(0, 0, this.W, this.H);
+      drawn = this.drawDotSlice(pen, 0, COUNT, cover, hasLens, sheet, clear.length > 0, hasWaves, hasGoing);
     }
     // Rare plain white shooting star in the quiet sky (never yellow/green, never drawn behind words or the open phone sheet).
     if (this.star && !sheet && stamps) {

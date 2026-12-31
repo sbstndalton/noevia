@@ -3586,10 +3586,6 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
   html[data-front="next"][data-front="next"] [data-next-chat-ground] [data-next-chat]:has([data-approval="open"]) .run-foot {
     background: var(--bg) !important;
   }
-  /* Keep the burgundy approval panel's amber corner wash strictly behind its words and buttons (card has isolation: isolate). */
-  html[data-front="next"]:root [data-next-chat] .nv-approval::before {
-    z-index: -1;
-  }
   /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
   html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 }
