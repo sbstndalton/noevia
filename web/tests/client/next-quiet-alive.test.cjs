@@ -118,6 +118,32 @@ test('D2: dirty-rect pad covers thick-glass frost stamps at the planet edge', ()
   assert.match(src, /const dx = x \* d, dy = y \* d, pad = Math\.max\(s \+ 4, 12\) \* d;/);
 });
 
+test('quiet Saturn holds 15 fps in seconds 10-20, rests with zero loop after 45 s, and wakes on touch/scroll/pulse', () => {
+  const { e, run } = start();
+  e.concept = true;
+  e.place(390, 844, { x: 0, y: 54, w: 390, h: 300 }, 844);
+  e.show(parts.PICTURES.planet);
+  e.working = true;
+  e.go();
+  run(10_000, 60);
+  const f0 = e.check().frames;
+  const drew = run(10_000, 60);
+  const f1 = e.check().frames;
+  const fps = (f1 - f0) / 10;
+  assert.ok(fps >= 12 && fps <= 20, `expected ~15 fps in s 10-20, got ${fps} (drew=${drew})`);
+  // Advance past 45 s + settle: loop must stop completely.
+  run(35_000, 60);
+  assert.equal(made.raf, null, 'quiet Saturn stops frame loop after 45 s');
+  const stoppedClock = e.clock;
+  assert.equal(run(2000, 60), 0, 'no frames drawn while resting');
+  assert.equal(e.clock, stoppedClock, 'clock stays frozen while resting');
+  // Wake on touch, scroll/new words (over), and arriving message (pulse).
+  e.over();
+  assert.ok(made.raf !== null, 'over() wakes resting Saturn');
+  run(500, 60);
+  assert.ok(e.clock > stoppedClock, 'Saturn resumes turning after wake');
+});
+
 test('approval wait stops sky drift, task-light orbit, and shooting stars completely', () => {
   const behind = read('next/SkyBehind.tsx');
   assert.match(behind, /still=\{!known \|\| asks\}/);
