@@ -88,6 +88,7 @@
 html[data-front="next"] .nxt-box .nx-box-row { flex-wrap: wrap; }
 html[data-front="next"] .nxt-box .nx-box-row > .nx-box-input { flex: 1 1 8.5rem; min-width: min(8.5rem, 100%); }
 html[data-front="next"] .nxt-box .nx-box-row > .nx-box-input:placeholder-shown { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-front="next"] .nxt-box .nxt-box-acts { display: flex; flex: 0 1 auto; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; max-width: 100%; align-items: center; }
 
 .nxtf-note {
   margin: 0 0 4px;
