@@ -197,3 +197,17 @@ html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot=
   background: var(--nx-card);
   box-shadow: var(--nx-edge), var(--nx-drop);
 }
+/* On narrow phones with large letters, long German titles and buttons wrap inside the column instead of overflowing sideways. */
+@media (max-width: 480px) {
+  html[data-front="next"] :is([data-next-page="made"], [data-next-page="channels"], [data-next-page="earlier"], .nx-place-head) > .nx-title {
+    font-size: min(2rem, 36px);
+    overflow-wrap: break-word;
+  }
+  html[data-front="next"] :is([data-next-page="made"], [data-next-page="channels"], [data-next-page="earlier"]) :is(.nx-btn, .nx-chip) {
+    max-width: 100%;
+    height: auto;
+    padding-block: 8px;
+    white-space: normal;
+    text-align: start;
+  }
+}
