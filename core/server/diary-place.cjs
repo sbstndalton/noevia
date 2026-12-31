@@ -45,13 +45,93 @@ function defaultSsrfWasm() {
   return require('./dav-parse-wasm.cjs');
 }
 
+function parseIpv6Groups(s) {
+  if (!net.isIPv6(s) || s.includes('%')) return null;
+  const parts = s.split('::');
+  if (parts.length > 2) return null;
+  const parseSide = (side, allowIpv4Tail) => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const out = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (i === tokens.length - 1 && allowIpv4Tail && tok.includes('.')) {
+        if (!net.isIPv4(tok)) return null;
+        const octets = tok.split('.').map(Number);
+        out.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+  if (parts.length === 1) {
+    const groups = parseSide(parts[0], true);
+    return groups && groups.length === 8 ? groups : null;
+  }
+  const head = parseSide(parts[0], false);
+  const tail = parseSide(parts[1], true);
+  if (!head || !tail) return null;
+  const missing = 8 - (head.length + tail.length);
+  if (missing < 1) return null;
+  return [...head, ...new Array(missing).fill(0), ...tail];
+}
+
+function formatIpv6(groups) {
+  let bestStart = -1;
+  let bestLen = 1;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < 8; i++) {
+    if (groups[i] === 0) {
+      if (curStart === -1) { curStart = i; curLen = 1; }
+      else curLen += 1;
+      if (curLen > bestLen) { bestStart = curStart; bestLen = curLen; }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  const hex = groups.map((g) => g.toString(16));
+  if (bestStart === -1) return hex.join(':');
+  return `${hex.slice(0, bestStart).join(':')}::${hex.slice(bestStart + bestLen).join(':')}`;
+}
+
+/** Parses an IP literal into a canonical string, unwrapping IPv4-mapped IPv6 (`::ffff:a.b.c.d` and
+ *  WHATWG `::ffff:xxxx:yyyy`) into dotted IPv4 and normalizing IPv6 per RFC 5952. Returns null on non-IP text. */
+function canonicalIpKey(raw) {
+  if (typeof raw !== 'string') return null;
+  const s0 = raw.trim();
+  if (!s0) return null;
+  const s = (s0.startsWith('[') && s0.endsWith(']')) ? s0.slice(1, -1) : s0;
+  if (!s || s.includes('[') || s.includes(']') || s.includes('%')) return null;
+  if (net.isIPv4(s)) return s;
+  const groups = parseIpv6Groups(s);
+  if (!groups) return null;
+  if (
+    groups[0] === 0 &&
+    groups[1] === 0 &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0xffff
+  ) {
+    const hi = groups[6];
+    const lo = groups[7];
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return formatIpv6(groups);
+}
+
 function hostKey(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl) return null;
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     const h = String(u.hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
-    return h || null;
+    if (!h) return null;
+    return canonicalIpKey(h) || h;
   } catch {
     return null;
   }
@@ -94,21 +174,35 @@ function addressPublicAndNotStorage(url, storage, { resolvedIps = null, storageI
   let decision;
   try { decision = wasmLoader().ssrfUrl(url, { mode: 'fetch' }); } catch { return false; }
   if (!decision || !decision.ok) return false;
-  if (Array.isArray(storageIps) && storageIps.length === 0) return false;
+
+  let blocked = null;
+  if (storageIps != null) {
+    if (!Array.isArray(storageIps) || storageIps.length === 0) return false;
+    blocked = new Set();
+    for (const ip of storageIps) {
+      const key = canonicalIpKey(ip);
+      if (!key) return false;
+      blocked.add(key);
+    }
+  }
+
+  if (decision.kind === 'ip') {
+    const key = canonicalIpKey(decision.host);
+    if (!key) return false;
+    if (blocked && blocked.has(key)) return false;
+  }
 
   if (Array.isArray(resolvedIps) && resolvedIps.length > 0) {
     try {
       if (!wasmLoader().ssrfAddressesPublic(resolvedIps)) return false;
     } catch { return false; }
-    if (Array.isArray(storageIps) && storageIps.length > 0) {
-      const blocked = new Set(storageIps.map((ip) => String(ip).toLowerCase()));
-      if (resolvedIps.some((ip) => blocked.has(String(ip).toLowerCase()))) return false;
+    for (const ip of resolvedIps) {
+      const key = canonicalIpKey(ip);
+      if (!key) return false;
+      if (blocked && blocked.has(key)) return false;
     }
   } else if (decision.kind === 'name') {
     return false;
-  } else if (Array.isArray(storageIps) && storageIps.length > 0) {
-    const blocked = new Set(storageIps.map((ip) => String(ip).toLowerCase()));
-    if (blocked.has(String(decision.host || '').toLowerCase())) return false;
   }
   return true;
 }
@@ -233,7 +327,10 @@ async function touchesDiaryPlaceAsync(name, rawArgs, storage, opts = {}) {
   if (!storedHosts.length || storedHosts.includes(targetHost)) {
     return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps: [], storageIps: [] });
   }
-  const resolveHostOrIp = async (h) => (net.isIP(h) ? [h] : resolveWithTimeout(h, opts.resolve));
+  const resolveHostOrIp = async (h) => {
+    const canonical = canonicalIpKey(h);
+    return canonical ? [canonical] : resolveWithTimeout(h, opts.resolve);
+  };
   const activeIps = await resolveHostOrIp(activeHost);
   if (!activeIps.length) {
     // Active storage DNS failure: fail closed to sees_files instead of skipping the storage-IP check.
@@ -241,7 +338,7 @@ async function touchesDiaryPlaceAsync(name, rawArgs, storage, opts = {}) {
   }
   const formerHosts = storedHosts.filter((h) => h !== activeHost);
   const [resolvedIps, ...formerIpLists] = await Promise.all([
-    resolveWithTimeout(targetHost, opts.resolve),
+    resolveHostOrIp(targetHost),
     ...formerHosts.map((h) => resolveHostOrIp(h)),
   ]);
   const storageIps = [...activeIps, ...formerIpLists.flat()];
@@ -253,6 +350,7 @@ const UNMARKED_TEXT = 'ERROR: This tool was not run: it may reach your Diary fol
 module.exports = {
   SOURCE_TABLE,
   FILE_ACCESS_VALUES,
+  canonicalIpKey,
   normalizeFileAccess,
   isRelativeToBaseTool,
   notStorageHost,

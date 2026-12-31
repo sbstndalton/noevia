@@ -18,6 +18,7 @@ use server_auth::{Credential, Identity, PublicUser};
 use server_storage_reads::owner_secret::{egress_projection, EgressStorage};
 use server_store::former_diary::Former;
 use std::collections::{BTreeMap, HashSet};
+use std::net::IpAddr;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use url::Url;
@@ -133,6 +134,24 @@ fn relative_to_base_tool(name: &str, source: Option<&ToolSource>) -> bool {
         .is_some_and(|b| b.relative_to_base_url)
 }
 
+/// Parses an IP literal into a canonical [`IpAddr`], unwrapping IPv4-mapped IPv6 (`::ffff:0:0/96`)
+/// into its embedded IPv4 address so all spellings compare equal. Returns `None` on non-IP text.
+fn canonical_ip_key(raw: &str) -> Option<IpAddr> {
+    let s = raw.trim();
+    let s = s
+        .strip_prefix('[')
+        .and_then(|t| t.strip_suffix(']'))
+        .unwrap_or(s);
+    let ip: IpAddr = s.parse().ok()?;
+    Some(match ip {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+    })
+}
+
 fn host_key(raw_url: &str) -> Option<String> {
     if raw_url.is_empty() {
         return None;
@@ -147,7 +166,14 @@ fn host_key(raw_url: &str) -> Option<String> {
         .trim_end_matches(']')
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    (!host.is_empty()).then_some(host)
+    if host.is_empty() {
+        return None;
+    }
+    Some(
+        canonical_ip_key(&host)
+            .map(|ip| ip.to_string())
+            .unwrap_or(host),
+    )
 }
 
 fn storage_hosts(storage: &EgressStorage) -> HashSet<String> {
@@ -202,30 +228,50 @@ pub fn address_public_and_not_storage(
     let Ok(accepted) = ssrf_policy::check_url(url, ssrf_policy::Mode::Fetch, false) else {
         return false;
     };
-    let blocked_ips: Option<HashSet<String>> = match storage_ips {
+    let blocked_ips: Option<HashSet<IpAddr>> = match storage_ips {
         Some([]) => return false,
-        Some(ips) => Some(ips.iter().map(|ip| ip.to_ascii_lowercase()).collect()),
+        Some(ips) => {
+            let mut set = HashSet::with_capacity(ips.len());
+            for ip in ips {
+                let Some(key) = canonical_ip_key(ip) else {
+                    return false;
+                };
+                set.insert(key);
+            }
+            Some(set)
+        }
         None => None,
     };
+
+    if accepted.kind == ssrf_policy::Kind::Ip {
+        let Some(key) = canonical_ip_key(&accepted.host) else {
+            return false;
+        };
+        if blocked_ips
+            .as_ref()
+            .is_some_and(|blocked| blocked.contains(&key))
+        {
+            return false;
+        }
+    }
 
     if let Some(ips) = resolved_ips.filter(|ips| !ips.is_empty()) {
         if !ssrf_policy::addresses_public(ips) {
             return false;
         }
-        if let Some(blocked) = &blocked_ips {
-            if ips
-                .iter()
-                .any(|ip| blocked.contains(&ip.to_ascii_lowercase()))
+        for ip in ips {
+            let Some(key) = canonical_ip_key(ip) else {
+                return false;
+            };
+            if blocked_ips
+                .as_ref()
+                .is_some_and(|blocked| blocked.contains(&key))
             {
                 return false;
             }
         }
     } else if accepted.kind == ssrf_policy::Kind::Name {
         return false;
-    } else if let Some(blocked) = &blocked_ips {
-        if blocked.contains(&accepted.host.to_ascii_lowercase()) {
-            return false;
-        }
     }
     true
 }
@@ -514,8 +560,8 @@ pub async fn touched(
     if stored_hosts.is_empty() || stored_hosts.contains(&target_host) {
         return touches_with_source(name, args, storage, source, Some(&[]), Some(&[]));
     }
-    let active_ips = if active_host.parse::<std::net::IpAddr>().is_ok() {
-        vec![active_host.clone()]
+    let active_ips = if let Some(ip) = canonical_ip_key(&active_host) {
+        vec![ip.to_string()]
     } else {
         resolve_with_deadline(&active_host).await
     };
@@ -523,12 +569,16 @@ pub async fn touched(
         // Active storage DNS failure: fail closed to sees_files instead of skipping the storage-IP check.
         return touches_with_source(name, args, storage, source, Some(&[]), Some(&[]));
     }
-    let resolved_ips = resolve_with_deadline(&target_host).await;
+    let resolved_ips = if let Some(ip) = canonical_ip_key(&target_host) {
+        vec![ip.to_string()]
+    } else {
+        resolve_with_deadline(&target_host).await
+    };
     stored_hosts.remove(&active_host);
     let mut storage_ips = active_ips;
     for h in stored_hosts {
-        if h.parse::<std::net::IpAddr>().is_ok() {
-            storage_ips.push(h);
+        if let Some(ip) = canonical_ip_key(&h) {
+            storage_ips.push(ip.to_string());
         } else {
             storage_ips.extend(resolve_with_deadline(&h).await);
         }
@@ -879,5 +929,30 @@ mod tests {
                 "directory file_access={fa:?}"
             );
         }
+    }
+
+    #[test]
+    fn canonical_ip_key_normalizes_ipv4_mapped_and_ipv6() {
+        let v4: IpAddr = "93.184.216.34".parse().unwrap();
+        assert_eq!(canonical_ip_key("93.184.216.34"), Some(v4));
+        assert_eq!(canonical_ip_key("::ffff:93.184.216.34"), Some(v4));
+        assert_eq!(canonical_ip_key("::ffff:5db8:d822"), Some(v4));
+        assert_eq!(canonical_ip_key("[::ffff:93.184.216.34]"), Some(v4));
+        assert_eq!(canonical_ip_key("[::ffff:5db8:d822]"), Some(v4));
+        assert_eq!(
+            canonical_ip_key("0000:0000:0000:0000:0000:FFFF:5DB8:D822"),
+            Some(v4)
+        );
+        assert_eq!(
+            canonical_ip_key("2001:4860:4860:0000:0000:0000:0000:8888"),
+            canonical_ip_key("2001:4860:4860::8888")
+        );
+        assert_eq!(
+            canonical_ip_key("2001:0db8::1"),
+            canonical_ip_key("2001:db8::1")
+        );
+        assert_eq!(canonical_ip_key("not-an-ip"), None);
+        assert_eq!(canonical_ip_key("[::ffff:93.184.216.34"), None);
+        assert_eq!(canonical_ip_key("2001:4860:4860::8888%eth0"), None);
     }
 }
