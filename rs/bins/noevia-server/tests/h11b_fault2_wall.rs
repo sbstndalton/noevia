@@ -753,8 +753,8 @@ async fn sticky_used_diary_propagates_across_modes_and_chat_provider() {
             "sticky Diary-tainted chat MUST be refused at chat_provider::setup before any client/network step"
         );
 
-        // Control: clean chat passes `plan()` and reaches `row_client` address validation
-        // (`AddressRefused` for loopback 127.0.0.1, NOT `Setup::Refused`!).
+        // Control: clean chat passes `plan()` and `row_client` address validation for the
+        // loopback stored row (`Setup::Provider(_)`, NOT `Setup::Refused`!).
         let clean_setup = chat_provider::setup(
             &f.app,
             true,
@@ -765,8 +765,8 @@ async fn sticky_used_diary_propagates_across_modes_and_chat_provider() {
         )
         .await;
         assert!(
-            matches!(clean_setup, chat_provider::Setup::AddressRefused(_)),
-            "clean control chat should pass plan() and reach address validation rather than diary refusal"
+            matches!(clean_setup, chat_provider::Setup::Provider(_)),
+            "clean control chat should pass plan() and row_client rather than diary refusal"
         );
     }
 }

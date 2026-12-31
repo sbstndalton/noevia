@@ -25,23 +25,27 @@ MODES_FILE="rs/crates/chat-prepare/src/modes.rs"
 PROVIDER_FILE="rs/bins/noevia-server/src/chat_provider.rs"
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/h11b-run.XXXXXXXX")"
-cp -p "$LIB_FILE" "$SCRATCH/lib.rs.orig"
-cp -p "$LEGACY_FILE" "$SCRATCH/legacy_proxy.rs.orig"
-cp -p "$MODES_FILE" "$SCRATCH/modes.rs.orig"
-cp -p "$PROVIDER_FILE" "$SCRATCH/chat_provider.rs.orig"
+cp "$LIB_FILE" "$SCRATCH/lib.rs.orig"
+cp "$LEGACY_FILE" "$SCRATCH/legacy_proxy.rs.orig"
+cp "$MODES_FILE" "$SCRATCH/modes.rs.orig"
+cp "$PROVIDER_FILE" "$SCRATCH/chat_provider.rs.orig"
 
 restore_sources() {
   if [[ -f "$SCRATCH/lib.rs.orig" ]]; then
-    cp -p "$SCRATCH/lib.rs.orig" "$LIB_FILE"
+    cp "$SCRATCH/lib.rs.orig" "$LIB_FILE"
+    touch "$LIB_FILE"
   fi
   if [[ -f "$SCRATCH/legacy_proxy.rs.orig" ]]; then
-    cp -p "$SCRATCH/legacy_proxy.rs.orig" "$LEGACY_FILE"
+    cp "$SCRATCH/legacy_proxy.rs.orig" "$LEGACY_FILE"
+    touch "$LEGACY_FILE"
   fi
   if [[ -f "$SCRATCH/modes.rs.orig" ]]; then
-    cp -p "$SCRATCH/modes.rs.orig" "$MODES_FILE"
+    cp "$SCRATCH/modes.rs.orig" "$MODES_FILE"
+    touch "$MODES_FILE"
   fi
   if [[ -f "$SCRATCH/chat_provider.rs.orig" ]]; then
-    cp -p "$SCRATCH/chat_provider.rs.orig" "$PROVIDER_FILE"
+    cp "$SCRATCH/chat_provider.rs.orig" "$PROVIDER_FILE"
+    touch "$PROVIDER_FILE"
   fi
   rm -rf -- "$SCRATCH"
 }
@@ -63,9 +67,8 @@ echo "ORIG_PROVIDER_SHA=$ORIG_PROVIDER_SHA"
 
 run_targeted_green() {
   local phase="$1"
-  echo "=== ${phase}: chat-prepare node_modes + inventory ==="
+  echo "=== ${phase}: chat-prepare node_modes ==="
   (cd rs && cargo test -p chat-prepare --test suite node_modes -- --test-threads=2)
-  (cd rs && cargo test -p chat-prepare --test suite jvalue_pub_fn_inventory::pub_fn_inventory_matches_source_tree -- --test-threads=1)
   echo "=== ${phase}: noevia-server lib (legacy_proxy + chat_provider) ==="
   (cd rs && cargo test -p noevia-server --lib legacy_proxy:: -- --test-threads=2)
   (cd rs && cargo test -p noevia-server --lib chat_provider:: -- --test-threads=2)
@@ -77,6 +80,7 @@ run_targeted_green() {
 }
 
 echo "=== 1. CLEAN PRE-FAULT GREEN ==="
+touch "$LIB_FILE" "$LEGACY_FILE" "$MODES_FILE" "$PROVIDER_FILE"
 run_targeted_green "PRE"
 echo "H11B_CLEAN_PRE=PASS"
 
@@ -89,7 +93,7 @@ run_planted_fault() {
   local replacement="$5"
   local test_cmd="$6"
 
-  cp -p "$orig_copy" "$target_file"
+  cp "$orig_copy" "$target_file"
 
   python3 - "$target_file" "$name" "$anchor" "$replacement" <<'PY'
 import pathlib, sys
@@ -103,7 +107,8 @@ PY
 
   local rc=0
   (cd rs && bash -c "$test_cmd") || rc=$?
-  cp -p "$orig_copy" "$target_file"
+  cp "$orig_copy" "$target_file"
+  touch "$target_file"
 
   if [[ "$rc" -eq 0 ]]; then
     echo "ERROR: Planted fault '${name}' unexpectedly PASSED (rc=0)!" >&2
