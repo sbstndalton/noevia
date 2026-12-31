@@ -16,6 +16,7 @@ function declsFor(sheet, selector) {
   const out = {};
   const want = selector.replace(/\s+/g, ' ').trim();
   sheet.walkRules((rule) => {
+    if (rule.parent && rule.parent.type !== 'root') return;
     const matches = rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === want);
     if (!matches) return;
     rule.each((node) => {

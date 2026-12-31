@@ -260,7 +260,7 @@ html[data-front="next"] .nxt-one .nk-entry[data-who="her"] > .nk-words {
 html[data-front="next"] .nxt-one .nk-whose {
   margin-bottom: 4px;
   color: var(--text-muted);
-  font-size: 0.84375rem;
+  font-size: var(--text-sm);
 }
 /* Files inside a task match the concept's 20 px .shot card with a bottom frosted caption bar (no blur outside tokens.css). */
 html[data-front="next"] .nxt-one .nt-made {

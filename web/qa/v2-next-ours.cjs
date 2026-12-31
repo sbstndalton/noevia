@@ -121,7 +121,7 @@ async function walk(browser, at, phone) {
     const firstSpaceBtn = page.locator('ul button[aria-label^="Open "]').first();
     if (await firstSpaceBtn.count()) {
       await firstSpaceBtn.click();
-      await page.locator('input[type="search"]').waitFor({ timeout: 10000 });
+      await page.locator('[data-column="page"] input[type="search"]').waitFor({ timeout: 10000 });
       await page.waitForTimeout(600);
       await page.screenshot({ path: path.join(OUT, `space-pages-${at}-dark.png`) });
       const firstPage = page.locator('ul > li > button').first();

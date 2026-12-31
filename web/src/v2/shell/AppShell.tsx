@@ -705,7 +705,9 @@ function Shell() {
                     </Later>
                   )}
                   {surface === 'settings' && (
-                    <Later fallback={overlaid ? null : undefined}>{next && !settingsDialog ? <NextGround><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></NextGround> : <SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} />}</Later>
+                    next && !settingsDialog
+                      ? <NextGround><Later fallback={null}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later></NextGround>
+                      : <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
                   )}
                 </>
               ) : null}

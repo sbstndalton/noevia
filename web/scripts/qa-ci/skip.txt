@@ -22,3 +22,4 @@ continue-stub.cjs library for qa/v2-stub-server.cjs (#/continue), not a script
 v2-engine-heap.cjs opt-in 10-minute heap sample (QA_HEAP_MIN, QA_HEAP_BUSY); run by hand
 mail-stub.cjs library for qa/v2-stub-server.cjs (Settings > Mail), not a script
 diary-talk-play.cjs library for qa/v2-stub-server.cjs (the Diary's conversation), not a script
+v2-next-exact-hers.cjs needs QA_CONCEPT pointing at the concept index.html; run by hand with QA_CONCEPT set

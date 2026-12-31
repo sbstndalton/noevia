@@ -73,7 +73,7 @@ test('row 10: desktop open task keeps flat 24px workspace padding without -4px/+
 
 test('row 11: his bubble inside a task hides visual "You" label while keeping aria-label on the entry', async () => {
   const css = read('src/v2/next/tasks/next-tasks.css');
-  assert.match(css, /\.nxt-one \.nk-entry\[data-who="him"\] > \.nk-whose\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(css, /\.nxt-one \.nk-entry\[data-who="him"\] > \.nk-whose\[aria-hidden\]\s*\{\s*display:\s*none;\s*\}/);
   assert.match(css, /\.nxt-one \.nk-entry\[data-who="him"\]\s*\{[^}]*max-width:\s*100%/);
   assert.match(css, /\.nxt-one \.nk-entry\[data-who="him"\] > \.nk-words\s*\{[^}]*max-width:\s*82%/);
 
