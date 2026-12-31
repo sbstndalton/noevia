@@ -501,12 +501,6 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let signed_out = r.status == 200;
-            if request.path == crate::fork_door::PASSKEY_VERIFY_PATH
-                && request.method == "POST"
-                && r.status == 200
-            {
-                crate::fork_door::after_passkey_sign_in(app, &r.cookies);
-            }
             let mut res = account_response(r);
             if let Some(pass) = novie_pass.filter(|_| signed_out) {
                 crate::novie_tab::after_sign_out(app, pass, &mut res);
