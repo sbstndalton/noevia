@@ -64,6 +64,10 @@ test('exactly three elevation steps, and blur only in the one glass recipe and o
   const TINTED = new Set([':root[data-transparency="tinted"]', ':root[data-transparency="tinted"][data-theme="light"]', '&:root :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass)', '.glass-mini[data-t="tinted"] em',
     'html[data-front="next"]', 'html[data-front="next"][data-theme="light"]', '& :is(.nx-box, .nx-bar)', '& .nx-shot-cap', '& :is(.nx-menu-panel, .nx-tray)',
     '& .nx-side[data-next-side]',
+    // Floating composer panel the /next model-chat talk runs beneath (same --nx-filter-pane recipe as .nx-box).
+    '& [data-next-chat] .nxr-composer > .composer',
+    // Floating model picker and "+" tool menus in /next Chat (same --nx-filter-top recipe as .nx-menu-panel / .nx-tray).
+    '& :is([data-model-picker], [data-next-plus-pop])',
     'html[data-front="next"] [data-slot="dialog-content"][data-settings-modal]',
     'html[data-front="next"] [data-shell="phone"] main:has([data-settings-page])']);
   // A sign of the next front end's bar is a little soft while it turns: its own picture, not what lies behind it. Those two keyframes and no others.

@@ -17,18 +17,19 @@ import { COMPACT_CONFIRM, meterSentence, partWord } from '../lib/context-model';
 const fmt = (n: number) => formatShort(n);
 
 /** C15: a thin gauge of how full the chat's memory is, the warning when it nears full, and Compact (asks first). */
-export function ContextMeter({ state, disabled }: { state: ContextState; disabled?: boolean }) {
+export function ContextMeter({ state, disabled, nextChat = false }: { state: ContextState; disabled?: boolean; nextChat?: boolean }) {
   const t = useT();
   const [asking, setAsking] = useState(false);
   const { view, show, compactable, busy, status, failed } = state;
   // A phone with its keyboard open has room for the talk or for this, not for both: tokens.css keeps one line of it, and only when the chat is full.
   const keyboardOpen = useKeyboardOpen();
   if (!show) return null;
+  if (nextChat && (view?.percent ?? 0) < 70) return null;
   const warn = view ? meterSentence(view.level, compactable) : '';
   const tone = view?.level === 'full' ? 'bg-danger' : view?.level === 'warn' ? 'bg-warning' : 'bg-brand';
   const canCompact = compactable && !busy && !disabled;
   return (
-    <section aria-label={t('chat.memory.title')} data-context-meter={view?.level ?? 'ok'} data-under-keyboard={keyboardOpen ? (compactable ? 'compact' : 'say') : undefined} className="mb-2 flex flex-col gap-1.5 px-1 text-xs text-fg-muted max-md:mb-1 max-md:px-0">
+    <section aria-label={t('chat.memory.title')} data-context-meter={view?.level ?? 'ok'} data-next-memory={nextChat ? '' : undefined} data-under-keyboard={keyboardOpen ? (compactable ? 'compact' : 'say') : undefined} className="mb-2 flex flex-col gap-1.5 px-1 text-xs text-fg-muted max-md:mb-1 max-md:px-0">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Popover>
           <PopoverTrigger asChild>

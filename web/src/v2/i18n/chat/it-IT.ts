@@ -238,6 +238,7 @@ export const IT_IT_CHAT: Record<ChatKey, string> = {
   "chat.openEngineToAdd": "Apri Modelli per aggiungerne uno",
   "chat.askAdminToAdd": "Chiedi a un amministratore di aggiungerne uno.",
   "chat.homePlaceholder": "Su cosa lavoriamo?",
+  "chat.homePlaceholderShort": "Chiedi pure",
   "chat.suggestions": "Suggerimenti",
   "chat.archived.one": "{count} messaggio più vecchio archiviato",
   "chat.archived.other": "{count} messaggi più vecchi archiviati",
