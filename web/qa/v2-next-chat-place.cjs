@@ -476,6 +476,50 @@ async function walk(browser, at, phone) {
       });
       check(stopFaultCaught, 'planted fault: Stop-inside-box check catches overflowed Stop button');
       await deCtx.close().catch(() => {});
+
+      // Low windows (keyboard up / phone on its side): Stop must always be pressable without scrolling (27 cases).
+      const LOW_SIZES = [
+        [390, 844, 'en-GB'], [390, 500, 'en-GB'], [320, 330, 'de-DE'],
+        [320, 640, 'de-DE', 200], [320, 400, 'de-DE', 200], [390, 500, 'de-DE', 200],
+        [844, 390, 'en-GB'], [844, 210, 'en-GB'], [667, 200, 'de-DE'],
+      ];
+      const LOW_WORDS = 'One more question about the pots on the balcony, and whether the lemon tree gets enough light there. '.repeat(6);
+      for (const [lw, lh, loc, pct] of LOW_SIZES) {
+        const lTag = `${lw}x${lh} ${loc}${pct ? ` ${pct}%` : ''}`;
+        const lCtx = await browser.newContext({ viewport: { width: lw, height: lh }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', locale: loc });
+        try {
+          await lCtx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+          const lPage = await lCtx.newPage();
+          await lPage.goto(`${base}/next#/chat`);
+          const lWords = lPage.locator('[data-next-chat] .nxr-main-row textarea');
+          await lWords.waitFor({ timeout: 15000 });
+          if (pct) await lPage.evaluate((n) => { document.documentElement.style.fontSize = `${n}%`; }, pct);
+          await lWords.fill('holdstream please');
+          await lPage.locator('[data-next-chat] [data-control="send"]').click();
+          await lPage.locator('[data-next-chat] .send.stop').waitFor({ timeout: 8000 });
+          for (const [caseName, text, files] of [['a few words', 'One more', 0], ['many words', LOW_WORDS, 0], ['many words, two files', LOW_WORDS, 2]]) {
+            await lWords.fill(text);
+            if (files) {
+              await lPage.locator('[data-next-chat] input[type="file"]').first().setInputFiles([
+                { name: 'erste-notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('1') },
+                { name: 'zweite-notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('2') },
+              ]).catch(() => {});
+            }
+            await lPage.waitForTimeout(300);
+            const seen = await lPage.evaluate(() => {
+              const e = document.querySelector('[data-next-chat] .send.stop');
+              const box = document.querySelector('[data-next-chat] .nxr-composer > .composer');
+              const r = e?.getBoundingClientRect();
+              const b = box?.getBoundingClientRect();
+              const press = !!r && [0.2, 0.5, 0.8].every((k) => e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height * k)));
+              return { press, stop: r ? [Math.round(r.top), Math.round(r.bottom)] : null, box: b ? [Math.round(b.top), Math.round(b.bottom)] : null, head: Math.round(document.querySelector('header.top')?.getBoundingClientRect().bottom ?? -1) };
+            });
+            check(seen.press, `low ${lTag}, ${caseName}: Stop pressable without scrolling`, seen);
+          }
+        } finally {
+          await lCtx.close().catch(() => {});
+        }
+      }
     }
   } catch (e) {
     check(false, `${at}: stopped: ${String(e.message).split('\n')[0]}`);

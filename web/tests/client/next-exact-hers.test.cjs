@@ -348,6 +348,10 @@ test('large letters (320/de/200%): model chat approval and steer/queue buttons w
   const note = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer > p');
   assert.equal(note['max-height'], 'calc(var(--visible-viewport-height, 100dvh) * 0.08)');
   assert.equal(note['overflow-y'], 'auto');
-  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer')['max-height'], 'calc(var(--visible-viewport-height, 100dvh) - 156px)');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer')['max-height'], 'max(calc(var(--tap) + 14px), calc(var(--visible-viewport-height, 100dvh) - 156px))');
   assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(> ul, > p) .nxr-main-row > textarea')['max-height'], 'min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.18))');
+  const stickyEnd = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end');
+  assert.equal(stickyEnd.position, 'sticky');
+  assert.equal(stickyEnd.bottom, '0');
+  assert.ok(stickyEnd.background.includes('linear-gradient(var(--bg), var(--bg))'));
 });

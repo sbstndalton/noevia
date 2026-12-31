@@ -595,7 +595,7 @@ html[data-front="next"] [data-next-chat] .nxr-composer > .composer {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: calc(var(--visible-viewport-height, 100dvh) - 156px);
+  max-height: max(calc(var(--tap) + 14px), calc(var(--visible-viewport-height, 100dvh) - 156px));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 7px;
@@ -664,7 +664,7 @@ html[data-front="next"] [data-next-chat] .nxr-main-row > textarea::placeholder {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Guard #4: .nxr-end may shrink & wrap; Steer/Queue give way, NEVER Stop. */
+/* Guard #4: .nxr-end may shrink & wrap; Steer/Queue give way, NEVER Stop. Keep Stop pinned inside the scrolling box in low windows without words bleeding through. */
 html[data-front="next"] [data-next-chat] .nxr-end {
   display: flex;
   flex: 0 1 auto;
@@ -675,6 +675,18 @@ html[data-front="next"] [data-next-chat] .nxr-end {
   min-width: 0;
   max-width: 100%;
   margin-inline-start: auto;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  border-radius: var(--nx-radius-box-chip);
+  background: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
+}
+@media (max-width: 480px) {
+  html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
+    width: 100%;
+  }
 }
 html[data-front="next"] [data-next-chat] .nxr-plus {
   position: relative;
