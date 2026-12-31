@@ -89,14 +89,12 @@ html[data-front="next"] .nxm-ground [data-column="page"] :is(.border-border, .bo
   border-color: var(--nx-line);
 }
 
-/* Composer inside a project or an assistant: calm glass surface matching v62 #box frost. */
+/* Composer inside a project or an assistant: calm glass surface (--nx-pane tint/edge/drop; backdrop-filter stays in tokens.css per lint:v2). */
 html[data-front="next"] .nxm-ground [data-column="page"] .composer {
   padding: 7px 10px 8px;
   border: 0;
   border-radius: var(--nx-radius-pane);
   background: var(--nx-pane);
-  -webkit-backdrop-filter: var(--nx-filter-pane);
-  backdrop-filter: var(--nx-filter-pane);
   box-shadow: var(--nx-edge), var(--nx-drop);
   color: var(--text);
 }
@@ -106,16 +104,6 @@ html[data-front="next"] .nxm-ground [data-column="page"] .composer:focus-within 
 @media not (forced-colors: active) {
   html[data-front="next"] .nxm-ground [data-column="page"] .composer:focus-within {
     outline: none;
-  }
-}
-html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) .nxm-ground [data-column="page"] .composer {
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-@media (prefers-reduced-transparency: reduce) {
-  html[data-front="next"] .nxm-ground [data-column="page"] .composer {
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
   }
 }
 html[data-front="next"] .nxm-ground [data-column="page"] .composer > textarea {
@@ -309,8 +297,6 @@ html[data-front="next"][data-motion="reduce"] .nxm-ground [data-column="page"] .
   html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"], .composer, [data-testid="specialist-run"], label.bg-field, [data-projects-sort], #space-page-title, [data-project-linked-folders] li, textarea.bg-field, div.bg-field, pre.bg-bg, [role="group"]:has(> button[aria-pressed])) {
     background-color: Canvas;
     background-image: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
     box-shadow: none;
   }
   html[data-front="next"] .nxm-ground [data-column="page"] button.bg-brand:not([data-approval] *, [data-testid="specialist-run-interrupt"] *) {

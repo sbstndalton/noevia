@@ -33,13 +33,27 @@ async function startStub(port) {
       QA_NOVIE_TAB: '1',
       QA_FRAMING: '1',
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', 'pipe'],
   });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr = (stderr + chunk.toString('utf8')).slice(-4096);
+  });
+  let exitInfo = null;
+  child.once('exit', (code, signal) => { exitInfo = { code, signal }; });
+  let ready = false;
   for (let i = 0; i < 100; i += 1) {
+    if (exitInfo) break;
     try {
-      if ((await fetch(`${base}/api/ready`)).status < 500) break;
+      if ((await fetch(`${base}/api/ready`)).status < 500) { ready = true; break; }
     } catch { /* not up yet */ }
     await new Promise((r) => setTimeout(r, 100));
+  }
+  if (!ready) {
+    child.kill();
+    const why = exitInfo ? `exited (${exitInfo.code ?? exitInfo.signal})` : 'timed out waiting for /api/ready';
+    const detail = stderr.trim() ? `: ${stderr.trim()}` : '';
+    throw new Error(`v2-stub-server ${why} on port ${port}${detail}`);
   }
   return { child, base };
 }
@@ -212,11 +226,16 @@ async function walk(browser, at, phone) {
 
     // Settings sections (non-account dressed + account colours-only structure intact)
     if (phone) {
+      await page.mouse.move(0, 0);
       await page.evaluate(() => { location.hash = '#/settings'; });
       await page.locator('[data-settings-page] .snav-list .snav-group > button').first().waitFor({ timeout: 10000 });
       await page.waitForTimeout(400);
-      const rowBg = await page.locator('[data-settings-page] .snav-list .snav-group > button').first().evaluate((el) => getComputedStyle(el).backgroundColor);
-      check(rowBg === 'rgba(0, 0, 0, 0)' || rowBg === 'transparent', 'phone: Settings group rows stay transparent over glass card', rowBg);
+      const row = await page.locator('[data-settings-page] .snav-list .snav-group > button').first().evaluate((el) => ({
+        bg: getComputedStyle(el).backgroundColor,
+        hover: el.matches(':hover'),
+        active: el.matches(':active'),
+      }));
+      check(row.bg === 'rgba(0, 0, 0, 0)' || row.bg === 'transparent', 'phone: Settings group rows stay transparent over glass card', row);
     }
     const sections = phone
       ? [['settings-appearance', 'appearance'], ['settings-assistant', 'chat-assistant'], ['settings-privacy', 'privacy-data'], ['settings-account', 'accounts-ai']]
