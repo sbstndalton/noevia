@@ -29,11 +29,12 @@ if [[ ! -f "$WALL_SCRIPT" ]]; then
 fi
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/h12-noevia-run.XXXXXXXX")"
-cp -p "$LIGHTS_FILE" "$SCRATCH/code_lights.rs.orig"
+cp "$LIGHTS_FILE" "$SCRATCH/code_lights.rs.orig"
 
 restore_sources() {
   if [[ -f "$SCRATCH/code_lights.rs.orig" ]]; then
-    cp -p "$SCRATCH/code_lights.rs.orig" "$LIGHTS_FILE"
+    cp "$SCRATCH/code_lights.rs.orig" "$LIGHTS_FILE"
+    touch "$LIGHTS_FILE"
   fi
   rm -rf -- "$SCRATCH"
 }
@@ -57,6 +58,7 @@ run_rust_suite() {
 }
 
 echo "=== 1. CLEAN PRE-FAULT RUST GREEN + CLIPPY ==="
+touch "$LIGHTS_FILE"
 run_rust_suite "PRE"
 (cd rs && cargo clippy -p server-auth --lib -- -D warnings)
 (cd rs && cargo clippy -p noevia-server --lib --test code_lights_e2e -- -D warnings)
@@ -100,7 +102,8 @@ PY
 
 RC=0
 (cd rs && cargo test -p noevia-server --test code_lights_e2e code_lights_auth_methods_title_strip_distinct_states_and_never_caches_working -- --test-threads=1) || RC=$?
-cp -p "$SCRATCH/code_lights.rs.orig" "$LIGHTS_FILE"
+cp "$SCRATCH/code_lights.rs.orig" "$LIGHTS_FILE"
+touch "$LIGHTS_FILE"
 if [[ "$RC" -eq 0 ]]; then
   echo "ERROR: Planted fault in code_lights.rs unexpectedly PASSED (rc=0)!" >&2
   exit 1

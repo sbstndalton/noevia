@@ -288,7 +288,7 @@ pub fn parse_and_sanitize_upstream_body(
     }
 
     if total_input > 0 && rows.is_empty() {
-        return Err(());
+        return Err("no_valid_rows");
     }
 
     rows.sort_by(|(a, a_ms), (b, b_ms)| {
@@ -449,7 +449,7 @@ async fn fetch_upstream_lights(settings: &Settings) -> Response<Body> {
             Ok(serialized) => reply::json_text(StatusCode::OK, serialized, true),
             Err(_) => unknown_stale_response(StatusCode::BAD_GATEWAY),
         },
-        Err(()) => unknown_stale_response(StatusCode::BAD_GATEWAY),
+        Err(_) => unknown_stale_response(StatusCode::BAD_GATEWAY),
     }
 }
 
