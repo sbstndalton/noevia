@@ -36,6 +36,7 @@ import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../menu.css';
 import '../../alive/drop-menu.css';
+import { groupChannelsByType } from '../../side/model';
 import { EmptyHonest } from '../EmptyHonest';
 
 /** First non-empty trimmed line of a channel's specialty, or empty string when none is written. */
@@ -109,10 +110,11 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
   const agentsLoading = !agentsAvailable && !agentsFailed && !agentsSettled;
   const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (agentsAvailable && channelState.loaded && !channelState.allowed && !channelState.error);
 
+  const channels = groupChannelsByType(channelState.channels).flatMap((group) => group.channels);
   const needle = filterQuery.trim().toLowerCase();
   const visible = needle
-    ? channelState.channels.filter((c) => c.name.toLowerCase().includes(needle))
-    : channelState.channels;
+    ? channels.filter((c) => c.name.toLowerCase().includes(needle))
+    : channels;
 
   const submitCreate = async () => {
     const clean = nameDraft.trim().toLowerCase();
@@ -205,7 +207,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
                 <Plus className="size-4" aria-hidden />
                 <span>{t('rail.agent.addChannel')}</span>
               </button>
-              {channelState.channels.length > 0 && (
+              {channels.length > 0 && (
                 <button
                   type="button"
                   className="nx-chip"

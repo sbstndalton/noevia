@@ -37,25 +37,25 @@ test('the mark is read when it is asked for, and only this one counts', async ()
   });
 });
 
-test('two bars of five: every day Diary, Chat, Novie, Tasks, Code; at one of her places Back, Made, Chat, Tasks, Screen; the address alone says which', () => {
+test('two bars of five: every day Diary, Chat, Novie, Code, Settings; inside Novie Main thread, Tasks, Back, Make, Her computer; the address alone says which', () => {
   const WHO = { novie: true, novieKnown: true, agents: true, agentsKnown: true, agentsFailed: false, code: true, diary: true, screen: true, tasks: false, count: 3, last: 'novie' };
   const AT = { wide: false, page: 'agents', sub: [], app: null, routed: 'agent', intent: null, locked: false, closed: false };
   const see = (who, at) => navigation('next', { ...WHO, ...who }, { ...AT, ...at });
-  const ids = (l) => l.map((x) => x.id), DAY = ['diary', 'classic', 'novie', 'tasks', 'code'], HERS = ['back', 'made', 'agent', 'tasks', 'screen'];
-  for (const [at, bar, lit] of [[{ page: 'diary' }, DAY, 'diary'], [{ page: 'chat', sub: ['c1'] }, DAY, 'classic'], [{ page: 'code', sub: ['x'] }, DAY, 'code'], [{ sub: ['more', 'code'] }, DAY, 'code'], [{ page: 'settings' }, DAY, null], [{ page: 'projects' }, DAY, null], [{ page: null, app: 'hermes' }, DAY, null],
+  const ids = (l) => l.map((x) => x.id), DAY = ['diary', 'classic', 'novie', 'code', 'settings'], HERS = ['agent', 'tasks', 'back', 'made', 'screen'];
+  for (const [at, bar, lit] of [[{ page: 'diary' }, DAY, 'diary'], [{ page: 'chat', sub: ['c1'] }, DAY, 'classic'], [{ page: 'code', sub: ['x'] }, DAY, 'code'], [{ sub: ['more', 'code'] }, DAY, 'code'], [{ page: 'settings' }, DAY, 'settings'], [{ page: 'projects' }, DAY, null], [{ page: null, app: 'hermes' }, DAY, null],
     [{ sub: ['more', 'search'] }, DAY, null], [{ sub: ['more', 'earlier'] }, DAY, null], [{ sub: ['more', 'opens'] }, DAY, null], [{ sub: ['more', 'channels'] }, DAY, null],
     [{}, HERS, 'agent'], [{ sub: ['channels', 'ops'] }, HERS, 'agent'], [{ sub: ['our-tasks'] }, HERS, 'tasks'], [{ sub: ['our-tasks', 't1'] }, HERS, 'tasks'], [{ sub: ['more', 'made'] }, HERS, 'made'], [{ page: null, app: 'novie-computer' }, HERS, 'screen'], [{ page: null, app: 'novies-place' }, HERS, null]]) {
     const n = see({}, at);
     assert.deepEqual([ids(n.bar), n.bar.find((x) => x.lit)?.id ?? null, n.hers], [bar, lit, bar === HERS], JSON.stringify(at));
     assert.equal(n.round, null); assert.equal(n.menu.on, true); assert.deepEqual(n.header, { menu: true, end: null, back: 'agent' });
-    // The number of what needs him stands at Tasks in both; locked nobody knows it.
-    assert.deepEqual(n.bar.filter((x) => x.count).map((x) => [x.id, x.count]), [['tasks', 3]]); assert.equal(see({}, { ...at, locked: true }).bar.some((x) => x.count), false);
+    // The number of what needs him stands only inside Novie; locked nobody knows it.
+    assert.deepEqual(n.bar.filter((x) => x.count).map((x) => [x.id, x.count]), bar === HERS ? [['tasks', 3]] : []); assert.equal(see({}, { ...at, locked: true }).bar.some((x) => x.count), false);
     // A wide screen has both as two groups, on every page.
-    const w = see({}, { ...at, wide: true }); assert.equal(w.bar, null); assert.deepEqual([ids(w.menu.first), ids(w.menu.second)], [['diary', 'classic', 'code'], ['made', 'agent', 'tasks', 'screen']]); assert.equal([...w.menu.first, ...w.menu.second].filter((x) => x.lit).length, lit ? 1 : 0); assert.equal(w.header.menu, false);
+    const w = see({}, { ...at, wide: true }); assert.equal(w.bar, null); assert.deepEqual([ids(w.menu.first), ids(w.menu.second)], [['diary', 'classic', 'code', 'settings'], ['agent', 'tasks', 'made', 'screen']]); assert.equal([...w.menu.first, ...w.menu.second].filter((x) => x.lit).length, lit ? 1 : 0); assert.equal(w.header.menu, false);
   }
-  assert.deepEqual(ids(see({ novie: false }, { page: 'chat' }).bar), ['diary', 'classic', 'code'], 'without her there is no way to her');
+  assert.deepEqual(ids(see({ novie: false }, { page: 'chat' }).bar), ['diary', 'classic', 'code', 'settings'], 'without her there is no way to her');
   assert.deepEqual(ids(see({ novie: false }, { page: 'chat', wide: true }).menu.second), []);
-  assert.deepEqual(ids(see({ code: false, diary: false }, { page: 'chat' }).bar), ['classic', 'novie', 'tasks']); assert.deepEqual(ids(see({ screen: false }, {}).bar), HERS, 'the place stays, and its page says that there is nothing to show');
+  assert.deepEqual(ids(see({ code: false, diary: false }, { page: 'chat' }).bar), ['classic', 'novie', 'settings']); assert.deepEqual(ids(see({ screen: false }, {}).bar), HERS, 'the place stays, and its page says that there is nothing to show');
   const unknown = see({ novie: false, novieKnown: false }, {});
   assert.deepEqual([unknown.bar, unknown.menu.on], [[], true], 'the place is kept, and the menu has the way to Settings');
 });
@@ -65,7 +65,7 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
     await app({ phone }, async (d) => {
       await d.waitFor(() => d.q('[data-next-her]'), { what: 'what she is doing' });
       assert.equal(d.qa('[data-nav="next"]').length, 1);
-      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'made', 'agent', 'tasks', 'screen'] : ['code', 'diary', 'classic', 'agent', 'tasks']);
+      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['agent', 'tasks', 'back', 'made', 'screen'] : []);
       assert.equal(d.qa('.tabbar, [data-slim-menu], .second-menu, .phone-menu, [data-one-side], [data-one-bar], [data-one-settings]').length, 0);
       assert.equal(d.qa('.top .nx-name').length, 1, 'the page says its name');
       assert.equal(d.qa('[data-next-her]').length, 1, 'and what she is doing');
@@ -100,7 +100,7 @@ test('the drawer: a line leads to its page and closes it, Escape closes it, and 
     await d.click(d.q('[data-menu-button]')); await d.waitFor(isOpen, { what: 'the drawer again' });
     await d.click(d.q('[data-next-line="made"]')); await quiet(d);
     if (!d.w.location.hash.includes('made')) await moves(d, '#/agents/more/made', () => { d.w.location.hash = '#/agents/more/made'; });
-    await d.waitFor(() => !isOpen() && d.q('.nx-word')?.textContent === 'Novie' && d.q('h1.nx-title')?.textContent === 'What she made', { what: 'that page, and the drawer closed' });
+    await d.waitFor(() => !isOpen() && d.q('.nx-word')?.textContent === 'Novie' && d.q('h1.nx-title')?.textContent === 'Make', { what: 'that page, and the drawer closed' });
     assert.equal(isOpen(), false);
     assert.equal(d.q('.nx-word').textContent, 'Novie');
   });
