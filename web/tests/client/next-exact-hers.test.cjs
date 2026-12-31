@@ -296,8 +296,8 @@ test('large letters (320/de/200%): no-picture Her screen frame grows with its wo
   assert.equal(off['overflow-wrap'], 'break-word');
   const over = declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-off[data-over]');
   assert.equal(over['overflow-y'], 'auto');
-  // Framed offline box with no picture must not receive inline left/top/width/height from useHerFingers.
-  assert.match(read('src/v2/surfaces/NovieComputer.tsx'), /style=\{live \|\| mine \|\| !framed \? frame : undefined\}/);
+  // Framed offline box with no picture must not receive inline left/top/width/height from useHerFingers unless Full is active.
+  assert.match(read('src/v2/surfaces/NovieComputer.tsx'), /style=\{live \|\| mine \|\| full \|\| !framed \? frame : undefined\}/);
 });
 
 test('large letters (320/de/200%): message box textarea truncates placeholder with an ellipsis instead of chopping off its last letter', () => {
@@ -364,8 +364,15 @@ test('large letters (320/de/200%): model chat approval and steer/queue buttons w
   assert.equal(stickyEnd['border-radius'], undefined);
   const shortStickyRow = declsFor(css, 'html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row');
   assert.equal(shortStickyRow['border-radius'], 'var(--nx-radius-box-chip)');
-  assert.ok(shortStickyRow.background.includes('linear-gradient(var(--bg), var(--bg))'));
+  assert.equal(shortStickyRow.background, undefined);
+  assert.equal(shortStickyRow['background-color'], 'var(--elevated)');
+  assert.ok(shortStickyRow['background-image'].includes('var(--nx-pane)') && shortStickyRow['background-image'].includes('linear-gradient(var(--bg), var(--bg))'));
   const shortStickyEnd = declsFor(css, 'html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end');
   assert.equal(shortStickyEnd['border-radius'], 'var(--nx-radius-box-chip)');
-  assert.ok(shortStickyEnd.background.includes('linear-gradient(var(--bg), var(--bg))'));
+  assert.equal(shortStickyEnd.background, undefined);
+  assert.equal(shortStickyEnd['background-color'], 'var(--elevated)');
+  assert.ok(shortStickyEnd['background-image'].includes('var(--nx-pane)') && shortStickyEnd['background-image'].includes('linear-gradient(var(--bg), var(--bg))'));
+  const forcedSticky = mediaDeclsFor(css, /forced-colors:\s*active/, 'html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) :is(.nxr-main-row, .nxr-end)');
+  assert.equal(forcedSticky['background-color'], 'Canvas');
+  assert.equal(forcedSticky['background-image'], 'none');
 });

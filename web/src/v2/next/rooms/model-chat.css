@@ -690,7 +690,8 @@ html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.sto
 html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row,
 html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
   border-radius: var(--nx-radius-box-chip);
-  background: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
+  background-color: var(--elevated);
+  background-image: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
 }
 @media (max-width: 480px) {
   html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
@@ -923,6 +924,7 @@ html[data-front="next"][data-motion="reduce"] [data-next-chat] :is(.suggest butt
 }
 @media (forced-colors: active) {
   html[data-front="next"] [data-next-chat] :is(.msg-u, .suggest button, [data-queue-strip], .nxr-composer > .composer),
+  html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) :is(.nxr-main-row, .nxr-end),
   html[data-front="next"] :is([data-model-picker], [data-next-plus-pop], [data-next-plus-sheet]) {
     background-color: Canvas;
     background-image: none;
