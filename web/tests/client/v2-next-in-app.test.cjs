@@ -135,3 +135,39 @@ test('planted faults are each caught by the contract validator', () => {
   };
   assert.ok(validateInAppRules(faultF).some((e) => e.includes('must not hide .nx-side-brand-row under strip')));
 });
+
+test('tasksWaitingAttribute formats 0..999 and clears on lock, sign-out, unreachable, or unknown', () => {
+  const esbuild = require('esbuild');
+  const compiled = esbuild.buildSync({
+    entryPoints: [path.join(ROOT, 'src/v2/shell/nav-tasks.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    external: ['react'],
+    write: false,
+  });
+  const mod = { exports: {} };
+  const fakeRequire = (id) => (id === 'react' ? { useEffect() {}, useSyncExternalStore() { return null; } } : require(id));
+  new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(fakeRequire, mod, mod.exports);
+  const { tasksWaitingAttribute } = mod.exports;
+
+  const open = { next: true, signedIn: true, novieKnown: true, novieOn: true, herOpen: true, hasTasks: true, count: 3 };
+  assert.equal(tasksWaitingAttribute(open), '3');
+  assert.equal(tasksWaitingAttribute({ ...open, count: 0 }), '0');
+  assert.equal(tasksWaitingAttribute({ ...open, count: 1500 }), '999');
+  assert.equal(tasksWaitingAttribute({ ...open, count: 4.9 }), '4');
+  assert.equal(tasksWaitingAttribute({ ...open, count: null }), null);
+  assert.equal(tasksWaitingAttribute({ ...open, count: -1 }), null);
+  assert.equal(tasksWaitingAttribute({ ...open, count: Number.NaN }), null);
+  assert.equal(tasksWaitingAttribute({ ...open, herOpen: false }), null);
+  assert.equal(tasksWaitingAttribute({ ...open, signedIn: false }), null);
+  assert.equal(tasksWaitingAttribute({ ...open, novieKnown: false }), null);
+  assert.equal(tasksWaitingAttribute({ ...open, novieOn: false }), null);
+  assert.equal(tasksWaitingAttribute({ ...open, hasTasks: false }), null);
+  assert.equal(tasksWaitingAttribute({ ...open, next: false }), null);
+
+  // Verify AppShell writes and removes the attribute on cleanup.
+  const shellSrc = fs.readFileSync(SHELL_TSX, 'utf8');
+  assert.match(shellSrc, /setAttribute\('data-noevia-tasks-waiting',\s*tasksWaitingAttr\)/);
+  assert.match(shellSrc, /removeAttribute\('data-noevia-tasks-waiting'\)/);
+});

@@ -29,3 +29,20 @@ export function useNavTasks(userId: string): NavTasks {
   useEffect(() => { if (on !== undefined && readPref<unknown>(HAS + userId, false) !== on) writePref(HAS + userId, on); }, [on, userId]);
   return now ?? { on: readPref<unknown>(HAS + userId, false) === true, count: null };
 }
+
+/** Plain digits 0..999 for data-noevia-tasks-waiting on <html>, or null when locked, signed out, unreachable, or unknown. */
+export function tasksWaitingAttribute(state: {
+  next: boolean;
+  signedIn: boolean;
+  novieKnown: boolean;
+  novieOn: boolean;
+  herOpen: boolean;
+  hasTasks: boolean;
+  count: number | null;
+}): string | null {
+  if (!state.next || !state.signedIn || !state.novieKnown || !state.novieOn || !state.herOpen || !state.hasTasks) {
+    return null;
+  }
+  if (typeof state.count !== 'number' || !Number.isFinite(state.count) || state.count < 0) return null;
+  return String(Math.min(999, Math.floor(state.count)));
+}
