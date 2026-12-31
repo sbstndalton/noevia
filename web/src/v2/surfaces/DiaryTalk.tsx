@@ -3,6 +3,7 @@ import { ArrowDown, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
 import { Button } from '../components/ui/button';
 import { Composer } from '../components/Composer';
 import { DiaryBox } from '../next/diary/DiaryBox';
+import { tellDiaryDay } from '../next/diary/open';
 import { ReplyProse } from '../components/ReplyProse';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { ScrollArea } from '../components/ui/scroll-area';
@@ -68,7 +69,10 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
   const view = useRef<HTMLDivElement>(null);
   const end = useRef(true), last = useRef({ top: 0, height: 0 });
   const [below, setBelow] = useState(false);
-  const pin = useCallback(() => { const el = view.current; if (el && end.current) { el.scrollTop = el.scrollHeight; last.current = { top: el.scrollTop, height: el.scrollHeight }; } }, []);
+  // The new front's top is the first thing to see on a day without a word; a talk is opened at its end.
+  const blank = useRef(false);
+  blank.current = !!top && !evening && state.turns.length === 0;
+  const pin = useCallback(() => { const el = view.current; if (el && end.current && !blank.current) { el.scrollTop = el.scrollHeight; last.current = { top: el.scrollTop, height: el.scrollHeight }; } }, []);
   const foot = useRunFoot(pin);
   const onScroll = () => {
     const el = view.current;
@@ -79,7 +83,7 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
     last.current = { top: el.scrollTop, height: el.scrollHeight };
     setBelow(!end.current);
   };
-  useLayoutEffect(() => { end.current = true; setBelow(false); pin(); }, [day, pin]);
+  useLayoutEffect(() => { end.current = true; setBelow(false); if (blank.current && view.current) view.current.scrollTop = 0; pin(); }, [day, pin]);
   useLayoutEffect(pin, [state.turns, pin]);
   // In the new front the moon behind the page has to know what scrolls (next/Sky).
   const over = !!top;
@@ -120,6 +124,9 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
     window.addEventListener('beforeunload', warn);
     return () => { window.removeEventListener('beforeunload', warn); };
   }, [typed]);
+  // For the list of days in the new front's side bar: only that this day has something now, or nothing any more.
+  const has = state.turns.some((x) => x.wordsState === 'saved');
+  useEffect(() => { if (state.ready && !state.readFailed) tellDiaryDay(day, has); }, [day, has, state.ready, state.readFailed]);
   const toBox = (words: string) => { draft.setText(draft.text.trim() ? `${draft.text}\n\n${words}` : words); setGoOn(day); box.current?.focus(); };
   const newest = state.turns[state.turns.length - 1];
   const said = newest && state.fresh.has(newest.id) ? (newest.answerState === 'complete' ? t('diary.talk.sr.answered') : newest.wordsState === 'saved' && newest.answerState === 'running' ? t('diary.talk.saved') : '') : '';

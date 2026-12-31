@@ -8,7 +8,8 @@ import { NextCodePage } from './code';
 import { NextEarlierPage } from './earlier';
 import { NextMadePage } from './made';
 import { NextSearchPage } from './search';
-import type { MenuPage } from './pages';
+import { menuPicture, type MenuPage } from './pages';
+import { useMenuSky } from './sky';
 import { Sky } from '../Sky';
 import { SkyRoom } from '../sky-room';
 import { OpensHer } from './opens/OpensHer';
@@ -16,9 +17,9 @@ import './menu.css';
 
 export const PAGE_NAME: Record<MenuPage, V2Key> = { search: 'next.menu.search', made: 'next.menu.made', channels: 'next.menu.channels', earlier: 'next.menu.earlier', opens: 'next.menu.opens', code: 'shell.nav.code' };
 
-/** Behind these pages the picture goes on that was there before, with the lights of her tasks. `rest`: what stands after the page's name in the address. */
+/** The picture is the page's own or what she is doing (sky.ts). The lights of her tasks are on all of them. `rest`: what stands after the page's name in the address. */
 export function NextMenuPage(props: { page: MenuPage; rest: readonly string[] }) {
-  return <div className="nxm-ground"><Sky picture={props.page === 'code' ? 'code' : 'last'} /><SkyRoom.Provider value><Page {...props} /></SkyRoom.Provider></div>;
+  return <div className="nxm-ground"><Sky {...useMenuSky(menuPicture(props.page))} /><SkyRoom.Provider value><Page {...props} /></SkyRoom.Provider></div>;
 }
 
 function Page({ page, rest }: { page: MenuPage; rest: readonly string[] }) {

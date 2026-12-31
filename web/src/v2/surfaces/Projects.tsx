@@ -30,9 +30,11 @@ import { SkillsCard } from './ProjectSkills';
 import { ProjectTabsHost } from './ProjectTabs';
 import { ProjectCodeLine } from './ProjectCodeLine';
 import { pinPatch, splitProjects, type ProjectSort } from '../lib/projects-model';
+import { isNext } from '../front';
 import '../i18n/common';
 import '../i18n/shell';
 import '../i18n/projects';
+import '../i18n/nextMenu';
 import { useT } from '../i18n';
 
 const PROJECT_ICON_OPTIONS: readonly string[] = [
@@ -236,7 +238,19 @@ export function Library({ onOpen, onNew }: { onOpen: (p: Project) => void; onNew
   };
   return (
     <Column width="page" className="flex flex-col gap-6 py-10">
-      <div className="row"><h1 className="display h1">{t('shell.nav.projects')}</h1><span className="sp" /><button type="button" data-projects-new="" className="btn ink" onClick={onNew}><Plus className="i s" strokeWidth={1.6} />{t('projects.new.title')}</button></div>
+      {isNext() ? (
+        <>
+          <div className="flex flex-col gap-1">
+            <h1 className="display h1">{t('shell.nav.projects')}</h1>
+            <p className="nx-subtitle">{t('nextMenu.projects.subtitle')}</p>
+          </div>
+          <div className="flex">
+            <button type="button" data-projects-new="" className="btn ink" onClick={onNew}><Plus className="i s" strokeWidth={1.6} />{t('projects.new.title')}</button>
+          </div>
+        </>
+      ) : (
+        <div className="row"><h1 className="display h1">{t('shell.nav.projects')}</h1><span className="sp" /><button type="button" data-projects-new="" className="btn ink" onClick={onNew}><Plus className="i s" strokeWidth={1.6} />{t('projects.new.title')}</button></div>
+      )}
       {/* Tabs, search, sort and New share one row; no control sits inside the title (#413). */}
       <Tabs value={tab} onValueChange={(v) => setTab(v as 'yours' | 'archived')} className="gap-0">
         <TabsList>

@@ -232,7 +232,7 @@ pub enum Why {
 }
 
 /// What kind of thing she is doing.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Planning,
@@ -302,7 +302,7 @@ pub(super) fn is_invisible(c: char) -> bool {
 }
 
 /// A field that is only an extra: when it isn't what it should be, it is left out and her answer isn't lost for it.
-fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+pub(super) fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
@@ -884,6 +884,9 @@ pub enum Event {
         /// Whether the Diary has been touched in this talk so far. Only a clear `false` says that it hasn't.
         #[serde(default, deserialize_with = "if_good")]
         diary: Option<bool>,
+        /// Nothing of his Diary can have come into this talk by any way the door knows. Only `true` is a yes.
+        #[serde(default, deserialize_with = "if_good")]
+        clean: Option<bool>,
     },
     /// What became of one message of a task's own talk.
     Answer {
@@ -901,10 +904,21 @@ pub enum Event {
         message: Option<Id>,
         #[serde(default, deserialize_with = "if_good")]
         diary: Option<bool>,
+        /// Nothing of his Diary can have come into this talk by any way the door knows. Only `true` is a yes.
+        #[serde(default, deserialize_with = "if_good")]
+        clean: Option<bool>,
     },
     Alive,
     Stopping {
         run: Id,
+    },
+    /// After `stopping`, and only when it was asked for: how many of her helpers this Stop ended, and how many still work for
+    /// the talk. Nothing there: nobody can say. Only a clear 0 says that none does.
+    Helpers {
+        #[serde(default, deserialize_with = "if_good")]
+        ended: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        left: Option<u32>,
     },
     /// Files he took out of the box again.
     Dropped,
@@ -991,6 +1005,12 @@ pub enum Event {
         #[serde(default, deserialize_with = "her_words")]
         line: Option<PlainLine<80>>,
     },
+    /// One page of everything she gave him, the newest first. Each entry is read in `made.rs`.
+    MadeAll {
+        list: Vec<Value>,
+        older: Option<Id>,
+        complete: bool,
+    },
     State {
         unlocked: bool,
         until: Option<Time>,
@@ -1046,6 +1066,12 @@ pub enum Event {
         /// Tasks can have talks of their own here. Not there: they can't, and none is sent.
         #[serde(default, deserialize_with = "if_good")]
         own: Option<bool>,
+        /// She can say in one list what she gave him. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        made_all: Option<bool>,
+        /// What it can do beyond that, by name.
+        #[serde(default, deserialize_with = "if_good")]
+        own_has: Option<Vec<String>>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
@@ -1136,6 +1162,7 @@ impl Event {
                 seconds,
                 helpers: _,
                 diary: _,
+                clean: _,
             } => {
                 let failed = matches!(result, Ending::Failed);
                 let code = failed.then(|| code.unwrap_or(Why::Failed));
@@ -1170,6 +1197,7 @@ impl Event {
             | Event::Sessions { .. }
             | Event::Locked
             | Event::Stopping { .. }
+            | Event::Helpers { .. }
             | Event::Dropped
             | Event::Answered { .. }
             | Event::Message { .. }
@@ -1181,6 +1209,7 @@ impl Event {
             | Event::Running { .. }
             | Event::Hers
             | Event::Entry { .. }
+            | Event::MadeAll { .. }
             | Event::State { .. }
             | Event::Seen { .. }
             | Event::KeyAsked { .. }
@@ -1453,28 +1482,48 @@ pub fn bytes_of(data: &str) -> Option<Vec<u8>> {
     STANDARD.decode(data).ok()
 }
 
+/// A refusal in place of an answer is one.
+fn good(event: Event) -> Result<Event, Refusal> {
+    match event {
+        Event::Error {
+            code,
+            retry_after,
+            run,
+            left,
+            why,
+        } => Err(Refusal::Door {
+            code: code.because(why),
+            retry_after,
+            run,
+            left,
+        }),
+        event => Ok(event),
+    }
+}
+
+/// A request that is answered with the first line: once the door has said it, it is done. What else the door has to say
+/// about it may take seconds, and is not waited for. The line is let go, and the door goes on by itself.
+pub async fn first(settings: &Settings, ask: Ask) -> Result<Event, Refusal> {
+    first_of(settings, ask).await.map(|(event, _)| event)
+}
+
+/// The same, for somebody who does want to hear the rest, but lets nobody wait for it.
+pub async fn first_of(settings: &Settings, ask: Ask) -> Result<(Event, Answer), Refusal> {
+    let answer = async {
+        let mut answer = open(settings, ask).await?;
+        Ok((good(answer.next(SHORT).await?)?, answer))
+    };
+    timeout(SHORT, answer).await.unwrap_or(Err(Refusal::Lost))
+}
+
 /// A short request: everything it answered before its `end`, or why not.
 pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> {
     let all = async {
         let mut answer = open(settings, ask).await?;
         let mut events = Vec::new();
         loop {
-            match answer.next(SHORT).await? {
+            match good(answer.next(SHORT).await?)? {
                 Event::End => return Ok(events),
-                Event::Error {
-                    code,
-                    retry_after,
-                    run,
-                    left,
-                    why,
-                } => {
-                    return Err(Refusal::Door {
-                        code: code.because(why),
-                        retry_after,
-                        run,
-                        left,
-                    })
-                }
                 event => events.push(event),
             }
             if answer.lines.read > LONGEST_ANSWER {

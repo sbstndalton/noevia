@@ -2,12 +2,19 @@
 // Switched off, nothing of the engine or canvas is loaded: only the switch is read here.
 import { Component, lazy, Suspense, type ReactNode } from 'react';
 import { useMovingBackground } from '../lib/moving-background';
+import type { TaskRow } from '../data/novie-tasks';
 import type { TaskItem } from '../lib/dots/engine';
+import type { SceneName } from '../lib/dots/pictures';
 
-export type SkyPicture = 'planet' | 'moon' | 'code' | 'last';
+/** `moon`: the Diary's alone. `last`: whatever stood on the page before. */
+export type SkyPicture = SceneName | 'moon' | 'last';
 export interface SkyProps {
   picture: SkyPicture;
   works?: boolean;
+  /** It hardly moves: she writes. */
+  calm?: boolean;
+  /** Open task row: resolved inside SkyBehind so pages do not import dots/steps when dots are off. */
+  task?: Pick<TaskRow, 'state' | 'why' | 'step'> | null;
   tasks?: readonly TaskItem[];
   done?: readonly string[];
   known?: boolean;

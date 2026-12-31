@@ -106,7 +106,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const issues = custom && current ? contrastIssues(current) : [];
   const { glass } = appearance;
   // True black is of a dark page only, and a change of yours that sets the page has the last word on it.
-  const pageSetBy = modsState.mods.filter((m) => m.enabled && !m.colorsOff && m.theme.bg).map((m) => `“${m.name}”`);
+  const pageSetBy = isNext() ? [] : modsState.mods.filter((m) => m.enabled && !m.colorsOff && m.theme.bg).map((m) => `“${m.name}”`);
   const noBlack = pageSetBy.length ? t('settings.oled.setBy', { name: formatList(pageSetBy, t.locale) }) : mode === 'light' ? t('settings.oled.onlyDark') : null;
   const tooSlow = appearance.glass !== 'off' && document.documentElement.dataset.glass === 'solid';
   const cannotBlur = appearance.glass !== 'off' && !canBlur();
@@ -114,7 +114,7 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const solid = cannotBlur || lessGlass || tooSlow || ownSolid;
   const ownMix = (['fontUi', 'fontDisplay', 'fontMono'] as const).some((k) => appearance[k] !== DEFAULT_APPEARANCE[k]);
   // A change of one's own can set fonts and corners as well: then the row names it, as Colors does.
-  const setBy = (keys: readonly (keyof ThemeModTokens)[]) => { const m = modsState.mods.filter((x) => x.enabled && keys.some((k) => x.theme[k] !== undefined)); return m.length ? formatList(m.map((x) => `“${x.name}”`), t.locale) : null; };
+  const setBy = (keys: readonly (keyof ThemeModTokens)[]) => { if (isNext()) return null; const m = modsState.mods.filter((x) => x.enabled && keys.some((k) => x.theme[k] !== undefined)); return m.length ? formatList(m.map((x) => `“${x.name}”`), t.locale) : null; };
 
   const editColor = (key: ColorKey, hex: string) => {
     // Only this colour becomes the person's own; the others stay the theme's (followTheme), and not the black that True black puts on screen.
@@ -127,10 +127,10 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   };
   const pickMode = (choice: ThemeChoice) => {
     colors.take('page'); // a change that sets the page would keep it light or dark
-    if (custom) set({ custom: null });
+    if (custom || appearance.nxOwn) set({ custom: null, nxOwn: null });
     setTheme(choice);
     setSyncFailed(false);
-    void saveAccountTheme(session.user.id, choice).then((ok) => { if (!ok) setSyncFailed(true); });
+    if (!isNext()) void saveAccountTheme(session.user.id, choice).then((ok) => { if (!ok) setSyncFailed(true); });
   };
   const toggle = (g: Group) => {
     const beside = (root.current?.clientWidth ?? 0) >= BESIDE_PX;
@@ -141,7 +141,11 @@ export function AppearancePage({ themeState, modsState, restore, asked = null }:
   const TITLE: Record<Group, string> = { themes: t('settings.ap.themes'), colors: t('settings.ap.colors'), fonts: t('settings.ap.fonts'), shape: t('settings.ap.shape'), transparency: t('settings.ap.transparency') };
   const glassNow = glass === 'off' ? t('common.off') : t(`settings.glass.${glass}`);
   const VALUE: Record<Group, string> = {
-    themes: t(`settings.preset.short.${appearance.preset}` as V2Key),
+    themes: isNext() && appearance.nxOwn
+      ? t('settings.color.any')
+      : isNext() && appearance.preset === 'burgundy' && mode === 'light'
+        ? t('settings.preset.short.paper')
+        : t(`settings.preset.short.${appearance.preset}` as V2Key),
     colors: names ?? t(custom ? 'settings.ap.ownColors' : 'settings.ap.fromTheme'),
     fonts: setBy(['fontUi', 'fontDisplay', 'fontMono']) ?? t(FONT_NAMES[appearance.font]),
     shape: setBy(['radius']) ?? t(`settings.radius.${appearance.radius}` as V2Key),

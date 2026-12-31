@@ -7,13 +7,10 @@ import { isNext } from '../front';
 import { collectGlass } from '../lib/dots/glass';
 import { freeTop, pictureHeight, sky as skyHeight, start as wordStart } from '../lib/dots/room';
 import { useTaskLights } from '../lib/dots/task-lights';
+import { useShown } from '../lib/dots/shown';
 import { pictureOf, type Behind } from '../lib/dots/steps';
 import { measure, Words } from '../lib/dots/words';
 
-/** So long a step is shown at least: quick ones don't flicker. */
-const SHOWN_MS = 1200;
-/** So long the last picture goes on when a step is over: the next one mostly comes at once. */
-const BETWEEN_MS = 600;
 /** Room comes back only after so much quiet, never under his finger. */
 const QUIET_MS = 2000;
 /** And never while the talk still scrolls. */
@@ -26,19 +23,6 @@ const NOT_THE_GROUND = 'button, a, input, textarea, select, summary, label, pre,
 const TAP = { ms: 300, px: 8 };
 /** The room her page keeps for what she is doing (.nt-sky). In the next face that stands in the header, and the picture begins right under it. */
 const ROOM = 40;
-
-function useShown(now: Behind): Behind {
-  const [picture, setPicture] = useState(now.picture), since = useRef(performance.now());
-  useEffect(() => {
-    if (picture === now.picture) return undefined;
-    const turn = () => { since.current = performance.now(); setPicture(now.picture); }, left = Math.max(now.between ? BETWEEN_MS : 0, SHOWN_MS - (performance.now() - since.current));
-    if (left <= 0) { turn(); return undefined; }
-    const timer = window.setTimeout(turn, left);
-    return () => window.clearTimeout(timer);
-  }, [now.picture, now.between, picture]);
-  // What has stopped stands still at once, also while its picture is still there.
-  return { picture, works: now.works, ...(now.between && now.picture === picture ? { between: true as const } : {}) };
-}
 
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
   const nextFace = isNext(), STEP = nextFace ? 0 : ROOM;
@@ -130,6 +114,9 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e, { box: e.matches('.nt-col') ? 'border-box' : 'content-box' }); // the free top is a padding of the talk
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
+    // On /next the phone sheet and desktop side bar live on g.root outside .nt: watch g.root for glass changes without re-measuring talk words.
+    const glassChanges = g.root !== el ? new MutationObserver(glassSoon) : null;
+    glassChanges?.observe(g.root, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sky-glass', 'data-sky-sheet', 'data-open'] });
     const scrolls = () => { went.current = performance.now(); it.current?.over(); ends(); glassSoon(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
     // His finger moves the dots where there is nothing but ground. The page only listens: nothing is held back, no press is made of it, and scrolling and zooming go on as ever.
     // Never while her question stands, in the fade at the top, or while he writes with the keyboard open.
@@ -161,10 +148,10 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     window.addEventListener('resize', both); void document.fonts?.ready.then(again);
     again();
     return () => {
-      cancelAnimationFrame(first); cancelAnimationFrame(soon); sizes?.disconnect(); changes.disconnect(); if (asked) cancelAnimationFrame(asked); if (glassAsked) cancelAnimationFrame(glassAsked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
+      cancelAnimationFrame(first); cancelAnimationFrame(soon); sizes?.disconnect(); changes.disconnect(); glassChanges?.disconnect(); if (asked) cancelAnimationFrame(asked); if (glassAsked) cancelAnimationFrame(glassAsked); window.clearTimeout(timer.current); el.style.removeProperty('--dots-top'); el.removeAttribute('data-dots-top'); el.removeAttribute('data-dots-on');
       for (const n of TOUCH) el.removeEventListener(n, touched); for (const n of MOUSE) el.removeEventListener(n, mouse);
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
-  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
+  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} done={nextFace ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
 }
