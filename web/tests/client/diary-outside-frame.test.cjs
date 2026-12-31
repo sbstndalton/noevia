@@ -30,8 +30,14 @@ const OUTSIDE_TARGETS = [
 // Regexes that detect forbidden Diary data imports, fetches, or store reads in outside-frame code.
 const FORBIDDEN_PATTERNS = [
   { name: 'diary-api-fetch', re: /\/api\/diary(?:\/|-connector)/i },
-  { name: 'diary-data-import', re: /from\s+['"][^'"]*\/data\/diary-[^'"]*['"]|require\(\s*['"][^'"]*\/data\/diary-[^'"]*['"]\s*\)/i },
-  { name: 'diary-surface-import', re: /from\s+['"][^'"]*\/surfaces\/Diary[^'"]*['"]|require\(\s*['"][^'"]*\/surfaces\/Diary[^'"]*['"]\s*\)/i },
+  {
+    name: 'diary-data-import',
+    re: /(?:from\s+|(?:require|import)\(\s*)['"][^'"]*\/data\/(?:diary-|novie-diary)[^'"]*['"]/i,
+  },
+  {
+    name: 'diary-surface-import',
+    re: /(?:from\s+|(?:require|import)\(\s*)['"][^'"]*\/surfaces\/Diary[^'"]*['"]/i,
+  },
   { name: 'diary-talk-ref', re: /\b(?:DiaryTalk|diaryTalk|diary-talk|entries\/words|diary-conversations)\b/ },
   { name: 'diary-taint-file-ref', re: /hermes-diary-tainted\.json|\/var\/lib\/noevia-diary|\/var\/lib\/diaryro/ },
   { name: 'diary-canary-marker', re: new RegExp(CANARY_MARKER) },
@@ -104,7 +110,7 @@ function listDiaryFiles() {
     if (!fs.existsSync(dir)) continue;
     for (const name of fs.readdirSync(dir)) {
       if (!/\.(ts|tsx)$/.test(name)) continue;
-      if (dir.endsWith(path.join('v2', 'next', 'diary')) || /^diary-|^Diary/.test(name)) {
+      if (dir.endsWith(path.join('v2', 'next', 'diary')) || /^diary-|^Diary|^novie-diary\./.test(name)) {
         out.push(path.join(dir, name));
       }
     }
@@ -219,12 +225,15 @@ test('runtime: lights-store.ts never polls while on Diary and aborts immediately
 
   const ctrl = store.startCodeLightsController(true, {
     loadCapability: async () => ({ on: true, origin: 'https://code.example.test' }),
-    fetchLights: async (signal) => {
+    fetchLights: (signal) => {
       fetchCalls += 1;
-      signal.addEventListener('abort', () => { aborted += 1; });
-      return new Response(JSON.stringify({ ok: true, environmentId: 'env-1', threads: [] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
+      return new Promise((_resolve, reject) => {
+        const onAbort = () => {
+          aborted += 1;
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
       });
     },
     isVisible: () => true,
@@ -239,16 +248,17 @@ test('runtime: lights-store.ts never polls while on Diary and aborts immediately
   assert.equal(fetchCalls, 0, 'must not poll when mounted on Diary');
   assert.equal(timers.size, 0, 'must not schedule poll timer on Diary');
 
-  // Leave Diary -> starts polling; return to Diary -> cancels timer immediately.
+  // Leave Diary -> starts an in-flight poll; re-enter Diary -> MUST abort in-flight request immediately!
   ctrl.setOnDiary(false);
   await flush();
   await flush();
-  assert.equal(fetchCalls, 1, 'polls once after leaving Diary');
-  assert.ok(timers.size >= 1, 'schedules next poll outside Diary');
+  assert.equal(fetchCalls, 1, 'starts polling after leaving Diary');
+  assert.equal(aborted, 0, 'poll is still in-flight before entering Diary');
 
   ctrl.setOnDiary(true);
+  await flush();
+  assert.equal(aborted, 1, 'must immediately abort in-flight poll when entering Diary');
   assert.equal(timers.size, 0, 'cancels poll timer when entering Diary');
-  assert.equal(aborted, 0);
   ctrl.stop();
 });
 
@@ -285,10 +295,63 @@ test('runtime: synthetic canary marker never appears in any scanned outside-fram
     assert.equal(content.includes(CANARY_MARKER), false, `${rel} contains canary marker`);
   }
 
-  // Self-check that the scanner catches a planted /api/diary/day fetch and a planted Diary data import.
+  // Invoke shared/notify.ts directly in a mocked browser sandbox to verify real notify output.
+  const emitted = [];
+  const storeMap = new Map([
+    ['noevia:notify', '1'],
+    ['noevia:account-preferences', JSON.stringify({ notifications: { replyFinished: true } })],
+  ]);
+  const notifyFile = path.join(SRC, 'shared/notify.ts');
+  const notifyCode = ts.transpileModule(fs.readFileSync(notifyFile, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  function MockNotification(title, opts) {
+    emitted.push({ title, body: opts?.body, tag: opts?.tag, icon: opts?.icon });
+    this.close = () => {};
+  }
+  MockNotification.permission = 'granted';
+  const mockDoc = {
+    visibilityState: 'hidden',
+    querySelector: () => ({ href: 'https://noevia.example.test/icon-180.png' }),
+  };
+  const mockWin = { Notification: MockNotification, focus: () => {} };
+  const nMod = { exports: {} };
+  vm.runInNewContext(notifyCode, {
+    exports: nMod.exports,
+    module: nMod,
+    window: mockWin,
+    document: mockDoc,
+    Notification: MockNotification,
+    JSON,
+    require: (spec) => {
+      if (spec === './safe-storage') {
+        return {
+          safeLocal: {
+            get: (k) => storeMap.get(k) ?? null,
+            set: (k, v) => storeMap.set(k, v),
+            remove: (k) => storeMap.delete(k),
+          },
+        };
+      }
+      throw new Error(`unexpected import "${spec}" in shared/notify.ts`);
+    },
+  }, { filename: notifyFile });
+
+  nMod.exports.notifyIfAway('Noevia', 'Task ready', 'task:1', 'replyFinished');
+  assert.equal(emitted.length, 1, 'notifyIfAway emits when hidden + enabled + granted');
+  assert.equal(JSON.stringify(emitted).includes(CANARY_MARKER), false, 'notify output must never contain canary');
+  assert.equal(JSON.stringify(emitted).toLowerCase().includes('diary'), false, 'notify output must never mention diary');
+
+  // Self-check that the scanner catches static & dynamic Diary fetches/imports (incl. novie-diary).
   const plantedFetch = scanOutsideSource('fixture.ts', "fetch('/api/diary/day?day=2099-12-31')");
   assert.ok(plantedFetch.some((h) => h.rule === 'diary-api-fetch'), 'scanner must catch planted /api/diary/day fetch');
 
   const plantedImport = scanOutsideSource('fixture.ts', "import { x } from '../../data/diary-talk';");
-  assert.ok(plantedImport.some((h) => h.rule === 'diary-data-import'), 'scanner must catch planted diary-talk import');
+  assert.ok(plantedImport.some((h) => h.rule === 'diary-data-import'), 'scanner must catch static diary-talk import');
+
+  const plantedDynDiary = scanOutsideSource('fixture.ts', "const m = await import('../../data/novie-diary');");
+  assert.ok(plantedDynDiary.some((h) => h.rule === 'diary-data-import'), 'scanner must catch dynamic novie-diary import');
+
+  const plantedDynSurf = scanOutsideSource('fixture.ts', "const d = await import('../../surfaces/Diary');");
+  assert.ok(plantedDynSurf.some((h) => h.rule === 'diary-surface-import'), 'scanner must catch dynamic Diary surface import');
 });
