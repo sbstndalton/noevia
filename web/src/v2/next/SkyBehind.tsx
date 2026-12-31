@@ -11,6 +11,7 @@ import { measure, Words } from '../lib/dots/words';
 import { listenFinger } from '../lib/dots/finger';
 import { useShown } from '../lib/dots/shown';
 import { behindTask } from '../lib/dots/steps';
+import { useSkyWithCodeLights } from './code/lights-ui';
 import type { SkyPicture, SkyProps } from './Sky';
 
 const EMPTY_TASKS: readonly TaskItem[] = [];
@@ -172,8 +173,9 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
   const works = task !== undefined ? taskNow.works : rawWorks;
 
   const isDiary = picture === 'moon';
-  const effectiveTasks = tasks !== undefined ? tasks : storeLights.tasks;
-  const effectiveKnown = tasks !== undefined ? known : known && storeLights.known;
+  const baseTasks = tasks !== undefined ? tasks : storeLights.tasks;
+  const baseKnown = tasks !== undefined ? known : known && storeLights.known;
+  const { tasks: effectiveTasks, known: effectiveKnown } = useSkyWithCodeLights(picture, baseTasks, baseKnown, tasks === undefined && known);
   const shownPic = resolveSkyPicture(picture, lastPicture(), known);
   const shownTasks = resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
   const shownWorks = known && !isDiary && picture !== 'last' && works;

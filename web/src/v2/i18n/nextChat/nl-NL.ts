@@ -24,4 +24,12 @@ export const NL_NL_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.notYet": "Nog niet",
   "nextChat.findOut": "Zoek jij het uit",
   "nextChat.acts": "Wat je met dit bericht kunt doen",
+  "nextChat.offer.from": "Noevia · Niet van Novie",
+  "nextChat.offer.title": "Zal ik hier een taak van maken?",
+  "nextChat.offer.who": "Wie:",
+  "nextChat.offer.get": "Je krijgt:",
+  "nextChat.offer.start": "Start",
+  "nextChat.offer.justTalking": "Gewoon praten",
+  "nextChat.offer.who.novie": "Novie",
+  "nextChat.offer.get.task": "Een antwoord in Taken",
 };

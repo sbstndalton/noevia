@@ -46,6 +46,7 @@ html[data-front="next"] .nt-foot-run > .nt-box.nx-box { width: calc(100% - 20px)
 html[data-front="next"] .nx-box .composer { flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 0; border: 0; border-radius: 0 }
 html[data-front="next"] .nx-box .composer:not([data-tall]) > textarea { flex: 1 1 8.5rem; min-width: 8.5rem }
 html[data-front="next"] .nx-box .composer > textarea { padding: 10px; line-height: 1.45 }
+html[data-front="next"] .nx-box .composer > textarea:placeholder-shown { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 html[data-front="next"] .nx-box .composer > textarea::placeholder { overflow: hidden; color: var(--nx-placeholder); opacity: 1; text-overflow: ellipsis; white-space: nowrap }
 html[data-front="next"] .nx-box .composer > .comp-row { flex: 0 1 auto; max-width: 100%; margin-inline-start: auto }
 html[data-front="next"] .nx-box .nx-chip-main { background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow) }
@@ -93,3 +94,19 @@ html[data-front="next"] .nt > .nx-lock { min-height: 0 }
 /* #side: the tasks beside the talk, 340 px, only while there is something in it. */
 html[data-front="next"] .nxc-side { display: flex; flex: none; flex-direction: column; width: 340px; min-height: 0 }
 html[data-front="next"] .nxc-side:not(:has([data-next-beside])) { display: none }
+
+/* .idea: "Shall I make this a task?" card, ported from prototype novie-v62 line 259. */
+html[data-front="next"] .nxc-idea { margin: 8px 0 4px; padding: 2px 14px 10px; animation: nx-in var(--nx-dur-idea) var(--nx-ease-in) }
+@media (prefers-reduced-motion: reduce) { html[data-front="next"] .nxc-idea { animation: none } }
+html[data-front="next"][data-motion="reduce"] .nxc-idea { animation: none }
+html[data-front="next"] .nxc-idea .nxc-idea-row { border: 0; padding-bottom: 4px }
+html[data-front="next"] .nxc-idea .nxc-idea-seat { grid-row: 2; opacity: 1; box-shadow: none; background: var(--accent) }
+html[data-front="next"] .nxc-idea .nxc-idea-from { grid-column: 2; grid-row: 1; font-size: 0.75rem; color: var(--text-muted); letter-spacing: 0.01em }
+html[data-front="next"] .nxc-idea .nx-row-title { grid-row: 2 }
+html[data-front="next"] .nxc-idea .nxc-idea-how { grid-column: 2; display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 6px; font-size: 0.875rem; color: var(--text-muted) }
+html[data-front="next"] .nxc-idea .nxc-idea-how b { color: var(--text); font-weight: 500 }
+html[data-front="next"] .nxc-idea .nxc-idea-acts { margin: 6px 0 0; padding-inline-start: 22px }
+html[data-front="next"] .nxc-idea .nx-chip { max-width: 100%; height: auto; padding-block: 8px; white-space: normal; overflow-wrap: anywhere }
+html[data-front="next"] .nxc-idea-done { padding-top: 10px }
+html[data-front="next"] .nxc-idea-done > p { margin: 0 }
+html[data-front="next"] .nxc-idea-done .nxc-idea-acts { padding-inline-start: 0 }

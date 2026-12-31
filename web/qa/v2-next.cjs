@@ -275,7 +275,7 @@ async function walk(browser, size) {
     await page.evaluate(() => { location.hash = '#/agents'; }); await page.waitForTimeout(450);
     await menu(page);
     const novieLines = (await readIds()).map((x) => x.id).filter((x) => !/^(channel|talk):/.test(x));
-    check(novieLines.join() === 'our-talk,earlier,channels,made,screen,place,opens,search,settings,account', `${at}: Novie menu, in order`, novieLines);
+    check(novieLines.join() === 'our-talk,earlier,channels,channels-new,made,screen,place,opens,search,settings,account', `${at}: Novie menu, in order`, novieLines);
     if (size.phone) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }
     await menu(page); await page.locator('[data-next-line="settings"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="settings"]'); await page.waitForTimeout(500);
     check((await page.evaluate(() => location.hash)).startsWith('#/settings'), `${at}: Settings open`); await fits(page, 'Settings'); await shot(page, '6-settings');
