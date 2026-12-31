@@ -102,6 +102,14 @@ async function inspect(page, phone) {
     const headerSub = document.querySelector('.top [data-next-chat-sub] button')?.textContent?.trim() ?? null;
     const novieHerInHeader = !!document.querySelector('.top [data-next-her]');
     const moreBtn = !!document.querySelector('.top [data-next-chat-more]');
+    const composeBtn = !!document.querySelector('.top [data-compose]');
+    const plusEl = document.querySelector('[data-next-chat] [data-next-plus]');
+    const plusStyle = plusEl ? (() => {
+      const cs = getComputedStyle(plusEl);
+      return { text: plusEl.textContent?.trim() ?? '', fontSize: cs.fontSize, fontWeight: cs.fontWeight };
+    })() : null;
+    const replyP = document.querySelector('[data-next-chat] .msg-a .markdown-preview p');
+    const replyLineHeight = replyP ? getComputedStyle(replyP).lineHeight : null;
     const contextMeterShown = !!document.querySelector('[data-next-chat] [data-context-meter]');
     const actsBox = document.querySelector('[data-next-chat] [data-role="user"] > [data-user-acts]')?.getBoundingClientRect();
     const replyActsBox = document.querySelector('[data-next-chat] [data-role="assistant"] > [data-reply-actions]')?.getBoundingClientRect();
@@ -177,7 +185,7 @@ async function inspect(page, phone) {
     return {
       over, small, logoShown, hasGround: !!ground, skyScene, skyWorks, skyAsks, hasSky, suggestCount,
       composerW: compRect ? Math.round(compRect.width) : 0, composerBgImage, edgeDiff, sameRow, hasQuietRow,
-      headerTitleH: Math.round(headerTitleH), headerSub, novieHerInHeader, moreBtn, contextMeterShown,
+      headerTitleH: Math.round(headerTitleH), headerSub, novieHerInHeader, moreBtn, composeBtn, plusStyle, replyLineHeight, contextMeterShown,
       actsW: actsBox ? Math.round(actsBox.width) : -1,
       replyActsW: replyActsBox ? Math.round(replyActsBox.width) : -1,
       sendOpacity, footBg, apInfo, stopInsideBox, saturnOffset,
@@ -274,6 +282,7 @@ async function walk(browser, at, phone) {
     check(!newInfo.hasQuietRow, `${at}: composer has no second quiet row (Tools moved behind +)`);
     check(!!newInfo.headerSub && !newInfo.novieHerInHeader, `${at}: header second line shows model choice, never Novie state`, { sub: newInfo.headerSub, her: newInfo.novieHerInHeader });
     check(newInfo.sendOpacity === '1', `${at}: Send while empty has opacity 1 (no 0.48 dim)`, newInfo.sendOpacity);
+    check(newInfo.plusStyle?.text === '+' && newInfo.plusStyle.fontSize === '24px' && newInfo.plusStyle.fontWeight === '400', `${at}: composer + matches Novie heavy glyph (24px/400)`, newInfo.plusStyle);
     check(newInfo.over <= 0, `${at}: new chat fits window`, newInfo.over);
     if (!phone) {
       check(newInfo.composerW >= 620, `${at}: desktop new chat box is wide (>=620px)`, newInfo.composerW);
@@ -307,12 +316,29 @@ async function walk(browser, at, phone) {
     console.log(`CONTRAST [${at} dark]: approvalText=${openInfo.apInfo?.textOnBase} approveText=${openInfo.apInfo?.approveTextOnBase}`);
     if (phone) {
       check(openInfo.moreBtn, `${at}: phone header collapses actions behind one button`);
+      check(openInfo.composeBtn, `${at}: phone header keeps 1-tap New chat button even in open chat`);
       check(openInfo.actsW <= 1, `${at}: bubble icons hidden at rest on phone`, openInfo.actsW);
       await checkPlantedFaults(page);
       await page.locator('[data-next-chat] .msg-u').first().click();
       await page.waitForTimeout(200);
       const afterTap = await inspect(page, phone);
       check(afterTap.actsW > 20, `${at}: bubble icons show on press`, afterTap.actsW);
+    }
+
+    // Item 2: Chat memory stays reachable inside "..." menu even below 70%.
+    if (openInfo.moreBtn) {
+      await page.locator('.top [data-next-chat-more]').click();
+      await page.locator('[data-context-memory-menu]').waitFor({ timeout: 5000 }).catch(() => {});
+      const hasMemMenu = await page.locator('[data-context-memory-menu]').isVisible().catch(() => false);
+      check(hasMemMenu, `${at}: Chat memory reachable in ... menu below 70%`);
+      if (hasMemMenu) {
+        await page.locator('[data-context-memory-menu] button[aria-expanded]').click();
+        await page.waitForTimeout(150);
+        check(await page.locator('[data-context-memory-details]').isVisible().catch(() => false), `${at}: Chat memory breakdown opens in ... menu`);
+        await page.screenshot({ path: path.join(OUT, `chat-memory-menu-${at}-dark.png`) });
+      }
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
     }
 
     // 3. Light mode (new chat & approval open chat)
@@ -349,6 +375,7 @@ async function walk(browser, at, phone) {
     await page.waitForTimeout(2400);
     await page.screenshot({ path: path.join(OUT, `chat-long-${at}-dark.png`) });
     const longInfo = await inspect(page, phone);
+    check(longInfo.replyLineHeight === '23.2px', `${at}: reply paragraph line-height is 23.2px (1.45 * 16px)`, longInfo.replyLineHeight);
     if (phone) {
       check(longInfo.replyActsW <= 1, `${at}: assistant reply icons hidden at rest`, longInfo.replyActsW);
       await page.locator('[data-next-chat] [data-role="assistant"]').first().click();
@@ -382,7 +409,19 @@ async function walk(browser, at, phone) {
     await page.screenshot({ path: path.join(OUT, `chat-writing-${at}-dark.png`) });
     const writeInfo = await inspect(page, phone);
     check(writeInfo.skyScene === 'write' || writeInfo.skyScene === 'weigh', `${at}: writing sky genuinely active`, writeInfo.skyScene);
-    check(writeInfo.headerSub === 'Writing', `${at}: header second line says Writing while streaming`, writeInfo.headerSub);
+    check(
+      phone ? writeInfo.headerSub === 'Writing' : !!writeInfo.headerSub && writeInfo.headerSub.startsWith('Writing · '),
+      `${at}: header shows Writing (with · <model> on desktop)`,
+      writeInfo.headerSub,
+    );
+    if (phone) {
+      await page.locator('.top [data-next-chat-sub] button').click();
+      await page.locator('[data-model-picker-current]').waitFor({ timeout: 5000 }).catch(() => {});
+      const currentTxt = (await page.locator('[data-model-picker-current]').textContent().catch(() => ''))?.trim() ?? '';
+      check(currentTxt.length > 0, `${at}: phone model sheet shows current model name`, currentTxt);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
+    }
     check(!!writeInfo.stopInsideBox?.ok, `${at}: Stop button sits cleanly inside box while writing`, writeInfo.stopInsideBox);
     // Stop cleanly before moving on.
     await page.locator('[data-next-chat] .send.stop').click().catch(() => {});
