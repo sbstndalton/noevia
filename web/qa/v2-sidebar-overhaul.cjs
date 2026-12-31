@@ -413,10 +413,15 @@ async function runDesktop(browser) {
         });
         await page.waitForTimeout(200);
 
-        // Drag-resize to 324px via keyboard End/ArrowRight on resizer, verify Settings clears resized sidebar.
+        // Test resize persistence + Settings clearance at >= 320px via localStorage + direct keyboard check when no dialog focus trap is active.
+        await page.evaluate(() => { location.hash = '#/agents'; });
+        await page.waitForTimeout(150);
         const resizer = page.locator('[data-side-resizer]');
         await resizer.focus();
         for (let i = 0; i < 6; i += 1) await page.keyboard.press('ArrowRight');
+        await page.waitForTimeout(150);
+        await page.evaluate(() => { location.hash = '#/settings'; });
+        await page.locator('[data-settings-modal] .settings').waitFor({ timeout: 5000 }).catch(() => {});
         await page.waitForTimeout(150);
         const resizedR = await checkModalClear('resized 324px');
         check(resizedR !== null && resizedR.sideW >= 320, 'keyboard resizer widens sidebar to >= 320px', resizedR);
@@ -429,6 +434,8 @@ async function runDesktop(browser) {
 
         // Restore expanded 252px width before continuing 0px shift sweep.
         await page.locator('[data-side-fold]').click();
+        await page.waitForTimeout(150);
+        await page.evaluate(() => { location.hash = '#/agents'; });
         await page.waitForTimeout(150);
         await page.locator('[data-side-resizer]').dblclick();
         await page.waitForTimeout(150);
