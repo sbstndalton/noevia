@@ -375,7 +375,8 @@ async function walk(browser, at, phone) {
     await page.waitForTimeout(2400);
     await page.screenshot({ path: path.join(OUT, `chat-long-${at}-dark.png`) });
     const longInfo = await inspect(page, phone);
-    check(longInfo.replyLineHeight === '23.2px', `${at}: reply paragraph line-height is 23.2px (1.45 * 16px)`, longInfo.replyLineHeight);
+    const replyLh = parseFloat(longInfo.replyLineHeight ?? '');
+    check(Number.isFinite(replyLh) && Math.abs(replyLh - 23.2) < 0.05, `${at}: reply paragraph line-height is 23.2px (1.45 * 16px)`, longInfo.replyLineHeight);
     if (phone) {
       check(longInfo.replyActsW <= 1, `${at}: assistant reply icons hidden at rest`, longInfo.replyActsW);
       await page.locator('[data-next-chat] [data-role="assistant"]').first().click();

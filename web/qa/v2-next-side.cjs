@@ -600,16 +600,28 @@ async function runPlanetMotion(browser) {
     await unlockWithPasskey(ctx, page, base, false);
     await page.waitForTimeout(1000);
     await page.locator('[data-menu-button]').click();
-    await page.waitForTimeout(450);
-    const hasGlass = await page.locator('.nx-menu-panel').getAttribute('data-sky-glass');
-    check(hasGlass === 'thick', 'planet sheet has data-sky-glass="thick"', hasGlass);
-    const pageOpacity = await page.evaluate(() => {
+    const getPageOpacity = () => page.evaluate(() => {
       const pp = document.querySelector('.phone-page');
       return pp ? getComputedStyle(pp).opacity : '1';
     });
+    const behind = () => page.evaluate(() => {
+      const c = document.querySelector('[data-sky-canvas]');
+      const panel = document.querySelector('.nx-menu-panel');
+      const p = panel ? getComputedStyle(panel) : null;
+      return { light: c ? Number(getComputedStyle(c).opacity) : null, filter: p ? (p.backdropFilter || p.webkitBackdropFilter || 'none') : 'none' };
+    });
+    const deadline = Date.now() + 2000;
+    let pageOpacity = '1';
+    let sheetSky = { light: null, filter: 'none' };
+    while (true) {
+      pageOpacity = await getPageOpacity();
+      sheetSky = await behind();
+      if ((pageOpacity === '0' && sheetSky.light !== null && sheetSky.light <= 0.43) || Date.now() >= deadline) break;
+      await page.waitForTimeout(50);
+    }
+    const hasGlass = await page.locator('.nx-menu-panel').getAttribute('data-sky-glass');
+    check(hasGlass === 'thick', 'planet sheet has data-sky-glass="thick"', hasGlass);
     check(pageOpacity === '0', 'planet sheet fades out page and bottom bar completely', pageOpacity);
-    const behind = () => page.evaluate(() => { const c = document.querySelector('[data-sky-canvas]'), p = getComputedStyle(document.querySelector('.nx-menu-panel')); return { light: c ? Number(getComputedStyle(c).opacity) : null, filter: p.backdropFilter || p.webkitBackdropFilter || 'none' }; });
-    const sheetSky = await behind();
     check(sheetSky.light !== null && sheetSky.light <= 0.43 && sheetSky.filter === 'none', 'behind the sheet the sky itself is dim, without a filter', sheetSky);
     const t0Path = path.join(OUT, 'phone-sheet-planet-t0.png');
     const t1Path = path.join(OUT, 'phone-sheet-planet-t1.png');

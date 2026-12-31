@@ -437,7 +437,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     const el = scroll.current;
     if (!el?.firstElementChild || typeof ResizeObserver === 'undefined') return undefined;
     const watch = new ResizeObserver(stay);
-    watch.observe(el); watch.observe(el.firstElementChild);
+    watch.observe(el, { box: 'border-box' }); watch.observe(el.firstElementChild);
     return () => watch.disconnect();
   }, [stay]);
   const foot = useRunFoot(stay); // the talk runs on beneath the box: a box that grows covers more of it
