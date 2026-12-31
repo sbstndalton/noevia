@@ -144,14 +144,45 @@ test('unknown, disabled and ambiguous picks fail closed', () => {
   assert.throws(() => createTasksAdapter([{ ...home, id: ' ' }]));
 });
 
-function render(element, inspect) {
-  const dom = new JSDOM('<!doctype html><body></body>');
-  const { window } = dom;
-  const keys = ['window', 'document', 'HTMLElement', 'SVGElement', 'Element', 'Node', 'Event', 'MouseEvent'];
-  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  for (const k of keys) {
-    Object.defineProperty(globalThis, k, { value: window[k], configurable: true, writable: true });
+const DOM_KEYS = ['window', 'document', 'HTMLElement', 'SVGElement', 'Element', 'Node', 'Event', 'MouseEvent'];
+let sharedDom = null;
+let savedDomDescriptors = null;
+
+function ensureDom() {
+  if (sharedDom) return sharedDom;
+  sharedDom = new JSDOM('<!doctype html><body></body>');
+  savedDomDescriptors = Object.fromEntries(
+    DOM_KEYS.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]),
+  );
+  for (const k of DOM_KEYS) {
+    Object.defineProperty(globalThis, k, {
+      value: sharedDom.window[k],
+      configurable: true,
+      writable: true,
+    });
   }
+  return sharedDom;
+}
+
+test.after(async () => {
+  if (!sharedDom) return;
+  // Let React 19's post-unmount MessageChannel scheduler flush before tearing down jsdom.
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const dom = sharedDom;
+  sharedDom = null;
+  for (const k of DOM_KEYS) {
+    if (savedDomDescriptors && savedDomDescriptors[k]) {
+      Object.defineProperty(globalThis, k, savedDomDescriptors[k]);
+    } else {
+      delete globalThis[k];
+    }
+  }
+  savedDomDescriptors = null;
+  dom.window.close();
+});
+
+function render(element, inspect) {
+  const { window } = ensureDom();
   const { flushSync } = require('react-dom');
   const { createRoot } = require('react-dom/client');
   const host = window.document.createElement('div');
@@ -165,11 +196,6 @@ function render(element, inspect) {
       flushSync(() => root.unmount());
     } finally {
       host.remove();
-      for (const k of keys) {
-        if (saved[k]) Object.defineProperty(globalThis, k, saved[k]);
-        else delete globalThis[k];
-      }
-      window.close();
     }
   }
 }
