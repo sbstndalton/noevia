@@ -16,21 +16,24 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-test('desktop columns heading uses 20px top margin, inside-task uses concept desktop --start, first side group stays 4px', () => {
+test('desktop columns heading uses 20px top margin, inside-task keeps concept .intask --start on desktop, first side group stays 4px', () => {
   const css = read('src/v2/next/tasks/next-tasks.css');
+  assert.match(css, /html\[data-front="next"\] \.nxt\[data-inside\]\s*\{\s*--start:\s*clamp\(104px,\s*20dvh,\s*220px\);\s*\}/);
   const desktop = css.slice(css.indexOf('@media (min-width: 900px)'));
-  assert.match(desktop, /html\[data-front="next"\] \.nxt\[data-inside\]\s*\{\s*--start:\s*clamp\(96px,\s*17dvh,\s*190px\);\s*\}/);
+  assert.doesNotMatch(desktop, /clamp\(96px,\s*17dvh,\s*190px\)/, 'novie-v62 .desk.inth is for Code only; Tasks uses .intask 20dvh on desktop too');
   assert.match(desktop, /html\[data-front="next"\] \.nxt-cols \.nxt-h2\s*\{\s*margin-top:\s*20px;\s*\}/);
   const h2Idx = desktop.indexOf('.nxt-cols .nxt-h2');
   const firstIdx = desktop.indexOf('.nxt[data-inside] .nxt-cols > :first-child > .nxt-h2');
   assert.ok(h2Idx > -1 && firstIdx > h2Idx, 'first-child 4px override must follow .nxt-cols .nxt-h2 20px rule');
 });
 
-test('concept step toggle, step list spacing, crew indent, and reduced-motion guard', () => {
+test('concept step toggle, step list spacing, crew grid alignment, tokenised motion, and reduced-motion guard', () => {
   const css = read('src/v2/next/tasks/next-tasks.css');
   assert.match(css, /\.nxt-worked\s*\{[^}]*margin:\s*0 0 10px;/s);
   assert.match(css, /\.nxt-step-list\s*\{[^}]*margin:\s*8px 0 12px;/s);
   assert.match(css, /\.nxt-crew\s*\{[^}]*margin:\s*2px 0 10px 22px;/s);
+  assert.match(css, /\.nxt-crew > p\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*auto;/s);
+  assert.match(css, /animation:\s*nxt-step-in var\(--nx-dur-in\) var\(--nx-ease-slide\)/);
   assert.match(css, /@keyframes nxt-step-in/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.nxt-step-list > li\s*\{\s*animation:\s*none;\s*\}/);
   assert.match(css, /html\[data-front="next"\]\[data-motion="reduce"\] \.nxt-step-list > li\s*\{\s*animation:\s*none;\s*\}/);
