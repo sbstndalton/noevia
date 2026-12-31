@@ -20,7 +20,8 @@ function createWorld() {
   let seq = 1;
   const streams = [];
   const notices = [];
-  const opts = { running: true };
+  const opts = { running: true, stopSave: undefined };
+  const savedPosts = [];
 
   const handler = async (rel, method, body) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [{ id: CHAT, title: 'Slow phone', updatedAt: 100, createdAt: 100 }] };
@@ -29,6 +30,7 @@ function createWorld() {
       if (method === 'GET') return { history: store.history, revision: store.revision };
       if (method === 'POST') {
         if (body.baseRevision && body.baseRevision !== store.revision) return json({ history: store.history, revision: store.revision }, 409);
+        savedPosts.push(body.history);
         store.history = body.history;
         store.revision = `rev-${++seq}`;
         return { ok: true, revision: store.revision };
@@ -72,6 +74,7 @@ function createWorld() {
       const rel = String(input).replace(/^https?:\/\/[^/]+/, '');
       const body = typeof init.body === 'string' ? (() => { try { return JSON.parse(init.body); } catch { return init.body; } })() : undefined;
       if (rel === '/api/chat/running') return Promise.resolve(json({ running: opts.running }));
+      if (rel === '/api/chat/stop') return Promise.resolve(json(opts.stopSave === undefined ? { stopped: true } : { stopped: true, save: opts.stopSave }));
       if (rel !== '/api/chat') return inner(input, init);
       const enc = new TextEncoder();
       let ctrl;
@@ -87,7 +90,7 @@ function createWorld() {
     };
   }
 
-  return { store, streams, notices, opts, handler, install, serverAppend };
+  return { store, streams, notices, savedPosts, opts, handler, install, serverAppend };
 }
 
 async function setup(d, world, t) {
@@ -191,5 +194,99 @@ test('early close on a non-kept turn still fails immediately', async (t) => {
     assert.equal(end?.error, true);
     assert.equal(end?.keptRunning ?? false, false);
     assert.equal(world.notices.length, 1, 'failure notification fires on a non-kept early close');
+  });
+});
+
+async function startAndCloseEarly(d, world, t, question) {
+  const h = await setup(d, world, t);
+  await d.act(async () => { void h.chat.send(question); });
+  await d.waitFor(() => world.streams.length === 1, { what: 'stream started' });
+  const s = world.streams[0];
+  await d.waitFor(() => world.store.history.at(-1)?.content === question, { what: 'user message saved' });
+  await d.act(async () => {
+    s.push({ type: 'detach', kept: true });
+    s.push({ type: 'delta', text: 'Part 1.' });
+  });
+  await d.waitFor(() => h.chat.messages.at(-1)?.content === 'Part 1.', { what: 'partial shown' });
+  await d.act(async () => { s.closeEarly(); });
+  await d.waitFor(() => h.chat.messages.at(-1)?.keptRunning === true, { what: 'waiting as keptRunning' });
+  return h;
+}
+
+test('S1.1 after early close, Stop with save: failed leaves "Part 1." stopped with no keptRunning on page or saved copy', async (t) => {
+  const world = createWorld();
+  world.opts.stopSave = 'failed';
+  await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+    const h = await startAndCloseEarly(d, world, t, 'Stop failed question');
+    const postsBefore = world.savedPosts.length;
+    await d.act(async () => { h.chat.stop(); });
+    await d.waitFor(() => h.chat.streaming === false, { what: 'wait ended after Stop save: failed', timeout: 10000 });
+    const end = h.chat.messages.at(-1);
+    assert.equal(end?.content, 'Part 1.');
+    assert.equal(end?.stopped, true, 'marked stopped');
+    assert.equal(end?.error ?? false, false, 'not failed');
+    assert.equal(end?.keptRunning ?? false, false, 'no keptRunning on page');
+    assert.equal(end?.processingStatus ?? null, null, 'no processingStatus on page');
+    await d.waitFor(() => world.savedPosts.length > postsBefore, { what: 'saved copy persisted', timeout: 5000 });
+    const savedLast = world.savedPosts.at(-1).at(-1);
+    assert.equal(savedLast?.content, 'Part 1.');
+    assert.equal(savedLast?.stopped, true, 'saved copy marked stopped');
+    assert.equal(savedLast?.keptRunning ?? false, false, 'no keptRunning in saved copy');
+  });
+});
+
+test('S1.2 after early close, Stop with nothing saved: 31 s later it is stopped, not failed', async (t) => {
+  const world = createWorld();
+  world.opts.running = false;
+  const realNow = Date.now;
+  try {
+    await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+      const h = await startAndCloseEarly(d, world, t, 'Stop nothing saved');
+      await d.act(async () => { h.chat.stop(); });
+      await d.settle(200);
+      Date.now = () => realNow() + 31_000;
+      await d.waitFor(() => h.chat.streaming === false, { what: 'wait ended after 31 s', timeout: 10000 });
+      const end = h.chat.messages.at(-1);
+      assert.equal(end?.content, 'Part 1.');
+      assert.equal(end?.stopped, true, 'stopped, not failed');
+      assert.equal(end?.error ?? false, false, 'not Generation failed');
+      assert.equal(end?.keptRunning ?? false, false, 'no keptRunning left');
+    });
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('S1.3 after early close, Stop with save: saved brings the saved reply', async (t) => {
+  const world = createWorld();
+  world.opts.stopSave = 'saved';
+  await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+    const h = await startAndCloseEarly(d, world, t, 'Stop saved question');
+    await d.act(async () => {
+      world.serverAppend('Stop saved question', { role: 'assistant', content: FULL, model: 'm' });
+      h.chat.stop();
+    });
+    await d.waitFor(() => h.chat.streaming === false && h.chat.messages.at(-1)?.content === FULL, { what: 'saved reply arrived', timeout: 10000 });
+    const end = h.chat.messages.at(-1);
+    assert.equal(end?.error ?? false, false);
+    assert.equal(end?.keptRunning ?? false, false);
+  });
+});
+
+test('S1.4 after early close, steer with save: failed stops the old reply and sends the new one', async (t) => {
+  const world = createWorld();
+  world.opts.stopSave = 'failed';
+  await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+    const h = await startAndCloseEarly(d, world, t, 'Steer old question');
+    await d.act(async () => { await h.chat.stopForSteer(); });
+    await d.waitFor(() => h.chat.streaming === false, { what: 'steer ended wait', timeout: 10000 });
+    const stoppedOld = h.chat.messages.at(-1);
+    assert.equal(stoppedOld?.content, 'Part 1.');
+    assert.equal(stoppedOld?.stopped, true, 'old reply stopped');
+    assert.equal(stoppedOld?.keptRunning ?? false, false, 'no keptRunning on old reply');
+    await d.act(async () => { void h.chat.send('Steer new question'); });
+    await d.waitFor(() => world.streams.length === 2, { what: 'new turn sent', timeout: 5000 });
+    assert.equal(world.streams[1].message, 'Steer new question');
+    assert.equal(h.chat.messages.some((m) => m.keptRunning), false, 'no stuck keptRunning anywhere in chat');
   });
 });
