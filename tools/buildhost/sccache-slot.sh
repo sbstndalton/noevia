@@ -105,12 +105,63 @@ live_daemon_reason() {
   target_real=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$d" 2>/dev/null || echo "$d")
 
   _stats_cache_relation() {
-    local stats_out
-    stats_out=$(SCCACHE_START_SERVER=0 SCCACHE_DIR="$d" "$SCCACHE_CMD" --show-stats 2>/dev/null) || { echo "unknown"; return; }
-    python3 - "$target_real" "$stats_out" <<'PY'
-import os, re, sys
-target = os.path.realpath(sys.argv[1])
-out = sys.argv[2]
+    if [ -n "${_SCCACHE_STATS_TIMEOUT_FILE:-}" ] && [ -s "$_SCCACHE_STATS_TIMEOUT_FILE" ]; then
+      echo "unknown"
+      return
+    fi
+    python3 - "$SCCACHE_CMD" "$target_real" "$d" "${_SCCACHE_STATS_TIMEOUT_FILE:-}" <<'PY'
+import os, re, signal, subprocess, sys
+
+cmd, target_arg, cache_dir, flag_file = sys.argv[1:5]
+target = os.path.realpath(target_arg)
+env = os.environ.copy()
+env["SCCACHE_START_SERVER"] = "0"
+env["SCCACHE_DIR"] = cache_dir
+
+try:
+    p = subprocess.Popen(
+        [cmd, "--show-stats"],
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+except OSError:
+    print("unknown")
+    sys.exit(0)
+
+try:
+    out_bytes, _ = p.communicate(timeout=5)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            p.kill()
+        except OSError:
+            pass
+    try:
+        p.wait(timeout=1)
+    except Exception:
+        pass
+    if flag_file:
+        try:
+            with open(flag_file, "w") as f:
+                f.write("timeout\n")
+        except OSError:
+            pass
+    print("unknown")
+    sys.exit(0)
+except Exception:
+    print("unknown")
+    sys.exit(0)
+
+if p.returncode != 0:
+    print("unknown")
+    sys.exit(0)
+
+out = out_bytes.decode("utf-8", errors="replace")
 m = re.search(r'^\s*Cache location\s+Local disk:\s+"([^"]+)"', out, re.M)
 if not m:
     print("unknown")
@@ -122,12 +173,92 @@ PY
 
   # 1. Systemd user service managing the cache.
   if [ -n "$SYSTEMD_UNIT" ] && command -v systemctl >/dev/null 2>&1; then
-    if systemctl --user is-active --quiet "$SYSTEMD_UNIT" 2>/dev/null; then
+    # A non-interactive ssh has no user-session variables; point at the user manager if its socket exists.
+    local _uid sd_rc
+    _uid=$(id -u)
+    : "${XDG_RUNTIME_DIR:=/run/user/$_uid}"; export XDG_RUNTIME_DIR
+    if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+      export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    fi
+    sd_rc=$(python3 - "$SYSTEMD_UNIT" <<'PY'
+import os, signal, subprocess, sys
+
+try:
+    p = subprocess.Popen(
+        ["systemctl", "--user", "is-active", "--quiet", sys.argv[1]],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+except OSError as e:
+    print(f"oserror-{e.errno or 0}")
+    sys.exit(0)
+
+try:
+    print(p.wait(timeout=5))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            p.kill()
+        except OSError:
+            pass
+    try:
+        p.wait(timeout=1)
+    except Exception:
+        pass
+    print("timeout")
+except Exception as e:
+    print(type(e).__name__)
+PY
+    )
+    if [ "$sd_rc" = "0" ]; then
       local unit_cache_dir rel
-      unit_cache_dir=$(systemctl --user show -p Environment --value "$SYSTEMD_UNIT" 2>/dev/null \
-        | tr ' ' '\n' \
-        | sed -n 's/^"\{0,1\}SCCACHE_DIR=\([^"]*\)"\{0,1\}$/\1/p' \
-        | head -n 1 || true)
+      unit_cache_dir=$(python3 - "$SYSTEMD_UNIT" <<'PY'
+import os, re, signal, subprocess, sys
+
+try:
+    p = subprocess.Popen(
+        ["systemctl", "--user", "show", "-p", "Environment", "--value", sys.argv[1]],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+except OSError:
+    sys.exit(0)
+
+try:
+    out_bytes, _ = p.communicate(timeout=5)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            p.kill()
+        except OSError:
+            pass
+    try:
+        p.wait(timeout=1)
+    except Exception:
+        pass
+    sys.exit(0)
+except Exception:
+    sys.exit(0)
+
+if p.returncode != 0:
+    sys.exit(0)
+
+out = out_bytes.decode("utf-8", errors="replace")
+for tok in out.split():
+    m = re.match(r'^"?SCCACHE_DIR=([^"]*)"?$', tok)
+    if m:
+        print(m.group(1))
+        break
+PY
+      )
       if [ -n "$unit_cache_dir" ]; then
         local unit_real
         unit_real=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$unit_cache_dir" 2>/dev/null || echo "$unit_cache_dir")
@@ -143,27 +274,47 @@ PY
           return 0
         fi
       fi
+    elif [ "$sd_rc" = "3" ] || [ "$sd_rc" = "4" ]; then
+      : # Confirmed inactive / unit not found; continue checking UDS/TCP probes.
+    else
+      echo "systemd-probe-error:$SYSTEMD_UNIT:rc=${sd_rc:-unknown}"
+      return 0
     fi
   fi
 
   # 2. Explicit Unix domain socket (SCCACHE_SERVER_UDS).
   if [ -n "${SCCACHE_SERVER_UDS:-}" ] && [ -S "$SCCACHE_SERVER_UDS" ]; then
-    if python3 - "$SCCACHE_SERVER_UDS" <<'PY' 2>/dev/null
+    local uds_err uds_rc
+    uds_err=$(python3 - "$SCCACHE_SERVER_UDS" <<'PY' 2>/dev/null
 import socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(0.2)
 try:
     s.connect(sys.argv[1])
+except (ConnectionRefusedError, FileNotFoundError):
+    sys.exit(1)
+except (TimeoutError, socket.timeout, BlockingIOError, PermissionError, OSError, Exception) as e:
+    print(type(e).__name__)
+    sys.exit(0)
 finally:
     s.close()
 PY
-    then
+    )
+    uds_rc=$?
+    if [ "$uds_rc" -eq 0 ]; then
+      if [ -n "$uds_err" ]; then
+        echo "uds-probe-error:$SCCACHE_SERVER_UDS:$uds_err"
+        return 0
+      fi
       local rel
       rel=$(_stats_cache_relation)
       if [ "$rel" != "other" ]; then
         echo "uds:$SCCACHE_SERVER_UDS"
         return 0
       fi
+    elif [ "$uds_rc" -ne 1 ]; then
+      echo "uds-probe-error:$SCCACHE_SERVER_UDS:rc=$uds_rc"
+      return 0
     fi
   fi
 
@@ -171,18 +322,35 @@ PY
   local srv_host="${SCCACHE_SERVER_HOST:-127.0.0.1}"
   local srv_port="${SCCACHE_SERVER_PORT:-4226}"
   if [[ "$srv_port" =~ ^[0-9]+$ ]] && [ "$srv_port" -gt 0 ] && [ "$srv_port" -le 65535 ]; then
-    if python3 - "$srv_host" "$srv_port" <<'PY' 2>/dev/null
+    local tcp_err tcp_rc
+    tcp_err=$(python3 - "$srv_host" "$srv_port" <<'PY' 2>/dev/null
 import socket, sys
-s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=0.2)
-s.close()
+try:
+    s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=0.2)
+except (ConnectionRefusedError, FileNotFoundError):
+    sys.exit(1)
+except (TimeoutError, socket.timeout, BlockingIOError, PermissionError, OSError, Exception) as e:
+    print(type(e).__name__)
+    sys.exit(0)
+else:
+    s.close()
 PY
-    then
+    )
+    tcp_rc=$?
+    if [ "$tcp_rc" -eq 0 ]; then
+      if [ -n "$tcp_err" ]; then
+        echo "tcp-probe-error:${srv_host}:${srv_port}:$tcp_err"
+        return 0
+      fi
       local rel
       rel=$(_stats_cache_relation)
       if [ "$rel" != "other" ]; then
         echo "tcp:${srv_host}:${srv_port}"
         return 0
       fi
+    elif [ "$tcp_rc" -ne 1 ]; then
+      echo "tcp-probe-error:${srv_host}:${srv_port}:rc=$tcp_rc"
+      return 0
     fi
   fi
 
@@ -252,11 +420,70 @@ PY
 SCCACHE_CMD="${SCCACHE_BIN:-sccache}"
 
 read_rust_stats() {
-  local out hits misses
-  out=$("$SCCACHE_CMD" --show-stats 2>/dev/null || true)
-  hits=$(awk '/^Cache hits \(Rust\)/ {print $NF; found=1} END{if(!found) print 0}' <<<"$out")
-  misses=$(awk '/^Cache misses \(Rust\)/ {print $NF; found=1} END{if(!found) print 0}' <<<"$out")
-  echo "${hits:-0} ${misses:-0}"
+  if [ -n "${_SCCACHE_STATS_TIMEOUT_FILE:-}" ] && [ -s "$_SCCACHE_STATS_TIMEOUT_FILE" ]; then
+    echo "0 0"
+    return
+  fi
+  python3 - "$SCCACHE_CMD" "${_SCCACHE_STATS_TIMEOUT_FILE:-}" <<'PY'
+import os, signal, subprocess, sys
+
+cmd, flag_file = sys.argv[1], sys.argv[2]
+try:
+    p = subprocess.Popen(
+        [cmd, "--show-stats"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+except OSError:
+    print("0 0")
+    sys.exit(0)
+
+try:
+    out_bytes, _ = p.communicate(timeout=5)
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            p.kill()
+        except OSError:
+            pass
+    try:
+        p.wait(timeout=1)
+    except Exception:
+        pass
+    if flag_file:
+        try:
+            with open(flag_file, "w") as f:
+                f.write("timeout\n")
+        except OSError:
+            pass
+    print("0 0")
+    sys.exit(0)
+except Exception:
+    print("0 0")
+    sys.exit(0)
+
+if p.returncode != 0:
+    print("0 0")
+    sys.exit(0)
+
+out = out_bytes.decode("utf-8", errors="replace")
+hits = "0"
+misses = "0"
+for line in out.splitlines():
+    if line.startswith("Cache hits (Rust)"):
+        parts = line.split()
+        if parts and parts[-1].isdigit():
+            hits = parts[-1]
+    elif line.startswith("Cache misses (Rust)"):
+        parts = line.split()
+        if parts and parts[-1].isdigit():
+            misses = parts[-1]
+print(f"{hits} {misses}")
+PY
 }
 
 mkdir -p "$TARGET_ROOT" "$LOCK_DIR" || die "failed to create $TARGET_ROOT or $LOCK_DIR"
@@ -283,14 +510,21 @@ export SCCACHE_DIR="$CACHE_DIR"
 export SCCACHE_CACHE_SIZE="$MAX_SIZE"
 export CARGO_INCREMENTAL=0
 
+_SCCACHE_STATS_TIMEOUT_FILE=$(mktemp "${TMPDIR:-/tmp}/sccache-slot-stats.XXXXXX" 2>/dev/null || true)
+cleanup_stats_flag() {
+  [ -n "${_SCCACHE_STATS_TIMEOUT_FILE:-}" ] && rm -f -- "$_SCCACHE_STATS_TIMEOUT_FILE"
+}
+trap cleanup_stats_flag EXIT
+
 # Enforce cap under a dedicated prune lock before starting sccache (unless disabled or a live
-# daemon already owns CACHE_DIR), and start the shared daemon BEFORE acquiring slot flock fd 8 so
-# the daemon never inherits fd 8.
+# daemon already owns CACHE_DIR), and start the shared daemon INSIDE the cap lock (closing fd 9
+# via 9>&-) and BEFORE acquiring slot flock fd 8 so the daemon never inherits either lock fd.
 have_sccache=0
 evict_mode="manual"
 [ "$NO_CACHE_EVICT" = "1" ] && evict_mode="disabled"
 if command -v "$SCCACHE_CMD" >/dev/null 2>&1; then
   have_sccache=1
+  started_in_lock=0
   if [ "$NO_CACHE_EVICT" = "0" ]; then
     if pre_live_reason=$(live_daemon_reason "$CACHE_DIR"); then
       evict_mode="skipped-live"
@@ -300,15 +534,47 @@ if command -v "$SCCACHE_CMD" >/dev/null 2>&1; then
         echo "sccache-slot: skipping manual cache eviction for $CACHE_DIR (live sccache daemon: $pre_live_reason)" >&2
       fi
     elif command -v flock >/dev/null 2>&1; then
-      (
-        exec 9>"$LOCK_DIR/sccache-cap.lock"
-        flock -w 30 9 && enforce_cache_cap "$CACHE_DIR" "$MAX_BYTES"
+      cap_out=$(
+        if ! exec 9>"$LOCK_DIR/sccache-cap.lock"; then
+          echo "sccache-slot: warning: failed to open sccache-cap.lock; skipping manual cache eviction" >&2
+          "$SCCACHE_CMD" --start-server >/dev/null 2>&1 || true
+          echo "skipped-live:cap-lock-error"
+          exit 0
+        fi
+        if flock -w 30 9; then
+          if live_reason=$(live_daemon_reason "$CACHE_DIR" 9>&-); then
+            echo "skipped-live:$live_reason"
+          else
+            enforce_cache_cap "$CACHE_DIR" "$MAX_BYTES" 9>&-
+          fi
+          "$SCCACHE_CMD" --start-server 9>&- >/dev/null 2>&1 || true
+        else
+          echo "sccache-slot: warning: timed out waiting for sccache-cap.lock; skipping manual cache eviction" >&2
+          "$SCCACHE_CMD" --start-server 9>&- >/dev/null 2>&1 || true
+          echo "skipped-live:cap-lock-timeout"
+        fi
       )
+      started_in_lock=1
+      case "$cap_out" in
+        skipped-live:*)
+          evict_mode="skipped-live"
+          r="${cap_out#skipped-live:}"
+          if [ "$r" != "cap-lock-timeout" ] && [ "$r" != "cap-lock-error" ]; then
+            if [ "$OFFLINE_EVICT" = "1" ]; then
+              echo "sccache-slot: refusing --offline-evict for $CACHE_DIR (live sccache daemon: $r)" >&2
+            else
+              echo "sccache-slot: skipping manual cache eviction for $CACHE_DIR (live sccache daemon: $r)" >&2
+            fi
+          fi
+          ;;
+      esac
     else
       enforce_cache_cap "$CACHE_DIR" "$MAX_BYTES"
     fi
   fi
-  "$SCCACHE_CMD" --start-server >/dev/null 2>&1 || true
+  if [ "$started_in_lock" = "0" ]; then
+    "$SCCACHE_CMD" --start-server >/dev/null 2>&1 || true
+  fi
   export RUSTC_WRAPPER="$SCCACHE_CMD"
 else
   echo "sccache-slot: warning: $SCCACHE_CMD not found in PATH, running without compiler cache" >&2
@@ -344,6 +610,7 @@ wiped=0
 cleanup_slot() {
   rm -rf -- "$tgt"
   if [ ! -e "$tgt" ]; then wiped=1; else wiped=0; fi
+  cleanup_stats_flag
   if [ "$lock_fd_open" = "1" ]; then
     exec 8>&- 2>/dev/null || true
     lock_fd_open=0
