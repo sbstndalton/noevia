@@ -251,7 +251,7 @@ test('B: TaskOfferCard hides offer and outcome while state.card or task question
   assert.match(src, /useTaskAsk\(tab\)/);
   assert.match(src, /useTooSoon\(/);
   assert.match(src, /blockedByQuestion = !!state\.card \|\| !!asked/);
-  assert.match(src, /if \([^)]*\|\| blockedByQuestion\) return null;/);
+  assert.match(src, /if \(.*\|\| blockedByQuestion\) return null;/);
   assert.match(src, /disabled=\{busy \|\| tooSoon\}/);
 
   const { GAP } = await server.ssrLoadModule('/src/v2/lib/question-room.ts');

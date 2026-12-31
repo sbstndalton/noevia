@@ -11,6 +11,7 @@ import { useT } from '../../i18n';
 import { canRequestTaskOffer, isDiaryLocation, offerHelperKey, offerOutcomeKey, requestTaskOffer, type TaskOffer } from './task-offer';
 import { useTaskAsk } from './TaskAsk';
 import { useTooSoon } from './too-soon';
+import '../../i18n/common';
 import '../../i18n/novie';
 import '../../i18n/nextChat';
 import './chat.css';
