@@ -13,6 +13,7 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronRight,
   Clock,
   Code2,
   Compass,
@@ -408,6 +409,8 @@ function channelTypeLabel(type: ChannelWorkType, t: ReturnType<typeof useT>): st
 }
 
 /** Channels grouped cleanly by type of work (`code`, `tasks`, `chat`, `novie`, `general`).
+ *  Flat calm rows matching v44 (no heavy boxed/indented tree borders); active channel shows a subtle 4x18px left accent bar.
+ *  Activity dot renders ONLY when channel metadata truthfully signals activity/unread.
  *  Never mounted while Novie is locked; sealed Diary channels are strictly excluded by `groupChannelsByType`. */
 function UnlockedChannels({ open, query, onGo }: { open: string | null; query: string; onGo?: () => void }) {
   const t = useT();
@@ -428,17 +431,23 @@ function UnlockedChannels({ open, query, onGo }: { open: string | null; query: s
             <span className="nx-ch-group-count" aria-hidden="true">{formatCount(group.channels.length)}</span>
           </div>
           <div className="nx-ch-group-list">
-            {group.channels.map((c) => (
-              <Row
-                key={c.name}
-                id={`channel:${c.name}`}
-                to={`#/agents/channels/${encodeURIComponent(c.name)}`}
-                lit={open === c.name.toLowerCase()}
-                onGo={onGo}
-              >
-                {c.name}
-              </Row>
-            ))}
+            {group.channels.map((c) => {
+              const meta = c as { active?: boolean; unread?: number };
+              const hasActivity = Boolean(meta.active || (typeof meta.unread === 'number' && meta.unread > 0));
+              return (
+                <Row
+                  key={c.name}
+                  id={`channel:${c.name}`}
+                  lead={channelTypeIcon(group.type)}
+                  to={`#/agents/channels/${encodeURIComponent(c.name)}`}
+                  lit={open === c.name.toLowerCase()}
+                  trailing={hasActivity ? <span className="nx-ch-dot" aria-hidden="true" /> : null}
+                  onGo={onGo}
+                >
+                  {c.name}
+                </Row>
+              );
+            })}
           </div>
         </div>
       ))}
@@ -529,21 +538,24 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
         <Row id="earlier" lead={<History size={16} strokeWidth={1.75} />} to={more('earlier')} lit={at === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
       )}
 
-      <h2 className="nx-cat">{t('next.menu.channels')}</h2>
+      <div className="nx-ch-head">
+        <h2 className="nx-cat">{t('next.menu.channels')}</h2>
+        {keep(t('next.menu.newChannel')) && (
+          <button
+            type="button"
+            className="nx-ch-add-btn"
+            data-next-line="channels-new"
+            aria-label={t('next.menu.newChannel')}
+            title={t('next.menu.newChannel')}
+            onClick={() => { requestNewChannel(); onGo?.(); }}
+          >
+            <Plus size={15} strokeWidth={1.9} aria-hidden="true" />
+          </button>
+        )}
+      </div>
       {!locked && <UnlockedChannels open={page === 'agents' && sub[0] === 'channels' ? (sub[1] ?? '').toLowerCase() : null} query={query} onGo={onGo} />}
       {keep(t('next.menu.allChannels')) && (
         <Row id="channels" lead={<Hash size={16} strokeWidth={1.75} />} to={more('channels')} lit={at === 'channels'} onGo={onGo}>{t('next.menu.allChannels')}</Row>
-      )}
-      {keep(t('next.menu.newChannel')) && (
-        <button
-          type="button"
-          className="nx-line nx-side-line"
-          data-next-line="channels-new"
-          onClick={() => { requestNewChannel(); onGo?.(); }}
-        >
-          <span className="nx-side-lead" aria-hidden="true"><Plus size={16} strokeWidth={1.8} /></span>
-          <span className="nx-side-label">{t('next.menu.newChannel')}</span>
-        </button>
       )}
 
       <div className="nx-side-sep" aria-hidden="true" />
@@ -551,7 +563,16 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
         <Row id="made" icon="made" to={more('made')} lit={at === 'made'} onGo={onGo}>{t('next.menu.made')}</Row>
       )}
       {places.screen && keep(t('next.menu.screen')) && (
-        <Row id="screen" icon="screen" to={workspaceHash('novie-computer')} lit={app === 'novie-computer'} onGo={onGo}>{t('next.menu.screen')}</Row>
+        <Row
+          id="screen"
+          icon="screen"
+          to={workspaceHash('novie-computer')}
+          lit={app === 'novie-computer'}
+          trailing={!locked ? <span className="nx-side-live-dot" aria-hidden="true" /> : null}
+          onGo={onGo}
+        >
+          {t('next.menu.screen')}
+        </Row>
       )}
       {places.place && keep(t('next.menu.place')) && (
         <Row id="place" lead={<Compass size={16} strokeWidth={1.75} />} to={workspaceHash('novies-place')} lit={app === 'novies-place'} onGo={onGo}>{t('next.menu.place')}</Row>
@@ -664,6 +685,15 @@ const GROUP_LABEL: Record<SettingsGroupId, V2Key> = {
   system: 'settings.cat.system',
 };
 
+const GROUP_SUB: Record<SettingsGroupId, V2Key> = {
+  'accounts-ai': 'settings.cat.accountsAiSub',
+  'chat-assistant': 'settings.cat.chatAssistantSub',
+  appearance: 'settings.cat.appearanceSub',
+  'agents-automation': 'settings.cat.agentsAutomationSub',
+  'privacy-data': 'settings.cat.privacyDataSub',
+  system: 'settings.cat.systemSub',
+};
+
 /** Settings lives in the side bar: Back on top returns to the previous place; sections match SETTINGS_GROUPS with old addresses preserved.
  *  Reuses searchSettingsPages + keywords + local words + admin switch-name search from SettingsPage.tsx (item 3). */
 export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBack: () => void; onGo?: () => void }) {
@@ -723,15 +753,16 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
           });
         if (!groupMatches.length) return null;
         return (
-          <div key={group.id} data-side-settings-group={group.id}>
+          <div key={group.id} data-side-settings-group={group.id} className="nx-side-set-group">
             <h2 className="nx-cat">{groupLabel}</h2>
+            <p className="nx-side-set-sub">{t(GROUP_SUB[group.id])}</p>
             {groupMatches.map(({ page: p, via }) => {
               const id = settingsSlug(p);
               return (
                 <button
                   key={p}
                   type="button"
-                  className="nx-line nx-side-line"
+                  className="nx-line nx-side-line nx-side-set-row"
                   data-next-line={`settings:${id}`}
                   data-no-icon=""
                   aria-current={slug === id ? 'page' : undefined}
@@ -742,6 +773,7 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
                     {pageLabel(p)}
                     {via && <small id={`nx-settings-match-${id}`} className="nx-side-match">{t('rail.matchesWord', { word: via })}</small>}
                   </span>
+                  <ChevronRight className="nx-side-chev" size={14} strokeWidth={1.8} aria-hidden="true" />
                 </button>
               );
             })}

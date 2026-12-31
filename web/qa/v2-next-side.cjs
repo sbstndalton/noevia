@@ -199,7 +199,7 @@ async function runDesktop(browser) {
     await unlockWithPasskey(ctx, page, base);
 
     const sideWidth = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
-    check(sideWidth === 264, 'desktop side bar is 264 px wide', sideWidth);
+    check(sideWidth === 252, 'desktop side bar is 252 px wide (v44 default)', sideWidth);
 
     const places = [
       ['novie', '#/agents'],
@@ -522,7 +522,7 @@ async function runPhone(browser) {
     const hasSide = await page.locator('[data-next-side]').count();
     if (hasSide > 0) {
       const sw = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
-      check(sw === 264, 'landscape 844x390 shows 264 px side bar', sw);
+      check(sw === 252, 'landscape 844x390 shows 252 px side bar', sw);
     } else {
       await openPhoneMenu();
       await page.waitForTimeout(350);

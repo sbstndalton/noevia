@@ -123,33 +123,58 @@ test('SB-1 / SB-2: side.css hygiene — 0 literal hex/rgb, 0 !important, 0 z-ind
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/, 'prefers-reduced-motion: reduce rule present');
   assert.match(css, /\[data-motion="reduce"\]/, 'in-app data-motion="reduce" rule present');
 
-  // 264 px desktop sidebar width defined cleanly.
-  assert.match(css, /--nx-side-w:\s*264px;/, 'desktop sidebar width is 264px');
+  // 252 px default desktop sidebar width + 60 px slim rail defined cleanly.
+  assert.match(css, /--nx-side-w:\s*252px;/, 'desktop sidebar default width is 252px');
+  assert.match(css, /--nx-side-slim-w:\s*60px;/, 'desktop slim icon-rail width is 60px');
 
-  // Compact header/footer & channel-group styles present.
-  assert.match(css, /\.nx-side-places\b/, 'place switcher rule present');
-  assert.match(css, /\.nx-side-place-label\b/, 'place switcher visible short label rule present');
+  // v44 mode toggle, vertical nav, flat channel accent bar, resizer, Settings modal & micro-press present.
+  assert.match(css, /\.nx-side-modes\b/, 'Novie | Code mode pill rule present');
+  assert.match(css, /\.nx-side-places\b/, 'place nav rule present');
+  assert.match(css, /\.nx-side-place-label\b/, 'place nav visible label rule present');
   assert.match(css, /\.nx-side-foot-utils\b/, 'compact desktop utility footer rule present');
   assert.match(css, /\.nx-ch-group-label\b/, 'channel-type group header rule present');
+  assert.match(css, /\.nx-ch-group-list > \.nx-line\[aria-current="page"\]::before/, 'active channel 4x18px left accent bar rule present');
+  assert.match(css, /width:\s*4px;\s*height:\s*18px;/, 'active channel accent bar is 4x18px');
+  assert.match(css, /\.nx-side-resizer\b/, 'drag-resize handle rule present');
+  assert.match(css, /max-width:\s*900px;/, 'desktop Settings modal widens to 900px at >= 1300px');
+  assert.match(css, /scale\(0\.97\)/, 'tactile micro-press scale(0.97) present');
 });
 
-test('SB-1 / SB-2: zero ghost-gutter spans, switcher pinned above search, compact utility footer, and Today\'s Noevia way back preserved', () => {
+test('SB-1 / v44: clampSideWidth, slim rail toggle, mode pill, resizer, zero ghost gutters, Settings chevrons, and Today\'s Noevia preserved', () => {
   const barSrc = readSide('NextSideBar.tsx');
   const placesSrc = readSide('SidePlaces.tsx');
+
+  // Pure clampSideWidth bounds (216–360 px, default 252 px).
+  assert.equal(model.SIDE_WIDTH_DEFAULT, 252);
+  assert.equal(model.SIDE_SLIM_WIDTH, 60);
+  assert.equal(model.clampSideWidth(120), 216);
+  assert.equal(model.clampSideWidth(500), 360);
+  assert.equal(model.clampSideWidth(284.4), 284);
+  assert.equal(model.clampSideWidth(Number.NaN), 252);
 
   // No empty ghost leading slots left anywhere in SidePlaces.tsx.
   assert.equal(/<span className="nx-side-lead" aria-hidden="true"\s*\/>/.test(placesSrc), false, 'no empty ghost nx-side-lead spans');
   assert.match(placesSrc, /data-no-icon=\{hasLead \? undefined : ''\}/, 'Row marks iconless rows with data-no-icon');
   assert.match(placesSrc, /todayFrontUrl\(/, "Today's Noevia way back preserved intact");
   assert.match(placesSrc, /data-next-line="today"/, "Today's Noevia selector preserved");
+  assert.match(placesSrc, /ChevronRight/, 'Settings rows include subtle trailing chevron');
+  assert.match(placesSrc, /GROUP_SUB\[group\.id\]/, 'Settings groups show quiet muted subtitles');
 
-  // Place switcher stands above search box so switcher Y never shifts across all 7 places.
+  // Brand row uses new beaded-Saturn NextLogo, fold toggle, Novie | Code mode pill, and resizer.
+  assert.match(barSrc, /<NextLogo size=\{24\}/, 'brand row renders new beaded-Saturn NextLogo (24px)');
+  assert.match(barSrc, /data-side-fold=""/, 'collapse/fold sidebar button present');
+  assert.match(barSrc, /aria-expanded=\{!slim\}/, 'fold button exposes aria-expanded');
+  assert.match(barSrc, /data-side-mode="novie"/, 'Novie mode pill button present');
+  assert.match(barSrc, /data-side-mode="code"/, 'Code mode pill button present');
+  assert.match(barSrc, /data-side-resizer=""/, 'desktop drag-resize edge present');
+
+  // Place nav stands above search box so nav Y never shifts across all 7 places.
   const placesIdx = barSrc.indexOf('className="nx-side-places"');
   const searchIdx = barSrc.indexOf('data-side-search=""');
-  assert.ok(placesIdx > 0 && searchIdx > placesIdx, 'switcher renders above search box for 0px shift');
+  assert.ok(placesIdx > 0 && searchIdx > placesIdx, 'nav renders above search box for 0px shift');
 
-  // Visible short labels inside switcher tabs.
-  assert.match(barSrc, /className="nx-side-place-label"/, 'desktop switcher includes compact readable labels');
+  // Visible labels inside nav rows.
+  assert.match(barSrc, /className="nx-side-place-label"/, 'desktop vertical nav includes readable labels');
 
   // Compact footer preserves all required selectors.
   for (const id of ['account', 'search', 'settings']) {

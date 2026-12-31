@@ -2,6 +2,19 @@
 import { isDayId } from '../../lib/diary-model';
 import type { TaskRow } from '../../data/novie-tasks';
 
+export const SIDE_SLIM_KEY = 'noevia.v2.sideSlim';
+export const SIDE_WIDTH_KEY = 'noevia.v2.sideWidth';
+export const SIDE_WIDTH_DEFAULT = 252;
+export const SIDE_WIDTH_MIN = 216;
+export const SIDE_WIDTH_MAX = 360;
+export const SIDE_SLIM_WIDTH = 60;
+
+/** Clamp desktop sidebar width to safe drag-resize bounds (216–360 px, default 252 px). */
+export function clampSideWidth(px: number): number {
+  if (!Number.isFinite(px)) return SIDE_WIDTH_DEFAULT;
+  return Math.round(Math.max(SIDE_WIDTH_MIN, Math.min(SIDE_WIDTH_MAX, px)));
+}
+
 export type SidePlace = 'diary' | 'chat' | 'novie' | 'tasks' | 'code' | 'settings' | 'search';
 export const SIDE_PLACES: readonly SidePlace[] = ['diary', 'chat', 'novie', 'tasks', 'code', 'settings', 'search'];
 

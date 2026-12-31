@@ -19,7 +19,7 @@ const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
-const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'qa-shots'));
+const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', '..', 'reports', 'ui-s2-sidebar-overhaul'));
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 
 let passed = 0;
@@ -222,16 +222,20 @@ async function runDesktop(browser) {
 
     const geom = await page.evaluate(() => {
       const side = document.querySelector('[data-next-side]');
-      const head = side.querySelector('.nx-side-head');
+      const modes = side.querySelector('.nx-side-modes');
       const foot = side.querySelector('.nx-side-foot');
       const places = side.querySelector('.nx-side-places');
       const placeBtns = [...side.querySelectorAll('.nx-side-place-btn')];
       const footControls = [...side.querySelectorAll('.nx-side-foot :is(a, button)')];
       const searchLabel = side.querySelector('[data-side-search]');
+      const brand = side.querySelector('.nx-side-brand');
+      const resizer = side.querySelector('[data-side-resizer]');
       const sr = side.getBoundingClientRect();
       return {
         sideW: Math.round(sr.width),
-        headH: Math.round(head.getBoundingClientRect().height),
+        brandText: brand?.textContent?.trim() || '',
+        hasLogoSvg: Boolean(brand?.querySelector('svg.nx-logo')),
+        modesCount: modes ? modes.querySelectorAll('[data-side-mode]').length : 0,
         footH: Math.round(foot.getBoundingClientRect().height),
         placesOverflow: places.scrollWidth - places.clientWidth,
         placeHeights: placeBtns.map((b) => Math.round(b.getBoundingClientRect().height)),
@@ -239,18 +243,22 @@ async function runDesktop(browser) {
         footHeights: footControls.map((b) => Math.round(b.getBoundingClientRect().height)),
         searchH: searchLabel ? Math.round(searchLabel.getBoundingClientRect().height) : null,
         overflowX: side.scrollWidth - side.clientWidth,
+        resizerMin: resizer?.getAttribute('aria-valuemin') || null,
+        resizerMax: resizer?.getAttribute('aria-valuemax') || null,
       };
     });
 
-    check(geom.sideW === 264, 'desktop sidebar width is 264 px', geom.sideW);
-    check(geom.headH > 0 && geom.headH < 132, 'desktop sidebar header height < 132 px', geom.headH);
+    check(geom.sideW === 252, 'desktop sidebar default width is 252 px (v44)', geom.sideW);
+    check(geom.brandText === 'Noevia' && geom.hasLogoSvg, 'brand row shows Noevia + new beaded-Saturn NextLogo', geom);
+    check(geom.modesCount === 2, 'desktop sidebar shows Novie | Code mode pill', geom.modesCount);
     check(geom.footH > 0 && geom.footH <= 56, 'desktop sidebar footer height <= 56 px', geom.footH);
-    check(geom.placesOverflow <= 1, 'desktop 5-place switcher has 0 horizontal overflow', geom.placesOverflow);
+    check(geom.placesOverflow <= 1, 'desktop primary nav has 0 horizontal overflow', geom.placesOverflow);
     check(geom.overflowX <= 1, 'desktop sidebar has 0 horizontal overflow', geom.overflowX);
-    check(geom.placeLabels.length === 5 && geom.placeLabels.every(Boolean), 'desktop switcher shows readable labels on all 5 places', geom.placeLabels);
-    check(geom.placeHeights.every((h) => h >= 44), 'desktop switcher buttons are >= 44 px tall', geom.placeHeights);
-    check(geom.footHeights.every((h) => h >= 44), 'desktop footer controls are >= 44 px tall', geom.footHeights);
-    check(geom.searchH === null || geom.searchH >= 44, 'desktop search input is >= 44 px tall', geom.searchH);
+    check(geom.placeLabels.length === 4 && geom.placeLabels.every(Boolean), 'desktop vertical nav shows readable labels on all 4 Novie-mode places', geom.placeLabels);
+    check(geom.placeHeights.every((h) => h >= 34), 'desktop v44 vertical nav rows are >= 34 px tall', geom.placeHeights);
+    check(geom.footHeights.every((h) => h >= 36), 'desktop footer controls are >= 36 px tall', geom.footHeights);
+    check(geom.searchH === null || geom.searchH >= 34, 'desktop inline search is >= 34 px tall', geom.searchH);
+    check(geom.resizerMin === '216' && geom.resizerMax === '360', 'drag-resize handle bounds are 216–360 px', geom);
 
     // Channels grouped by type when unlocked + ZERO Diary channels!
     const chInfo = await page.evaluate(() => {
@@ -273,6 +281,25 @@ async function runDesktop(browser) {
     check(chInfo.talkDump === 0, 'Novie sidebar stops dumping generic Chat-with-a-model talks', chInfo.talkDump);
 
     await page.screenshot({ path: path.join(OUT, 'desktop-novie-trueblack.png') });
+
+    // Slim icon-rail toggle (~60 px), persisted preference, and screenshot.
+    await page.locator('[data-side-fold]').click();
+    await page.waitForTimeout(250);
+    const slimInfo = await page.evaluate(() => {
+      const side = document.querySelector('[data-next-side]');
+      return {
+        w: Math.round(side.getBoundingClientRect().width),
+        slimClass: side.classList.contains('nx-side-slim'),
+        expanded: side.querySelector('[data-side-fold]')?.getAttribute('aria-expanded'),
+        stored: localStorage.getItem('noevia.v2.sideSlim'),
+      };
+    });
+    check(slimInfo.w === 60 && slimInfo.slimClass && slimInfo.expanded === 'false' && slimInfo.stored === '1', 'fold toggle collapses sidebar to 60 px slim icon rail and persists', slimInfo);
+    await page.screenshot({ path: path.join(OUT, 'desktop-novie-slim-trueblack.png') });
+    await page.locator('[data-side-fold]').click();
+    await page.waitForTimeout(250);
+    const expandedW = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
+    check(expandedW === 252, 'fold toggle expands sidebar cleanly back to 252 px', expandedW);
 
     // Contrast check: Dark trueBlack + Paper Light (matcha light)
     const darkC = await measureContrast(page, 'dark', 'burgundy');
@@ -331,13 +358,31 @@ async function runDesktop(browser) {
         const align = await page.evaluate(() => {
           const cat = document.querySelector('[data-side-body="settings"] .nx-cat');
           const row = document.querySelector('[data-side-body="settings"] [data-no-icon] .nx-side-label');
+          const chevCount = document.querySelectorAll('[data-side-body="settings"] .nx-side-chev').length;
+          const subCount = document.querySelectorAll('[data-side-body="settings"] .nx-side-set-sub').length;
           if (!cat || !row) return null;
           const catPad = parseFloat(getComputedStyle(cat).paddingInlineStart) || 0;
           const catLeft = cat.getBoundingClientRect().left + catPad;
           const rowLeft = row.getBoundingClientRect().left;
-          return { diff: Math.abs(rowLeft - catLeft), catLeft, rowLeft };
+          const settingsEl = document.querySelector('[data-settings-modal] .settings');
+          const maxW = settingsEl ? getComputedStyle(settingsEl).maxWidth : null;
+          return { diff: Math.abs(rowLeft - catLeft), catLeft, rowLeft, chevCount, subCount, maxW };
         });
         check(align !== null && align.diff <= 2, 'zero ghost-gutter: iconless Settings row aligns flush with .nx-cat', align);
+        check(align !== null && align.chevCount >= 5 && align.subCount >= 3, 'Settings sidebar shows v44 group subtitles and trailing chevrons', align);
+        check(align !== null && align.maxW === '900px', 'desktop Settings widens to 900px at >= 1300px viewport', align);
+        await page.screenshot({ path: path.join(OUT, 'desktop-settings-trueblack.png') });
+        await page.evaluate(() => {
+          document.documentElement.dataset.theme = 'light';
+          document.documentElement.dataset.preset = 'matcha';
+        });
+        await page.waitForTimeout(250);
+        await page.screenshot({ path: path.join(OUT, 'desktop-settings-paper-light.png') });
+        await page.evaluate(() => {
+          document.documentElement.dataset.theme = 'dark';
+          document.documentElement.dataset.preset = 'burgundy';
+        });
+        await page.waitForTimeout(200);
       }
     }
     const baseSample = samples[0];
