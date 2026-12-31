@@ -1,5 +1,9 @@
 /* The talk with Novie (surfaces/NovieChat.tsx). */
-.nt { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0 }
+.nt { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0 }
+/* Pin the composer to the floor so content growth (files, queue, notes, wrapping) never pushes it past the bar before ResizeObserver updates --foot-h. */
+@media not print {
+  .run:not(:has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks])) .nt > .nt-foot-run:not(:has(> .nt-docked)) { position: absolute; inset-inline: 0; bottom: var(--bar-bottom, 0px); margin-block: 0 }
+}
 /* Her name and how she is, in the middle: a phone has them in its bar, a computer at the top of the page. */
 /* Pictures in the talk: small and beside each other, large at a press. */
 .nt-pictures { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2) }

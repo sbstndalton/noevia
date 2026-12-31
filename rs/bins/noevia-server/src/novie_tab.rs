@@ -22,6 +22,7 @@ pub mod hear;
 mod key;
 pub mod made;
 mod password;
+pub mod screen_card;
 pub mod tasks;
 pub mod things;
 
@@ -121,6 +122,8 @@ pub struct Settings {
     made: Arc<Semaphore>,
     /// Writes to tasks that go on when his app is shut.
     going: Arc<Semaphore>,
+    /// View-only screen card concurrency cap and immediate lock/sign-out signal.
+    screen_card: Arc<screen_card::Cuts>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -173,6 +176,7 @@ impl Settings {
             pictures: Arc::new(Semaphore::new(PICTURES)),
             made: Arc::new(Semaphore::new(MADE)),
             going: Arc::new(Semaphore::new(GOING)),
+            screen_card: Arc::new(screen_card::Cuts::new()),
         }))
     }
 
@@ -475,7 +479,7 @@ pub fn turned_down(req: &mut Request<Body>) {
 }
 
 /// The unlock in the cookie, if it was made in this session. After a new sign-in she asks for a touch again.
-fn pass_of(creds: &Creds, him: &Him) -> Option<Pass> {
+pub(super) fn pass_of(creds: &Creds, him: &Him) -> Option<Pass> {
     let cookie = creds.cookie(COOKIE)?;
     let (seal, pass) = cookie.split_once('.')?;
     if seal != him.seal {
@@ -622,13 +626,19 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
     let Some(settings) = app.config.novie_tab.clone() else {
         return reply::error(StatusCode::NOT_FOUND, "Not found", true);
     };
+    let kept = settings.tasks.clone();
+    let kept = kept.filter(|_| app.config.try_new.has(&settings.account));
+    // View-only screen card WebSocket: upgrade needs the whole request, and no log line is ever written about it.
+    if req.method() == Method::GET
+        && req.uri().path().strip_prefix(PREFIX) == Some(screen_card::PATH)
+    {
+        return screen_card::serve(app, &settings, &him, &creds, kept.as_ref(), req).await;
+    }
     let pass = pass_of(&creds, &him);
     let (parts, body) = req.into_parts();
     let route = parts.uri.path().strip_prefix(PREFIX).unwrap_or_default();
     let since = Instant::now();
     // Two switches: the server keeps tasks at all, and this account may try what is new.
-    let kept = settings.tasks.clone();
-    let kept = kept.filter(|_| app.config.try_new.has(&settings.account));
     let (what, answer) = match (parts.method.as_str(), route) {
         ("GET", "/status") => ("status", status(&settings, kept.as_ref(), pass).await),
         ("GET", "/history") => (
@@ -913,6 +923,8 @@ async fn status(
         own_has: _,
         screen_open: _,
         made_all,
+        screen,
+        memory_percent,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
         return Err(Refusal::Odd);
@@ -965,6 +977,14 @@ async fn status(
     }
     if let (Some(false), Some(state)) = (once_touch, state.as_object_mut()) {
         state.insert("once_touch".into(), json!(false));
+    }
+    if let Some(state) = state.as_object_mut() {
+        if screen.is_some_and(door::ScreenCard::is_shown) {
+            state.insert("screen".into(), json!({"shown": true}));
+        }
+        if let Some(percent) = memory_percent {
+            state.insert("memory_percent".into(), json!(percent));
+        }
     }
     ok(state)
 }
@@ -1453,6 +1473,8 @@ async fn unlock(
         }
         Unlock::Lock {} => {
             if let Some(pass) = pass {
+                // Cut any open screen card line for this pass immediately, even before the door answers.
+                settings.screen_card.cut(&pass);
                 lock(settings, &pass).await?;
             }
             let mut res = reply::json(StatusCode::OK, &json!({"locked": true}), true);
@@ -1743,6 +1765,7 @@ pub fn after_sign_out(app: &Arc<App>, pass: Pass, res: &mut Response<Body>) {
     let Some(settings) = app.config.novie_tab.clone() else {
         return;
     };
+    settings.screen_card.cut(&pass);
     egress::spawn_in_context(async move {
         let since = Instant::now();
         let how = lock(&settings, &pass).await;

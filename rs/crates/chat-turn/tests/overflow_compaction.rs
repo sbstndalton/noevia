@@ -83,6 +83,8 @@ struct OverflowHost {
     requests: Mutex<Vec<JValue>>,
     states: Mutex<HashMap<String, JValue>>,
     checkpoints: Mutex<Vec<(String, CompactionCheckpoint)>>,
+    checkpoint_error: Mutex<Option<String>>,
+    audits: Mutex<Vec<(String, JValue)>>,
     timeline: Mutex<Vec<String>>,
     clock: Mutex<f64>,
     uuids: Mutex<u64>,
@@ -102,10 +104,20 @@ impl OverflowHost {
             requests: Mutex::new(Vec::new()),
             states: Mutex::new(HashMap::new()),
             checkpoints: Mutex::new(Vec::new()),
+            checkpoint_error: Mutex::new(None),
+            audits: Mutex::new(Vec::new()),
             timeline: Mutex::new(Vec::new()),
             clock: Mutex::new(1_794_571_200_000.0),
             uuids: Mutex::new(0),
         }
+    }
+
+    fn fail_checkpoints(&self, message: &str) {
+        *self.checkpoint_error.lock().unwrap() = Some(message.to_owned());
+    }
+
+    fn audits(&self) -> Vec<(String, JValue)> {
+        self.audits.lock().unwrap().clone()
     }
 
     fn events(&self) -> Vec<JValue> {
@@ -307,7 +319,12 @@ impl Host for OverflowHost {
 
     async fn revoke_grant(&self, _chat_id: Option<&str>) {}
 
-    fn audit(&self, _event: &str, _details: &JValue) {}
+    fn audit(&self, event: &str, details: &JValue) {
+        self.audits
+            .lock()
+            .unwrap()
+            .push((event.to_owned(), details.clone()));
+    }
 
     async fn execute_tool(&self, run: &ToolRun) -> Ran {
         self.timeline
@@ -394,6 +411,9 @@ impl Host for OverflowHost {
             .lock()
             .unwrap()
             .push(format!("checkpoint:{}", checkpoint.reason));
+        if let Some(err) = self.checkpoint_error.lock().unwrap().clone() {
+            return Err(err);
+        }
         self.checkpoints
             .lock()
             .unwrap()
@@ -1031,6 +1051,297 @@ fn compact_only_saves_summary_and_subsequent_turn_streams_answer() {
         assert!(
             req_text.contains("Compacted summary of the 14 earlier QA lighthouse messages."),
             "follow-up upstream request must carry the compacted summary"
+        );
+    });
+}
+
+#[test]
+fn before_compact_error_refuses_manual_and_pre_turn_compaction() {
+    block_on(async {
+        let hard_ctx = 32_768u64;
+        let mut history = vec![msg("system", "Synthetic system prompt.")];
+        for i in 0..10 {
+            history.push(msg("user", &format!("Turn {i}: {}", "alpha ".repeat(600))));
+            history.push(msg("assistant", &format!("Reply {i}: {}", "beta ".repeat(600))));
+        }
+        history.push(msg("user", "Latest question."));
+
+        // 1. manual_compaction (compact_only = true)
+        let mut manual = base_prepared(history.clone(), false);
+        manual.compact_only = true;
+        manual.message = String::new();
+        let host_manual = OverflowHost::new(
+            health_with_ctx(hard_ctx),
+            vec![summary_reply("Should never run.")],
+            HashMap::new(),
+        );
+        host_manual.fail_checkpoints("disk full");
+        let ended = native::run(&host_manual, &Process::default(), &helpers(), &manual).await;
+        assert_eq!(
+            ended,
+            Ended::Error,
+            "manual compaction must fail when checkpoint save fails"
+        );
+        assert!(
+            !host_manual
+                .timeline()
+                .iter()
+                .any(|e| e == "engine:summary"),
+            "summarize must not run when checkpoint save fails: {:?}",
+            host_manual.timeline()
+        );
+        assert!(
+            host_manual.events().iter().any(|e| {
+                e.get("type").as_str() == Some("error")
+                    && e.get("text")
+                        .as_str()
+                        .is_some_and(|t| t.contains("disk full"))
+            }),
+            "error event must report checkpoint failure: {:?}",
+            host_manual.events()
+        );
+
+        // 2. pre_turn_compaction (over threshold)
+        let pre_turn = base_prepared(history, false);
+        let host_pre = OverflowHost::new(
+            health_with_ctx(hard_ctx),
+            vec![summary_reply("Should never run.")],
+            HashMap::new(),
+        );
+        host_pre.fail_checkpoints("disk full");
+        let ended2 = native::run(&host_pre, &Process::default(), &helpers(), &pre_turn).await;
+        assert_eq!(
+            ended2,
+            Ended::Error,
+            "pre-turn compaction must fail when checkpoint save fails"
+        );
+        assert!(
+            !host_pre.timeline().iter().any(|e| e == "engine:summary"),
+            "summarize must not run on pre-turn compaction when checkpoint save fails: {:?}",
+            host_pre.timeline()
+        );
+    });
+}
+
+#[test]
+fn before_compact_error_refuses_post_step_compaction() {
+    block_on(async {
+        let hard_ctx = 131_072u64;
+        let mut messages = vec![msg("system", "Synthetic system prompt.")];
+        for i in 0..20 {
+            messages.push(msg("user", &format!("Turn {i}: {}", "u".repeat(6_200))));
+            messages.push(msg(
+                "assistant",
+                &format!("Reply {i}: {}", "a".repeat(6_200)),
+            ));
+        }
+        messages.push(msg("user", "Fetch report."));
+
+        let mut tools = HashMap::new();
+        tools.insert("read_report".to_owned(), "report-line ".repeat(4_000));
+
+        let host = OverflowHost::new(
+            health_with_ctx(hard_ctx),
+            vec![
+                sse_tool_call("call-mid-err", "read_report", r#"{"id":"rep-err"}"#),
+                sse_answer("Step finished inside reserve R."),
+                summary_reply("Should never run."),
+            ],
+            tools,
+        );
+        host.fail_checkpoints("disk full");
+
+        let ended = native::run(
+            &host,
+            &Process::default(),
+            &helpers(),
+            &base_prepared(messages, true),
+        )
+        .await;
+        assert_eq!(ended, Ended::Done);
+        assert!(
+            !host.timeline().iter().any(|e| e == "engine:summary"),
+            "post-step compaction must not run when checkpoint save fails: {:?}",
+            host.timeline()
+        );
+        let saved = host.read_state("synth-chat-1");
+        assert!(
+            saved.get("summary").as_str().is_none(),
+            "post-step compaction must not write a summary when checkpoint save fails"
+        );
+        assert!(
+            host.audits()
+                .iter()
+                .any(|(ev, _)| ev == "compaction_checkpoint_failed"),
+            "must record compaction_checkpoint_failed audit event"
+        );
+    });
+}
+
+#[test]
+fn before_compact_error_refuses_reserve_exhausted_and_upstream_overflow() {
+    block_on(async {
+        let hard_ctx = 32_768u64;
+        let mut messages = vec![msg("system", "Synthetic system prompt.")];
+        for i in 0..10 {
+            messages.push(msg("user", &format!("Turn {i}: {}", "p".repeat(2_000))));
+            messages.push(msg("assistant", &format!("Done {i}: {}", "q".repeat(2_000))));
+        }
+        messages.push(msg("user", "Read huge report."));
+
+        // 1. reserve_exhausted inside budget()
+        let mut tools = HashMap::new();
+        tools.insert("read_report".to_owned(), "big-data ".repeat(4_000));
+        let host_res = OverflowHost::new(
+            health_with_ctx(hard_ctx),
+            vec![
+                sse_tool_call("call-ex-err", "read_report", r#"{"id":"huge"}"#),
+                sse_answer("Round 1 continues without un-checkpointed compaction."),
+            ],
+            tools,
+        );
+        host_res.fail_checkpoints("disk full");
+        let _ = native::run(
+            &host_res,
+            &Process::default(),
+            &helpers(),
+            &base_prepared(messages.clone(), true),
+        )
+        .await;
+        assert!(
+            !host_res.timeline().iter().any(|e| e == "engine:summary"),
+            "reserve_exhausted compaction must not run when checkpoint save fails: {:?}",
+            host_res.timeline()
+        );
+        assert!(
+            host_res
+                .audits()
+                .iter()
+                .any(|(ev, _)| ev == "compaction_checkpoint_failed"),
+            "reserve_exhausted must record compaction_checkpoint_failed audit event"
+        );
+
+        // 2. reserve_exhausted_upstream inside recover_overflow_and_resume()
+        let mut smaller = vec![msg("system", "Synthetic system prompt.")];
+        for i in 0..8 {
+            smaller.push(msg("user", &format!("History {i}: {}", "m".repeat(1_500))));
+            smaller.push(msg(
+                "assistant",
+                &format!("Reply {i}: {}", "n".repeat(1_500)),
+            ));
+        }
+        smaller.push(msg("user", "Trigger upstream context full."));
+        let host_up = OverflowHost::new(
+            health_with_ctx(hard_ctx),
+            vec![ScriptedReply::HttpError(
+                400,
+                r#"{"error":{"message":"This request exceeds the available context size"}}"#
+                    .to_owned(),
+            )],
+            HashMap::new(),
+        );
+        host_up.fail_checkpoints("disk full");
+        let ended = native::run(
+            &host_up,
+            &Process::default(),
+            &helpers(),
+            &base_prepared(smaller, false),
+        )
+        .await;
+        assert_eq!(ended, Ended::Error);
+        assert!(
+            !host_up.timeline().iter().any(|e| e == "engine:summary"),
+            "upstream overflow compaction must not run when checkpoint save fails: {:?}",
+            host_up.timeline()
+        );
+        assert!(
+            host_up
+                .audits()
+                .iter()
+                .any(|(ev, _)| ev == "compaction_checkpoint_failed"),
+            "upstream overflow must record compaction_checkpoint_failed audit event"
+        );
+    });
+}
+
+#[test]
+fn multi_compaction_prefix_fingerprint_matches_next_turn_replay() {
+    block_on(async {
+        let hard_ctx = 131_072u64;
+        let sys = msg("system", "Synthetic system prompt.");
+        let mut messages = vec![sys];
+        for i in 0..20 {
+            messages.push(msg("user", &format!("Turn {i}: {}", "u".repeat(6_200))));
+            messages.push(msg(
+                "assistant",
+                &format!("Reply {i}: {}", "a".repeat(6_200)),
+            ));
+        }
+        messages.push(msg("user", "Fetch the next report."));
+
+        // Pre-seed a valid Turn 1 summary covering the first 6 non-system messages.
+        let raw_original = messages[1..].to_vec();
+        let prior_covered = 6usize;
+        let prior_prefix = context_fit::fingerprint(&JValue::Arr(
+            raw_original[..prior_covered].to_vec(),
+        ));
+        let initial_state = js::obj([
+            ("summary", js::s("Turn 1 summary of messages 0..6.")),
+            ("covered", js::count(prior_covered)),
+            ("prefix", js::s(prior_prefix)),
+            ("compactedAt", js::n(1_794_571_100_000.0)),
+        ]);
+
+        // Need enough content after index 6 so Turn 2 crosses T (98_304) inside reserve R!
+        let tool_payload = "report-line ".repeat(9_500);
+        let mut tools = HashMap::new();
+        tools.insert("read_report".to_owned(), tool_payload);
+
+        let host = OverflowHost::new(
+            health_with_ctx(hard_ctx),
+            vec![
+                sse_tool_call("call-mc-1", "read_report", r#"{"id":"mc-1"}"#),
+                sse_answer("Turn 2 finished inside reserve R."),
+                summary_reply("Turn 2 compacted summary covering earlier turns."),
+            ],
+            tools,
+        );
+        host.save_state("synth-chat-1", &initial_state).unwrap();
+
+        let ended = native::run(
+            &host,
+            &Process::default(),
+            &helpers(),
+            &base_prepared(messages.clone(), true),
+        )
+        .await;
+        assert_eq!(ended, Ended::Done);
+
+        // Verify post-step compaction actually ran and saved an updated state.
+        assert!(
+            host.timeline()
+                .iter()
+                .any(|e| e == "checkpoint:post_step_overflow"),
+            "expected post_step_overflow compaction: {:?}",
+            host.timeline()
+        );
+
+        let saved_json = host.read_state("synth-chat-1");
+        let saved = context_fit::Saved {
+            summary: saved_json.get("summary").as_str().map(str::to_owned),
+            covered: saved_json.get("covered").as_num().unwrap_or(0.0) as usize,
+            prefix: saved_json.get("prefix").as_str().map(str::to_owned),
+            compacted_at: saved_json
+                .get("compactedAt")
+                .as_num()
+                .map(|n| n as i64),
+        };
+
+        let (_, applied_covered) = context_fit::apply_summary(&raw_original, &saved);
+        assert!(
+            applied_covered > prior_covered,
+            "Turn N+1 apply_summary must accept the persisted multi-compaction snapshot with covered > {prior_covered}, got {applied_covered} (saved.covered={})",
+            saved.covered
         );
     });
 }
