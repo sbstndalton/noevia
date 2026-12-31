@@ -158,7 +158,7 @@ export function NovieComputer({ tools, handTools, framed = false, back = '' }: {
         {!framed && <HeaderEnd />}
       </header>
       <div ref={room} className="her-screen-room" data-sky-cover={framed ? '' : undefined} style={shape} data-own-swipe="">
-        <div className="her-screen-frame" style={frame} data-near={near && live ? '' : undefined} data-mine={mine ? '' : undefined} onClick={() => { if (live && !mine) setTip(Date.now()); }}
+        <div className="her-screen-frame" style={live || mine || full || !framed ? frame : undefined} data-near={near && live ? '' : undefined} data-mine={mine ? '' : undefined} onClick={() => { if (live && !mine) setTip(Date.now()); }}
           // The picture takes every key, Tab too. This is the way out for somebody without a mouse.
           onKeyDownCapture={(e) => { if (mine && e.shiftKey && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); main.current?.focus(); } }}>
           {/* The finger belongs to her screen here, never to the phone's menu. While watching, the canvas inside takes no touches, so this says it for it. */}

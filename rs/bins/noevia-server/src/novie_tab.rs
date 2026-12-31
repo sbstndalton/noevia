@@ -20,6 +20,7 @@ pub mod door;
 pub mod door_check;
 pub mod hear;
 mod key;
+pub mod log;
 pub mod made;
 mod password;
 pub mod screen_card;
@@ -120,6 +121,7 @@ pub struct Settings {
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
     made: Arc<Semaphore>,
+    log: Arc<log::Shown>,
     /// Writes to tasks that go on when his app is shut.
     going: Arc<Semaphore>,
     /// View-only screen card concurrency cap and immediate lock/sign-out signal.
@@ -170,6 +172,7 @@ impl Settings {
             silence,
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
+            log: Arc::default(),
             urgent: Arc::new(Semaphore::new(URGENT)),
             carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
@@ -548,6 +551,13 @@ struct Stop {
     run: Id,
 }
 
+/// One thing at a time, and never the model.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choose {
+    thinking: door::Level,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Seen {
@@ -653,9 +663,15 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "note",
             single_note(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/choices") => ("choices", choices(&settings, pass).await),
+        ("POST", "/choose") => ("choose", choose(&settings, pass, body).await),
         ("GET", "/picture") => (
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("GET", "/log") => (
+            "log",
+            log::page(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
         ("GET", "/made") => (
             "made",
@@ -797,6 +813,7 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::ApprovalOver
             | Code::AlreadySent
             | Code::NotRead
+            | Code::NotOffered
             | Code::Busy
             | Code::WrongNumber
             | Code::KeyKnown
@@ -894,8 +911,9 @@ async fn status(
     pass: Option<Pass>,
 ) -> Reply {
     let _place = place(&settings.shorts).await?;
-    let with_pass = pass.clone();
-    let fields = pass.map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
+    let fields = pass
+        .as_ref()
+        .map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
     let Event::State {
         unlocked,
         until,
@@ -910,11 +928,13 @@ async fn status(
         chat,
         laid,
         things,
+        log,
         whose,
         files,
         once_touch,
         approval,
         keys,
+        choice,
         password,
         with,
         session,
@@ -934,7 +954,7 @@ async fn status(
     }
     let mut approval = approval.map(|card| json!(card));
     let tasks = tasks.filter(|_| own == Some(true));
-    if let (Some(tasks), Some(pass)) = (tasks, &with_pass) {
+    if let (Some(tasks), Some(pass)) = (tasks, &pass) {
         tasks::settle_soon(settings, tasks, pass);
         if approval.is_none() {
             approval = tasks.card(&settings.account).await;
@@ -962,6 +982,13 @@ async fn status(
     if let (Some(things), Some(state)) = (things, state.as_object_mut()) {
         state.insert("things".into(), json!(things));
     }
+    // Without the number her door has nothing to choose, or can't say.
+    if let (Some(choice), Some(state)) = (choice, state.as_object_mut()) {
+        state.insert("choice".into(), json!(choice));
+    }
+    if let (Some(log), Some(pass), Some(state)) = (log, &pass, state.as_object_mut()) {
+        state.insert("log".into(), json!(log::number(settings, pass, log)));
+    }
     // An older door says none of these; then nothing about a password is offered.
     if let (Some(password), Some(with), Some(state)) = (password, with, state.as_object_mut()) {
         state.insert("password".into(), json!(password));
@@ -987,6 +1014,33 @@ async fn status(
         }
     }
     ok(state)
+}
+
+/// How much she thinks, and which levels there are. A door from before this says `bad_request`, and the page shows
+/// nothing of it.
+async fn choices(settings: &Settings, pass: Option<Pass>) -> Reply {
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("choices", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Choices { thinking } => ok(json!({"thinking": thinking})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// Another level, from his next message on. The answer is what the door says is set now, also when that is not the one
+/// he chose.
+async fn choose(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let Choose { thinking } = body_of(body).await?;
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let fields = json!({"pass": pass.secret(), "thinking": thinking});
+    match only(door::once(settings, Ask::new("choose", fields)).await?)? {
+        Event::Chosen {
+            thinking: Some(thinking),
+        } => ok(json!({"thinking": thinking})),
+        _ => Err(Refusal::Odd),
+    }
 }
 
 /// He has seen what she began, up to `mark`. Kept by the door, for all his devices.

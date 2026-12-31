@@ -35,13 +35,16 @@ html[data-front="next"] [data-settings-modal] [data-settings-back]:hover {
 /* ── Page frame (desktop pane, phone full-page Settings over dots, and headless side-bar host) ── */
 html[data-front="next"] [data-settings-page] {
   max-width: min(100%, 1040px);
-  padding-inline: max(16px, env(safe-area-inset-left, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
 }
 @media (min-width: 900px) {
   html[data-front="next"] [data-settings-page] {
     grid-template-columns: 248px minmax(0, 1fr);
     gap: 20px 32px;
     padding: 20px 24px 28px;
+    padding-left: max(24px, env(safe-area-inset-left, 0px));
+    padding-right: max(24px, env(safe-area-inset-right, 0px));
   }
   html[data-front="next"] [data-settings-page].settings-headless {
     grid-template-columns: minmax(0, 1fr);
@@ -50,6 +53,18 @@ html[data-front="next"] [data-settings-page] {
 }
 html[data-front="next"] .nxm-ground [data-settings-page] {
   padding-top: 8px;
+}
+
+/* Visible text selection across dark, light/Paper and true black (colours only; forced-colors keeps system Highlight). */
+@media not (forced-colors: active) {
+  html[data-front="next"] [data-settings-page] ::selection {
+    background: color-mix(in srgb, var(--accent) 38%, transparent);
+    color: var(--text);
+  }
+  html[data-front="next"][data-theme="light"] [data-settings-page] ::selection {
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
+    color: var(--text);
+  }
 }
 
 /* Search field */
@@ -64,6 +79,11 @@ html[data-front="next"] [data-settings-page] [data-settings-search] {
 }
 html[data-front="next"] [data-settings-page] [data-settings-search]:focus-visible {
   box-shadow: var(--nx-focus-ring);
+}
+@media not (forced-colors: active) {
+  html[data-front="next"] [data-settings-page] [data-settings-search]:focus-visible {
+    outline: none;
+  }
 }
 html[data-front="next"] [data-settings-page] [data-settings-search]::placeholder {
   color: var(--nx-placeholder);
@@ -111,13 +131,18 @@ html[data-front="next"] [data-settings-page] .snav-list .snav-group {
   box-shadow: var(--nx-edge), var(--nx-drop);
 }
 html[data-front="next"] [data-settings-page] .snav-list .snav-group > button {
-  border-radius: var(--nx-radius-chip);
+  border-radius: 0;
+  background: transparent;
   padding: 12px 10px;
+}
+html[data-front="next"] [data-settings-page] .snav-list .snav-group > button:is(:hover, :active) {
+  background: var(--nx-on);
 }
 html[data-front="next"] [data-settings-page] .snav-list .snav-group > button + button {
   border-top: 1px solid var(--nx-line);
-  border-start-start-radius: 0;
-  border-start-end-radius: 0;
+}
+html[data-front="next"] [data-settings-page] .snav-list .snav-group > button + button::before {
+  content: none;
 }
 
 /* ── Section body & typography ───────────────────────────────────────────────────────────────── */
@@ -143,6 +168,31 @@ html[data-front="next"] [data-settings-page] .sbody :is(.h2, h2, h3) {
 }
 html[data-front="next"] [data-settings-page] .sbody-only > div > [data-settings-section] + [data-settings-section] {
   border-top: 1px solid var(--nx-line);
+}
+/* Phone Settings already prints the group name (e.g. "Appearance") in the sticky header; visually hide the duplicate h1
+   while keeping it in the accessibility tree and focusable for onOpenAutoFocus. Account/privacy-data stay untouched. */
+@media (max-width: 767px) {
+  html[data-front="next"] :is([data-settings-modal], [data-shell="phone"]) [data-settings-page] .sbody-only:not(:has([data-settings-section="account"], [data-settings-section="privacy-data"])) .sbody-head h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+  html[data-front="next"] :is([data-settings-modal], [data-shell="phone"]) [data-settings-page] .sbody-only:not(:has([data-settings-section="account"], [data-settings-section="privacy-data"])) .sbody-head:not(:has(p, button)) {
+    min-height: 0;
+    gap: 0;
+  }
+  html[data-front="next"] :is([data-settings-modal], [data-shell="phone"]) [data-settings-page] .sbody-only:not(:has([data-settings-section="account"], [data-settings-section="privacy-data"])) .sbody-head + .sr-only + div {
+    padding-top: 12px;
+  }
+  html[data-front="next"] :is([data-settings-modal], [data-shell="phone"]) [data-settings-page] .sbody-only:not(:has([data-settings-section="account"], [data-settings-section="privacy-data"])) .sbody-head:not(:has(p, button)) + .sr-only + div {
+    padding-top: 0;
+  }
 }
 
 /* ── Account, passkey and two-step sections: COLOURS ONLY (no layout, size, order or radius change) ── */
@@ -188,9 +238,22 @@ html[data-front="next"] [data-settings-page] .ap h3 > button {
   min-height: 52px;
   border-radius: var(--nx-radius-chip);
 }
+html[data-front="next"] [data-settings-page] .ap h3 > button:hover:not([aria-expanded="true"]),
+html[data-front="next"] [data-settings-page] .ap-fonts > button:hover {
+  background: var(--nx-on);
+}
 html[data-front="next"] [data-settings-page] .ap [aria-expanded="true"] {
   background: var(--nx-card);
   box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-settings-page] .ap-hex:focus-visible {
+  background: var(--nx-on);
+  box-shadow: var(--nx-focus-ring);
+}
+@media not (forced-colors: active) {
+  html[data-front="next"] [data-settings-page] .ap-hex:focus-visible {
+    outline: none;
+  }
 }
 html[data-front="next"] [data-settings-page] .swatch > i,
 html[data-front="next"] [data-settings-page] .ap-three > button > i {
@@ -274,6 +337,31 @@ html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-s
 html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]), select, textarea):focus-visible {
   box-shadow: var(--nx-focus-ring);
 }
+@media not (forced-colors: active) {
+  html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) :is(input:not([type="checkbox"], [type="radio"], [type="color"], [type="range"]), select, textarea):focus-visible {
+    outline: none;
+  }
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) select option {
+  background-color: var(--elevated);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button.bg-brand {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button.bg-brand:hover:not(:disabled) {
+  opacity: 0.92;
+}
+html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button.bg-brand:disabled {
+  opacity: 1;
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text-muted);
+}
 html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button:not([role="switch"], [role="radio"], [role="checkbox"], .bg-surface) {
   border-radius: var(--nx-radius-chip);
 }
@@ -328,9 +416,21 @@ html[data-front="next"][data-motion="reduce"] [data-settings-page] .snav button 
   transition: none;
 }
 @media (forced-colors: active) {
-  html[data-front="next"] [data-settings-page] :is(.snav-list .snav-group, .seg, .ap-mode, [data-settings-search], [role="radiogroup"].bg-surface, kbd[data-keys], output, pre) {
+  html[data-front="next"] [data-settings-page] :is(.snav-list .snav-group, .seg, .ap-mode, .ap [aria-expanded="true"], [data-settings-search], [role="radiogroup"].bg-surface, kbd[data-keys], output, pre) {
     background-color: Canvas;
     background-image: none;
     box-shadow: none;
+  }
+  html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button.bg-brand {
+    background-color: ButtonFace;
+    background-image: none;
+    box-shadow: none;
+    color: ButtonText;
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+  html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-settings-section="account"], [data-settings-section="privacy-data"]) button.bg-brand:disabled {
+    color: GrayText;
+    outline-color: GrayText;
   }
 }

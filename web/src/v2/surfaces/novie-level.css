@@ -1,0 +1,25 @@
+/* How much she thinks (NovieLevel.tsx): a small word in her message box, and the slider behind it. */
+/* The letters of her newer pieces, 13 to 16 px, in rem: they follow the size he has set in his browser. */
+:root { --nt-letters-s: 0.8125rem; --nt-letters-m: 0.875rem; --nt-letters-l: 0.9375rem; --nt-letters-xl: 1rem }
+.nt-level { display: contents }
+.nt-box .comp-row .nt-level > button { flex: none; max-width: none; margin-inline-end: auto; min-height: 44px; color: var(--text-muted); font-size: var(--nt-letters-m); font-weight: 500 }
+.nt-box .comp-row .nt-level-word { display: flex; flex: none; align-items: center; min-height: 44px; margin-inline-end: auto; padding-inline: var(--sp-2); color: var(--text-muted); font-size: var(--nt-letters-m); white-space: nowrap }
+[data-slot="popover-content"].model-picker-pop.is-short { width: min(21.25rem, calc(100vw - 1.5rem)) }
+[data-slot="drawer-content"].model-picker-sheet.is-short { height: auto }
+.nt-levels { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; padding: var(--sp-2) var(--sp-4) var(--sp-4); overflow-y: auto }
+.nt-levels-head { display: flex; align-items: center; gap: var(--sp-3); min-height: 44px; color: var(--text); font-size: var(--nt-letters-l); font-weight: 600 }
+.nt-levels-now { margin-inline-start: auto; color: var(--text-muted); font-weight: 500 }
+.nt-levels-head > .model-picker-close { margin-inline: 0 -8px }
+.nt-levels-note { color: var(--text-muted); font-size: var(--nt-letters-m); line-height: 1.45; text-wrap: pretty }
+.nt-levels-note:empty { display: none }
+.nt-levels-note[data-novie-level-why] { color: var(--text) }
+/* A narrow box: the words keep its whole width, and the level gets the row of the buttons below them, as while she answers. That row costs the talk 44 px. On a low view (a phone's
+   keyboard, a phone on its side) and while a new device asks, that room is needed: then the level is not there, and the box is as it was. Not for her question: the page must not move while he reads that. */
+.nt-box { container: nt-box / inline-size }
+@container nt-box (max-width: 34.9375rem) {
+  :root[data-short-viewport] .nt-box .comp-row .nt-level, .nt:has([data-novie-new-device]) .nt-box .comp-row .nt-level { display: none }
+  :root:not([data-short-viewport]) .nt:not(:has([data-novie-new-device])) .composer:has(.nt-level) { flex-wrap: wrap }
+  :root:not([data-short-viewport]) .nt:not(:has([data-novie-new-device])) .composer:has(.nt-level) > textarea { flex: 1 0 100% }
+  :root:not([data-short-viewport]) .nt:not(:has([data-novie-new-device])) .composer:has(.nt-level) > .nt-plus ~ textarea { flex: 1 1 0 }
+  :root:not([data-short-viewport]) .nt:not(:has([data-novie-new-device])) .composer:has(.nt-level) > .comp-row { flex: 1 0 100%; display: flex; align-items: center }
+}
