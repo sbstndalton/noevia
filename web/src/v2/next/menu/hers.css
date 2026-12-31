@@ -68,3 +68,10 @@ html[data-front="next"] .nx-place-scroll > .nx-under { padding-inline: max(16px,
 html[data-front="next"] [data-workspace-sandbox="novies-place"] > :is(header, footer, [data-novies-place-notes]) { padding-inline: 0; border: 0; background: none }
 html[data-front="next"] [data-workspace-frame="novies-place"] { border-radius: var(--nx-radius-card); box-shadow: var(--nx-edge), var(--nx-drop) }
 html[data-front="next"] .phone-page [data-novies-place-caption] > .order-3 { padding-inline: 0 }
+/* Memory percent under Her place: calm, outline-free, readable in light and dark, phone 320/390 and German 200%. */
+html[data-front="next"] .nx-memory { display: flex; flex-direction: column; gap: var(--sp-2) }
+html[data-front="next"] .nx-memory-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--sp-2) }
+html[data-front="next"] .nx-memory-head { margin: 0 }
+html[data-front="next"] .nx-memory-val { color: var(--text); font-size: 0.9375rem; font-weight: 500; font-variant-numeric: tabular-nums }
+html[data-front="next"] .nx-memory-track { width: 100%; height: 6px; overflow: hidden; border: 0; border-radius: 999px; background: var(--nx-on-pane) }
+html[data-front="next"] .nx-memory-fill { height: 100%; border-radius: 999px; background: var(--nx-btn-main, var(--text)) }

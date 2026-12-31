@@ -4245,7 +4245,7 @@ http.createServer(async (req, res) => {
     return json({ error: 'not found' }, 404);
   }
   return json({ error: `stub: ${p}` }, 404);
-}).on('upgrade', novieScreen.upgrade).listen(PORT, '127.0.0.1', () => console.log(`v2 stub on http://127.0.0.1:${PORT}/ui-v2.html (dist ${DIST})`));
+}).on('upgrade', (req, s, head) => { if (!novieTab.upgrade?.(req, s, head)) novieScreen.upgrade(req, s, head); }).listen(PORT, '127.0.0.1', () => console.log(`v2 stub on http://127.0.0.1:${PORT}/ui-v2.html (dist ${DIST})`));
 
 // The stub never outlives what started it. A script that is killed (a timeout, a SIGKILL, the runner stopped) cannot close its stub, and a stub left
 // on the build host holds a port and CPU for the next run (it made chat_turn_nodeoff fail on the build host). So: a stop signal ends it, and so does the start

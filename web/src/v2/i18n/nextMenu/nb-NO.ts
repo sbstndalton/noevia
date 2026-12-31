@@ -114,6 +114,8 @@ export const NB_NO_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.rowPassword": "Et passord der ingen tilgangsnøkkel virker",
   "nextMenu.opens.rowOpen": "Hva som er åpent nå, og lukk alle andre",
   "nextMenu.opens.back": "Hva som åpner henne",
+  "nextMenu.place.memoryHeading": "Minne",
+  "nextMenu.place.memoryLabel": "Minne {percent} % fullt",
   "nextMenu.chatList.today": "I dag",
   "nextMenu.chatList.yesterday": "I går",
   "nextMenu.chatList.earlier": "Tidligere",

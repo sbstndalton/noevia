@@ -34,6 +34,7 @@ import { DiaryOnThisDay } from './DiaryOnThisDay';
 import { front } from '../front';
 import { DiaryTop, type DiaryPlace } from '../next/diary/DiaryTop';
 import { DiaryUnder } from '../next/diary/DiaryUnder';
+import { YesterdayCard } from '../next/diary/YesterdayCard';
 import { onDiaryWish, takeDiaryWish, tellDiaryDay } from '../next/diary/open';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
@@ -285,7 +286,7 @@ export function DiarySurface() {
   if (view === 'talk' && tab === 'journal') {
     return <>
       <DiaryTalk userId={userId} day={talkDay} today={today} evening={evening} onDay={setTalkDay}
-        top={topFor ? topFor('talk', talkDay) : undefined} under={topFor ? (talk, state) => <DiaryUnder key={talkDay} day={talkDay} today={today} talk={talk} state={state} refresh={revision} earlier={earlier} onEarlier={setEarlier} onPage={openPage} onDay={selectDay} /> : undefined}
+        top={topFor ? <>{topFor('talk', talkDay)}{talkDay === today && !evening && <YesterdayCard day={shiftDay(today, -1)} onOpen={selectDay} />}</> : undefined} under={topFor ? (talk, state) => <DiaryUnder key={talkDay} day={talkDay} today={today} talk={talk} state={state} refresh={revision} earlier={earlier} onEarlier={setEarlier} onPage={openPage} onDay={selectDay} /> : undefined}
         onNewDay={(now, before) => { setToday(now); setEditing((d) => (d === today ? now : d)); setDay(now); setEvening(before); }} onPage={openPage}
         offers={<><StorageBanner storage={storage} /><ImportOfferNote storage={storage} onOpen={() => openSettingsPage('Integrations')} />{offers}</>}
         onCalendar={() => { changeMonth(talkDay.slice(0, 7)); setRestore(talkDay === today ? null : talkDay); setView('calendar'); }} />

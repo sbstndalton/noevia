@@ -21,7 +21,7 @@ pub mod pin;
 mod relay;
 mod vnc;
 
-pub use relay::{accept_key, page_socket, show, turn_away, Pace, PageSocket};
+pub use relay::{accept_key, close_quiet, page_socket, show, show_card, turn_away, Pace, PageSocket};
 pub use vnc::{pinned, sign_in, Password, Screen};
 
 /// Why a view ended, or never began.

@@ -7,7 +7,8 @@ import type { ThemeChoice } from '../shell/theme';
 // choosing light / dark / system in v2 Settings saves it back via PUT /api/profile/appearance while preserving classic's palettes.
 
 const LOCAL_CHOICE_KEY = 'noevia.v2.theme';
-const importedKey = (userId: string) => `noevia.v2.appearance-imported:${userId}`;
+const NEXT_CHOICE_KEY = 'noevia.v2.themeNext';
+const importedKey = (userId: string, next = false) => `noevia.v2.${next ? 'appearance-imported-next' : 'appearance-imported'}:${userId}`;
 const isChoice = (v: unknown): v is ThemeChoice => v === 'light' || v === 'dark' || v === 'system';
 
 const CLASSIC_PALETTES = ['warm', 'cool', 'neutral', 'sage', 'iris'] as const;
@@ -16,7 +17,7 @@ const isPalette = (v: unknown): v is ClassicPalette => typeof v === 'string' && 
 
 export type ImportOutcome = 'imported' | 'already' | 'kept-local' | 'nothing-saved' | 'failed';
 
-// One read per account at a time: the shell can mount twice while the first answer is still on its way, and each mount asks from the same effect.
+// One read per account and face at a time: the shell can mount twice while the first answer is still on its way, and each mount asks from the same effect.
 const reading = new Map<string, Promise<ImportOutcome>>();
 const paletteCache = new Map<string, { light: ClassicPalette; dark: ClassicPalette }>();
 
@@ -28,19 +29,22 @@ function rememberPalettes(userId: string, saved: unknown) {
   }
 }
 
-export function importAccountAppearance(userId: string, apply: (choice: ThemeChoice) => void): Promise<ImportOutcome> {
+export function importAccountAppearance(userId: string, apply: (choice: ThemeChoice) => void, next = false): Promise<ImportOutcome> {
   if (!userId) return Promise.resolve('failed');
-  const running = reading.get(userId);
+  const slot = `${next ? 'next' : 'today'}:${userId}`;
+  const running = reading.get(slot);
   if (running) return running;
-  const run = importOnce(userId, apply).finally(() => reading.delete(userId));
-  reading.set(userId, run);
+  const run = importOnce(userId, apply, next).finally(() => reading.delete(slot));
+  reading.set(slot, run);
   return run;
 }
 
-async function importOnce(userId: string, apply: (choice: ThemeChoice) => void): Promise<ImportOutcome> {
-  if (safeLocal.get(importedKey(userId)) !== null) return 'already';
-  const done = (outcome: ImportOutcome): ImportOutcome => { safeLocal.set(importedKey(userId), '1'); return outcome; };
-  if (safeLocal.get(LOCAL_CHOICE_KEY) !== null) return done('kept-local');
+async function importOnce(userId: string, apply: (choice: ThemeChoice) => void, next: boolean): Promise<ImportOutcome> {
+  const localKey = next ? NEXT_CHOICE_KEY : LOCAL_CHOICE_KEY;
+  const flagKey = importedKey(userId, next);
+  if (safeLocal.get(flagKey) !== null) return 'already';
+  const done = (outcome: ImportOutcome): ImportOutcome => { safeLocal.set(flagKey, '1'); return outcome; };
+  if (safeLocal.get(localKey) !== null) return done('kept-local');
   let saved: unknown;
   try {
     const response = await apiFetch('/api/profile/appearance');
@@ -48,8 +52,8 @@ async function importOnce(userId: string, apply: (choice: ThemeChoice) => void):
     saved = await response.json();
   } catch { return 'failed'; }
   rememberPalettes(userId, saved);
-  // A choice made in v2 while the answer was on its way wins.
-  if (safeLocal.get(LOCAL_CHOICE_KEY) !== null) return done('kept-local');
+  // A choice made in this face while the answer was on its way wins.
+  if (safeLocal.get(localKey) !== null) return done('kept-local');
   if (saved === null) return done('nothing-saved');
   const theme = (saved as { theme?: unknown } | null)?.theme;
   if (!isChoice(theme)) return 'failed';
