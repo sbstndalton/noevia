@@ -12,7 +12,7 @@ import { listenFinger } from '../lib/dots/finger';
 import { useShown } from '../lib/dots/shown';
 import { behindTask } from '../lib/dots/steps';
 import { useSkyWithCodeLights } from './code/lights-ui';
-import type { SkyPicture, SkyProps } from './Sky';
+import { clearSkySilhouette, reserveSkyRoom, staticRect, type SkyPicture, type SkyProps } from './Sky';
 
 const EMPTY_TASKS: readonly TaskItem[] = [];
 const EMPTY_DONE: readonly string[] = [];
@@ -164,6 +164,7 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
   const [words] = useState(() => new Words(() => talk.current?.scrollTop ?? 0));
   const wasDiary = useRef(false);
   const wasKnown = useRef(known);
+  const mountedRef = useRef(lastPicture() !== null);
   const scrolledAt = useRef(-Infinity);
   const storeLights = useTaskLights();
   asksRef.current = asks;
@@ -171,6 +172,8 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
   const taskNow = useShown(behindTask(task ?? null, rawWorks));
   const picture = task !== undefined ? taskNow.picture : rawPicture;
   const works = task !== undefined ? taskNow.works : rawWorks;
+  const pictureRef = useRef<SkyPicture>(picture);
+  pictureRef.current = picture;
 
   const isDiary = picture === 'moon';
   const baseTasks = tasks !== undefined ? tasks : storeLights.tasks;
@@ -187,7 +190,7 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
     wasKnown.current = effectiveKnown;
   }, [isDiary, effectiveKnown]);
 
-  const look = useRef(() => {
+  const look = useRef((placeCanvas = true) => {
     const g = it.current?.ground();
     if (!g) return;
     const { scroll, stage: stageEl, floor: floorEl } = skyParts(g.el);
@@ -200,35 +203,46 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
     // Its room at the top of what scrolls (tokens.css): none on a low view, with large letters, and without dots.
     g.el.toggleAttribute('data-sky-on', startH > 0);
     g.el.style.setProperty('--sky-h', `${startH}px`);
-    const above = stageEl && scroll ? stageEl.getBoundingClientRect().top + scroll.scrollTop - scroll.getBoundingClientRect().top : 0;
+    const above = stageEl && scroll ? staticRect(stageEl, g.root).top + scroll.scrollTop - staticRect(scroll, g.root).top : 0;
     g.el.style.setProperty('--sky-above', `${Math.max(0, Math.round(above))}px`);
-    const col = scroll?.getBoundingClientRect() ?? stageEl?.getBoundingClientRect() ?? g.el.getBoundingClientRect();
+    if (!placeCanvas) {
+      // Cold mount before MovingBackground's effects have set picture=shownPic: keep neutral still silhouette until useEffect paints the true canvas (0 empty frames, 0 half-sun flash).
+      reserveSkyRoom(g.el, pictureRef.current, asksRef.current);
+      return;
+    }
+    const col = staticRect(scroll ?? stageEl ?? g.el, g.root);
     const sx = col.left - g.x;
     const sw = col.width;
-    const edge = scroll ? scroll.getBoundingClientRect().top - g.y : Math.max(0, col.top - g.y);
-    const floor = g.whole ? g.height : floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
+    const edge = scroll ? staticRect(scroll, g.root).top - g.y : Math.max(0, col.top - g.y);
+    const floor = g.whole ? g.height : floorEl ? Math.min(g.height, staticRect(floorEl, g.root).top - g.y) : g.height;
     const free = Math.max(0, floor - edge);
     if (stageEl?.hasAttribute('data-sky-cover')) {
       // Her screen stands where the picture would: the picture keeps behind it, so only the stars are seen. None with large letters, as on every page.
-      const at = stageEl.getBoundingClientRect();
+      const at = staticRect(stageEl, g.root);
       it.current?.place({ x: at.left - g.x, width: at.width, top: at.top - g.y, height: skyH ? at.height : 0, floor, edge });
     } else if (stageEl) {
       // From the top of what scrolls, as on his page; the room only says where the words begin.
-      const sr = stageEl.getBoundingClientRect();
+      const sr = staticRect(stageEl, g.root);
       const top = Math.max(0, scroll ? edge : sr.top - g.y);
-      const h = Math.max(0, Math.min(floor - top, skyH || sr.height));
+      const h = low || letter > 20 ? 0 : Math.max(0, Math.min(floor - top, skyH || sr.height));
       it.current?.place({ x: sx, width: sw, top, height: h, floor, edge });
     } else {
-      it.current?.place({ x: sx, width: sw, top: edge, height: skyH || pictureHeight(width, height, free), floor, edge });
+      it.current?.place({ x: sx, width: sw, top: edge, height: low || letter > 20 ? 0 : (skyH || pictureHeight(width, height, free)), floor, edge });
     }
   });
 
   useLayoutEffect(() => {
-    look.current();
+    look.current(mountedRef.current || lastPicture() !== null);
     if (asks) it.current?.finger(null);
   });
   useEffect(() => {
     const g = it.current?.ground();
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      look.current(true);
+    }
+    if (g) clearSkySilhouette(g.root);
+    else clearSkySilhouette();
     if (!g || typeof ResizeObserver === 'undefined') return undefined;
     const { el } = g;
     const unwatch = watchSky(el, {
@@ -257,6 +271,7 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
     });
     return () => {
       unwatch();
+      clearSkySilhouette(g.root);
       el.removeAttribute('data-sky-on');
       el.style.removeProperty('--sky-h');
       el.style.removeProperty('--sky-above');
