@@ -1641,7 +1641,7 @@ export function ModelPicker({ project = null, chatModel, className, statusText, 
   const shownLevel = headerLine ? effort : (statusText ? '' : effort);
   const shownLabel = statusText ? `${statusText} — ${label}` : label;
   if (useT3) {
-    return <ChatScreenModelSelector project={project} chatModel={chatModel} className={className} />;
+    return <ChatScreenModelSelector project={project} chatModel={chatModel} className={className} statusText={statusText} headerLine={headerLine} />;
   }
   return (
     <ModelMenu label={shownLabel} name={shownName} tag={shownTag} level={shownLevel} statusText={headerLine ? statusText : undefined} title={t('chat.model.title')} hint={t('chat.model.drawerHint')} className={className} headerLine={headerLine}>

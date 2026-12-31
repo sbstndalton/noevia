@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Chromium QA verification + screenshots for Screen 4: H15 stateless ProviderModelPicker on Noevia screens.
-// Verifies 390x844 (mobile touch) and 1440x900 (desktop) in Dark and Paper (light/matcha) themes:
-//   - Chat (?t3ModelSelector=1): opens native popover, Home listed #1 before Auto/Cloud, selects model + effort, Escape closes.
-//   - Agents (#/agents): renders H15 picker in TasksPanel & + menu with Home #1.
-//   - Diary (#/diary): home-only wall (0 Cloud, 0 Auto, 0 /api/providers* requests).
+// Chromium QA verification + screenshots for Screen 4: H15 stateless ProviderModelPicker on Chat & Projects.
+// Verifies 390x844 (mobile touch) and 1440x900 (desktop) in Dark and Paper/Matcha light themes:
+//   - Chat (?t3ModelSelector=1): verifies active theme/preset, opens native popover, Home listed #1 before Auto/Cloud,
+//     selects model, Escape closes.
+//   - Diary (#/diary): verifies ZERO cloud model picker / ZERO [data-model-selector-scope] controls and ZERO /api/providers* fetches.
 //   - Zero page errors, zero horizontal overflow, >=44px touch targets at 390x844.
 // Usage: npm run build && QA_SHOTS=<dir> node qa/v2-t3-model-selector.cjs
 'use strict';
@@ -32,9 +32,7 @@ async function startStub() {
       QA_DIST: DIST,
       QA_PER_CHAT_MODEL: '1',
       QA_AI_PANE: '1',
-      AGENTS_BACKEND: '1',
-      QA_AGENT_STATES: '1',
-      QA_HARNESSES: '1',
+      QA_DIARY_TALK: '1',
     },
     stdio: 'ignore',
   });
@@ -80,8 +78,8 @@ const VIEWPORTS = [
 ];
 
 const THEMES = [
-  { name: 'dark', colorScheme: 'dark', themeValue: 'dark', family: 'burgundy' },
-  { name: 'paper', colorScheme: 'light', themeValue: 'light', family: 'matcha' },
+  { name: 'dark', colorScheme: 'dark', themeValue: 'dark', preset: 'burgundy', appearance: { preset: 'burgundy', trueBlack: true } },
+  { name: 'paper', colorScheme: 'light', themeValue: 'light', preset: 'matcha', appearance: { preset: 'matcha', trueBlack: false } },
 ];
 
 async function runCase(browser, base, vp, theme) {
@@ -95,17 +93,30 @@ async function runCase(browser, base, vp, theme) {
     reducedMotion: 'reduce',
     locale: 'en-US',
   });
-  await ctx.addInitScript(({ themeValue, family }) => {
+  await ctx.addInitScript(({ themeValue, appearance }) => {
     try {
       localStorage.setItem('noevia.v2.theme', JSON.stringify(themeValue));
-      localStorage.setItem('noevia.v2.family', JSON.stringify(family));
+      localStorage.setItem('noevia.v2.themeNext', JSON.stringify(themeValue));
+      localStorage.setItem('noevia.v2.appearance', JSON.stringify(appearance));
+      localStorage.setItem('noevia.v2.appearanceNext', JSON.stringify(appearance));
       localStorage.setItem('noevia.v2.t3ModelSelector', '1');
     } catch { /* ignore */ }
   }, theme);
 
   const page = await ctx.newPage();
   const pageErrors = [];
+  let diaryProviderHits = [];
+  let watchingDiary = false;
   page.on('pageerror', (e) => pageErrors.push(String(e)));
+  page.on('request', (req) => {
+    if (!watchingDiary) return;
+    try {
+      const p = new URL(req.url()).pathname;
+      if (p.startsWith('/api/providers') || p.startsWith('/api/cli-providers')) {
+        diaryProviderHits.push(p);
+      }
+    } catch { /* ignore */ }
+  });
 
   try {
     await page.goto(`${base}/ui-v2.html?t3ModelSelector=1#/chat`);
@@ -115,6 +126,14 @@ async function runCase(browser, base, vp, theme) {
     const trigger = page.locator('[data-model-selector-scope="chat"] [data-chat-provider-model-picker="true"]').first();
     await trigger.waitFor({ state: 'visible', timeout: 15000 });
     await page.waitForTimeout(300);
+
+    // Verify theme & preset genuinely applied (no ignored noevia.v2.family key).
+    const appliedTheme = await page.evaluate(() => ({
+      theme: document.documentElement.dataset.theme || '',
+      preset: document.documentElement.dataset.preset || '',
+    }));
+    check(appliedTheme.theme === theme.themeValue, `${tag} theme applied (${appliedTheme.theme})`);
+    check(appliedTheme.preset === theme.preset, `${tag} preset applied (${appliedTheme.preset})`);
 
     // Touch target & overflow check on closed Chat screen.
     const preMetrics = await page.evaluate(() => {
@@ -167,15 +186,25 @@ async function runCase(browser, base, vp, theme) {
     });
     check(closedAfterEsc, `${tag} chat: Escape closes popover cleanly`);
 
-    // Check Agents screen (#/agents) renders Tasks H15 picker cleanly.
-    await page.goto(`${base}/ui-v2.html?t3ModelSelector=1#/agents`);
-    await page.waitForTimeout(600);
-    const agentsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    check(agentsOverflow <= 0, `${tag} agents: zero horizontal overflow (${agentsOverflow})`);
-    await shot(page, `s4-agents-${tag}`);
+    // Check Diary screen (#/diary) has ZERO cloud model picker / ZERO unwired picker and ZERO /api/providers* fetches.
+    diaryProviderHits = [];
+    watchingDiary = true;
+    await page.goto(`${base}/ui-v2.html?t3ModelSelector=1#/diary`);
+    await page.waitForTimeout(800);
+    watchingDiary = false;
+
+    const diaryState = await page.evaluate(() => ({
+      pickerCount: document.querySelectorAll('[data-chat-provider-model-picker="true"], [data-model-selector-scope]').length,
+      overflow: document.documentElement.scrollWidth - window.innerWidth,
+    }));
+    check(diaryState.pickerCount === 0, `${tag} diary: zero unwired/cloud model pickers (${diaryState.pickerCount})`);
+    check(diaryProviderHits.length === 0, `${tag} diary: zero /api/providers* fetches (${JSON.stringify(diaryProviderHits)})`);
+    check(diaryState.overflow <= 0, `${tag} diary: zero horizontal overflow (${diaryState.overflow})`);
+    await shot(page, `s4-diary-${tag}`);
 
     check(pageErrors.length === 0, `${tag}: zero page errors (${pageErrors.join('; ')})`);
   } finally {
+    watchingDiary = false;
     await ctx.close();
   }
 }
@@ -194,7 +223,7 @@ async function main() {
     await browser.close();
     await stopStub(child);
   }
-  console.log(failed ? `FAILED (${failed} check(s))` : 'ALL QA CHECKS PASSED');
+  console.log(failed ? `FAILED (${failed} check(s))` : 'PASS: all Screen 4 QA checks passed');
   process.exit(failed ? 1 : 0);
 }
 

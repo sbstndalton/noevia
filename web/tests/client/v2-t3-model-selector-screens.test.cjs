@@ -6,8 +6,8 @@
 //      and stale cloud IDs never leak cloud labels.
 //   3. Novie is NEVER swapped on her own screen (NovieChat/NovieScreenCard untouched; task_helper refuses novie_self).
 //   4. Zero T3 runtime/store/transport imports anywhere in web/src/v2/.
-//   5. Real keyboard & click open/select/effort/Escape behavior across Chat (behind clean toggle),
-//      Projects/Workspace, Agents (AgentDraft), Tasks (TasksPanel), Code (CodeBox), and Diary (DiaryTalk).
+//   5. Real keyboard & click open/select/effort/Escape behavior on Chat (behind clean toggle) & Projects/Workspace.
+//   6. Zero unwired/dead pickers on DiaryTalk, AgentDraft, EverythingFeed, TasksPanel, and CodeBox.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -347,86 +347,104 @@ test('ModelPicker toggle: legacy DOM stays intact when OFF, switches cleanly to 
   });
 });
 
-test('Agents (AgentDraft), Tasks (TasksPanel), and Code (CodeBox) all mount H15 ProviderModelPicker with Home #1', async () => {
-  const { handler } = catalogHandler();
-  await withDom(server, { role: 'admin', handler }, async (d) => {
+test('reverted surfaces carry zero dead/unwired model pickers', () => {
+  const reverted = [
+    'DiaryTalk.tsx',
+    'AgentDraft.tsx',
+    'EverythingFeed.tsx',
+    'TasksPanel.tsx',
+    'CodeBox.tsx',
+  ];
+  for (const name of reverted) {
+    const src = fs.readFileSync(path.join(WEB_SRC_V2, 'surfaces', name), 'utf8');
+    assert.doesNotMatch(src, /ScreenModelSelector|ProviderModelPicker|model-selector/, `${name} must not mount an unwired model picker`);
+  }
+});
+
+test('ChatScreenModelSelector enforces feature flags and owner gate before fetching providers, and preserves statusText/headerLine', async () => {
+  // 1. aiProviders flag OFF: zero /api/providers* fetches even when project is set, 0 cloud options.
+  const flagsOff = catalogHandler({
+    project: { id: 'p1', name: 'Demo', routing: 'auto', model: null, provider: 'default' },
+  });
+  const flagsOffHandler = (rel, method, body) => {
+    const p = rel.split('?')[0];
+    if (p === '/api/features') {
+      flagsOff.requests.push({ path: p, method });
+      return { flags: { codeHarness: true, perChatModel: true, aiPane: true, aiProviders: false } };
+    }
+    return flagsOff.handler(rel, method, body);
+  };
+  await withDom(server, { role: 'admin', handler: flagsOffHandler }, async (d) => {
     (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
     (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+    const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
-    const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx');
-    const { AgentDraft } = await d.ssr('/src/v2/surfaces/AgentDraft.tsx');
-    const { TasksPanel } = await d.ssr('/src/v2/surfaces/TasksPanel.tsx');
-    const { CodeBox } = await d.ssr('/src/v2/surfaces/CodeBox.tsx');
-
-    const wrap = (node) =>
+    const project = { id: 'p1', name: 'Demo', routing: 'auto', model: null, provider: 'default' };
+    await d.mount(
       d.React.createElement(
         SessionContext.Provider,
         { value: { user: { id: 'u1', username: 'owner', displayName: 'Owner', role: 'admin', diaryEnabled: false }, logout: async () => {}, setDiaryEnabled: () => {} } },
-        d.React.createElement(ActiveTasksProvider, null, node),
-      );
+        d.React.createElement(WorkspaceProvider, null,
+          d.React.createElement(ModelPicker, { useT3Picker: true, project })),
+      ),
+    );
+    await d.waitFor(() => d.qa('[data-model-picker-content] button').length >= 4, { what: 'home-only options when aiProviders off' });
+    await d.settle(150);
+    const providerHits = flagsOff.requests.filter((r) => r.path.startsWith('/api/providers') || r.path.startsWith('/api/cli-providers'));
+    assert.equal(providerHits.length, 0, `aiProviders=false must make 0 provider fetches, got: ${JSON.stringify(providerHits)}`);
+    assert.equal(d.qa('[data-model-picker-content] > [role="group"][aria-label="Cloud"]').length, 0, 'no Cloud group when aiProviders=false');
+  });
 
-    // 1. AgentDraft (scope="tasks")
-    await d.mount(wrap(d.React.createElement(AgentDraft, {})));
-    await d.waitFor(() => d.qa('[data-model-selector-scope="tasks"] [data-model-picker-content] button').length >= 4, { what: 'AgentDraft H15 options' });
-    assert.equal(d.q('[data-model-selector-scope="tasks"] [data-model-picker-content] > [role="group"]').getAttribute('aria-label'), 'Home');
+  // 2. Non-owner (member) with project set and flags ON: zero /api/providers* fetches, 0 cloud options.
+  const member = catalogHandler({
+    project: { id: 'p1', name: 'Demo', routing: 'auto', model: null, provider: 'default' },
+  });
+  await withDom(server, { role: 'member', handler: member.handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+    const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    const project = { id: 'p1', name: 'Demo', routing: 'auto', model: null, provider: 'default' };
+    await d.mount(
+      d.React.createElement(
+        SessionContext.Provider,
+        { value: { user: { id: 'u2', username: 'member', displayName: 'Member', role: 'member', diaryEnabled: false }, logout: async () => {}, setDiaryEnabled: () => {} } },
+        d.React.createElement(WorkspaceProvider, null,
+          d.React.createElement(ModelPicker, { useT3Picker: true, project })),
+      ),
+    );
+    await d.waitFor(() => d.qa('[data-model-picker-content] button').length >= 4, { what: 'home-only options for member' });
+    await d.settle(150);
+    const providerHits = member.requests.filter((r) => r.path.startsWith('/api/providers') || r.path.startsWith('/api/cli-providers'));
+    assert.equal(providerHits.length, 0, `member must make 0 provider fetches, got: ${JSON.stringify(providerHits)}`);
+    assert.equal(d.qa('[data-model-picker-content] > [role="group"][aria-label="Cloud"]').length, 0, 'no Cloud group for member');
+  });
 
-    // 2. TasksPanel (scope="tasks")
-    await d.mount(wrap(d.React.createElement(TasksPanel, {
-      runs: [],
-      feedItems: [],
-      onOpenRun: () => {},
-      onCancelRun: async () => {},
-      onArchiveRun: async () => {},
-      onRefresh: async () => {},
-    })));
-    await d.waitFor(() => d.qa('[data-model-selector-scope="tasks"] [data-model-picker-content] button').length >= 4, { what: 'TasksPanel H15 options' });
-    assert.equal(d.q('[data-model-selector-scope="tasks"] [data-model-picker-content] > [role="group"]').getAttribute('aria-label'), 'Home');
-
-    // 3. CodeBox (scope="code")
-    const codeState = {
-      enabled: true,
-      sandboxed: true,
-      networkState: 'available',
-      repositories: [{ id: 'demo-repo' }],
-      harnesses: [{ id: 'auto', label: 'Auto' }],
-      capabilities: ['read_repository'],
-      preparations: [],
-    };
-    const codeForm = {
-      text: '',
-      setText: () => {},
-      repository: 'demo-repo',
-      chooseFolder: () => {},
-      capabilities: ['read_repository'],
-      toggle: () => {},
-      online: true,
-      network: false,
-      sites: [],
-      domains: '',
-      asksSites: false,
-      offered: [],
-      preparation: 'none',
-      readPlan: false,
-      harness: 'auto',
-      choose: () => {},
-      takeTo: () => {},
-      held: false,
-      paused: false,
-      noRepositories: false,
-      noHarnesses: false,
-      needsFolder: false,
-      ready: false,
-      start: async () => {},
-    };
-    await d.mount(wrap(d.React.createElement(CodeBox, {
-      state: codeState,
-      form: codeForm,
-      busy: '',
-      placeholder: 'Describe a code task',
-      onNoFolder: () => {},
-      onWriting: () => {},
-    })));
-    await d.waitFor(() => d.qa('[data-model-selector-scope="code"] [data-model-picker-content] button').length >= 4, { what: 'CodeBox H15 options' });
-    assert.equal(d.q('[data-model-selector-scope="code"] [data-model-picker-content] > [role="group"]').getAttribute('aria-label'), 'Home');
+  // 3. statusText + headerLine preserved on /next Chat when useT3Picker is ON.
+  const headerCase = catalogHandler();
+  await withDom(server, { role: 'admin', handler: headerCase.handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+    const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    await d.mount(
+      d.React.createElement(
+        SessionContext.Provider,
+        { value: { user: { id: 'u1', username: 'owner', displayName: 'Owner', role: 'admin', diaryEnabled: false }, logout: async () => {}, setDiaryEnabled: () => {} } },
+        d.React.createElement(WorkspaceProvider, null,
+          d.React.createElement(ModelPicker, {
+            useT3Picker: true,
+            statusText: 'Writing…',
+            headerLine: true,
+            chatModel: { choice: null, onChoose: () => {} },
+          })),
+      ),
+    );
+    await d.waitFor(() => d.q('[data-screen-model-selector][data-header-line="true"]'), { what: 'headerLine wrapper' });
+    assert.equal(d.q('[data-model-status-text]').textContent, 'Writing…', 'statusText visibly rendered');
+    assert.match(d.q('[data-chat-provider-model-picker="true"]').getAttribute('aria-label'), /Writing…/, 'statusText preserved in aria-label');
   });
 });

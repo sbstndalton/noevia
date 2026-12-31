@@ -15,6 +15,7 @@ import { invalidateReasoningSettings } from '../../shared/model-reads';
 import { useModelsChanged } from '../../shared/models-changed';
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { SessionContext } from '../data/session';
+import { useFeature } from '../data/features';
 import { useWorkspace } from '../data/workspace';
 import { AUTO_CHOICE, type ChatEffort, type ChatModelChoice } from '../lib/chat-model-choice';
 import { ProviderModelPicker, type ModelSelection } from './model-selector';
@@ -39,6 +40,10 @@ export interface ScreenModelSelectorProps<S extends ScreenScope = ScreenScope> {
     meta: { homeModelName: string | null; cloudWireModel: string | null; cloudSource: string | null },
   ) => void;
   settingLabel?: string;
+  /** Optional live status text (e.g. "Writing…" / "Waiting for answer") preserved alongside the picker. */
+  statusText?: string;
+  /** Compact header-line appearance used in /next Chat's top header bar. */
+  headerLine?: boolean;
   disabled?: boolean;
   effort?: string | null;
   onEffortChange?: (effort: string) => void;
@@ -53,6 +58,8 @@ export interface ScreenModelSelectorProps<S extends ScreenScope = ScreenScope> {
   className?: string;
   /** Optional callback whenever the resolved adapter updates (useful for translating saved chat/project choices). */
   onAdapterChange?: (adapter: ScreenModelAdapterResult<S>) => void;
+  /** Optional callback receiving the gated live provider list (never invoked for Diary or closed cloud gates). */
+  onProvidersChange?: (providers: readonly Provider[]) => void;
 }
 
 interface LiveCatalogState {
@@ -152,23 +159,33 @@ export function ScreenModelSelector<S extends ScreenScope>({
   selectedModelId,
   onSelect,
   settingLabel,
+  statusText,
+  headerLine = false,
   disabled = false,
   effort = null,
   onEffortChange,
-  allAtHome = false,
-  cloudEnabled = true,
+  allAtHome,
+  cloudEnabled,
   projectDefault = false,
   compact = false,
   hideWhenEmpty = false,
   catalogOverride,
   className,
   onAdapterChange,
+  onProvidersChange,
 }: ScreenModelSelectorProps<S>) {
   const session = useContext(SessionContext);
+  const aiPane = useFeature('aiPane');
+  const aiProviders = useFeature('aiProviders');
+  const featuresAllowCloud = aiPane.on && aiProviders.on;
   const rootRef = useRef<HTMLDivElement>(null);
   const isOwner = catalogOverride?.isOwner ?? (session?.user?.role === 'admin');
-  const effectiveCloud = scope === 'diary' ? false : cloudEnabled;
-  const effectiveAllAtHome = scope === 'diary' ? true : allAtHome;
+  const effectiveCloud = scope === 'diary'
+    ? false
+    : catalogOverride
+      ? (cloudEnabled === true)
+      : (cloudEnabled ?? featuresAllowCloud) && featuresAllowCloud;
+  const effectiveAllAtHome = scope === 'diary' ? true : (Boolean(allAtHome) || !effectiveCloud);
 
   const live = useScreenModelCatalog(scope, {
     skipFetch: Boolean(catalogOverride),
@@ -176,6 +193,16 @@ export function ScreenModelSelector<S extends ScreenScope>({
     cloudEnabled: effectiveCloud,
     allAtHome: effectiveAllAtHome,
   });
+
+  useEffect(() => {
+    if (!onProvidersChange) return;
+    if (scope === 'diary' || !isOwner || !effectiveCloud || effectiveAllAtHome) {
+      onProvidersChange([]);
+      return;
+    }
+    const list = catalogOverride ? catalogOverride.providers : live.providers;
+    onProvidersChange(Array.isArray(list) ? list : []);
+  }, [onProvidersChange, scope, isOwner, effectiveCloud, effectiveAllAtHome, catalogOverride, live.providers]);
 
   const adapter = useMemo(
     () => createScreenModelAdapter(scope, {
@@ -258,20 +285,29 @@ export function ScreenModelSelector<S extends ScreenScope>({
     return null;
   }
 
+  const resolvedSettingLabel = settingLabel
+    ?? (scope === 'diary' ? 'Diary home model' : statusText ? `${statusText} — Model` : 'Model');
+
   return (
     <div
       ref={rootRef}
       data-screen-model-selector={compact ? 'compact' : scope}
       data-model-selector-scope={scope}
+      data-header-line={headerLine ? 'true' : undefined}
       className={className}
       onKeyDown={handleKeyDown}
     >
+      {statusText && (
+        <span data-model-status-text="" className="screen-model-status">
+          {statusText}
+        </span>
+      )}
       <ProviderModelPicker
         models={adapter.models}
         allowAuto={adapter.allowAuto}
         selectedModelId={selectedModelId}
         onSelect={handleSelect}
-        settingLabel={settingLabel ?? (scope === 'diary' ? 'Diary home model' : 'Model')}
+        settingLabel={resolvedSettingLabel}
         disabled={disabled}
         effort={effort}
         onEffortChange={onEffortChange}
@@ -285,13 +321,17 @@ export function ChatScreenModelSelector({
   project = null,
   chatModel,
   className,
-  allAtHome = false,
-  cloudEnabled = true,
+  statusText,
+  headerLine = false,
+  allAtHome,
+  cloudEnabled,
   catalogOverride,
 }: {
   project?: Project | null;
   chatModel?: { choice: ChatModelChoice | null; onChoose: (choice: ChatModelChoice) => void; onClear?: () => void };
   className?: string;
+  statusText?: string;
+  headerLine?: boolean;
   allAtHome?: boolean;
   cloudEnabled?: boolean;
   catalogOverride?: Omit<ScreenCatalogInput, 'allAtHome' | 'cloudEnabled' | 'projectDefault'>;
@@ -301,16 +341,9 @@ export function ChatScreenModelSelector({
   const [providers, setProviders] = useState<Provider[]>([]);
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    if (catalogOverride) {
-      setProviders([...(catalogOverride.providers ?? [])]);
-      return;
-    }
-    if (!project) return;
-    let live = true;
-    fetchProviders().then((r) => { if (live) setProviders(r.providers); }).catch(() => undefined);
-    return () => { live = false; };
-  }, [catalogOverride, project]);
+  const handleProvidersChange = useCallback((next: readonly Provider[]) => {
+    setProviders(next.length ? [...next] : []);
+  }, []);
 
   const currentEffort: ChatEffort | null = (chatModel?.choice?.effort ?? (project?.reasoningEffort as ChatEffort | undefined) ?? null);
   const selectedModelId = useMemo(() => {
@@ -379,6 +412,8 @@ export function ChatScreenModelSelector({
       scope="chat"
       selectedModelId={selectedModelId}
       onSelect={handleSelect}
+      statusText={statusText}
+      headerLine={headerLine}
       effort={currentEffort === 'low' || currentEffort === 'high' ? currentEffort : null}
       onEffortChange={handleEffortChange}
       allAtHome={allAtHome}
@@ -388,6 +423,7 @@ export function ChatScreenModelSelector({
       catalogOverride={catalogOverride}
       className={className}
       onAdapterChange={setAdapter}
+      onProvidersChange={handleProvidersChange}
     />
   );
 }
