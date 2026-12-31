@@ -18,10 +18,10 @@ use crate::env::Env;
 use crate::plan::{ChildSpec, Launch, OwnerLoopKeypair, StoreToken};
 
 /// The front's share of Docker's default 10 s stop: Core keeps 2 s for its shutdown hooks (#3276). The
-/// front drains in-flight requests for 5 s itself (noevia-server main.rs `DRAIN`), so it gets a
-/// second more before it is killed (sbstndalton/noevia#2362): a deadline equal to the drain killed
-/// every stop that ran the full drain.
-pub const FRONT_STOP_DEADLINE: Duration = Duration::from_secs(6);
+/// front drains in-flight requests for 5 s (noevia-server main.rs `DRAIN`) plus 1.5 s of bounded
+/// concurrent post-drain cleanup (`POST_DRAIN_CLEANUP`) = 6.5 s < 7 s, while 7 s + 2 s CORE_HOOKS
+/// = 9 s < 10 s Docker default (sbstndalton/noevia#2362).
+pub const FRONT_STOP_DEADLINE: Duration = Duration::from_secs(7);
 
 /// The front's own drain (noevia-server main.rs `DRAIN`) and Core's shutdown-hook budget
 /// (core shutdown-hooks.cjs), which the deadline is checked against.
@@ -512,5 +512,97 @@ mod stop_budget_tests {
     fn the_front_stop_deadline_outlasts_its_drain_and_leaves_core_its_hooks() {
         assert!(FRONT_STOP_DEADLINE > FRONT_DRAIN);
         assert!(FRONT_STOP_DEADLINE + CORE_HOOKS < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn front_stop_deadline_covers_drain_plus_cleanup_and_shell_matches() {
+        assert!(FRONT_STOP_DEADLINE >= FRONT_DRAIN + Duration::from_millis(1_500));
+        let shell = include_str!("../../../build/web-supervisor.sh");
+        assert!(
+            !shell.contains("SECONDS + 5"),
+            "build/web-supervisor.sh must not use integer-truncated SECONDS + 5"
+        );
+        assert!(
+            shell.contains("front_deadline_ms=$((front_now_ms + 7000))"),
+            "build/web-supervisor.sh must use a 7000 ms front stop deadline"
+        );
+        assert!(
+            shell.contains("elif [ \"$front_ticks\" -ge 140 ]; then"),
+            "build/web-supervisor.sh must keep the 140-tick fallback (7.0 s at 0.05 s)"
+        );
+    }
+
+    #[test]
+    fn shell_stop_waits_past_5_3s_without_sigkill() {
+        if !Command::new("bash")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            eprintln!("skip - bash not available");
+            return;
+        }
+        let shell = include_str!("../../../build/web-supervisor.sh");
+        let (_, after_head) = shell
+            .split_once("\nstop() {\n")
+            .unwrap_or_else(|| unreachable!("stop() definition missing in build/web-supervisor.sh"));
+        let (body, _) = after_head
+            .split_once("\ntrap 'signalled=1; stop' TERM INT")
+            .unwrap_or_else(|| unreachable!("stop() terminator missing in build/web-supervisor.sh"));
+        let dir = match tempfile::tempdir() {
+            Ok(d) => d,
+            Err(e) => unreachable!("tempdir failed: {e}"),
+        };
+        let front_sentinel = dir.path().join("front-clean");
+        let node_sentinel = dir.path().join("node-after-front");
+        let script = format!(
+            "set -u\n\
+             stopping=0\n\
+             front_pid=\"\"\n\
+             node_pid=\"\"\n\
+             stop() {{\n{body}\n\
+             FRONT_SENTINEL=\"$1\"\n\
+             NODE_SENTINEL=\"$2\"\n\
+             bash -c 'trap \"sleep 5.3; echo clean > \\\"$1\\\"; exit 0\" TERM; while :; do sleep 0.1; done' _ \"$FRONT_SENTINEL\" &\n\
+             front_pid=$!\n\
+             bash -c 'trap \"if [ -f \\\"$1\\\" ]; then echo ordered > \\\"$2\\\"; else echo unordered > \\\"$2\\\"; fi; exit 0\" TERM; while :; do sleep 0.1; done' _ \"$FRONT_SENTINEL\" \"$NODE_SENTINEL\" &\n\
+             node_pid=$!\n\
+             sleep 0.2\n\
+             stop\n\
+             wait \"$node_pid\" 2>/dev/null || true\n"
+        );
+        let started = std::time::Instant::now();
+        let out = match Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .arg("_")
+            .arg(&front_sentinel)
+            .arg(&node_sentinel)
+            .output()
+        {
+            Ok(o) => o,
+            Err(e) => unreachable!("failed to run bash stop() harness: {e}"),
+        };
+        let elapsed = started.elapsed();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let killed = stderr.contains("front stop deadline reached");
+        let front_clean = front_sentinel.exists();
+        let node_order = std::fs::read_to_string(&node_sentinel).unwrap_or_default();
+        println!(
+            "SHELL_STOP_ELAPSED_MS={} SHELL_STOP_EXIT={} SHELL_STOP_SIGKILL={} SHELL_STOP_SENTINEL={} SHELL_STOP_ORDER={}",
+            elapsed.as_millis(),
+            out.status.code().unwrap_or(-1),
+            i32::from(killed),
+            front_clean,
+            node_order.trim()
+        );
+        assert!(out.status.success(), "stop harness failed: stderr={stderr}");
+        assert!(!killed, "shell stop() unexpectedly SIGKILLed front: {stderr}");
+        assert!(front_clean, "mock front did not exit cleanly after 5.3 s");
+        assert_eq!(node_order.trim(), "ordered", "node must receive TERM only after front exits cleanly");
+        assert!(
+            elapsed >= Duration::from_millis(5_200) && elapsed < Duration::from_secs(7),
+            "unexpected stop elapsed: {elapsed:?}"
+        );
     }
 }
