@@ -11,25 +11,48 @@ html[data-front="next"] .nxm-ground [data-column="page"] :is(h2, h3) {
   color: var(--text);
   text-shadow: var(--nx-text-glow);
 }
-html[data-front="next"] .nxm-ground [data-column="page"] .text-fg-muted {
+html[data-front="next"] .nxm-ground [data-column="page"] .text-fg-muted:not([data-approval] *) {
   text-shadow: var(--nx-text-glow);
+}
+
+/* Visible text selection across dark, light/Paper and true black (forced-colors keeps system Highlight). */
+@media not (forced-colors: active) {
+  html[data-front="next"] .nxm-ground [data-column="page"] ::selection {
+    background: color-mix(in srgb, var(--accent) 38%, transparent);
+    color: var(--text);
+  }
+  html[data-front="next"][data-theme="light"] .nxm-ground [data-column="page"] ::selection {
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
+    color: var(--text);
+  }
 }
 
 /* Search bars, sort selects, textareas and text inputs inside Projects / Spaces / Assistants. */
 html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field, [data-projects-sort], #space-page-title) {
   min-height: var(--tap);
+  max-width: 100%;
   border: 0;
   border-radius: var(--nx-radius-chip);
   background: var(--nx-card);
   box-shadow: var(--nx-edge);
   color: var(--text);
 }
+html[data-front="next"] .nxm-ground [data-column="page"] [data-projects-sort] option {
+  background-color: var(--elevated);
+  color: var(--text);
+}
 html[data-front="next"] .nxm-ground [data-column="page"] #space-page-title {
+  min-width: min(100%, 14rem);
   font-family: var(--nx-font-display);
   font-weight: 600;
 }
 html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field:focus-within, [data-projects-sort]:focus-visible, #space-page-title:focus-visible) {
   box-shadow: var(--nx-focus-ring);
+}
+@media not (forced-colors: active) {
+  html[data-front="next"] .nxm-ground [data-column="page"] :is(label.bg-field:focus-within, [data-projects-sort]:focus-visible, #space-page-title:focus-visible) {
+    outline: none;
+  }
 }
 html[data-front="next"] .nxm-ground [data-column="page"] label.bg-field input {
   color: var(--text);
@@ -51,27 +74,49 @@ html[data-front="next"] .nxm-ground [data-column="page"] :is(textarea.bg-field, 
 html[data-front="next"] .nxm-ground [data-column="page"] textarea.bg-field:focus-visible {
   box-shadow: var(--nx-focus-ring);
 }
+@media not (forced-colors: active) {
+  html[data-front="next"] .nxm-ground [data-column="page"] textarea.bg-field:focus-visible {
+    outline: none;
+  }
+}
 html[data-front="next"] .nxm-ground [data-column="page"] [data-project-linked-folders] li {
   border: 0;
   border-radius: var(--nx-radius-chip);
   background: var(--nx-on);
   box-shadow: var(--nx-edge);
 }
-html[data-front="next"] .nxm-ground [data-column="page"] :is(.border-border, .border-t) {
+html[data-front="next"] .nxm-ground [data-column="page"] :is(.border-border, .border-t):not([data-approval] *) {
   border-color: var(--nx-line);
 }
 
-/* Composer inside a project or an assistant: calm glass surface. */
+/* Composer inside a project or an assistant: calm glass surface matching v62 #box frost. */
 html[data-front="next"] .nxm-ground [data-column="page"] .composer {
   padding: 7px 10px 8px;
   border: 0;
   border-radius: var(--nx-radius-pane);
   background: var(--nx-pane);
+  -webkit-backdrop-filter: var(--nx-filter-pane);
+  backdrop-filter: var(--nx-filter-pane);
   box-shadow: var(--nx-edge), var(--nx-drop);
   color: var(--text);
 }
 html[data-front="next"] .nxm-ground [data-column="page"] .composer:focus-within {
   box-shadow: var(--nx-focus-ring), var(--nx-drop);
+}
+@media not (forced-colors: active) {
+  html[data-front="next"] .nxm-ground [data-column="page"] .composer:focus-within {
+    outline: none;
+  }
+}
+html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [data-custom]:not([data-own-glass])) .nxm-ground [data-column="page"] .composer {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-front="next"] .nxm-ground [data-column="page"] .composer {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 html[data-front="next"] .nxm-ground [data-column="page"] .composer > textarea {
   min-height: var(--tap);
@@ -109,6 +154,25 @@ html[data-front="next"] .nxm-ground [data-column="page"] .composer .send {
   color: var(--text);
 }
 
+/* Primary and disabled buttons (e.g. "Save instructions"): glass fill with AA+ contrast across dark, light/Paper and true black.
+   Approval and assistant interrupt buttons stay untouched. */
+html[data-front="next"] .nxm-ground [data-column="page"] button.bg-brand:not([data-approval] *, [data-testid="specialist-run-interrupt"] *) {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] button.bg-brand:hover:not(:disabled, [data-approval] *, [data-testid="specialist-run-interrupt"] *) {
+  opacity: 0.92;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] button.bg-brand:disabled:not([data-approval] *, [data-testid="specialist-run-interrupt"] *) {
+  opacity: 1;
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text-muted);
+}
+
 /* Cards, notices, sync notes and list rows inside Projects / Spaces / Assistants. */
 html[data-front="next"] .nxm-ground [data-column="page"] :is(.bg-surface, [data-slot="card"], [data-testid="source-sync-note"]) {
   border: 0;
@@ -123,13 +187,24 @@ html[data-front="next"] .nxm-ground [data-column="page"] .pcard {
 html[data-front="next"] .nxm-ground [data-column="page"] .pcard:hover {
   background: var(--nx-on2);
 }
+html[data-front="next"] .nxm-ground [data-column="page"] .pcard:active {
+  transform: scale(0.99);
+}
 html[data-front="next"] .nxm-ground [data-column="page"] [data-project-chat-row] {
   min-height: var(--tap);
   padding-inline: 12px;
   border-top: 1px solid var(--nx-line);
-  border-radius: var(--nx-radius-chip);
+  border-radius: 0;
 }
 html[data-front="next"] .nxm-ground [data-column="page"] [data-project-chat-row]:hover {
+  background: var(--nx-on);
+  border-radius: var(--nx-radius-chip);
+  border-top-color: transparent;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-project-chat-row]:hover + [data-project-chat-row] {
+  border-top-color: transparent;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-file-preview]:hover {
   background: var(--nx-on);
 }
 
@@ -231,9 +306,23 @@ html[data-front="next"][data-motion="reduce"] .nxm-ground [data-column="page"] .
   transform: none;
 }
 @media (forced-colors: active) {
-  html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"], .composer, [data-testid="specialist-run"], textarea.bg-field, div.bg-field, pre.bg-bg, [role="group"]:has(> button[aria-pressed])) {
+  html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"], .composer, [data-testid="specialist-run"], label.bg-field, [data-projects-sort], #space-page-title, [data-project-linked-folders] li, textarea.bg-field, div.bg-field, pre.bg-bg, [role="group"]:has(> button[aria-pressed])) {
     background-color: Canvas;
     background-image: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     box-shadow: none;
+  }
+  html[data-front="next"] .nxm-ground [data-column="page"] button.bg-brand:not([data-approval] *, [data-testid="specialist-run-interrupt"] *) {
+    background-color: ButtonFace;
+    background-image: none;
+    box-shadow: none;
+    color: ButtonText;
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+  html[data-front="next"] .nxm-ground [data-column="page"] button.bg-brand:disabled:not([data-approval] *, [data-testid="specialist-run-interrupt"] *) {
+    color: GrayText;
+    outline-color: GrayText;
   }
 }

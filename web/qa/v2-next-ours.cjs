@@ -44,6 +44,44 @@ async function startStub(port) {
   return { child, base };
 }
 
+async function contrastOf(locator) {
+  return locator.evaluate((el) => {
+    const parse = (s) => {
+      const m = s.match(/rgba?\(([^)]+)\)/);
+      if (!m) return null;
+      const p = m[1].split(/[\s,/]+/).filter(Boolean).map(Number);
+      return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+    };
+    const over = (fg, bg) => {
+      const a = fg[3] + bg[3] * (1 - fg[3]);
+      if (a <= 0) return [0, 0, 0, 1];
+      return [
+        (fg[0] * fg[3] + bg[0] * bg[3] * (1 - fg[3])) / a,
+        (fg[1] * fg[3] + bg[1] * bg[3] * (1 - fg[3])) / a,
+        (fg[2] * fg[3] + bg[2] * bg[3] * (1 - fg[3])) / a,
+        a,
+      ];
+    };
+    const lin = (c) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+    let bg = [0, 0, 0, 0];
+    let node = el;
+    while (node && node.nodeType === 1) {
+      const cs = getComputedStyle(node);
+      const c = parse(cs.backgroundColor);
+      if (c && c[3] > 0) bg = over(bg, c);
+      node = node.parentElement;
+    }
+    const base = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+    if (base.startsWith('#') && base.length === 7) {
+      bg = over(bg, [parseInt(base.slice(1, 3), 16), parseInt(base.slice(3, 5), 16), parseInt(base.slice(5, 7), 16), 1]);
+    }
+    const fg = over(parse(getComputedStyle(el).color) || [255, 255, 255, 1], bg);
+    const l1 = lum(fg), l2 = lum(bg);
+    return { ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05), opacity: Number(getComputedStyle(el).opacity) };
+  });
+}
+
 async function inspectLayout(page, phone) {
   return page.evaluate((isPhone) => {
     const over = document.documentElement.scrollWidth - innerWidth;
@@ -101,13 +139,26 @@ async function walk(browser, at, phone) {
     check(l.over <= 0, `${at}: projects library fits window`, l.over);
     if (phone) check(l.small.length === 0, `${at}: projects library tap targets >= 44px`, l.small.slice(0, 6));
 
-    // Project detail
+    // Project detail + disabled "Save instructions" contrast check
     await page.goto(`${base}/next#/projects/proj-qa1`);
     await page.locator('[data-project-title]').waitFor({ timeout: 10000 });
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(OUT, `project-detail-${at}-dark.png`) });
     l = await inspectLayout(page, phone);
     check(l.over <= 0, `${at}: project detail fits window`, l.over);
+    const instrCard = page.locator('[data-project-instructions]');
+    if (await instrCard.count()) {
+      const toggle = instrCard.locator('button[aria-expanded="false"]').first();
+      if (await toggle.count()) {
+        await toggle.click();
+        await page.waitForTimeout(200);
+      }
+      const saveBtn = instrCard.locator('button:disabled').last();
+      if (await saveBtn.count()) {
+        const c = await contrastOf(saveBtn);
+        check(c.opacity === 1 && c.ratio >= 4.5, `${at}: disabled Save instructions meets AA contrast`, c);
+      }
+    }
 
     // Spaces library -> first Space -> first page editor (write & preview)
     await page.goto(`${base}/next#/spaces`);
@@ -121,7 +172,7 @@ async function walk(browser, at, phone) {
     const firstSpaceBtn = page.locator('ul button[aria-label^="Open "]').first();
     if (await firstSpaceBtn.count()) {
       await firstSpaceBtn.click();
-      await page.locator('input[type="search"]').waitFor({ timeout: 10000 });
+      await page.locator('[data-column="page"] input[type="search"]').waitFor({ timeout: 10000 });
       await page.waitForTimeout(600);
       await page.screenshot({ path: path.join(OUT, `space-pages-${at}-dark.png`) });
       const firstPage = page.locator('ul > li > button').first();
@@ -160,9 +211,16 @@ async function walk(browser, at, phone) {
     }
 
     // Settings sections (non-account dressed + account colours-only structure intact)
+    if (phone) {
+      await page.evaluate(() => { location.hash = '#/settings'; });
+      await page.locator('[data-settings-page] .snav-list .snav-group > button').first().waitFor({ timeout: 10000 });
+      await page.waitForTimeout(400);
+      const rowBg = await page.locator('[data-settings-page] .snav-list .snav-group > button').first().evaluate((el) => getComputedStyle(el).backgroundColor);
+      check(rowBg === 'rgba(0, 0, 0, 0)' || rowBg === 'transparent', 'phone: Settings group rows stay transparent over glass card', rowBg);
+    }
     const sections = phone
-      ? [['settings-assistant', 'chat-assistant'], ['settings-privacy', 'privacy-data'], ['settings-account', 'accounts-ai']]
-      : [['settings-assistant', 'assistant'], ['settings-memory', 'memory'], ['settings-privacy', 'privacy'], ['settings-about', 'about'], ['settings-account', 'account']];
+      ? [['settings-appearance', 'appearance'], ['settings-assistant', 'chat-assistant'], ['settings-privacy', 'privacy-data'], ['settings-account', 'accounts-ai']]
+      : [['settings-appearance', 'appearance'], ['settings-assistant', 'assistant'], ['settings-memory', 'memory'], ['settings-privacy', 'privacy'], ['settings-about', 'about'], ['settings-account', 'account']];
     for (const [shot, slug] of sections) {
       await page.evaluate((s) => { location.hash = `#/settings/${s}`; }, slug);
       await page.locator('[data-settings-page]').waitFor({ timeout: 10000 });
@@ -170,6 +228,13 @@ async function walk(browser, at, phone) {
       await page.screenshot({ path: path.join(OUT, `${shot}-${at}-dark.png`) });
       l = await inspectLayout(page, phone);
       check(l.over <= 0, `${at}: ${shot} fits window`, l.over);
+      if (phone && shot === 'settings-appearance') {
+        const dupH1 = await page.locator('[data-settings-page] .sbody-only .sbody-head h1').evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { w: Math.round(r.width), h: Math.round(r.height), text: el.textContent?.trim() || '' };
+        });
+        check(dupH1.w <= 1 && dupH1.h <= 1 && dupH1.text.length > 0, 'phone: duplicate Appearance h1 is visually hidden yet accessible', dupH1);
+      }
       if (shot === 'settings-account') {
         const acct = page.locator('[data-settings-section="account"]');
         check((await acct.count()) > 0, `${at}: account section present`);
@@ -186,7 +251,7 @@ async function walk(browser, at, phone) {
       }
     }
 
-    // Light mode spot check (Projects + Settings assistant)
+    // Light / Paper mode spot check (Projects + Settings appearance & assistant)
     await page.emulateMedia({ colorScheme: 'light' });
     await page.evaluate(() => { location.hash = '#/projects'; });
     await page.locator('[data-projects-new]').waitFor({ timeout: 10000 });
@@ -198,8 +263,19 @@ async function walk(browser, at, phone) {
     await page.waitForTimeout(500);
     await page.screenshot({ path: path.join(OUT, `settings-assistant-${at}-light.png`) });
 
-    // Search: Diary word finds nothing; page renders cleanly
+    // True black (OLED) spot check: ensure contrast & glass stay legible on #000.
     await page.emulateMedia({ colorScheme: 'dark' });
+    await page.evaluate(() => { document.documentElement.setAttribute('data-oled', ''); location.hash = '#/projects'; });
+    await page.locator('[data-projects-new]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(OUT, `projects-${at}-oled.png`) });
+    await page.evaluate((s) => { location.hash = `#/settings/${s}`; }, phone ? 'chat-assistant' : 'assistant');
+    await page.locator('[data-settings-page]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: path.join(OUT, `settings-assistant-${at}-oled.png`) });
+    await page.evaluate(() => { document.documentElement.removeAttribute('data-oled'); });
+
+    // Search: Diary word finds nothing; page renders cleanly
     await page.evaluate(() => { location.hash = '#/agents/more/search'; });
     const searchInput = page.locator('[data-next-search-input]');
     await searchInput.waitFor({ timeout: 10000 });
@@ -208,10 +284,10 @@ async function walk(browser, at, phone) {
     check(await page.locator('[data-next-search-hit]').count() === 0, `${at}: search finds nothing for Diary-only word`);
     await page.screenshot({ path: path.join(OUT, `search-${at}-dark.png`) });
 
-    // 320 px narrow phone overflow check on Projects & Settings
+    // 320 px narrow phone overflow check on Projects, Spaces & Settings
     if (phone) {
       await page.setViewportSize({ width: 320, height: 700 });
-      for (const h of ['#/projects', '#/spaces', '#/settings/chat-assistant']) {
+      for (const h of ['#/projects', '#/projects/proj-qa1', '#/spaces', '#/settings/appearance', '#/settings/chat-assistant']) {
         await page.evaluate((x) => { location.hash = x; }, h);
         await page.waitForTimeout(500);
         const over320 = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
