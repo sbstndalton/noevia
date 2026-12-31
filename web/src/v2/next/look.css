@@ -54,6 +54,35 @@ html[data-front="next"] body {
   line-height: 1.45;
 }
 
+/* Paper / light theme: zero glow across every palette (including own, glow="more" and ambient="vivid"). */
+html[data-front="next"][data-theme="light"]:root:root:root:root {
+  --nx-glow-halo: transparent;
+  --nx-glow-ink: transparent;
+  --nx-glow-r1: 0px;
+  --nx-glow-r2: 0px;
+  --nx-glow: 0%;
+  --nx-text-glow: none;
+  --nx-btn-glow: none;
+  --nx-mark-glow-needs: none;
+  --nx-mark-glow-ready: none;
+  --nx-badge-glow: none;
+  --send-glow: transparent;
+  --send-glow-pct: 0%;
+  --ambient-pct: 0%;
+}
+html[data-front="next"][data-theme="light"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before,
+html[data-front="next"][data-theme="light"] .nx-wash::after {
+  opacity: 0;
+  background: none;
+  animation: none;
+}
+html[data-front="next"][data-theme="light"] [data-models-home] .mh-hero {
+  background: var(--nx-card);
+}
+html[data-front="next"][data-theme="light"]:is([data-transparency="off"], [data-glass="solid"]) [data-models-home] .mh-hero {
+  background: var(--surface);
+}
+
 html[data-front="next"] .nx-page {
   width: 100%;
   margin-inline: auto;
@@ -320,6 +349,25 @@ html[data-front="next"] :is(.nx-btn-quiet, .nx-chip-quiet) {
   box-shadow: none;
   color: var(--text-muted);
   padding-inline: 6px;
+}
+/* Disabled controls keep full opacity and >= 6.5:1 contrast across dark, true black and Paper light. */
+html[data-front="next"] :is(.nx-btn, .nx-chip):is(:disabled, [aria-disabled="true"]) {
+  opacity: 1;
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  cursor: default;
+}
+html[data-front="next"] :is(.nx-btn-quiet, .nx-chip-quiet):is(:disabled, [aria-disabled="true"]) {
+  background: transparent;
+  box-shadow: none;
+}
+html[data-front="next"] :is(.nx-btn, .nx-chip):is(:disabled, [aria-disabled="true"]):active {
+  transform: none;
+  background: var(--nx-on);
+}
+html[data-front="next"] :is(.nx-btn-quiet, .nx-chip-quiet):is(:disabled, [aria-disabled="true"]):active {
+  background: transparent;
 }
 html[data-front="next"] .nx-seg {
   display: flex;
@@ -643,18 +691,89 @@ html[data-front="next"] :is(.nx-not-yet, .nx-unknown) {
   color: var(--text);
 }
 
+/* Models room glass surfaces matching workspace cards in dark and Paper light (zero blur, zero harsh outlines). */
+@media not (forced-colors: active) {
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) [data-models-home] :is(.mh-hero, .mh-act, .mh-panel) {
+    border: 0;
+    border-radius: var(--nx-radius-card);
+    background: var(--nx-card);
+    box-shadow: var(--nx-edge), var(--nx-drop);
+    color: var(--text);
+  }
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) [data-models-home] :is(.mh-act, .mh-row, .mh-all):hover {
+    background: var(--nx-on2);
+  }
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) [data-models-home] :is(.mh-group + .mh-group, .mh-group + .mh-row, .mh-role) {
+    border-top-color: var(--nx-line);
+  }
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) [data-models-home] .mh-ic {
+    border-radius: var(--nx-radius-icon);
+    background: var(--nx-on);
+    box-shadow: var(--nx-edge);
+    color: var(--text);
+  }
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) [data-ai-models] [role="group"] {
+    border: 0;
+    border-radius: var(--nx-radius-chip);
+    background: var(--nx-card);
+    box-shadow: var(--nx-edge);
+  }
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) [data-ai-models] [role="group"] > button[aria-pressed="true"] {
+    border-radius: var(--nx-radius-seg);
+    background: var(--nx-on2);
+    box-shadow: var(--nx-edge);
+    color: var(--text);
+  }
+  html[data-front="next"] [data-models-home] :is(.mh-act, .mh-row, .mh-all, .mh-role summary):focus-visible {
+    outline: none;
+    box-shadow: var(--nx-focus-ring);
+  }
+  html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-seg-item):focus-visible {
+    outline: none;
+    box-shadow: var(--nx-focus-ring);
+  }
+}
+html[data-front="next"] :is([data-models-home], [data-ai-models]) button:is(:disabled, [aria-disabled="true"]):not([data-approval] *) {
+  opacity: 1;
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  cursor: default;
+}
+
 /* Reduced motion: no travel or shrink. */
 @media (prefers-reduced-motion: reduce) {
-  html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-row, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item) {
+  html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-row, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item, [data-models-home] .mh-chev) {
     transition: none;
   }
   html[data-front="next"] .nx-page-in, html[data-front="next"] .nx-wash::after { animation: none; }
   html[data-front="next"] .nx-box::before { transition: none; }
   html[data-front="next"] :is(.nx-btn, .nx-chip):active { transform: none; }
 }
-html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip, .nx-row, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item) {
+html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip, .nx-row, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item, [data-models-home] .mh-chev) {
   transition: none;
 }
 html[data-front="next"][data-motion="reduce"] .nx-page-in, html[data-front="next"][data-motion="reduce"] .nx-wash::after { animation: none; }
 html[data-front="next"][data-motion="reduce"] .nx-box::before { transition: none; }
 html[data-front="next"][data-motion="reduce"] :is(.nx-btn, .nx-chip):active { transform: none; }
+
+@media (forced-colors: active) {
+  html[data-front="next"] :is([data-models-home] .mh-hero, [data-models-home] .mh-act, [data-models-home] .mh-panel, [data-models-home] .mh-ic, [data-ai-models] [role="group"], [data-ai-models] [role="group"] > button[aria-pressed="true"], .nx-seg) {
+    background-color: Canvas;
+    background-image: none;
+    box-shadow: none;
+  }
+  html[data-front="next"] :is(.nx-btn, .nx-chip, [data-models-home] button, [data-ai-models] button):is(:disabled, [aria-disabled="true"]):not([data-approval] *) {
+    background-color: ButtonFace;
+    background-image: none;
+    box-shadow: none;
+    color: GrayText;
+    outline: 1px solid GrayText;
+    outline-offset: -1px;
+  }
+  html[data-front="next"] [data-models-home] :is(.mh-act, .mh-row, .mh-all, .mh-role summary):focus-visible,
+  html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-seg-item):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
