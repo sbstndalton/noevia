@@ -310,10 +310,19 @@ export function TaskBox({ store, state, name, placeholder, asks = null, floor, b
         <Textarea ref={box} rows={1} autoComplete="off" value={draft} placeholder={placeholder} aria-label={placeholder} className={next ? 'nx-box-input' : 'nk-field'} onChange={(e) => store.type(name, e.target.value)}
           onPaste={(e) => { if (!onPasteFiles) return; const pasted = Array.from(e.clipboardData?.files ?? []); if (pasted.length) { e.preventDefault(); onPasteFiles(pasted); } }}
           onKeyDown={(e) => { if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return; e.preventDefault(); go(); }} />
-        {extraTrailing}
         {next
-          ? <Chip kind="main" type="submit" data-task-send="" disabled={!canSend}>{t('common.send')}</Chip>
-          : <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!canSend} />}
+          ? (
+            <span className="nxt-box-acts">
+              {extraTrailing}
+              <Chip kind="main" type="submit" data-task-send="" disabled={!canSend}>{t('common.send')}</Chip>
+            </span>
+          )
+          : (
+            <>
+              {extraTrailing}
+              <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!canSend} />
+            </>
+          )}
       </form>
     </div>
   );

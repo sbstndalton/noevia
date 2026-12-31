@@ -96,8 +96,11 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 .nt-sky { flex: none; min-height: 40px }
 .nt-scroll { mask-image: linear-gradient(to bottom, transparent, #000 var(--sp-5)) }
 /* The page holds his place by itself (lib/held-place.ts), in every browser: the browser's own way would do it twice. */
+/* Keep bottom clearance inside .nt-col so a tall footer on a short viewport never expands .nt-scroll's border-box past .nt and triggers a WebKit ResizeObserver loop. */
 .nt-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; outline: none }
+.nt > .nt-scroll.run-scroll { padding-bottom: 0 }
 .nt-col { position: relative; display: flex; flex-direction: column; gap: var(--sp-6); width: 100%; max-width: var(--prose-max); min-height: 100%; margin-inline: auto; padding: var(--sp-4) var(--sp-5) var(--sp-6) }
+.nt > .nt-scroll > .nt-col { padding-bottom: calc(var(--sp-6) + var(--bar-bottom, 0px) + var(--foot-h, 0px)) }
 .nt-older { align-self: center }
 .nt-under.nt-begins { align-self: center; margin-top: 0; text-align: center }
 .nt-away { align-self: center; max-width: 44ch; margin-top: 0; color: var(--text-muted); font-size: 0.8125rem; line-height: 1.45; text-align: center; text-wrap: balance; overflow-wrap: anywhere }
@@ -197,6 +200,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 
 @media (max-width: 767px) {
   .nt-col { gap: var(--sp-5); padding: var(--sp-3) var(--sp-4) var(--sp-5) }
+  .nt > .nt-scroll > .nt-col { padding-bottom: calc(var(--sp-5) + var(--bar-bottom, 0px) + var(--foot-h, 0px)) }
   .nt-col > .msg-u { max-width: 88% }
   .nt-hello { font-size: 1.625rem }
   .nt-box { padding: 0 var(--sp-2) var(--sp-2) }
@@ -268,7 +272,7 @@ header.nt-bar { flex: none; padding: var(--sp-4) var(--sp-5) 0 }
 /* His message first, what Stop does with it after that. */
 :root[data-short-viewport] .nt-queue > [data-novie-after-stop] { order: 1 }
 :root[data-short-viewport] .nt-queue:not([data-open], [data-told]), :root[data-short-viewport] .nt-queue:not([data-open]) > :not([data-novie-took-back]) { display: none }
-:root[data-short-viewport] .nt-col { padding-bottom: var(--sp-2) }
+:root[data-short-viewport] .nt-col { padding-bottom: calc(var(--sp-2) + var(--bar-bottom, 0px) + var(--foot-h, 0px)) }
 @media (prefers-reduced-motion: reduce) { :is(.nt-doing, .nt-hear) i { animation: none; opacity: 1 } }
 /* Two lines in her head too: her name, and how she is. */
 :is(.phone-page, [data-shell]):has(.top .nt-bar small) { --topbar-h: max(48px, 2.75rem) }

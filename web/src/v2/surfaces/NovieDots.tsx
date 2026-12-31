@@ -39,7 +39,7 @@ export function shouldPulseLine(prev: LinePulseSnap | null, next: LinePulseSnap)
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
   const nextFace = isNext(), STEP = nextFace ? 0 : ROOM;
   const lights = useTaskLights();
-  const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure(), tasks: lights }), told = useRef<Behind['picture']>('rest');
+  const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure(), tasks: lights }), told = useRef<Behind['picture']>(nextFace ? 'planet' : 'rest');
   if (now) told.current = now.picture;
   const shown = useShown(now ?? { picture: told.current, works: false });
   const drawn = useDrawnPicture(state, tab, asks);
@@ -133,7 +133,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const changes = new MutationObserver(again);
     const first = requestAnimationFrame(() => {
       sizes = new ResizeObserver(() => { holds(); follows(); both(); holds(); });
-      for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e, { box: e.matches('.nt-col') ? 'border-box' : 'content-box' }); // the free top is a padding of the talk
+      for (const e of [el, ...el.querySelectorAll('.nt-sky, .nt-scroll, .nt-col, .nt-foot-run')]) sizes.observe(e, { box: e.matches('.nt-col, .nt-scroll') ? 'border-box' : 'content-box' }); // the free top is a padding of the talk
     });
     changes.observe(el, { subtree: true, childList: true, characterData: true });
     // On /next the phone sheet and desktop side bar live on g.root outside .nt: watch g.root for glass changes without re-measuring talk words.

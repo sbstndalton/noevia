@@ -78,3 +78,19 @@ test('a finger that rests on the talk after a stroke is still a finger: the free
   const page = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
   assert.match(page, /const touched = \(e: TouchEvent\) => \{\n {6}touches\.current = e\.touches\.length > 0;/); assert.match(page, /if \(!touches\.current && performance\.now\(\) - went\.current > GOES_ON_MS\) put\(want\)/);
 });
+
+test('on /next cold open NovieDots never defaults told to rest and pictureOf returns QUIET (0 ms half-sun hold)', () => {
+  face = 'next';
+  const page = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
+  assert.match(page, /const nextFace = isNext\(\)/);
+  assert.doesNotMatch(page, /told = useRef<Behind\['picture'\]>\('rest'\)/, 'told must not unconditionally default to rest');
+  const match = page.match(/told = useRef<Behind\['picture'\]>\(([^)]+)\);/);
+  assert.ok(match, 'NovieDots declares told ref');
+  const expr = match[1].trim();
+  const evalDefault = (nextFace) => new Function('nextFace', `return (${expr});`)(nextFace);
+  assert.equal(evalDefault(true), 'planet', 'on /next cold open told defaults to planet');
+  assert.equal(evalDefault(false), 'rest', 'today\'s face keeps rest default');
+  assert.deepEqual(is({}), QUIET, 'pictureOf returns QUIET when awake on /next');
+  assert.equal(is({}, { sure: false }), null, 'cold open before sure falls back to told');
+  assert.equal(is({}, { tasks: { known: false, tasks: [{ id: 't1', state: 'working' }] } }), null, 'cold open with unknown working tasks falls back to told');
+});

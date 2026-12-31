@@ -64,9 +64,23 @@ async function walk(browser, at, phone) {
       await row.click(); await page.waitForURL(`${DOOR}/**`, { timeout: 8000 }).catch(() => {}); check(page.url() === `${DOOR}/_door/start` && ctx.pages().length === 1, `${at}: code: a press leads to the coding app, in this tab`, [page.url(), left, ctx.pages().length]);
       await page.goBack(); check(await row.waitFor({ timeout: 10000 }).then(() => true, () => false), `${at}: code: and Back leads to the Code page`, page.url());
     }
-    // Search: the arrows show where they are, and a word of the Diary leads nowhere.
-    // Before he types there is no list and nothing is chosen; then the first hit has its ground, and the ring only comes with an arrow key.
-    await page.evaluate(() => { location.hash = '#/agents/more/search'; }); await page.locator('[data-next-search-input]').waitFor(); await page.waitForTimeout(600); check(await page.locator('[data-next-search-hit]').count() === 0, `${at}: search: no list before he types`);
+    // Search: opens with Go to (quick places) and Recent (live chats), zero Diary content rows, and input focused via Cmd/Ctrl+K;
+    // then the first hit has its ground, and the ring only comes with an arrow key.
+    await page.keyboard.press('Control+k'); await page.locator('[data-next-search-input]').waitFor(); await page.locator('[data-next-search-hit^="chat:"]').first().waitFor({ timeout: 5000 }); await page.waitForTimeout(300);
+    const emptyState = await page.evaluate(() => {
+      const input = document.querySelector('[data-next-search-input]');
+      const keys = [...document.querySelectorAll('[data-next-search-hit]')].map((e) => e.getAttribute('data-next-search-hit') || '');
+      const hasGoTo = !!document.querySelector('#next-search-results [role="group"][aria-label="Go to"]') && keys.includes('new-chat') && keys.includes('settings') && keys.some((k) => k.startsWith('place:'));
+      const hasRecent = !!document.querySelector('#next-search-results [role="group"][aria-label="Recent"]') && keys.includes('chat:qa-c1') && keys.includes('chat:qa-c2') && !keys.includes('chat:qa-c3');
+      const allowedKey = (k) => /^(new-chat|new-task|settings|place:[a-z0-9-]+|chat:.+)$/.test(k);
+      const diaryRows = keys.filter((k) => !allowedKey(k) || (k !== 'place:diary' && /diary/i.test(k)));
+      const diaryFetches = performance.getEntriesByType('resource').map((e) => e.name).filter((u) => /\/api\/diary(\/|\?|$)/.test(u));
+      const focused = !!input && document.activeElement === input;
+      const expanded = input?.getAttribute('aria-expanded') === 'true';
+      const moved = !!document.querySelector('#next-search-results')?.hasAttribute('data-moved');
+      return { hasGoTo, hasRecent, diaryRows, diaryFetches, focused, expanded, moved, hash: location.hash, count: keys.length };
+    });
+    check(emptyState.hash === '#/agents/more/search' && emptyState.hasGoTo && emptyState.hasRecent && emptyState.diaryRows.length === 0 && emptyState.diaryFetches.length === 0 && emptyState.focused && emptyState.expanded && !emptyState.moved, `${at}: search: initial list shows quick places and recent chats, zero Diary rows, input focused`, emptyState);
     const ring = () => page.evaluate(() => { const r = document.querySelector('[data-next-search-hit][aria-selected="true"]'); return r ? getComputedStyle(r, '::before').outlineStyle : null; });
     await page.locator('[data-next-search-input]').fill('grocery'); await page.locator('[data-next-search-hit]').first().waitFor({ timeout: 5000 }); await page.mouse.move(2, 2); const before = await ring(); await page.locator('[data-next-search-input]').press('ArrowDown'); const after = await ring();
     check(before === 'none' && after === 'solid', `${at}: search: the ring comes with the first arrow key, not before`, [before, after]); await page.locator('[data-next-search-input]').fill('');

@@ -37,7 +37,11 @@ function getWorker(): Worker | null {
 export async function buildBlocksPicture(raw: unknown, signal?: AbortSignal): Promise<Picture | null> {
   if (signal?.aborted) return null;
   const w = getWorker();
-  if (!w) return fromBlocks(raw);
+  if (!w) {
+    // 5c: in a browser, never fall back to computing blocks on the main thread when the worker fails.
+    if (typeof window !== 'undefined' && typeof Worker !== 'undefined') return null;
+    return fromBlocks(raw);
+  }
   const id = nextId++;
   const data = await new Promise<BlocksData | null>((resolve) => {
     const onAbort = () => {

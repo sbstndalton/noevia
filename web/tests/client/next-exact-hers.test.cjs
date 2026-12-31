@@ -250,34 +250,54 @@ test('her screen: ScreenUnder shows working task and last talk lines only when u
   }
 });
 
-test('large letters (320/de/200%): a word of the header goes to the next line whole on narrow screens', () => {
+test('large letters (320/de/200%): header title, status and chip cap cleanly on narrow screens while leaving 100% sizes untouched', () => {
   const css = parse('src/v2/next/frame.css');
   const word = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-word');
+  assert.equal(word['font-size'], 'min(1.1875rem, 21px)');
   assert.equal(word['overflow-wrap'], 'break-word');
   assert.equal(word.hyphens, 'none');
-  const chip = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-waits > .nx-chip');
-  assert.ok(chip['padding-inline'].includes('clamp(10px'));
+  const status = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-name p');
+  assert.equal(status['font-size'], 'min(0.875rem, 16px)');
+  // Must include html[data-front="next"] so padding-inline and font-size beat look.css :is(.nx-btn, .nx-chip).
+  const chip = mediaDeclsFor(css, /max-width:\s*480px/, 'html[data-front="next"] .nx-waits > .nx-chip');
+  assert.equal(chip['font-size'], 'min(0.9375rem, 17px)');
+  assert.ok(chip['padding-inline'].includes('clamp(8px'));
 });
 
-test('large letters (320/de/200%): no-picture Her screen frame grows with its words instead of clipping', () => {
+test('large letters (320/de/200%): no-picture Her screen frame grows with its words instead of clipping or overlapping', () => {
+  const raw = read('src/v2/next/menu/hers.css');
   const css = parse('src/v2/next/menu/hers.css');
   const base = 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen]))';
+  // Must sit after the [data-touch] media rule so aspect-ratio: auto wins at equal specificity.
+  const touchAt = raw.indexOf('.her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-room');
+  const noPicAt = raw.indexOf(base);
+  assert.ok(touchAt > -1 && noPicAt > touchAt, 'no-picture rule must follow the [data-touch] .her-screen-room rule');
   const room = declsFor(css, base);
   assert.equal(room.height, 'auto');
+  assert.equal(room['min-height'], 'min-content');
   assert.equal(room['aspect-ratio'], 'auto');
   assert.equal(room['container-type'], 'normal');
   const frame = declsFor(css, `${base} .her-screen-frame`);
   assert.equal(frame.position, 'relative');
   assert.equal(frame.display, 'grid');
+  assert.equal(frame['grid-template-columns'], 'minmax(0, 1fr)');
   assert.equal(frame.height, 'auto');
-  assert.equal(frame['aspect-ratio'], 'var(--screen-w) / var(--screen-h)');
+  assert.equal(frame['min-height'], '0');
+  assert.equal(frame['aspect-ratio'], 'auto');
+  assert.equal(frame.overflow, 'hidden');
+  const shape = declsFor(css, `${base} .her-screen-frame::before`);
+  assert.equal(shape['grid-area'], '1 / 1');
+  assert.equal(shape['aspect-ratio'], 'var(--screen-w) / var(--screen-h)');
   assert.equal(declsFor(css, `${base} .her-screen-scroll`).display, 'none');
   const off = declsFor(css, `${base} .her-screen-off:not([data-over])`);
   assert.equal(off.position, 'relative');
   assert.equal(off.inset, 'auto');
+  assert.equal(off['grid-area'], '1 / 1');
   assert.equal(off['overflow-wrap'], 'break-word');
   const over = declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-off[data-over]');
   assert.equal(over['overflow-y'], 'auto');
+  // Framed offline box with no picture must not receive inline left/top/width/height from useHerFingers unless Full is active.
+  assert.match(read('src/v2/surfaces/NovieComputer.tsx'), /style=\{live \|\| mine \|\| full \|\| !framed \? frame : undefined\}/);
 });
 
 test('large letters (320/de/200%): message box textarea truncates placeholder with an ellipsis instead of chopping off its last letter', () => {
@@ -300,4 +320,59 @@ test('large letters (320/de/200%): menu pages cap long titles and wrap long butt
   const opens = parse('src/v2/next/menu/opens/opens.css');
   assert.equal(mediaDeclsFor(opens, /max-width:\s*480px/, 'html[data-front="next"] .nx-opens > .nx-title')['font-size'], 'min(2rem, 36px)');
   assert.equal(mediaDeclsFor(opens, /max-width:\s*480px/, 'html[data-front="next"] .nx-opens :is(.nx-btn, .nx-chip)')['white-space'], 'normal');
+  assert.equal(declsFor(menu, 'html[data-front="next"] .nxm-find-input:placeholder-shown')['text-overflow'], 'ellipsis');
+});
+
+test('large letters (320/de/200%): model chat approval and steer/queue buttons wrap cleanly while keeping 44 px min-height', () => {
+  const css = parse('src/v2/next/rooms/model-chat.css');
+  const approve = declsFor(css, 'html[data-front="next"]:root [data-next-chat] .nv-approval [data-slot="button"]');
+  assert.equal(approve['min-height'], 'var(--tap)');
+  assert.equal(approve['max-width'], '100%');
+  assert.equal(approve.height, 'auto');
+  assert.equal(approve['white-space'], 'normal');
+  assert.equal(approve['text-align'], 'start');
+  const endBtn = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer .nxr-end [data-slot="button"]');
+  assert.equal(endBtn['min-height'], 'var(--tap)');
+  assert.equal(endBtn['max-width'], '100%');
+  assert.equal(endBtn.height, 'auto');
+  assert.equal(endBtn['white-space'], 'normal');
+  const endSpan = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer .nxr-end [data-slot="button"] > span');
+  assert.equal(endSpan['white-space'], 'normal');
+  assert.equal(endSpan.overflow, 'visible');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-main-row > textarea:placeholder-shown')['text-overflow'], 'ellipsis');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-main-row > textarea::placeholder')['text-overflow'], 'ellipsis');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-main-row > textarea')['max-height'], 'min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.35))');
+  const chips = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer > ul');
+  assert.equal(chips['max-height'], 'calc(var(--visible-viewport-height, 100dvh) * 0.12)');
+  assert.equal(chips['overflow-y'], 'auto');
+  const note = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer > p');
+  assert.equal(note['max-height'], 'calc(var(--visible-viewport-height, 100dvh) * 0.08)');
+  assert.equal(note['overflow-y'], 'auto');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer')['flex-wrap'], 'nowrap');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer')['max-height'], 'max(calc(var(--tap) + 14px), calc(var(--visible-viewport-height, 100dvh) - 156px))');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(> ul, > p) .nxr-main-row > textarea')['max-height'], 'min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.18))');
+  const stickyRow = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row');
+  assert.equal(stickyRow.position, 'sticky');
+  assert.equal(stickyRow.bottom, '0');
+  assert.equal(stickyRow.background, undefined);
+  assert.equal(stickyRow['border-radius'], undefined);
+  const stickyEnd = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end');
+  assert.equal(stickyEnd.position, 'sticky');
+  assert.equal(stickyEnd.bottom, '0');
+  assert.equal(stickyEnd['z-index'], undefined);
+  assert.equal(stickyEnd.background, undefined);
+  assert.equal(stickyEnd['border-radius'], undefined);
+  const shortStickyRow = declsFor(css, 'html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row');
+  assert.equal(shortStickyRow['border-radius'], 'var(--nx-radius-box-chip)');
+  assert.equal(shortStickyRow.background, undefined);
+  assert.equal(shortStickyRow['background-color'], 'var(--elevated)');
+  assert.ok(shortStickyRow['background-image'].includes('var(--nx-pane)') && shortStickyRow['background-image'].includes('linear-gradient(var(--bg), var(--bg))'));
+  const shortStickyEnd = declsFor(css, 'html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end');
+  assert.equal(shortStickyEnd['border-radius'], 'var(--nx-radius-box-chip)');
+  assert.equal(shortStickyEnd.background, undefined);
+  assert.equal(shortStickyEnd['background-color'], 'var(--elevated)');
+  assert.ok(shortStickyEnd['background-image'].includes('var(--nx-pane)') && shortStickyEnd['background-image'].includes('linear-gradient(var(--bg), var(--bg))'));
+  const forcedSticky = mediaDeclsFor(css, /forced-colors:\s*active/, 'html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) :is(.nxr-main-row, .nxr-end)');
+  assert.equal(forcedSticky['background-color'], 'Canvas');
+  assert.equal(forcedSticky['background-image'], 'none');
 });
