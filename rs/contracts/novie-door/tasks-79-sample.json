@@ -1,0 +1,197 @@
+{
+  "codes": {
+    "line_why": ["files_gone", "state_changed"],
+    "retry_why": ["files_gone", "not_kept"],
+    "line_kinds": ["add", "reply", "answer", "retry", "not_quite", "reopen"]
+  },
+  "list": {
+    "tasks": [
+      {
+        "task": "11111111-1111-4111-8111-111111111111",
+        "title": "Plan the reading shelf",
+        "state": "ready",
+        "why": null,
+        "round": 2,
+        "question": null,
+        "choices": [],
+        "put_off": null,
+        "result": "Three shelves spaced 28 cm apart with two side brackets.",
+        "cut": false,
+        "kept": true,
+        "stopping": false,
+        "since": 1767139200000,
+        "updated": 1767139260000,
+        "allowed": 0,
+        "helpers": null,
+        "step": null,
+        "retry_why": null,
+        "version_count": 2,
+        "can": {
+          "tell": false,
+          "reply": false,
+          "stop": false,
+          "retry": false,
+          "done": false,
+          "not_quite": false,
+          "reopen": false
+        }
+      },
+      {
+        "task": "22222222-2222-4222-8222-222222222222",
+        "title": "Check the receipt",
+        "state": "failed",
+        "why": "model",
+        "round": 1,
+        "question": null,
+        "choices": [],
+        "put_off": null,
+        "result": null,
+        "cut": false,
+        "kept": true,
+        "stopping": false,
+        "since": 1767139100000,
+        "updated": 1767139150000,
+        "allowed": 0,
+        "helpers": null,
+        "step": null,
+        "retry_why": "files_gone",
+        "version_count": 0,
+        "can": {
+          "tell": false,
+          "reply": true,
+          "stop": false,
+          "retry": false,
+          "done": true,
+          "not_quite": false,
+          "reopen": false
+        }
+      }
+    ],
+    "needs_you": 0,
+    "number": 3,
+    "versions": true,
+    "files": {
+      "max_count": 10,
+      "max_bytes": 26214400,
+      "accept": [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "text/plain"
+      ]
+    },
+    "line": {
+      "max": 20,
+      "why": "busy",
+      "rows": [
+        {
+          "task": "11111111-1111-4111-8111-111111111111",
+          "title": "Plan the reading shelf",
+          "kind": "not_quite",
+          "since": 1767139300000,
+          "fits": true,
+          "why": null
+        },
+        {
+          "task": "33333333-3333-4333-8333-333333333333",
+          "title": "Sort the garden notes",
+          "kind": "add",
+          "since": 1767139310000,
+          "fits": false,
+          "why": "files_gone"
+        },
+        {
+          "task": "44444444-4444-4444-8444-444444444444",
+          "title": "Draft the packing list",
+          "kind": "reopen",
+          "since": 1767139320000,
+          "fits": false,
+          "why": "state_changed"
+        }
+      ]
+    }
+  },
+  "detail": {
+    "task": {
+      "task": "11111111-1111-4111-8111-111111111111",
+      "title": "Plan the reading shelf",
+      "state": "ready",
+      "why": null,
+      "round": 2,
+      "question": null,
+      "choices": [],
+      "put_off": null,
+      "result": "Three shelves spaced 28 cm apart with two side brackets.",
+      "cut": false,
+      "kept": true,
+      "stopping": false,
+      "since": 1767139200000,
+      "updated": 1767139260000,
+      "allowed": 0,
+      "helpers": null,
+      "step": null,
+      "retry_why": null,
+      "version_count": 2,
+      "versions": [
+        {
+          "version": 1,
+          "round": 1,
+          "at": 1767139230000,
+          "summary": "Two shelves spaced 35 cm apart.",
+          "cut": false,
+          "kept": true,
+          "file_count": 0
+        },
+        {
+          "version": 2,
+          "round": 2,
+          "at": 1767139260000,
+          "summary": "Three shelves spaced 28 cm apart with two side brackets.",
+          "cut": false,
+          "kept": true,
+          "file_count": 0
+        }
+      ],
+      "steps": null,
+      "helps": null,
+      "told": [],
+      "talk": [
+        {
+          "message": "m_sample_1",
+          "at": "2026-12-30T18:00:00Z",
+          "who": "him",
+          "text": "Plan the reading shelf",
+          "along": [
+            "[Noevia task 11111111-1111-4111-8111-111111111111]\n",
+            "\n\n[Noevia: If you need one answer from me first, end with a last block: a line TASK-QUESTION: <question>, then up to 3 lines starting with \"- \". If you'd rather not now, end with a line TASK-NOT-NOW: and your words, with a time if you like. Otherwise finish the task.]"
+          ],
+          "cut": false,
+          "pictures": 0,
+          "files": [],
+          "shown": []
+        },
+        {
+          "message": "m_sample_2",
+          "at": "2026-12-30T18:00:30Z",
+          "who": "novie",
+          "text": "Two shelves spaced 35 cm apart.",
+          "cut": false,
+          "pictures": 0,
+          "files": [],
+          "shown": []
+        }
+      ],
+      "older": null,
+      "can": {
+        "tell": false,
+        "reply": false,
+        "stop": false,
+        "retry": false,
+        "done": false,
+        "not_quite": false,
+        "reopen": false
+      }
+    }
+  }
+}

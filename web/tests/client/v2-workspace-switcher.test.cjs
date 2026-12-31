@@ -79,6 +79,16 @@ test('probeAll asks each app once and never asks about Noevia', async () => {
   assert.deepEqual(health, { noevia: true, hermes: false, 'novies-place': false, n8n: true });
 });
 
+test("Novie's page: there, none, or nobody knows; none is only what our own server says", async () => {
+  const W = await load();
+  const says = (state, status = 200) => async () => ({ ...res(status), headers: { get: (k) => ({ 'x-noevia-workspace': 'novies-place', 'x-noevia-snapshot-state': state })[k] ?? null } });
+  for (const [state, want] of [['ok', 'page'], ['stale', 'page'], ['missing', 'none'], ['invalid', 'page'], ['moonlit', 'unknown'], [null, 'unknown']]) assert.equal(await W.probePage(says(state), 500), want, String(state));
+  assert.equal(await W.probePage(says('missing', 502), 500), 'unknown', 'a server that is away has said nothing');
+  assert.equal(await W.probePage(async () => { throw new TypeError('network'); }, 500), 'unknown');
+  const none = await W.probeAll(says('missing'), 500, ['novies-place']); assert.deepEqual([none['novies-place'], none.noPage], [false, true]);
+  const away = await W.probeAll(says('missing', 502), 500, ['novies-place']); assert.deepEqual([away['novies-place'], away.noPage], [false, undefined]);
+});
+
 test('#3777 probeAll asks only the apps it is told are offered; none offered means no request at all', async () => {
   const W = await load();
   const asked = [];
@@ -313,7 +323,7 @@ test("Novie's Place handles stale (>7d), missing, and invalid states calmly", as
       body: { state: 'missing', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null },
       assertFn: (d) => {
         assert.equal(d.q('iframe'), null, 'missing state shows calm card instead of iframe');
-        assert.ok(d.text().includes('No snapshot yet'));
+        assert.ok(d.text().includes('There is no page of hers here yet.'));
       },
     },
     {
@@ -321,7 +331,7 @@ test("Novie's Place handles stale (>7d), missing, and invalid states calmly", as
       body: { state: 'invalid', caption: null, generatedAt: null, objectCount: null, cap: null, ageSeconds: null },
       assertFn: (d) => {
         assert.equal(d.q('iframe'), null, 'invalid state fails closed');
-        assert.ok(d.text().includes('could not be shown safely'));
+        assert.ok(d.text().includes('Her newest page can’t be shown safely.'));
       },
     },
   ];

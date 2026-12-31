@@ -39,7 +39,7 @@ test('the baseline and the tap area exist only under the phone variant', () => {
   assert.equal(blocks.length, 2, 'two phone blocks: the controls and the text fields');
   assert.match(blocks[0], /min-height: 44px; min-width: 44px/);
   assert.match(blocks[1], /min-height: 44px/);
-  const outside = layer.replace(/@variant phone \{[^}]*\}/g, '');
+  const outside = layer.replace(/@variant phone \{[^}]*\}/g, '').replace(/@(?:media|container)[^{]*\{/g, '{'); // how wide a window is asked to be is no size of a control
   assert.ok(!/min-(height|width):\s*\d/.test(outside), 'no size rule in the baseline outside @variant phone');
   // The baseline names the control kinds, and leaves the ones that grow their own hit area alone.
   for (const sel of ['button', '[role="tab"]', '[role="menuitem"]', 'summary', 'select', 'a[href]']) assert.ok(layer.includes(sel), `baseline covers ${sel}`);
@@ -55,7 +55,7 @@ test('Button: every size carries the phone enlargement and its desktop classes a
   const sizes = src.match(/size: \{([\s\S]*?)\n      \},\n    \},\n    defaultVariants/);
   assert.ok(sizes, 'the size map is found');
   const map = Object.fromEntries([...sizes[1].matchAll(/^\s*'?([a-z-]+)'?: '([^']*)',/gm)].map((m) => [m[1], m[2]]));
-  const desktop = { default: 'h-control px-4', sm: 'h-8 px-3', lg: 'h-11 px-6', icon: 'size-control', 'icon-sm': 'size-8', round: 'size-8 rounded-full', chip: 'size-6 rounded-full' };
+  const desktop = { default: 'h-control px-4', sm: 'h-line-8 px-3', lg: 'h-11 px-6', icon: 'size-control', 'icon-sm': 'size-8', round: 'size-8 rounded-full', chip: 'size-6 rounded-full' };
   assert.deepEqual(Object.keys(map).sort(), Object.keys(desktop).sort());
   for (const [name, cls] of Object.entries(map)) {
     // max-md: (under 768 px, L31's phone capsule shape) is not the desktop layout either.
@@ -74,7 +74,7 @@ test('Switch, radio item, menu item, select and tab triggers: bigger hit area on
   const cases = [
     ['components/ui/switch.tsx', /className=\{cn\('([^']*)'/, 'inline-flex h-6 w-11 shrink-0 items-center rounded-full bg-selected p-0.5 transition-colors duration-fast data-[state=checked]:bg-brand', 'phone:tap'],
     ['components/ui/radio-group.tsx', /data-slot="radio-group-item"\s*className=\{cn\('([^']*)'/, 'flex size-4 shrink-0 items-center justify-center rounded-full bg-selected outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=checked]:bg-selected', 'phone:tap'],
-    ['components/ui/tabs.tsx', /data-slot="tabs-trigger"\s*className=\{cn\('([^']*)'/, 'inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm text-fg-muted transition-colors duration-fast hover:text-fg data-[state=active]:bg-selected data-[state=active]:font-medium data-[state=active]:text-fg [&_svg]:size-4', 'phone:min-h-touch'],
+    ['components/ui/tabs.tsx', /data-slot="tabs-trigger"\s*className=\{cn\('([^']*)'/, 'inline-flex h-line-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm text-fg-muted transition-colors duration-fast hover:text-fg data-[state=active]:bg-selected data-[state=active]:font-medium data-[state=active]:text-fg [&_svg]:size-4', 'phone:min-h-touch'],
   ];
   for (const [file, re, desktop, must] of cases) {
     const m = read(file).match(re);

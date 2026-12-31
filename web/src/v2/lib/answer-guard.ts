@@ -13,6 +13,14 @@ const waits = (kind: AnswerKind): number => (kind === 'always' ? 2 * ARM.ms : AR
 /** Less than this is a rounded pixel, not a move. */
 const STILL = 1.5;
 
+/** How long ago a press was made, by its own time: a page that hangs hears it late. A browser may count that time from 1970 instead of from the opening of the page. One that says nothing
+ *  usable is taken as just now, as if it had said nothing: a wrong clock must not make a button deaf for good. */
+export function pressedAgo(stamp: number, now: number, wall: number): number {
+  const usable = (ago: number) => ago >= -5 && ago < 60_000;
+  if (!(stamp > 0)) return 0;
+  return Math.max(0, usable(now - stamp) ? now - stamp : usable(wall - stamp) ? wall - stamp : 0);
+}
+
 export class AnswerGuard {
   private at: Place = null;
   private on = false;
@@ -32,6 +40,6 @@ export class AnswerGuard {
     this.on = on;
   }
 
-  /** Whether a press counts now. */
-  counts(): boolean { return !!this.at && this.on && this.now() - this.since >= waits(this.kind); }
+  /** Whether a press counts that was made so many milliseconds ago. */
+  counts(ago = 0): boolean { return !!this.at && this.on && this.now() - ago - this.since >= waits(this.kind); }
 }

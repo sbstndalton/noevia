@@ -3,7 +3,8 @@
 "version":1,
 "what_his_passkey_signs":[
  {"for":"unlock","label":"noevia/agents-door/unlock/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDE","browser":"lk4StUPfcOo4oQ5BewOWJ-CAs8_uV9d3ymhgfe6QdjU"},
- {"for":"once","label":"noevia/agents-door/once/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDI","browser":"MG74zQ-NXNFsKd6rsfDF8lyO8GdyXCpEuz46rXowzKU"}
+ {"for":"once","label":"noevia/agents-door/once/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDI","browser":"MG74zQ-NXNFsKd6rsfDF8lyO8GdyXCpEuz46rXowzKU"},
+ {"for":"add-key","label":"noevia/agents-door/add-key/v1","door":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDQ","browser":"m09iccw_cixwftKVoF9-ix6UgGJ1LJeLN8BNcw54EUs"}
 ],
 "exchanges":[
 {"name":"unlock begin",
@@ -26,7 +27,7 @@
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":2,"event":"tool","name":"memory","state":"completed"},
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":3,"event":"text","add":"Bertha, "},
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":4,"event":"text","add":"of course."},
-  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":5,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","code":null,"text":"Bertha, of course.","cut":false,"pictures":0,"steps":1,"seconds":4},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":5,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","code":null,"text":"Bertha, of course.","cut":false,"pictures":0,"shown":[],"steps":1,"seconds":4},
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":6,"event":"end"}
  ]},
 {"name":"send, a hint for the answer she is giving",
@@ -42,7 +43,7 @@
  "answer":[
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","n":0,"event":"queued","run":"r_8Cn3wQ8fLx3KcR5yVm1DsG"},
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","n":1,"event":"text","add":"Found it."},
-  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","n":2,"event":"reply","run":"r_8Cn3wQ8fLx3KcR5yVm1DsG","result":"completed","code":null,"text":"Found it.","cut":false,"pictures":0,"steps":0,"seconds":2},
+  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","n":2,"event":"reply","run":"r_8Cn3wQ8fLx3KcR5yVm1DsG","result":"completed","code":null,"text":"Found it.","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":2},
   {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a07","n":3,"event":"end"}
  ]},
 {"name":"stop",
@@ -77,6 +78,63 @@
   {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":2,"event":"page","older":null},
   {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b09","n":3,"event":"end"}
  ]},
+{"name":"file",
+ "request":{"v":1,"id":"8b9c0d1e-1212-4c2b-8e4d-3c2b1a0f9e12","do":"file","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","name":"list.pdf","size":300000,"sha256":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"},
+ "answer":[
+  {"v":1,"id":"8b9c0d1e-1212-4c2b-8e4d-3c2b1a0f9e12","n":0,"event":"file","file":"f_3Hn7Qw2ZkVb8RtY5mXc1Ls","have":0},
+  {"v":1,"id":"8b9c0d1e-1212-4c2b-8e4d-3c2b1a0f9e12","n":1,"event":"file","file":"f_3Hn7Qw2ZkVb8RtY5mXc1Ls","have":262144},
+  {"v":1,"id":"8b9c0d1e-1212-4c2b-8e4d-3c2b1a0f9e12","n":2,"event":"file","file":"f_3Hn7Qw2ZkVb8RtY5mXc1Ls","have":300000},
+  {"v":1,"id":"8b9c0d1e-1212-4c2b-8e4d-3c2b1a0f9e12","n":3,"event":"end"}
+ ]},
+{"name":"drop",
+ "request":{"v":1,"id":"7a8b9c0d-1212-4c2b-8e4d-3c2b1a0f9e13","do":"drop","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","files":["f_3Hn7Qw2ZkVb8RtY5mXc1Ls"]},
+ "answer":[
+  {"v":1,"id":"7a8b9c0d-1212-4c2b-8e4d-3c2b1a0f9e13","n":0,"event":"dropped"},
+  {"v":1,"id":"7a8b9c0d-1212-4c2b-8e4d-3c2b1a0f9e13","n":1,"event":"end"}
+ ]},
+{"name":"picture",
+ "request":{"v":1,"id":"9c0d1e2f-1313-4d3c-9f5e-4d3c2b1a0f13","do":"picture","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","picture":"p_6Tr1Yp9WqLd4Kz8NbVx2Hs"},
+ "answer":[
+  {"v":1,"id":"9c0d1e2f-1313-4d3c-9f5e-4d3c2b1a0f13","n":0,"event":"piece","at":0,"data":"R0lGODlh"},
+  {"v":1,"id":"9c0d1e2f-1313-4d3c-9f5e-4d3c2b1a0f13","n":1,"event":"end"}
+ ]},
+{"name":"made",
+ "request":{"v":1,"id":"2f3a4b5c-1616-406f-8c81-706f5e4d3c16","do":"made","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","made":"a_q7m2x9k4ta"},
+ "answer":[
+  {"v":1,"id":"2f3a4b5c-1616-406f-8c81-706f5e4d3c16","n":0,"event":"piece","at":0,"data":"IyBQbGFuCg=="},
+  {"v":1,"id":"2f3a4b5c-1616-406f-8c81-706f5e4d3c16","n":1,"event":"end"}
+ ]},
+{"name":"history with files she made",
+ "request":{"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b16","do":"history","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","limit":50},
+ "answer":[
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b16","n":0,"event":"message","message":"m_04kC7vZp1NxL3rSg9VqAtD","at":"2026-12-28T16:20:00Z","who":"novie","text":"Here is the plan.","cut":false,"pictures":0,"files":[],"shown":[],"made":[{"made":"a_q7m2x9k4ta","name":"plan.md","type":"text/markdown","size":7}]},
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b16","n":1,"event":"page","older":null},
+  {"v":1,"id":"6e7f8a9b-7777-4f9e-8b1a-0f9e8d7c6b16","n":2,"event":"end"}
+ ]},
+{"name":"things",
+ "request":{"v":1,"id":"9e4f5a6b-3333-4d4e-8f5a-6b7c8d9e0f33","do":"things","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
+ "answer":[
+  {"v":1,"id":"9e4f5a6b-3333-4d4e-8f5a-6b7c8d9e0f33","n":0,"event":"thing","thing":"h_q7m2x9k4ta","rev":3,"look":{"title":"Balcony","parts":[{"kind":"list","name":"items"}]},"values":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":false},{"text":"Find the blue pot","done":false}]},"by":"him","at":"2026-12-28T14:02:11Z","back":true,"last":{"added":[],"removed":[],"ticked":["Water the lemon tree"],"unticked":[]}},
+  {"v":1,"id":"9e4f5a6b-3333-4d4e-8f5a-6b7c8d9e0f33","n":1,"event":"end"}
+ ]},
+{"name":"thing",
+ "request":{"v":1,"id":"6b1c2d3e-3030-4a1b-9c2d-3e4f5a6b7c30","do":"thing","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","thing":"h_q7m2x9k4ta"},
+ "answer":[
+  {"v":1,"id":"6b1c2d3e-3030-4a1b-9c2d-3e4f5a6b7c30","n":0,"event":"thing","thing":"h_q7m2x9k4ta","rev":3,"look":{"title":"Balcony","parts":[{"kind":"list","name":"items"}]},"values":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":false},{"text":"Find the blue pot","done":false}]},"by":"him","at":"2026-12-28T14:02:11Z","back":true,"last":{"added":[],"removed":[],"ticked":["Water the lemon tree"],"unticked":[]}},
+  {"v":1,"id":"6b1c2d3e-3030-4a1b-9c2d-3e4f5a6b7c30","n":1,"event":"end"}
+ ]},
+{"name":"thing-set",
+ "request":{"v":1,"id":"7c2d3e4f-3131-4b2c-8d3e-4f5a6b7c8d31","do":"thing-set","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","thing":"h_q7m2x9k4ta","base":3,"set":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":true},{"text":"Find the blue pot","done":false},{"text":"Ask about the frost","done":false}]}},
+ "answer":[
+  {"v":1,"id":"7c2d3e4f-3131-4b2c-8d3e-4f5a6b7c8d31","n":0,"event":"thing","thing":"h_q7m2x9k4ta","rev":4,"look":{"title":"Balcony","parts":[{"kind":"list","name":"items"}]},"values":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":true},{"text":"Find the blue pot","done":false},{"text":"Ask about the frost","done":false}]},"by":"him","at":"2026-12-28T14:05:40Z","back":true,"last":{"added":["Ask about the frost"],"removed":[],"ticked":["Buy soil"],"unticked":[]}},
+  {"v":1,"id":"7c2d3e4f-3131-4b2c-8d3e-4f5a6b7c8d31","n":1,"event":"end"}
+ ]},
+{"name":"thing-back",
+ "request":{"v":1,"id":"8d3e4f5a-3232-4c3d-9e4f-5a6b7c8d9e32","do":"thing-back","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","thing":"h_q7m2x9k4ta","base":4},
+ "answer":[
+  {"v":1,"id":"8d3e4f5a-3232-4c3d-9e4f-5a6b7c8d9e32","n":0,"event":"thing","thing":"h_q7m2x9k4ta","rev":5,"look":{"title":"Balcony","parts":[{"kind":"list","name":"items"}]},"values":{"items":[{"text":"Water the lemon tree","done":true},{"text":"Buy soil","done":false},{"text":"Find the blue pot","done":false}]},"by":"him","at":"2026-12-28T14:06:00Z","back":true,"last":{"added":[],"removed":["Ask about the frost"],"ticked":[],"unticked":["Buy soil"]}},
+  {"v":1,"id":"8d3e4f5a-3232-4c3d-9e4f-5a6b7c8d9e32","n":1,"event":"end"}
+ ]},
 {"name":"status",
  "request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c10","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},
  "answer":[
@@ -96,6 +154,76 @@
 {"name":"seen in the open chat","request":{"v":1,"id":"1a2b3c4d-1313-4c2b-8e4d-3c2b1a0f9e14","do":"seen","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","mark":"1798452727123"},"answer":[
   {"v":1,"id":"1a2b3c4d-1313-4c2b-8e4d-3c2b1a0f9e14","n":0,"event":"seen","mark":"1798452727999"},
   {"v":1,"id":"1a2b3c4d-1313-4c2b-8e4d-3c2b1a0f9e14","n":1,"event":"end"}]},
+{"name":"add_key ask",
+ "request":{"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a01","do":"add_key","step":"ask","key":{"id":"bWFkZS11cC1uZXcta2V5","public":"pQECAyYgASFYIGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWIlggT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"},"name":"Windows PC"},
+ "answer":[
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a01","n":0,"event":"key_asked","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN","number":"482913","until":"2026-12-31T15:05:00Z"},
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a01","n":1,"event":"end"}
+ ]},
+{"name":"add_key wait",
+ "request":{"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a02","do":"add_key","step":"wait","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN"},
+ "answer":[
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a02","n":0,"event":"key_state","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN","state":"waiting"},
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a02","n":1,"event":"end"}
+ ]},
+{"name":"add_key begin",
+ "request":{"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a03","do":"add_key","step":"begin","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN","number":"482913"},
+ "answer":[
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a03","n":0,"event":"challenge","challenge_id":"c_6Hn2bV8kQz4TyL1mXa9SwE","for":"add-key","options":{"challenge":"bWFkZS11cC1jaGFsbGVuZ2UtMDAwMDAwMDAwMDAwMDQ","rpId":"app.example","allowCredentials":[{"type":"public-key","id":"bWFkZS11cC1rZXk"}],"userVerification":"required","timeout":120000},"expires":"2026-12-31T15:02:40Z"},
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a03","n":1,"event":"end"}
+ ]},
+{"name":"add_key answer",
+ "request":{"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a04","do":"add_key","step":"answer","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN","challenge_id":"c_6Hn2bV8kQz4TyL1mXa9SwE","credential":{"id":"bWFkZS11cC1rZXk","rawId":"bWFkZS11cC1rZXk","type":"public-key","response":{"clientDataJSON":"bWFkZS11cA","authenticatorData":"bWFkZS11cA","signature":"bWFkZS11cA","userHandle":null}}},
+ "answer":[
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a04","n":0,"event":"key_added","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN","name":"Windows PC","at":"2026-12-31T15:01:12Z","count":2},
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a04","n":1,"event":"end"}
+ ]},
+{"name":"add_key refuse",
+ "request":{"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a05","do":"add_key","step":"refuse","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN"},
+ "answer":[
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a05","n":0,"event":"key_refused","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN"},
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a05","n":1,"event":"end"}
+ ]},
+{"name":"add_key noted",
+ "request":{"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a06","do":"add_key","step":"noted","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN"},
+ "answer":[
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a06","n":0,"event":"key_noted","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN"},
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a06","n":1,"event":"end"}
+ ]},
+{"name":"add_key drop",
+ "request":{"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a07","do":"add_key","step":"drop","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN"},
+ "answer":[
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a07","n":0,"event":"key_state","ask":"k_3Fq9sT2vXa7LmC4pRw8JdN","state":"over"},
+  {"v":1,"id":"1a1a1a1a-1111-4a11-8a11-1a1a1a1a1a07","n":1,"event":"end"}
+ ]},
+{"name":"status with her keys and a request","request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c14","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c14","n":0,"event":"state","unlocked":true,"until":"2026-12-31T22:00:00Z","novie":"awake","doing":null,"wakes":null,"runs":[],"waiting":[],"steer":true,"added":[],"began":null,"chat":"t_7Qw2eR5tY8uI1oP4aS6dFg","approval":null,"keys":{"most":8,"asking":{"ask":"k_3Fq9sT2vXa7LmC4pRw8JdN","name":"Windows PC","since":"2026-12-31T15:00:00Z","until":"2026-12-31T15:05:00Z"},"list":[{"ask":null,"name":null,"at":null,"noted":true}]}},
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c14","n":1,"event":"end"}]},
+{"name":"open her with the password","request":{"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d27","do":"password","step":"open","password":"made-up words that are long","device":"d_4Kp9sT2vXa7LmC4pRw8JdN","name":"Firefox on a PC","from":"at home"},"answer":[
+  {"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d27","n":0,"event":"unlocked","pass":"p_made-up-pass-made-up-pass-made-up-pass-0002","until":"2026-12-29T04:00:00Z","with":"password","session":"s_b3n8c2v6xz1q"},
+  {"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d27","n":1,"event":"end"}]},
+{"name":"open her with the password, the place not known","request":{"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d28","do":"password","step":"open","password":"made-up words that are long","device":"d_4Kp9sT2vXa7LmC4pRw8JdN","name":"Firefox on a PC"},"answer":[
+  {"v":1,"id":"7b1c2d3e-2727-4b8c-8d9e-1f2a3b4c5d28","n":0,"event":"error","code":"wrong","retry_after":30}]},
+{"name":"set the password","request":{"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e28","do":"password","step":"set","password":"made-up words that are long","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e28","n":0,"event":"password","set":true},
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e28","n":1,"event":"end"}]},
+{"name":"a password the door won't take","request":{"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e29","do":"password","step":"set","password":"short","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e29","n":0,"event":"error","code":"weak","retry_after":null,"why":"short"}]},
+{"name":"remove the password","request":{"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e30","do":"password","step":"remove","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e30","n":0,"event":"password","set":false},
+  {"v":1,"id":"8c2d3e4f-2828-4c9d-9eaf-2a3b4c5d6e30","n":1,"event":"end"}]},
+{"name":"what is open","request":{"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f29","do":"sessions","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f29","n":0,"event":"sessions","list":[{"session":"s_b3n8c2v6xz1q","with":"password","here":false,"opened":"2026-12-29T00:00:00Z","last":"2026-12-29T00:12:00Z","until":"2026-12-29T04:00:00Z","name":"Firefox on a PC","from":"at home","new":true},{"session":"s_q7m2x9k4ta5w","with":"passkey","here":true,"opened":"2026-12-28T23:00:00Z","last":"2026-12-29T00:13:00Z","until":"2026-12-29T11:00:00Z","name":null,"from":null,"new":false}]},
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f29","n":1,"event":"end"}]},
+{"name":"close one","request":{"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f30","do":"sessions","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","step":"close","session":"s_b3n8c2v6xz1q"},"answer":[
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f30","n":0,"event":"sessions","list":[{"session":"s_q7m2x9k4ta5w","with":"passkey","here":true,"opened":"2026-12-28T23:00:00Z","last":"2026-12-29T00:13:00Z","until":"2026-12-29T11:00:00Z","name":null,"from":null,"new":false}]},
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f30","n":1,"event":"end"}]},
+{"name":"close them all","request":{"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f31","do":"sessions","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001","step":"close_all"},"answer":[
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f31","n":0,"event":"sessions","list":[]},
+  {"v":1,"id":"9d3e4f5a-2929-4daf-8fb0-3b4c5d6e7f31","n":1,"event":"end"}]},
+{"name":"status with a password","request":{"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c18","do":"status","pass":"p_made-up-pass-made-up-pass-made-up-pass-0001"},"answer":[
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c18","n":0,"event":"state","unlocked":true,"until":"2026-12-31T22:00:00Z","novie":"awake","doing":null,"wakes":null,"runs":[],"waiting":[],"steer":true,"added":[],"began":null,"chat":"t_7Qw2eR5tY8uI1oP4aS6dFg","approval":null,"keys":{"most":8,"asking":null,"list":[{"ask":null,"name":null,"at":null,"noted":true}]},"password":{"set":true},"with":"passkey","session":"s_q7m2x9k4ta5w","signins":2},
+  {"v":1,"id":"7f8a9b0c-8888-4a0f-9c2b-1a0f9e8d7c18","n":1,"event":"end"}]},
 {"name":"status without a pass",
  "request":{"v":1,"id":"8a9b0c1d-9999-4b1a-8d3c-2b1a0f9e8d11","do":"status"},
  "answer":[
@@ -110,20 +238,21 @@
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":4,"event":"approval","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","request":"a_81LzoP5rKf3VqT7wBn9IxU","generation":7,"command":"rm -rf /tmp/made-up-folder","reason":"deletes a folder with everything in it","choices":["once","deny"],"expires":"2026-12-24T14:05:00Z"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":5,"event":"approval_over","request":"a_81LzoP5rKf3VqT7wBn9IxU","result":"expired"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":6,"event":"alive"},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":7,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"stopped","code":null,"text":"Bertha","cut":false,"pictures":1,"steps":0,"seconds":2},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":7,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"stopped","code":null,"text":"Bertha","cut":false,"pictures":1,"shown":[],"steps":0,"seconds":2},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":8,"event":"step","step":"s_5Tn2bV8kYq4LwD1rZc6HpM","kind":"terminal","title":"Running a command","detail":"ls photos","since":1798120800000,"state":"started"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":9,"event":"step","step":"s_5Tn2bV8kYq4LwD1rZc6HpM","kind":"terminal","title":"Running a command","detail":"ls photos","since":1798120800000,"state":"update"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":10,"event":"step","step":"s_5Tn2bV8kYq4LwD1rZc6HpM","kind":"terminal","title":"Running a command","detail":"ls photos","since":1798120800000,"state":"failed"},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":11,"event":"step","step":"s_6Uo3cW9mZr5NxE2sBd7JqP","kind":"diary","title":"Reading the Diary","detail":null,"since":1798120801000,"state":"done"}
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":11,"event":"step","step":"s_6Uo3cW9mZr5NxE2sBd7JqP","kind":"diary","title":"Reading the Diary","detail":null,"since":1798120801000,"state":"done"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":12,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","code":null,"text":"Here is the plan.","cut":false,"pictures":0,"shown":[],"made":[{"made":"a_q7m2x9k4ta","name":"plan.md","type":"text/markdown","size":7}],"steps":1,"seconds":3}
 ],
 "why_a_reply_failed":[
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"kept","text":"","cut":false,"pictures":0,"steps":0,"seconds":3},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"away","text":"Half","cut":false,"pictures":0,"steps":0,"seconds":3},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"model","text":"","cut":false,"pictures":0,"steps":0,"seconds":9},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"limit","text":"That was a lot of photos. I got to March and stopped there.","cut":false,"pictures":0,"steps":90,"seconds":1260},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"too_long","text":"Half","cut":false,"pictures":0,"steps":0,"seconds":10800},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"door","text":"","cut":false,"pictures":0,"steps":0,"seconds":1},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"failed","text":"Half","cut":false,"pictures":0,"steps":0,"seconds":2}
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"kept","text":"","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":3},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"away","text":"Half","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":3},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"model","text":"","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":9},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"limit","text":"That was a lot of photos. I got to March and stopped there.","cut":false,"pictures":0,"shown":[],"steps":90,"seconds":1260},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"too_long","text":"Half","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":10800},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"door","text":"","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":1},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"failed","code":"failed","text":"Half","cut":false,"pictures":0,"shown":[],"steps":0,"seconds":2}
 ],
 "from_an_older_door":[
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"reply","run":"r_4Xk9pS6dYv1HaM8tGj5CzE","result":"completed","text":"Bertha, of course.","cut":false,"pictures":0},
@@ -140,7 +269,22 @@
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"already_sent","retry_after":null,"run":"r_4Xk9pS6dYv1HaM8tGj5CzE"},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"too_many","retry_after":10},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"away","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"unfinished","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"file_broken","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"no_room","retry_after":60},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"no_folder","retry_after":null},
  {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"not_read","retry_after":null},
- {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"door_failed","retry_after":null}
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"bad_thing","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"door_failed","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"busy","retry_after":240},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"wrong_number","retry_after":null,"left":2},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"key_known","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"keys_full","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"wrong","retry_after":null},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"wrong","retry_after":60},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"weak","retry_after":null,"why":"short"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"weak","retry_after":null,"why":"long"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"weak","retry_after":null,"why":"common"},
+ {"v":1,"id":"9d1c7b0a-1111-4e0f-9a3a-3c1d2e4f5a03","n":0,"event":"error","code":"need_passkey","retry_after":null}
 ]
 }

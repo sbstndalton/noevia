@@ -3,7 +3,7 @@ import { ArrowUp, Check, ChevronDown, Circle, CircleDashed, Loader2, MessageCirc
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { cn } from '../lib/utils';
-import { LIMITS, validateSpec, type ChartNode, type ChecklistNode, type ChoicesNode, type ConfirmNode, type DiagramNode, type FormNode, type KeyValueNode, type TableNode, type UiNode, type UiSpec } from './schema';
+import { asksQuestion, LIMITS, validateSpec, type ChartNode, type ChecklistNode, type ChoicesNode, type ConfirmNode, type DiagramNode, type FormNode, type KeyValueNode, type TableNode, type UiNode, type UiSpec } from './schema';
 import { pickOf, type UiAnswer, type UiAnswerEvent, type UiPick } from '../../shared/genui-answer';
 import { t } from '../i18n';
 import { formatCount } from '../i18n/format';
@@ -269,30 +269,77 @@ function Table({ n }: { n: TableNode }) {
 const fmt = (v: number) => (Math.abs(v) >= 1000 ? formatCount(v, undefined, 1) : String(Math.round(v * 100) / 100));
 function Chart({ n }: { n: ChartNode }) {
   const [asTable, setAsTable] = useState(false);
-  const W = 480, H = 240, L = 52, B = 56, T = 12, R = 12;
+  const frame = useRef<HTMLDivElement>(null);
+  const [roomState, setRoomState] = useState({ width: 480, scale: 1 });
+  const [fade, setFade] = useState({ left: false, right: false });
+  const room = roomState.width / roomState.scale;
+  const fit = n.points.length <= 8 && room >= 240;
+  const H = 224, L = 58, B = 32, T = 12, R = 12;
+  const W = fit ? Math.min(480, room) : Math.max(480, n.points.length * 48);
+  const svgW = W * roomState.scale;
+  useLayoutEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    const measure = () => {
+      const scale = Math.max(1, (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16);
+      const w = el.clientWidth;
+      if (w > 0) setRoomState((was) => (was.width === w && was.scale === scale ? was : { width: w, scale }));
+      setFade({ left: el.scrollLeft > 1, right: el.scrollLeft + w < el.scrollWidth - 1 });
+    };
+    measure();
+    const watch = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    watch?.observe(el);
+    return () => watch?.disconnect();
+  }, [n.points.length, svgW]);
   const vals = n.points.map((p) => finiteOr(p.value)); // the validator already refuses NaN, infinities and |value| > 1e15; this keeps the drawing finite whatever arrives
   const { lo, hi } = chartRange(vals);
   const y = (v: number) => scaleY(v, lo, hi, T, H - T - B);
   const step = (W - L - R) / n.points.length;
   const x = (i: number) => L + step * (i + 0.5);
-  const every = Math.ceil(n.points.length / 8);
+  const every = step >= 48 ? 1 : Math.ceil(48 / step);
+  const maxChars = Math.min(10, Math.max(3, Math.floor((step * every) / 7.5)));
   const ticks = [lo, lo + (hi - lo) / 2, hi];
   const summary = n.summary || t(n.kind === 'bar' ? 'chat.genui.barSummary' : 'chat.genui.lineSummary', { y: n.yLabel, x: n.xLabel, count: n.points.length, min: fmt(Math.min(...vals)), max: fmt(Math.max(...vals)) });
   const tableId = useId();
+  const mask = !fit && (fade.left || fade.right)
+    ? `linear-gradient(to right, ${fade.left ? 'transparent 0, black 18px' : 'black 0'}, ${fade.right ? 'black calc(100% - 28px), transparent 100%' : 'black 100%'})`
+    : undefined;
   return (
     <figure className="m-0 flex flex-col gap-2">
       {n.title && <figcaption dir="auto" className={cn(heading, 'mb-0')}>{n.title}</figcaption>}
-      <div className="max-w-full overflow-x-auto" tabIndex={0} role="group" aria-label={t('chat.genui.scrolls', { title: n.title || t('chat.genui.chart') })}>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary} className="h-auto w-full min-w-chart max-w-xl text-fg-muted">
+      <div
+        ref={frame}
+        className={fit ? 'max-w-full' : 'max-w-full overflow-x-auto'}
+        style={mask ? { maskImage: mask, WebkitMaskImage: mask } : undefined}
+        data-chart-scroll={!fit ? '' : undefined}
+        data-fade-left={!fit && fade.left ? '' : undefined}
+        data-fade-right={!fit && fade.right ? '' : undefined}
+        onScroll={!fit ? (e) => {
+          const el = e.currentTarget;
+          setFade({ left: el.scrollLeft > 1, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1 });
+        } : undefined}
+        tabIndex={!fit ? 0 : undefined}
+        role={!fit ? 'group' : undefined}
+        aria-label={!fit ? t('chat.genui.scrolls', { title: n.title || t('chat.genui.chart') }) : undefined}
+      >
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label={summary}
+        data-chart-wide={!fit ? '' : undefined}
+        width={!fit ? svgW : undefined}
+        style={!fit ? { width: `${svgW}px`, maxWidth: 'none' } : undefined}
+        className={fit ? 'block h-auto w-full max-w-xl text-fg-muted' : 'block h-auto max-w-none text-fg-muted'}
+      >
         {ticks.map((tk) => <g key={tk}><line x1={L} x2={W - R} y1={y(tk)} y2={y(tk)} stroke="var(--border)" /><text x={L - 6} y={y(tk) + 4} textAnchor="end" fontSize="12" fill="currentColor">{fmt(tk)}</text></g>)}
         <line x1={L} x2={L} y1={T} y2={H - B} stroke="var(--border-strong)" /><line x1={L} x2={W - R} y1={y(Math.max(lo, 0))} y2={y(Math.max(lo, 0))} stroke="var(--border-strong)" />
         {n.kind === 'bar' ? n.points.map((p, i) => <rect key={i} x={x(i) - Math.max(2, step * 0.3)} width={Math.max(4, step * 0.6)} y={Math.min(y(p.value), y(0))} height={Math.max(1, Math.abs(y(p.value) - y(0)))} rx="2" fill="var(--accent)" />)
           : <><polyline fill="none" stroke="var(--accent)" strokeWidth="2" points={n.points.map((p, i) => `${x(i)},${y(p.value)}`).join(' ')} />{n.points.map((p, i) => <circle key={i} cx={x(i)} cy={y(p.value)} r="3" fill="var(--accent)" />)}</>}
-        {n.points.map((p, i) => i % every === 0 && <text key={i} x={x(i)} y={H - B + 14} textAnchor="middle" fontSize="12" fill="currentColor">{p.label.length > 10 ? `${p.label.slice(0, 9)}…` : p.label}</text>)}
-        <text x={(L + W - R) / 2} y={H - 8} textAnchor="middle" fontSize="12" fill="currentColor">{n.xLabel}</text>
+        {n.points.map((p, i) => i % every === 0 && <text key={i} x={x(i)} y={H - B + 16} textAnchor="middle" fontSize="12" fill="currentColor">{p.label.length > maxChars ? `${p.label.slice(0, maxChars - 1)}…` : p.label}</text>)}
         <text transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle" fontSize="12" fill="currentColor">{n.yLabel}</text>
       </svg>
       </div>
+      <p dir="auto" className="m-0 text-center text-xs text-fg-muted" data-chart-xlabel="">{n.xLabel}</p>
       <p dir="auto" className="m-0 text-xs text-fg-muted">{summary}</p>
       <Button variant="ghost" size="lg" className="-mx-3 self-start px-3" aria-expanded={asTable} aria-controls={asTable ? tableId : undefined} onClick={() => setAsTable((v) => !v)}>
         {t(asTable ? 'chat.genui.hideTable' : 'chat.genui.showTable')}
@@ -561,7 +608,7 @@ export function GenUi({ uiId, spec, fallback, untrusted, answer, answerPending =
     }, () => { busyRef.current = false; sentHere.current = false; setPhase('failed'); });
   };
   // A card that only shows something was never a question: it never reads "Not answered".
-  const asks = s.nodes.some((n) => QUESTIONS.includes(n.type) || (n.type === 'explainer' && !!n.tryIt));
+  const asks = asksQuestion(s);
   const done = asks && !waiting && (answered || shut);
   const questions = asked(s);
   const group: Group | undefined = questions.length > 1 ? { asked: questions, draftOf: (k) => drafts[k] ?? NO_DRAFT, setDraft: (k, d) => setDrafts((p) => withKey(p, k, d)) } : undefined;

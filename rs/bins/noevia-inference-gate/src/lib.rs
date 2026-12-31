@@ -61,6 +61,7 @@
 
 mod agent_status;
 mod body_json;
+pub mod clear_kept;
 pub mod env;
 pub(crate) mod eof_watch;
 mod forward;
@@ -94,9 +95,10 @@ use tokio::sync::{oneshot, Notify, Semaphore};
 /// Every fixed route of the gate, printed at startup so that the binary keeps each one as text.
 /// The release check (`deploy/tools/check-service-binaries.sh`) looks for them in the built image,
 /// and a path used only as a match pattern can be compiled away.
-pub const ROUTES: [&str; 14] = [
+pub const ROUTES: [&str; 17] = [
     "/gate/v1",
     "/gate/v1/agent-status",
+    "/gate/v1/clear-kept",
     "/gate/v1/events",
     "/gate/v1/health",
     "/gate/v1/leases",
@@ -104,6 +106,8 @@ pub const ROUTES: [&str; 14] = [
     "/gate/v1/metrics",
     "/gate/v1/queue",
     "/gate/v1/scheduled-wake",
+    "/gate/v1/seats",
+    "/gate/v1/seats/events",
     "/gate/v1/state",
     "/gate/v1/status",
     "/gate/v1/user-active",
@@ -356,6 +360,7 @@ struct Inner {
     waiter_log: HashMap<WaiterKey, WaiterLog>,
     lease_by_hash: HashMap<[u8; 32], LeaseKey>,
     hash_by_lease: HashMap<LeaseKey, [u8; 32]>,
+    lane_by_lease: HashMap<LeaseKey, queue::Lane>,
     gate_refusals: BTreeMap<&'static str, u64>,
     router_was_up: Option<bool>,
     /// Conversation id to the model its session runs on, as admitted (bounded, oldest first out).
@@ -514,6 +519,7 @@ impl Gate {
                 waiter_log: HashMap::new(),
                 lease_by_hash: HashMap::new(),
                 hash_by_lease: HashMap::new(),
+                lane_by_lease: HashMap::new(),
                 gate_refusals: BTreeMap::new(),
                 router_was_up: None,
                 sessions: Sessions::default(),
@@ -756,6 +762,64 @@ impl Gate {
             }
         });
         (decision, lease)
+    }
+
+    /// Atomically reserves a slot under one lock acquisition, returning the exact
+    /// `WireSlotFailure` when `lane == AffinityLane::Wire` cannot obtain its dedicated slot.
+    pub(crate) fn reserve_slot_checked(
+        self: &Arc<Self>,
+        canon: &str,
+        lane: prefill_policy::AffinityLane,
+    ) -> Result<(prefill_policy::SlotDecision, Option<SlotLease>), prefill_policy::WireSlotFailure>
+    {
+        let mut inner = self.lock();
+        let total_slots = inner
+            .model_caps
+            .get(canon)
+            .and_then(|c| c.props_total_slots)
+            .map(|observed| {
+                if self.cfg.policy.slots > 0 {
+                    observed.min(self.cfg.policy.slots)
+                } else {
+                    observed
+                }
+            });
+        let busy = inner.slot_busy.get(canon).cloned().unwrap_or_default();
+        let decision = prefill_policy::choose_slot(
+            self.cfg.lane_slot_affinity,
+            &self.cfg.lane_slot_map,
+            self.cfg.policy.reserve_user_slot,
+            total_slots,
+            lane,
+            &busy,
+        );
+        if lane == prefill_policy::AffinityLane::Wire && decision.assigned.is_none() {
+            return Err(prefill_policy::wire_slot_failure(
+                self.cfg.lane_slot_affinity,
+                &self.cfg.lane_slot_map,
+                self.cfg.policy.reserve_user_slot,
+                total_slots,
+                &busy,
+            ));
+        }
+        let lease = decision.assigned.map(|slot| {
+            *inner
+                .slot_busy
+                .entry(canon.to_owned())
+                .or_default()
+                .entry(slot)
+                .or_insert(0) += 1;
+            let model_gen = *inner.slot_busy_gen.get(canon).unwrap_or(&0);
+            let global_gen = inner.slot_busy_global_gen;
+            SlotLease {
+                gate: Arc::clone(self),
+                model: canon.to_owned(),
+                slot,
+                model_gen,
+                global_gen,
+            }
+        });
+        Ok((decision, lease))
     }
 
     /// Current active reservation count for `(canon, slot)` (used by tests).
@@ -1387,6 +1451,27 @@ impl Gate {
         self.lock().sched.knows(model)
     }
 
+    /// [`Self::known`] for a request that waits at most `limit`; `None` when the listing takes longer
+    /// (sbstndalton/noevia#4510). The read goes on without the request, so the next one has its answer.
+    pub(crate) async fn known_within(
+        self: &Arc<Self>,
+        model: &str,
+        limit: Duration,
+    ) -> Option<bool> {
+        if self.lock().sched.knows(model) {
+            return Some(true);
+        }
+        let (gate, name) = (Arc::clone(self), model.to_owned());
+        let mut read = Box::pin(async move { gate.known(&name).await });
+        match tokio::time::timeout(limit, &mut read).await {
+            Ok(known) => Some(known),
+            Err(_) => {
+                tokio::spawn(read);
+                None
+            }
+        }
+    }
+
     /// Reads the listing again when it does not list `name`, or when none was read yet.
     pub(crate) async fn read_listing_for(self: &Arc<Self>, name: &str) {
         if self.lock().sched.listing_ticket() == 0 {
@@ -1482,6 +1567,7 @@ pub(crate) fn unload_outcome(status: u16) -> UnloadOutcome {
 }
 
 fn forget_lease(inner: &mut Inner, lease: LeaseKey) {
+    inner.lane_by_lease.remove(&lease);
     if let Some(hash) = inner.hash_by_lease.remove(&lease) {
         inner.lease_by_hash.remove(&hash);
     }
@@ -1583,8 +1669,10 @@ impl ClientSource {
 pub(crate) struct InflightGuard {
     gate: Arc<Gate>,
     ticket: Option<Ticket>,
-    /// The request's class, client label and ticket id, and when it was admitted (the gate's clock).
+    /// The request's class, authenticated lane, client label and ticket id, and when it was
+    /// admitted (the gate's clock).
     class: Priority,
+    lane: queue::Lane,
     client: String,
     client_source: ClientSource,
     ticket_id: Option<String>,
@@ -1618,6 +1706,7 @@ impl InflightGuard {
             gate,
             ticket: Some(ticket),
             class: Priority::default(),
+            lane: queue::Lane::Unproven,
             client: "relay".to_owned(),
             client_source: ClientSource::Default,
             ticket_id: None,
@@ -1662,10 +1751,19 @@ impl InflightGuard {
                 .is_some_and(|t| t.class == Priority::User)
     }
 
+    /// Whether this request is eligible for opt-in soft decode preemption when a user queues.
+    ///
+    /// Returns `false` for both `Priority::User` (owner turns, including user-leased turns without
+    /// a repeated class header) and `Lane::HermesAgent` (Novie is never preempted mid-reply).
+    /// Returns `true` only for lower automated (`Lane::Agent`) and `Background`/`Unproven` lanes.
+    pub(crate) fn is_preemptible(&self) -> bool {
+        !self.is_user_priority() && self.lane != queue::Lane::HermesAgent
+    }
+
     /// Marks this request as a chat/completion response eligible for the opt-in user-queued soft
-    /// decode budget (when enabled and non-user).
+    /// decode budget (when enabled and preemptible).
     pub(crate) fn enable_decode_budget(&mut self) {
-        if !self.is_user_priority() && self.gate.cfg.user_queued_decode_budget_secs > 0 {
+        if self.is_preemptible() && self.gate.cfg.user_queued_decode_budget_secs > 0 {
             self.allow_decode_budget = true;
         }
     }
@@ -1676,7 +1774,7 @@ impl InflightGuard {
         &self,
     ) -> Option<(tokio::sync::watch::Receiver<bool>, u64, u64, u64)> {
         if !self.allow_decode_budget
-            || self.is_user_priority()
+            || !self.is_preemptible()
             || self.gate.cfg.user_queued_decode_budget_secs == 0
         {
             return None;
@@ -1687,6 +1785,13 @@ impl InflightGuard {
             self.gate.cfg.user_queued_decode_budget_tokens,
             self.gate.cfg.user_queued_tool_grace_secs,
         ))
+    }
+
+    /// Records the authenticated/effective request lane (used to exempt `Lane::HermesAgent` from
+    /// soft decode preemption).
+    pub(crate) fn with_lane(mut self, lane: queue::Lane) -> Self {
+        self.lane = lane;
+        self
     }
 
     /// Records the request's class and ticket id: its service time feeds the wait estimates, and
@@ -1717,9 +1822,21 @@ impl InflightGuard {
         self.reserved_slot = Some(lease);
     }
 
-    /// Stores the `id_slot` requested upstream (for `INFERENCE_GATE_LOG_CACHE_STATS`).
+    /// Stores the `id_slot` requested upstream (for `INFERENCE_GATE_LOG_CACHE_STATS` and
+    /// door-only `/gate/v1/seats` telemetry on seats 0 and 1).
     pub(crate) fn set_slot_requested(&mut self, slot: Option<usize>) {
         self.slot_requested = slot;
+        if self.affinity_lane == prefill_policy::AffinityLane::Wire {
+            return;
+        }
+        let whose = if self.is_user_priority() {
+            live::Whose::Him
+        } else {
+            live::Whose::Novie
+        };
+        if let (Some(slot), Some(live)) = (slot, self.live.as_mut()) {
+            live.set_seat(slot, whose);
+        }
     }
 
     /// Stores numeric-only cache statistics parsed from the upstream response.
@@ -2281,17 +2398,22 @@ pub(crate) async fn admit_request(
     body_kib: usize,
     by_hold: Option<HoldKey>,
     meta: ArrivalMeta,
+    lane: queue::Lane,
     client: &str,
     client_source: ClientSource,
     following: Option<bool>,
     turn: Option<&live::Turn>,
 ) -> Result<Option<InflightGuard>, Refusal> {
-    if following.is_none() && !gate.known(model).await {
-        return Err(Refusal::ModelNotFound);
-    }
-    let queued_cap = gate.buffer_permits / 2;
     let wait = Duration::from_millis(max_wait_ms.min(gate.cfg.admission.max_wait_ms));
     let started = tokio::time::Instant::now();
+    if following.is_none() {
+        match gate.known_within(model, wait).await {
+            Some(true) => {}
+            Some(false) => return Err(Refusal::ModelNotFound),
+            None => return Err(Refusal::EngineUnavailable),
+        }
+    }
+    let queued_cap = gate.buffer_permits / 2;
     let (arrival, rx, queued_bytes, claimed_ticket) = loop {
         if gate.cfg.policy.reserve_user_slot || gate.cfg.lane_slot_affinity {
             let runs_on = match following {
@@ -2302,9 +2424,9 @@ pub(crate) async fn admit_request(
                 let _ = gate.ensure_runtime_props(&runs_on).await;
             }
         }
-        // Time spent waiting out a maintenance hold counts against the request's wait limit.
-        let waited = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let left = max_wait_ms.saturating_sub(waited).max(1);
+        // Time spent reading the listing or waiting out a maintenance hold counts against the
+        // request's wait limit.
+        let left = wait_left(max_wait_ms, started);
         let attempt = gate.with(|inner, now| {
             let claimed_ticket = meta
                 .ticket
@@ -2395,6 +2517,7 @@ pub(crate) async fn admit_request(
             Ok(Some(
                 InflightGuard::new(Arc::clone(gate), ticket)
                     .with_meta(meta)
+                    .with_lane(lane)
                     .with_client(client.to_owned(), client_source),
             ))
         }
@@ -2427,6 +2550,7 @@ pub(crate) async fn admit_request(
                     Ok(Some(
                         InflightGuard::new(Arc::clone(gate), ticket)
                             .with_meta(meta)
+                            .with_lane(lane)
                             .with_client(client.to_owned(), client_source),
                     ))
                 }
@@ -2572,6 +2696,12 @@ pub(crate) fn valid_token(token: &str) -> bool {
         && token
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// What is left of a wait limit that began at `since`, at least 1 ms.
+pub(crate) fn wait_left(max_wait_ms: u64, since: tokio::time::Instant) -> u64 {
+    let waited = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX);
+    max_wait_ms.saturating_sub(waited).max(1)
 }
 
 /// `X-Noevia-Max-Wait-Ms`: absent (the configured maximum) or 1 to 86 400 000.

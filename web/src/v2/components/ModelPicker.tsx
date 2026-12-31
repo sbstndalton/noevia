@@ -1,4 +1,4 @@
-import { Fragment, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
 import {AlertCircle, ArrowRight, Bot, Check, ChevronDown, ChevronsUpDown, Cloud, Cpu, Eye, Globe, KeyRound, Layers, Plug, Plus, Search, Server, Sparkles, Star, Terminal, X, type LucideIcon } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
@@ -6,6 +6,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/t
 import { ModelMenu } from './ModelMenu';
 import { StepSlider } from './StepSlider';
 import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchReasoningSettings, saveProjectConfig } from '../../shared/api';
+import { useModelsChanged } from '../../shared/models-changed';
 import { fetchMachines } from '../../shared/machines-api';
 import { fetchProviderStatus, isEndpointMissingError, type ProviderStatusEntry } from '../../shared/providers-api';
 import { fetchCliProviders, type CliProvider } from '../../shared/cli-providers-api';
@@ -103,13 +104,15 @@ export interface ChatModelProp { choice: ChatModelChoice | null; onChoose: (choi
 
 export function useChatModels(): { models: InstalledModel[] | null; failed: boolean } {
   const [state, setState] = useState<{ models: InstalledModel[] | null; failed: boolean }>({ models: null, failed: false });
+  const [rev, setRev] = useState(0);
+  useModelsChanged(useCallback(() => setRev((n) => n + 1), []));
   useEffect(() => {
     let live = true;
     fetchInstalledModels()
       .then((rows) => { if (live) setState({ models: rows.filter((m) => !m.system && m.chatCapable !== false && isChatModelRow(m) && !m.failed && !m.missingFile), failed: false }); })
-      .catch(() => { if (live) setState({ models: [], failed: true }); });
+      .catch(() => { if (live) setState((prev) => (prev.models ? prev : { models: [], failed: true })); });
     return () => { live = false; };
-  }, []);
+  }, [rev]);
   return state;
 }
 
@@ -119,6 +122,8 @@ function useInstalledCatalog(): { models: InstalledModel[] | null; allInstalled:
     allInstalled: null,
     failed: false,
   });
+  const [rev, setRev] = useState(0);
+  useModelsChanged(useCallback(() => setRev((n) => n + 1), []));
   useEffect(() => {
     let live = true;
     fetchInstalledModels()
@@ -127,9 +132,9 @@ function useInstalledCatalog(): { models: InstalledModel[] | null; allInstalled:
         const chatOnly = rows.filter((m) => !m.system && m.chatCapable !== false && isChatModelRow(m) && !m.failed && !m.missingFile);
         setState({ models: chatOnly, allInstalled: rows, failed: false });
       })
-      .catch(() => { if (live) setState({ models: [], allInstalled: [], failed: true }); });
+      .catch(() => { if (live) setState((prev) => (prev.models ? prev : { models: [], allInstalled: [], failed: true })); });
     return () => { live = false; };
-  }, []);
+  }, [rev]);
   return state;
 }
 
@@ -1581,11 +1586,13 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 }
 
 /** Flat 3-column model & thinking-level picker on desktop/tablet, stacked bottom sheet on mobile. */
-export function ModelPicker({ project = null, chatModel, className }: { project?: Project | null; /** The chat's own choice (#223 + #4074); without it a free chat follows the routing default and a project chat the project's setting. */ chatModel?: ChatModelProp; className?: string }) {
+export function ModelPicker({ project = null, chatModel, className, statusText, headerLine = false }: { project?: Project | null; /** The chat's own choice (#223 + #4074); without it a free chat follows the routing default and a project chat the project's setting. */ chatModel?: ChatModelProp; className?: string; /** Optional live status shown in place of the model name (e.g. header second line in /next Chat); pressing still opens the model picker. */ statusText?: string; headerLine?: boolean }) {
   const t = useT();
   const perChat = !project && !!chatModel;
   const held = chatModel?.choice ?? null;
   const [installedNames, setInstalledNames] = useState<string[] | null>(null);
+  const [modelsRev, setModelsRev] = useState(0);
+  useModelsChanged(useCallback(() => setModelsRev((n) => n + 1), []));
   const heldModel = held?.routing === 'manual' ? held.model : '';
   const heldExternal = held?.routing === 'manual' && (isCloudModel(held.model) || isExternalSource(held.source));
   useEffect(() => {
@@ -1593,7 +1600,7 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
     let live = true;
     fetchInstalledModels().then((rows) => { if (live) setInstalledNames(rows.map((m) => m.name)); }).catch(() => undefined);
     return () => { live = false; };
-  }, [heldModel, heldExternal]);
+  }, [heldModel, heldExternal, modelsRev]);
   const heldGone = !!heldModel && !heldExternal && installedNames !== null && !installedNames.includes(heldModel);
   const shown = heldGone ? { routing: 'auto' as const } : held;
   const own = !!project && !!shown;
@@ -1626,8 +1633,12 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
   const label = own ? (effort ? t('chat.model.ariaThisChatEffort', { name, effort }) : t('chat.model.ariaThisChat', { name }))
     : effort ? t('chat.model.ariaEffort', { name, effort }) : t('chat.model.aria', { name });
   const tag = own ? t('chat.model.chipThisChat') : undefined;
+  const shownName = statusText || name;
+  const shownTag = statusText ? undefined : tag;
+  const shownLevel = statusText ? '' : effort;
+  const shownLabel = statusText ? `${statusText} — ${label}` : label;
   return (
-    <ModelMenu label={label} name={name} tag={tag} level={effort} title={t('chat.model.title')} hint={t('chat.model.drawerHint')} className={className}>
+    <ModelMenu label={shownLabel} name={shownName} tag={shownTag} level={shownLevel} title={t('chat.model.title')} hint={t('chat.model.drawerHint')} className={className} headerLine={headerLine}>
       {(isMobile, done) => <PickerList project={project} chatModel={chatModel} isMobile={isMobile} onDone={done} />}
     </ModelMenu>
   );

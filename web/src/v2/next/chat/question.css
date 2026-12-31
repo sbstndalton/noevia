@@ -1,0 +1,77 @@
+/* Her question above the message box, one surface with it (lib/question-room.ts gives it its height). It grows upwards, and the talk gives way. What he reads scrolls by itself; the answers and
+   every line that is said stand below that and can never lie over it, and the row with the answers is the lowest, so that no such line moves it. */
+html[data-front="next"] .nt-docked { --ask-most: 50dvh; --reads-most: none; flex: none; max-height: var(--ask-most) }
+html[data-front="next"] .nt-docked > [data-approval-reads] { flex: 0 1 auto; max-height: var(--reads-most); padding-bottom: 2px; overscroll-behavior: contain }
+/* Nothing in it gives way: the mark of its end would shrink to nothing, and what is nothing is never seen. */
+html[data-front="next"] .nt-docked > [data-approval-reads] > * { flex: none }
+html[data-front="next"] .nt-docked .nt-foot { position: static; flex: none; flex-direction: column; align-items: stretch; margin: 0; padding: 0; border-radius: 0; background: none }
+html[data-front="next"][data-short-viewport] .nt[data-asks] .nt-docked .nt-foot { padding-block: 0 }
+html[data-front="next"] .nt-docked .nt-acts { order: 9 }
+/* A phone on its side is wide: the lines share one, and the text has the height. */
+@media (max-height: 480px) { html[data-front="next"] .nt-docked .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4) } html[data-front="next"] .nt-docked .nt-acts { width: 100% } }
+/* On a low view today's page hides the box while she asks (surfaces/novie-chat.css). Here the question itself says whether it waits. */
+html[data-front="next"] .nt[data-asks] .nt-docked + .nt-box { display: block }
+/* No room for both: the box waits, unless he is writing in it. Then it is one line high; and where not even three lines of the command would fit, only what it is about stands there. */
+html[data-front="next"] .nt[data-asks] .nt-docked:is([data-room="alone"], [data-room="low"]) + .nt-box, html[data-front="next"] .nt-docked:is([data-room="alone"], [data-room="low"]) + .nt-box { display: none }
+html[data-front="next"]:root .nt-docked:is([data-room="typing"], [data-room="compact"]) + .nt-box .composer > textarea { max-height: calc(1lh + 20px) }
+html[data-front="next"] .nt-docked[data-room="compact"] > [data-approval-reads] > :not(:nth-child(2)) { display: none }
+/* Very large letters, or hardly any height: everything scrolls together, and only "Deny" stays in reach from the first moment. A row that stood there whole would leave no room to read a long command to
+   its end, and nothing could ever be allowed. */
+html[data-front="next"] .nt-docked[data-room="low"] { overflow-y: auto; overscroll-behavior: contain }
+html[data-front="next"] .nt-docked[data-room="low"] > * { flex: none }
+html[data-front="next"] .nt-docked[data-room="low"] > [data-approval-reads] { max-height: none; overflow: visible }
+html[data-front="next"] .nt-docked[data-room="low"] :is(.nt-foot, .nt-foot > .nt-acts) { display: contents }
+html[data-front="next"] .nt-docked[data-room="low"] :is(.nt-foot, .nt-acts) > * { flex: none }
+html[data-front="next"] .nt-docked[data-room="low"] [data-allow-around] { align-self: flex-start }
+html[data-front="next"] .nt-docked[data-room="low"] [data-novie-deny] { position: sticky; bottom: 0; align-self: stretch; box-shadow: 0 0 0 var(--sp-2) var(--surface) }
+/* While he writes and there is no room to read: what it is about, "Read it" and "Deny", in as little height as they need. */
+html[data-front="next"] .nt-docked[data-room="compact"] { gap: var(--sp-1); padding-block: var(--sp-2) }
+html[data-front="next"] .nt-docked[data-room="compact"] > [data-approval-reads] > :nth-child(2) > :last-child, html[data-front="next"] .nt-docked[data-room="compact"] .nt-left { display: none }
+/* The box has one row of buttons then: what he writes goes to her when she is done, and she waits for his answer anyway. */
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box [data-novie-tell] { display: none }
+html[data-front="next"] .nt-docked[data-room="compact"] .nt-foot { flex-direction: row; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4) }
+/* Stop never steps aside. While he writes it is a sign at the end of his line; while the box waits it stands with the answers, and where everything scrolls together it stays beside "Deny". */
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box { position: relative }
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box:has(> .nxc-tools) .composer { padding-inline-end: 50px }
+html[data-front="next"] .nt-docked[data-room="compact"] + .nt-box .composer > textarea { flex-basis: min(8.5rem, 100%); min-width: min(8.5rem, 100%) }
+html[data-front="next"] .nt-docked .nxc-stop { flex: none; width: 44px; min-width: 44px; height: 44px; min-height: 44px; padding: 0; order: 2; margin-inline-start: auto }
+html[data-front="next"] .nt-docked .nxc-stop + .nt-left { flex: 1 1 60%; order: 1 }
+@media (max-height: 480px), (min-width: 600px) { html[data-front="next"] .nt-docked .nxc-stop + .nt-left { flex-basis: 0 } }
+html[data-front="next"] .nt-docked[data-room="low"] { --strip: max(44px, 1.625rem); gap: var(--sp-2) }
+html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop { position: sticky; bottom: 0; order: 0; align-self: flex-end; height: var(--strip); margin-top: calc(-1 * (var(--strip) + var(--sp-2))); background: var(--elevated); box-shadow: 0 0 0 var(--sp-2) var(--surface) }
+/* "Allow" can lie under this strip. Nothing of it is seen between the two, and a finger that lands there finds Stop. */
+html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop::before { content: ""; position: absolute; inset-block: 0; inset-inline-end: 100%; width: var(--sp-2) }
+html[data-front="next"] .nt-docked[data-room="low"] .nxc-stop + .nt-left { flex: none; order: 0 }
+html[data-front="next"] .nt-docked[data-room="low"] [data-novie-deny]:has(+ .nxc-stop) { height: var(--strip); margin-inline-end: calc(44px + var(--sp-2)) }
+/* What is new in the talk is said over the talk, as without a question: she asks further down, and nothing of that can lie under it. */
+html[data-front="next"] .nt[data-asks] .nt-foot-run:has(> .nt-docked) .nt-below:has([data-novie-below="new"]) { height: 0 }
+html[data-front="next"] .nt[data-asks] .nt-foot-run:has(> .nt-docked) .nt-below button[data-novie-below="new"] { position: absolute; margin: 0; transform: translateX(-50%) }
+
+/* The clothes, from the concept's #box.asks and #ask. Her question, his files and his words are one panel, and the panel is the foot itself: the card and the box in it have no ground. Its ground is solid (the page's
+   colour lies under the glass), so nothing of the page is ever seen through a command. The rule that takes the ground off every foot (tokens.css) is meant for a foot with a box alone. */
+/* Its ground, its edge and the amber light stand in tokens.css, beside the rule they win over. */
+html[data-front="next"]:root .nt .nt-foot-run:has(> .nt-docked) { isolation: isolate; width: calc(100% - 20px); max-width: 700px; margin-inline: auto; border-radius: var(--nx-radius-pane) }
+@media (min-width: 900px) { html[data-front="next"] .nt-foot-run:has(> .nt-docked) { margin-bottom: 14px } }
+html[data-front="next"] .nt-foot-run > .nt-docked + .nt-box.nx-box { width: 100%; max-width: none; margin: 0; background: none; box-shadow: none; }
+/* The card keeps its own markup, its words and its rules; its colours are the page's here, and yellow is the light on the panel and the bar before its name. */
+html[data-front="next"]:root .nt .nt-docked.nv-approval { --bg: inherit; --surface: inherit; --elevated: inherit; --text: inherit; --text-muted: inherit; --text-subtle: inherit; --accent: inherit; --accent-fg: inherit; --warning: inherit; --danger: inherit; --success: inherit; --border: inherit; --field: inherit; --field-hover: inherit; --hover: inherit; width: 100%; padding: 15px 15px 4px; border: 0; border-radius: 0; background: none; color: var(--text); font-size: 1rem; line-height: 1.45 }
+html[data-front="next"] .nt-docked [data-approval-reads] p.text-warning { gap: 8px; color: color-mix(in oklab, var(--text) 90%, transparent); font-size: 0.875rem; font-weight: 400 }
+html[data-front="next"] .nt-docked [data-approval-reads] p.text-warning > svg { display: none }
+html[data-front="next"] .nt-docked [data-approval-reads] p.text-warning::before { content: ""; flex: none; width: 3px; height: 15px; border-radius: var(--radius-full); background: var(--warning); box-shadow: var(--nx-mark-glow-needs) }
+html[data-front="next"] .nt-docked [data-approval-reads] > div { gap: 3px }
+html[data-front="next"] .nt-docked [data-approval-reads] > div > div { font-weight: 600; line-height: 1.45; text-shadow: var(--nx-text-glow) }
+html[data-front="next"] .nt-docked .nt-reason { color: color-mix(in oklab, var(--text) 90%, transparent); font-size: 0.90625rem }
+html[data-front="next"] .nt-docked [data-approval-reads] > div + .nt-reason { margin-top: -8px }
+html[data-front="next"] .nt-docked .nt-command { padding: 12px 14px; border-radius: var(--nx-radius-code); background: var(--nx-card); box-shadow: var(--nx-edge); line-height: 1.6 }
+html[data-front="next"] .nt-docked .nt-acts { gap: 8px }
+html[data-front="next"] .nt-docked .nt-left { font-size: 0.875rem }
+html[data-front="next"] .nt-docked .nt-more { color: var(--text) }
+html[data-front="next"]:root .nt .nt-docked .nt-foot [data-slot="button"] { min-height: 44px; padding: 0 14px; border: 0; border-radius: var(--nx-radius-box-chip); background: var(--nx-on-pane); box-shadow: var(--nx-edge); color: var(--text); font-size: 0.9375rem; font-weight: 500 }
+html[data-front="next"]:root .nt .nt-docked .nt-foot [data-novie-allow] { background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow) }
+/* Where everything scrolls together, "Deny" stays over what he reads: it has a ground nobody sees through, and so has the strip around it. And in the smallest room nothing is wasted. */
+html[data-front="next"]:root .nt .nt-docked[data-room="low"] .nt-foot [data-novie-deny] { background: var(--elevated); box-shadow: 0 0 0 var(--sp-2) var(--surface) }
+html[data-front="next"]:root .nt .nt-docked.nv-approval[data-room="compact"] { padding-block: 8px 0 }
+/* A question that ends by itself moves nothing under his finger: the row under the box goes with her answer, and its room stays until the question goes too. */
+html[data-front="next"] .nt-foot-run > .nt-docked[data-ended] + .nt-box.nx-box:not(:has(> .nxc-tools)) { padding-bottom: 57px }
+/* High contrast keeps the edge of an approval (tokens.css). design-lint: allow side-tab — the thick edge is how a question for a permission is known where no colour is */
+@media (forced-colors: active) { html[data-front="next"]:root .nt .nt-docked.nv-approval { border: 1px solid CanvasText; border-left-width: 4px } }

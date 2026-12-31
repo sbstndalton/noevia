@@ -1,11 +1,12 @@
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ElementType, type ReactNode, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ElementType, type ReactNode, type RefObject } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { showDirectionControls } from '../../shared/visible-controls';
 import '../i18n/common';
 import { useT } from '../i18n';
 import { Button } from './ui/button';
-import { useArmed } from './use-armed';
+import { CanAllow } from './CanAllow';
+import { keepWriting, keepWritingOnButtons, mayTakeFocus, useArmed } from './use-armed';
 import { showEnd, showStart, useSeen } from './use-seen';
 
 // The one look for "the app is asking you before it acts": amber edge, amber shield, the full action, then Approve and Deny. Only the app draws
@@ -17,6 +18,10 @@ const Folding = createContext<(by: 1 | -1) => void>(() => undefined);
 const Folded = createContext(false);
 /** A card that says which question it is (`asks`): whether the end of its request was in view, and the line that leads there. null: a card with a rule of its own. */
 const Reading = createContext<{ seen: boolean; way?: string } | null>(null);
+/** What a press on Allow says when it allowed nothing: it came too early or the button moved, or he hasn't had the whole request before him. `read`: now he has. `counted`: a press on any answer counted, so what an earlier
+ *  one said is over. */
+export type Missed = 'moved' | 'unread' | 'read' | 'counted';
+const Tell = createContext<(why: Missed) => void>(() => undefined);
 /** Which question the buttons answer. */
 const Asked = createContext('');
 
@@ -36,14 +41,20 @@ type CardProps = {
   children?: ReactNode;
   /** The buttons, in one order everywhere: Approve, Deny, then the wider permission. */
   actions?: ReactNode;
+  /** What stands below, outside of what he reads: then that scrolls by itself, and neither an answer nor a line that is said there can ever lie over it. */
+  below?: ReactNode;
   /** A folded part was opened: the card got longer, and its end must be seen anew. */
   onOpened?: () => void;
+  /** Leads to what he hasn't seen yet, for a card with a rule of its own. */
+  lead?: () => void;
+  /** Set: the card says by itself, in its own place, what a press that allowed nothing means. */
+  onMissed?: (why: Missed) => void;
   /** A short line under the buttons. */
   note?: ReactNode;
   className?: string;
 } & Omit<ComponentProps<'div'>, 'title' | 'children'>;
 
-export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', which = asks, start, children, actions, onOpened, note, className, ...rest }: CardProps) {
+export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', which = asks, start, children, below, actions, onOpened, lead, onMissed, note, className, ...rest }: CardProps) {
   const t = useT();
   const [folded, setFolded] = useState(0);
   /** How many folded parts he opened: each makes the card longer, and its end another one. */
@@ -57,27 +68,54 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
   const reads = !!asks && open && !!actions;
   const seen = useSeen(reads && folded === 0 ? `${asks} ${times}` : '', end, false, own);
   const goesOn = reads && folded === 0 && (seen === 'below' || seen === 'above');
-  return (
-    <Asked.Provider value={which}><Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reads ? { seen: seen === 'seen', way: goesOn ? way : undefined } : null}>
-    <Tag {...rest} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)} data-asks={open && which ? which : undefined}>
+  const card = useRef<HTMLElement>(null);
+  const [said, setSaid] = useState<{ which: string; why: Missed; times: number } | null>(null);
+  const tell = (why: Missed) => {
+    setSaid((was) => (why === 'counted' ? null : why === 'read' ? (was?.why === 'unread' ? null : was) : { which, why, times: (was?.times ?? 0) + 1 }));
+    if (why === 'unread') setLeads((n) => n + 1);
+  };
+  // Once the line that says so is drawn: it takes room.
+  const [leads, setLeads] = useState(0);
+  useLayoutEffect(() => {
+    if (!leads) return;
+    if (folded > 0) card.current?.querySelector('[data-approval-show-all]')?.scrollIntoView({ block: 'center' });
+    else if (lead) lead();
+    else if (seen === 'above') showStart(own.current, end.current);
+    else showEnd(end.current, own.current);
+  }, [leads]);
+  const says = open && said?.which === which ? said.why : null;
+  const reading = (
+    <>
       {(reads || start) && <span ref={start ?? own} data-request-start="" aria-hidden="true" className="-mb-3 block h-px" />}
       <div className="flex min-w-0 flex-col gap-2">
         {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{t('common.approvalNeeded')}</span></p>}
         <div className="min-w-0 break-words text-base leading-snug text-fg">{title}</div>
       </div>
       {children}
+    </>
+  );
+  return (
+    <Tell.Provider value={onMissed ?? tell}><Asked.Provider value={which}><Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reads ? { seen: seen === 'seen', way: goesOn ? way : undefined } : null}>
+    <Tag ref={card} {...rest} onMouseDown={keepWritingOnButtons} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('relative flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)} data-asks={open && which ? which : undefined}>
+      {below ? <div data-approval-reads="" tabIndex={0} className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">{reading}</div> : reading}
+      {below}
       {reads && <span ref={end} data-request-end="" aria-hidden="true" className="-mt-3 block h-px" />}
       {/* The way there goes away once the end was seen: the focus stays with the card, not nowhere. */}
-      {goesOn && <Button type="button" size="sm" variant="ghost" id={way} data-question-more="" className={cn(TOUCH, 'self-start')} onClick={(e) => { e.currentTarget.closest<HTMLElement>('[data-approval]')?.focus({ preventScroll: true }); if (seen === 'above') showStart(own.current, end.current); else showEnd(end.current, own.current); }}>{t(seen === 'above' ? 'common.beginsAbove' : 'common.goesOnBelow')}</Button>}
+      {goesOn && <Button type="button" size="sm" variant="ghost" id={way} data-question-more="" className={cn(TOUCH, 'self-start')} onClick={(e) => { if (mayTakeFocus(e)) e.currentTarget.closest<HTMLElement>('[data-approval]')?.focus({ preventScroll: true }); if (seen === 'above') showStart(own.current, end.current); else showEnd(end.current, own.current); }}>{t(seen === 'above' ? 'common.beginsAbove' : 'common.goesOnBelow')}</Button>}
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {/* Empty it is only out of sight: a screen reader hears what comes into a line that it knows. The same words once more are a new element, or it would say nothing the second time. */}
+      {actions && !onMissed && <p role="alert" data-approval-said={says ?? undefined} className="text-sm text-warning empty:sr-only">{says === 'moved' || (says === 'unread' && folded === 0) ? <span key={said!.times}>{t(says === 'moved' ? 'common.pressMoved' : 'common.readFirst')}</span> : ''}</p>}
+      {reads && <CanAllow question={asks} waits={goesOn} on={seen === 'seen'} />}
       {open && folded > 0 && <p data-approval-folded="" className="text-xs text-fg-muted">{t('common.foldedFirst')}</p>}
       {note && <p className="text-xs text-fg-muted">{note}</p>}
     </Tag>
-    </Reading.Provider></Folded.Provider></Folding.Provider></Asked.Provider>
+    </Reading.Provider></Folded.Provider></Folding.Provider></Asked.Provider></Tell.Provider>
   );
 }
 
 type Press = Omit<ComponentProps<typeof Button>, 'variant' | 'size'>;
+/** `unread`: a card with a rule of its own says that he hasn't had the whole request before him. */
+type AllowPress = Press & { unread?: boolean };
 // A finger gets 44 px on any screen, also a phone on its side, which is wide enough for the desktop layout.
 const TOUCH = 'pointer-coarse:min-h-touch';
 /** Why what allows is off: a part is folded, or the end of the request wasn't in view yet. */
@@ -86,21 +124,33 @@ function useShut(): { shut: boolean; way?: string } {
   const reading = useContext(Reading);
   return { shut: folded || reading?.seen === false, way: reading?.way };
 }
+/** What allows is really off until all of it was read, and a button that is off hears no press. What lies around it does, and says why: it can't allow anything. */
+function Around({ unread, children }: { unread: boolean; children: ReactNode }) {
+  const tell = useContext(Tell), last = useRef(tell);
+  last.current = tell;
+  useEffect(() => { if (!unread) last.current('read'); }, [unread]);
+  return <span data-allow-around="" className="inline-flex min-w-0 max-w-full" onMouseDown={keepWriting} onClick={unread ? () => tell('unread') : undefined}>{children}</span>;
+}
+/** An answer that counted takes back what a press before it said. */
+function useCounted(onClick: Press['onClick']): Press['onClick'] {
+  const tell = useContext(Tell);
+  return (e) => { tell('counted'); onClick?.(e); };
+}
 /** The buttons. A press counts only after they stood still for a moment. */
-export function ApproveButton({ onClick, ...props }: Press) {
-  const { shut, way } = useShut();
-  const armed = useArmed('once', useContext(Asked), onClick);
-  return <Button type="button" size="sm" aria-describedby={way} {...props} {...armed} disabled={shut || props.disabled} className={cn(TOUCH, props.className)} variant="brand" />;
+export function ApproveButton({ onClick, unread = false, quiet = false, ...props }: AllowPress & { quiet?: boolean }) {
+  const { shut, way } = useShut(), tell = useContext(Tell);
+  const armed = useArmed('once', useContext(Asked), useCounted(onClick), () => tell('moved'));
+  return <Around unread={shut || unread}><Button type="button" size="sm" aria-describedby={way} {...props} {...armed} disabled={shut || unread || props.disabled} className={cn(TOUCH, props.className)} variant={quiet ? 'secondary' : 'brand'} /></Around>;
 }
 export function DenyButton({ onClick, ...props }: Press) {
-  const armed = useArmed('decline', useContext(Asked), onClick);
+  const armed = useArmed('decline', useContext(Asked), useCounted(onClick));
   return <Button type="button" size="sm" {...props} {...armed} className={cn(TOUCH, props.className)} variant="secondary" />;
 }
 /** The wider permission ("Allow for this chat"): there when it applies, never the loudest. */
-export function AllowMoreButton({ onClick, ...props }: Press) {
-  const { shut, way } = useShut();
-  const armed = useArmed('always', useContext(Asked), onClick);
-  return <Button type="button" size="sm" aria-describedby={way} {...props} {...armed} disabled={shut || props.disabled} className={cn(TOUCH, props.className)} variant="ghost" />;
+export function AllowMoreButton({ onClick, unread = false, ...props }: AllowPress) {
+  const { shut, way } = useShut(), tell = useContext(Tell);
+  const armed = useArmed('always', useContext(Asked), useCounted(onClick), () => tell('moved'));
+  return <Around unread={shut || unread}><Button type="button" size="sm" aria-describedby={way} {...props} {...armed} disabled={shut || unread || props.disabled} className={cn(TOUCH, props.className)} variant="ghost" /></Around>;
 }
 
 const MAX_LINES = 80;

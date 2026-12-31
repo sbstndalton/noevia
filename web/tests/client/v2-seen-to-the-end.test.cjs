@@ -55,6 +55,20 @@ test('something drawn over the last line: a row that stays at the bottom, or a b
   }
 });
 
+test('with letters twice as large the last line is twice as high: what covers its upper half counts, and its feet alone are not the line', async () => {
+  await page(0, async (d, w) => {
+    const root = d.w.document.documentElement;
+    w.on = (x, y) => (y > 370 && y < 377 ? d.q('[data-row] button') : null); // beside every place that is touched at the normal size
+    await w.tell(true); assert.equal(w.says(), 'seen');
+    root.style.fontSize = '32px';
+    try {
+      await w.draw('large'); await w.tell(true); assert.equal(w.says(), 'below', 'SEEN, THOUGH THE UPPER HALF OF THE LAST LINE IS COVERED');
+      w.on = null; await d.settle(250); assert.equal(w.says(), 'seen');
+      root.style.fontSize = '8px'; w.on = (x, y) => (y < 380 ? d.q('[data-row] button') : null); await w.draw('small'); await w.tell(true); assert.equal(w.says(), 'below', 'smaller letters ask for no less');
+    } finally { root.style.fontSize = ''; }
+  });
+});
+
 test('what comes before the end, or holds it, covers nothing', async () => {
   await page(0, async (d, w) => {
     w.on = (x) => (x < 100 ? d.q('[data-text]') : d.w.document.body);
@@ -245,35 +259,85 @@ test('the answers may lie over the end themselves, in a row that stays at the bo
   }
 });
 
-test('"seen" never sticks: a text that grew, a turned phone, the keyboard, or something that takes room ask for the end anew; scrolling up and more room don’t', async () => {
-  await page(0, async (d, w) => {
+/** A text of some height and width in a talk that scrolls; its end stands where the numbers say. `both`: its beginning counts too. */
+async function laid(hold, fn, both = false) {
+  await page(hold, async (d, w) => {
+    const l = { scrolled: 0, long: 200, wide: 300, high: 500 };
     const text = d.q('[data-end]').parentElement;
-    // The text starts at 100 less what is scrolled; its end is `long` further down.
-    let scrolled = 0, long = 200, wide = 300, high = 500;
     text.style.overflowY = 'auto';
-    Object.defineProperty(text, 'clientHeight', { configurable: true, get: () => high });
-    text.getBoundingClientRect = () => ({ top: 100 - scrolled, bottom: 100 - scrolled + long, left: 0, right: wide, width: wide, height: long });
-    const place = () => { w.end = 100 - scrolled + long; };
-    const again = async (why) => { assert.notEqual(w.says(), 'seen', why); await w.tell(true); assert.equal(w.says(), 'seen', `${why}: and seen again`); };
-    place(); await d.settle(250); await w.tell(true);
+    Object.defineProperty(text, 'clientHeight', { configurable: true, get: () => l.high });
+    text.getBoundingClientRect = () => ({ top: 100 - l.scrolled, bottom: 100 - l.scrolled + l.long, left: 0, right: l.wide, width: l.wide, height: l.long });
+    l.place = async (more = {}) => { Object.assign(l, more); w.end = 100 - l.scrolled + l.long; await d.settle(250); };
+    l.window = async (size) => { Object.assign(d.w, size); await d.act(async () => d.w.dispatchEvent(new d.w.Event('resize'))); await d.settle(250); };
+    await l.place(); await fn(d, w, l);
+  });
+}
+/** The keyboard comes and goes, his box grows and shrinks, a line outside of the request takes room and goes: he sees more or less of the same text. */
+const HEIGHTS = {
+  'the keyboard comes': (d, w) => w.keyboard(420), 'the keyboard goes': (d, w) => w.keyboard(0), 'a smaller keyboard': (d, w) => w.keyboard(560),
+  'the window is lower': (d, w, l) => l.window({ innerHeight: 500 }), 'and higher again': (d, w, l) => l.window({ innerHeight: 900 }),
+  'his box grows by a line': (d, w, l) => l.place({ high: 476 }), 'and by three more': (d, w, l) => l.place({ high: 404 }), 'his box is empty again': (d, w, l) => l.place({ high: 500 }),
+};
+test('once all of it was seen, a page that is only lower or higher takes nothing back: the keyboard, a box that grows, a line that takes room', async () => {
+  await laid(0, async (d, w, l) => {
+    await w.tell(true);
     assert.equal(w.says(), 'seen');
-    scrolled = -900; place(); await w.tell(false); await d.settle(250);
+    await l.place({ scrolled: -900 }); await w.tell(false); await d.settle(250);
     assert.equal(w.says(), 'seen', 'he scrolled up again');
-    high = 560; await d.settle(250);
-    assert.equal(w.says(), 'seen', 'more room');
-    scrolled = 0; place();
-    long = 260; place(); await w.tell(false); await w.draw('q1');
-    await again('more text came');
-    await w.tell(false); high = 480; await d.settle(250);
-    await again('a line took room');
-    await w.tell(false); wide = 700; await d.settle(250);
-    await again('the text runs differently');
-    await w.tell(false); d.w.innerWidth = 844; await d.act(async () => d.w.dispatchEvent(new d.w.Event('resize')));
-    await again('turned, and told at once');
-    await w.tell(false); w.keyboard(420); await d.settle(250);
-    await again('the keyboard');
-    await w.draw('q2');
-    assert.equal(w.says(), 'unknown', 'another question');
+    for (const [what, change] of Object.entries(HEIGHTS)) { await change(d, w, l); await d.settle(250); assert.equal(w.says(), 'seen', what); }
+    await w.draw('q2'); await w.tell(false);
+    assert.equal(w.says(), 'below', 'another question starts anew, on the same page');
+  });
+});
+test('"seen" never sticks when the text is another one or runs another way: longer, shorter, one word, wider, narrower, turned, bigger letters, also together with a keyboard', async () => {
+  const ANEW = {
+    'more text came': (d, w, l) => l.place({ long: 260 }), 'less text': (d, w, l) => l.place({ long: 190 }),
+    'one word is another': (d) => d.act(async () => { d.q('[data-text]').textContent = 'texts'; }), 'one of the same length': (d) => d.act(async () => { d.q('[data-text]').textContent = 'taxts'; }),
+    'the text is wider': (d, w, l) => l.place({ wide: 340 }), 'and narrower': (d, w, l) => l.place({ wide: 300 }),
+    'the phone is turned': (d, w, l) => l.window({ innerWidth: 844, innerHeight: 390 }), 'and turned back': (d, w, l) => l.window({ innerWidth: 390, innerHeight: 844 }),
+    'bigger letters': (d, w, l) => l.place({ long: 236 }),
+    'a keyboard, and a longer text in the same moment': (d, w, l) => { w.keyboard(420); return l.place({ long: 300 }); }, 'a keyboard, and another word': (d, w) => { w.keyboard(0); return d.act(async () => { d.q('[data-text]').textContent = 'taxta'; }); },
+  };
+  await laid(0, async (d, w, l) => {
+    await w.tell(true);
+    for (const [why, change] of Object.entries(ANEW)) {
+      assert.equal(w.says(), 'seen', `before: ${why}`);
+      await w.tell(false); await change(d, w, l); await d.settle(250);
+      assert.notEqual(w.says(), 'seen', why);
+      await w.tell(true); await d.settle(20);
+    }
+    // Many small ones are one big one, also when a keyboard comes and goes with each.
+    assert.equal(w.says(), 'seen'); await w.tell(false);
+    for (let n = 1; n <= 6; n += 1) { w.keyboard(n % 2 ? 420 : 0); await l.place({ wide: 300 + n }); }
+    assert.notEqual(w.says(), 'seen', '6 px wider, one at a time');
+  });
+});
+test('before all of it was seen, a page that is lower or higher asks for all of it: nothing half measured is used', async () => {
+  // In the middle of the moment in which it has to stand still.
+  await laid(400, async (d, w, l) => {
+    await w.tell(true); await d.settle(250);
+    assert.equal(w.says(), 'unknown');
+    await l.place({ high: 470 });
+    assert.equal(w.says(), 'unknown', '500 ms in view, but not at this height');
+    await d.settle(600);
+    assert.equal(w.says(), 'seen');
+  });
+  // Only one end was seen.
+  await withDom(server, {}, async (d) => {
+    const w = await mount(d), { useSeen } = await d.ssr('/src/v2/components/use-seen.ts'), E = d.React.createElement, tell = {};
+    globalThis.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe(el) { tell[el.dataset.end === undefined ? 'start' : 'end'] = (yes) => d.act(async () => this.cb([{ isIntersecting: yes }])); } disconnect() {} };
+    const Page = () => { const end = d.React.useRef(null), start = d.React.useRef(null), seen = useSeen('both', end, false, start); return E('div', null, E('span', { ref: start, 'data-start': '' }), E('p', { 'data-text': '' }, 'text'), E('span', { ref: end, 'data-end': '' }), E('output', null, seen)); };
+    try {
+      await d.mount(E(Page, { key: 'both' })); await d.settle(20);
+      await tell.end(true); await tell.start(false); await d.settle(250);
+      assert.equal(w.says(), 'above', 'its end alone');
+      await tell.end(false); w.keyboard(500); await d.settle(250); await tell.start(true); await d.settle(250);
+      assert.notEqual(w.says(), 'seen', 'the end was seen at another height, the beginning at this one');
+      await tell.end(true); await d.settle(250);
+      assert.equal(w.says(), 'seen', 'both at this height');
+      await tell.end(false); await tell.start(false); w.keyboard(0); await d.settle(250);
+      assert.equal(w.says(), 'seen', 'and from then on the height takes nothing back');
+    } finally { w.restore(); }
   });
 });
 
@@ -285,7 +349,9 @@ test('a plan whose details are folded: opening them makes it longer, and it is a
     const look = (yes) => d.act(async () => { for (const o of [...watching]) o.cb([{ isIntersecting: yes }]); });
     try {
       const { TaskApproval } = await d.ssr('/src/v2/components/TaskApproval.tsx');
-      const approval = { id: 'a1', action: 'approve_plan', title: 'Approve the plan', kind: 'plan', command: '', paths: [], reason: '', diff: null, plan: { goal: 'Tidy up', steps: [{ n: 1, do: 'Look', done_when: 'Seen' }] }, arguments: { goal: 'Tidy up', notes: Array.from({ length: 300 }, (_, i) => `note ${i}`) } };
+      // Only a repeat of the plan is ever folded; this one is long, so it is open and cut.
+      const GOAL = Array.from({ length: 7000 }, () => 'x').join('');
+      const approval = { id: 'a1', action: 'approve_plan', title: 'Approve the plan', kind: 'plan', command: '', paths: [], reason: '', diff: null, plan: { goal: GOAL, steps: [{ n: 1, do: 'Look', done_when: 'Seen' }] }, arguments: { goal: GOAL } };
       const got = [];
       await d.mount(d.React.createElement(TaskApproval, { approval, busy: false, onDecide: (x) => got.push(x) }));
       const allow = () => d.byText('button', 'Approve the plan');

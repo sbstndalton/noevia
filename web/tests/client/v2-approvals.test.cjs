@@ -114,7 +114,7 @@ test('a failed answer says so in plain words, never the route', async () => {
     await d.settle(150);
     await d.click(d.byText('button', 'Deny'));
     await d.settle(100);
-    const alert = d.q('[role="alert"]');
+    const alert = d.q('[role="alert"]:not(:empty)'); // the card's own line, for a press that didn't count, is empty
     assert.ok(alert);
     assert.match(alert.textContent, /did not go through/i);
     assert.doesNotMatch(d.text(), /\/api\/|HTTP 500|Stub/);
