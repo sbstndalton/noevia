@@ -33,6 +33,9 @@
   "surfaces/NovieLevel.tsx": {
    "place": "Chat"
   },
+  "surfaces/NovieTalks.tsx": {
+   "place": "Chat"
+  },
   "surfaces/NovieLog.tsx": {
    "place": "Chat"
   },
@@ -277,6 +280,12 @@
    "place": "Everyday bar > Chat (with a model)"
   },
   "components/ModelPicker.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/model-selector/ProviderModelPicker.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/model-selector/TraitsPicker.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },
   "components/ModelSources.tsx": {
@@ -662,6 +671,9 @@
   }
  },
  "parts": {
+  "surfaces/NovieTalks.tsx#TalksRail": {
+   "place": "Menu"
+  },
   "shell/Rail.tsx#ChannelsList": {
    "place": "Menu > Channels"
   },

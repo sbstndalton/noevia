@@ -33,21 +33,76 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
   const [before, setBefore] = useState<Look | null>(null);
   const [comparing, setComparing] = useState(false);
   const [held, setHeld] = useState<Appearance['preset'] | null>(null);
-  const hold = useRef<{ timer: number; x: number; y: number; showing: boolean } | null>(null);
+  const hold = useRef<{ timer: number; pointerId: number; x: number; y: number; showing: boolean } | null>(null);
+  const releaseListener = useRef<((e: PointerEvent) => void) | null>(null);
+  const swallowResetTimer = useRef<number | undefined>(undefined);
   const swallowClick = useRef(false);
 
-  const letGo = () => {
+  const detachRelease = () => {
+    const listener = releaseListener.current;
+    if (!listener) return;
+    window.removeEventListener('pointerup', listener);
+    window.removeEventListener('pointercancel', listener);
+    releaseListener.current = null;
+  };
+  const scheduleSwallowReset = () => {
+    window.clearTimeout(swallowResetTimer.current);
+    swallowResetTimer.current = window.setTimeout(() => { swallowClick.current = false; swallowResetTimer.current = undefined; }, 100);
+  };
+  const letGo = (e?: { pointerId?: number }) => {
     const h = hold.current;
     if (!h) return;
+    if (e && e.pointerId !== h.pointerId) return;
     window.clearTimeout(h.timer);
     hold.current = null;
-    if (h.showing) { peek(null); setComparing(false); setHeld(null); }
+    detachRelease();
+    if (h.showing) { peek(null); setComparing(false); setHeld(null); scheduleSwallowReset(); }
+  };
+  const startHold = (e: React.PointerEvent, preset: Appearance['preset'], nextLook: Look) => {
+    letGo();
+    window.clearTimeout(swallowResetTimer.current);
+    swallowResetTimer.current = undefined;
+    swallowClick.current = false;
+    if (e.button !== 0) return;
+    const pointerId = e.pointerId;
+    const timer = window.setTimeout(() => {
+      if (!hold.current || hold.current.pointerId !== pointerId) return;
+      hold.current.showing = true;
+      swallowClick.current = true;
+      setHeld(preset);
+      peek(nextLook);
+      // The click that ends a hold comes right after the release, or not at all when it was let go elsewhere.
+      const released = (ev: PointerEvent) => {
+        if (hold.current && ev.pointerId !== hold.current.pointerId) return;
+        detachRelease();
+        if (hold.current) {
+          window.clearTimeout(hold.current.timer);
+          hold.current = null;
+          peek(null); setComparing(false); setHeld(null);
+        }
+        scheduleSwallowReset();
+      };
+      detachRelease();
+      releaseListener.current = released;
+      window.addEventListener('pointerup', released);
+      window.addEventListener('pointercancel', released);
+    }, HOLD_MS);
+    hold.current = { timer, pointerId, x: e.clientX, y: e.clientY, showing: false };
   };
   // Another theme or colour of your own, from anywhere on the page, is what you want to see now: stop looking.
   const look = JSON.stringify([appearance.preset, appearance.custom, appearance.nxOwn ?? null]);
   useEffect(() => { peek(null); setComparing(false); setHeld(null); }, [look, peek]);
   // Leaving the page while looking puts the saved theme back.
-  useEffect(() => () => { if (hold.current) window.clearTimeout(hold.current.timer); peek(null); }, [peek]);
+  useEffect(() => () => {
+    if (hold.current) {
+      window.clearTimeout(hold.current.timer);
+      hold.current = null;
+    }
+    detachRelease();
+    window.clearTimeout(swallowResetTimer.current);
+    swallowResetTimer.current = undefined;
+    peek(null);
+  }, [peek]);
 
   const pick = (preset: Appearance['preset'], forcedMode?: 'dark' | 'light') => {
     if (swallowClick.current) { swallowClick.current = false; return; } // the end of a hold, not a tap
@@ -117,29 +172,16 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
                   onClick={() => pick(item.preset, item.mode)}
                   onContextMenu={(e) => { if (hold.current) e.preventDefault(); }}
                   onPointerDown={(e) => {
-                    swallowClick.current = false;
-                    if (e.button !== 0 || isPaper) return;
-                    const timer = window.setTimeout(() => {
-                      if (!hold.current) return;
-                      hold.current.showing = true;
-                      swallowClick.current = true;
-                      setHeld(item.preset);
-                      peek({ preset: item.preset, custom: null, nxOwn: null });
-                      const released = () => {
-                        window.removeEventListener('pointerup', released); window.removeEventListener('pointercancel', released);
-                        window.setTimeout(() => { swallowClick.current = false; }, 100);
-                      };
-                      window.addEventListener('pointerup', released); window.addEventListener('pointercancel', released);
-                    }, HOLD_MS);
-                    hold.current = { timer, x: e.clientX, y: e.clientY, showing: false };
+                    if (isPaper) { letGo(); swallowClick.current = false; return; }
+                    startHold(e, item.preset, { preset: item.preset, custom: null, nxOwn: null });
                   }}
                   onPointerMove={(e) => {
                     const h = hold.current;
-                    if (h && !h.showing && Math.hypot(e.clientX - h.x, e.clientY - h.y) > SLOP_PX) letGo();
+                    if (h && e.pointerId === h.pointerId && !h.showing && Math.hypot(e.clientX - h.x, e.clientY - h.y) > SLOP_PX) letGo(e);
                   }}
-                  onPointerUp={letGo}
-                  onPointerCancel={letGo}
-                  onPointerLeave={letGo}
+                  onPointerUp={(e) => letGo(e)}
+                  onPointerCancel={(e) => letGo(e)}
+                  onPointerLeave={(e) => letGo(e)}
                 >
                   <i className="nx-swatch" data-theme={tileMode} data-preset={item.preset} data-black={(appearance.trueBlack && tileMode === 'dark') || undefined} aria-hidden>
                     <span className="nx-swatch-logo" />
@@ -181,31 +223,14 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
               className="swatch hold-to-see"
               onClick={() => pick(p.id)}
               onContextMenu={(e) => { if (hold.current) e.preventDefault(); }}
-              onPointerDown={(e) => {
-                swallowClick.current = false;
-                if (e.button !== 0) return;
-                const timer = window.setTimeout(() => {
-                  if (!hold.current) return;
-                  hold.current.showing = true;
-                  swallowClick.current = true;
-                  setHeld(p.id);
-                  peek({ preset: p.id, custom: null });
-                  // The click that ends a hold comes right after the release, or not at all when it was let go elsewhere.
-                  const released = () => {
-                    window.removeEventListener('pointerup', released); window.removeEventListener('pointercancel', released);
-                    window.setTimeout(() => { swallowClick.current = false; }, 100);
-                  };
-                  window.addEventListener('pointerup', released); window.addEventListener('pointercancel', released);
-                }, HOLD_MS);
-                hold.current = { timer, x: e.clientX, y: e.clientY, showing: false };
-              }}
+              onPointerDown={(e) => startHold(e, p.id, { preset: p.id, custom: null })}
               onPointerMove={(e) => {
                 const h = hold.current;
-                if (h && !h.showing && Math.hypot(e.clientX - h.x, e.clientY - h.y) > SLOP_PX) letGo(); // scrolling, not holding
+                if (h && e.pointerId === h.pointerId && !h.showing && Math.hypot(e.clientX - h.x, e.clientY - h.y) > SLOP_PX) letGo(e); // scrolling, not holding
               }}
-              onPointerUp={letGo}
-              onPointerCancel={letGo}
-              onPointerLeave={letGo}
+              onPointerUp={(e) => letGo(e)}
+              onPointerCancel={(e) => letGo(e)}
+              onPointerLeave={(e) => letGo(e)}
             >
               <i data-theme={mode} data-preset={p.id} data-black={(appearance.trueBlack && mode === 'dark') || undefined} aria-hidden><b /><u /><u /><s /><em /></i>
               <span aria-hidden>{t(`settings.preset.short.${p.id}` as V2Key)}</span>

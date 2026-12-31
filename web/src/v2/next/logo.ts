@@ -15,7 +15,7 @@ interface Dot { x: number; y: number; r: number; part: Part; faint: number }
 export interface LogoLights { working?: boolean; needs?: boolean; ready?: boolean }
 
 const STRENGTH = [1, 0.76, 0.54, 0.34], RING: Record<Level, number> = { xl: 21.13, l: 22.03, m: 22.85, s: 23.52, xs: 23.5 }, LINE: Record<Level, number> = { xl: 0.35, l: 0.6, m: 0.9, s: 1.2, xs: 1.5 }, SKY: Record<Level, number> = { xl: 0.9, l: 1, m: 1.15, s: 1.35, xs: 1.6 };
-const short = (v: number): number => Number(v.toFixed(2)), drawn = new Map<Level, Dot[]>();
+const short = (v: number): number => Number(v.toFixed(2)), drawn = new Map<Level, Dot[]>(), allInside = new Map<Level, string>();
 /** The drawing for a width in the screen's own dots. */
 export const levelFor = (width: number): Level => (width >= 150 ? 'xl' : width >= 66 ? 'l' : width >= 44 ? 'm' : width >= 27 ? 's' : 'xs');
 
@@ -51,10 +51,17 @@ function lights(level: Level, on: LogoLights): string {
 }
 /** What stands inside the 48 by 48 box, as SVG text. Every number in it is worked out here, and its colours are the stylesheet's (next/frame.css). */
 export function logoInside(level: Level, on: LogoLights = {}): string {
+  const all = Boolean(on.working && on.needs && on.ready);
+  if (all) {
+    const cached = allInside.get(level);
+    if (cached !== undefined) return cached;
+  }
   const groups = new Map<string, string>();
   for (const { x, y, r, part, faint } of dotsOf(level)) groups.set(`${part}${faint}`, (groups.get(`${part}${faint}`) ?? '') + circle(x, y, r));
   const lay = (part: Part, name: string) => [3, 2, 1, 0].map((n) => { const g = groups.get(`${part}${n}`); return g ? `<g class="${name}"${STRENGTH[n] < 1 ? ` fill-opacity="${STRENGTH[n]}"` : ''}>${g}</g>` : ''; }).join('');
   const a = RING[level], t = (20 * Math.PI) / 180, x = a * Math.cos(t), y = a * Math.sin(t);
   const line = `<path class="nx-logo-line" stroke-width="${LINE[level]}" d="M${short(24 - x)} ${short(24 + y)}A${short(a)} ${short(a * 0.27)} -20 0 0 ${short(24 + x)} ${short(24 - y)}"/>`;
-  return lay(0, 'nx-logo-body') + lay(2, 'nx-logo-blush') + line + lay(1, 'nx-logo-ring') + lights(level, on);
+  const out = lay(0, 'nx-logo-body') + lay(2, 'nx-logo-blush') + line + lay(1, 'nx-logo-ring') + lights(level, on);
+  if (all) allInside.set(level, out);
+  return out;
 }

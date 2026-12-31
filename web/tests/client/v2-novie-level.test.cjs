@@ -61,7 +61,7 @@ test('what is set stands at the box, the usual slider opens, and quick steps are
     await press(d, 'Home'); await press(d, 'End');
     await d.waitFor(() => word(d).textContent === 'High', { what: 'High' });
     await d.settle(600);
-    assert.deepEqual(w.chosen, [{ thinking: 'high' }]);
+    assert.deepEqual(w.chosen, [{ thinking: 'high', chat: 't_1' }]);
     assert.equal(why(d), null);
   });
 });
