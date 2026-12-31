@@ -155,6 +155,7 @@ async function measureSideContrast(page, mode, preset, trans) {
     return {
       surface: resolveColor(rootCs.getPropertyValue('--surface').trim()),
       bg: resolveColor(rootCs.getPropertyValue('--bg').trim()),
+      elevated: resolveColor(rootCs.getPropertyValue('--elevated').trim()),
       text: resolveColor(lineCs?.color || rootCs.getPropertyValue('--text').trim()),
       note: resolveColor(noteCs?.color || rootCs.getPropertyValue('--text-muted').trim()),
       backdrop: cs?.backdropFilter || cs?.webkitBackdropFilter || 'none',
@@ -198,7 +199,7 @@ async function runDesktop(browser) {
     await unlockWithPasskey(ctx, page, base);
 
     const sideWidth = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
-    check(sideWidth === 236, 'desktop side bar is 236 px wide', sideWidth);
+    check(sideWidth === 264, 'desktop side bar is 264 px wide', sideWidth);
 
     const places = [
       ['novie', '#/agents'],
@@ -335,11 +336,13 @@ async function runDesktop(browser) {
       for (const preset of PRESETS) {
         for (const mode of ['dark', 'light']) {
           const info = await measureSideContrast(page, mode, preset, trans);
-          const alpha = (parseFloat(info.alphaVar) || (mode === 'dark' ? 46 : 56)) / 100;
+          const alpha = (parseFloat(info.alphaVar) || (mode === 'dark' ? 48 : 60)) / 100;
           const surface = parseRgb(info.surface);
+          const bg = parseRgb(info.bg);
+          const elevated = parseRgb(info.elevated);
           const text = parseRgb(info.text);
           const note = parseRgb(info.note);
-          const base = mode === 'dark' ? blend(surface, { r: 0, g: 0, b: 0 }, 0.30) : { r: 255, g: 255, b: 255 };
+          const base = mode === 'dark' ? blend(surface, bg, 0.45) : blend(surface, elevated, 0.25);
           // Backdrop dimming from side.css: brightness(0.42) dark, contrast(0.55) brightness(1.25) light.
           const brightestDot = mode === 'dark' ? { r: 107, g: 107, b: 107 } : { r: 72, g: 72, b: 72 };
           const effBg = blend(base, brightestDot, alpha);
@@ -519,7 +522,7 @@ async function runPhone(browser) {
     const hasSide = await page.locator('[data-next-side]').count();
     if (hasSide > 0) {
       const sw = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
-      check(sw === 236, 'landscape 844x390 shows 236 px side bar', sw);
+      check(sw === 264, 'landscape 844x390 shows 264 px side bar', sw);
     } else {
       await openPhoneMenu();
       await page.waitForTimeout(350);

@@ -1,7 +1,7 @@
-// Shared per-place side bar rendered inside both desktop NextSide (236 px) and phone HerMenu (whole-screen frosted sheet).
-// Head: logo + place name + search field for THIS place (+ 5-place switcher on desktop only; phone has the bar below).
+// Shared per-place side bar rendered inside both desktop NextSide (264 px) and phone HerMenu (whole-screen frosted sheet).
+// Head: compact logo + place name + legible 5-place segmented switcher (desktop only, fixed Y across all 7 places) + sleek search field.
 // Body: place-specific list with per-place scroll memory, quiet 180/300 ms movement, and quiet Stop line at the end while running.
-// Foot (always the same): Search everything, Settings, his account (one row of 3 small icon+label items on a phone).
+// Foot: compact single-row utility bar on desktop (Account chip + Search + Settings icon buttons); 3-item icon+label row on phone.
 import { useContext, useLayoutEffect, useRef, useState } from 'react';
 import { Search, Settings, X } from 'lucide-react';
 import { SessionContext } from '../../data/session';
@@ -126,12 +126,12 @@ export function NextSideBar({
         <div className="nx-side-brand-row">
           {phone ? (
             <button type="button" className="nx-brand nx-side-brand" data-side-logo="" aria-label={t('shell.menu.close')} onClick={onClose}>
-              <NextLogo size={32} />
+              <NextLogo size={28} />
               <span className="nx-side-place-name">{heading}</span>
             </button>
           ) : (
             <div className="nx-brand nx-side-brand" data-side-logo="">
-              <NextLogo size={32} />
+              <NextLogo size={22} />
               <span className="nx-side-place-name">{heading}</span>
             </div>
           )}
@@ -142,20 +142,8 @@ export function NextSideBar({
           )}
         </div>
 
-        {place !== 'search' && place !== 'code' && (
-          <label className="nx-side-search" data-side-search="">
-            <Search aria-hidden="true" strokeWidth={1.8} />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={searchPlaceholder}
-              aria-label={searchPlaceholder}
-            />
-          </label>
-        )}
-
-        {/* Place switcher only on desktop (on a phone the bottom bar already chooses). */}
+        {/* Place switcher only on desktop (on a phone the bottom bar already chooses).
+            Positioned above the search box so its Y coordinate never shifts across all 7 places. */}
         {!phone && (
           <div className="nx-side-places" role="navigation" aria-label={t('shell.nav.main')}>
             {switcherPlaces.map((id) => {
@@ -180,10 +168,11 @@ export function NextSideBar({
                   onClick={onGo}
                 >
                   {icon === 'logo' ? (
-                    <span className="nx-place-logo" aria-hidden="true"><NextLogo size={20} /></span>
+                    <span className="nx-place-logo" aria-hidden="true"><NextLogo size={17} /></span>
                   ) : (
                     <NextIcon name={icon} />
                   )}
+                  <span className="nx-side-place-label" aria-hidden="true">{label}</span>
                   {count !== null && (
                     <>
                       <span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span>
@@ -200,6 +189,19 @@ export function NextSideBar({
               );
             })}
           </div>
+        )}
+
+        {place !== 'search' && place !== 'code' && (
+          <label className="nx-side-search" data-side-search="">
+            <Search aria-hidden="true" strokeWidth={1.8} />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={searchPlaceholder}
+              aria-label={searchPlaceholder}
+            />
+          </label>
         )}
       </div>
 
@@ -225,37 +227,44 @@ export function NextSideBar({
       </div>
 
       <div className="nx-side-foot" data-side-foot="">
-        <a
-          href={`#/agents/${MORE_SUB}/search`}
-          className="nx-line nx-side-line"
-          data-next-line="search"
-          aria-current={page === 'agents' && sub[0] === MORE_SUB && sub[1] === 'search' ? 'page' : undefined}
-          onClick={onGo}
-        >
-          <span className="nx-side-lead" aria-hidden="true"><Search size={18} strokeWidth={1.8} /></span>
-          <span className="nx-side-label">{t('next.side.searchAll')}</span>
-        </a>
-        <button
-          type="button"
-          className="nx-line nx-side-line"
-          data-next-line="settings"
-          aria-current={place === 'settings' ? 'page' : undefined}
-          onClick={() => { openSettingsPage(); onGo?.(); }}
-        >
-          <span className="nx-side-lead" aria-hidden="true"><Settings size={18} strokeWidth={1.8} /></span>
-          <span className="nx-side-label">{t('common.settings')}</span>
-        </button>
         {userName && (
           <button
             type="button"
             className="nx-side-account"
             data-next-line="account"
+            title={userName}
             onClick={() => { openSettingsPage('Account'); onGo?.(); }}
           >
             <span className="nx-side-lead" aria-hidden="true"><span className="nx-side-account-avatar">{userName.slice(0, 1).toLocaleUpperCase()}</span></span>
             <span className="nx-side-account-name">{userName}</span>
           </button>
         )}
+        <div className="nx-side-foot-utils">
+          <a
+            href={`#/agents/${MORE_SUB}/search`}
+            className="nx-line nx-side-line nx-side-util-btn"
+            data-next-line="search"
+            aria-label={t('next.side.searchAll')}
+            title={t('next.side.searchAll')}
+            aria-current={page === 'agents' && sub[0] === MORE_SUB && sub[1] === 'search' ? 'page' : undefined}
+            onClick={onGo}
+          >
+            <span className="nx-side-lead" aria-hidden="true"><Search size={18} strokeWidth={1.8} /></span>
+            <span className="nx-side-label nx-side-util-label">{t('next.side.searchAll')}</span>
+          </a>
+          <button
+            type="button"
+            className="nx-line nx-side-line nx-side-util-btn"
+            data-next-line="settings"
+            aria-label={t('common.settings')}
+            title={t('common.settings')}
+            aria-current={place === 'settings' ? 'page' : undefined}
+            onClick={() => { openSettingsPage(); onGo?.(); }}
+          >
+            <span className="nx-side-lead" aria-hidden="true"><Settings size={18} strokeWidth={1.8} /></span>
+            <span className="nx-side-label nx-side-util-label">{t('common.settings')}</span>
+          </button>
+        </div>
       </div>
     </div>
   );

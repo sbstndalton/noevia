@@ -4,6 +4,31 @@
 // - Diary: strictly dates only (never a word, title, or word count), fetched only while inside Diary, discarded immediately.
 // - Tasks: true counts only when unlocked and loaded; 0 or unknown = no number at all.
 import { useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import {
+  AlertCircle,
+  Archive,
+  ArrowUpRight,
+  Bot,
+  CalendarClock,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  Clock,
+  Code2,
+  Compass,
+  Cpu,
+  Folder,
+  FolderOpen,
+  Hash,
+  History,
+  KeyRound,
+  Layers,
+  ListChecks,
+  LoaderCircle,
+  MessageSquare,
+  Plus,
+  Sparkles,
+} from 'lucide-react';
 import { fetchDiaryMonth, fetchDiarySource } from '../../../shared/api';
 import { splitDays } from '../../../shared/diary-data';
 import { useAgentChannels } from '../../data/agents-channels';
@@ -44,7 +69,15 @@ import { onDiaryDay, openDiary } from '../diary/open';
 import { requestNewChannel } from '../menu/channels';
 import { NextIcon, type NextIconName } from '../icons';
 import { MORE_SUB, menuPageOf, type MenuPage } from '../menu/pages';
-import { diaryDatesOnly, getSettingsBackHash, groupChatsByDay, matchesQuery, taskCountsOf } from './model';
+import {
+  diaryDatesOnly,
+  getSettingsBackHash,
+  groupChannelsByType,
+  groupChatsByDay,
+  matchesQuery,
+  taskCountsOf,
+  type ChannelWorkType,
+} from './model';
 import { openTasksTarget, type TasksTarget } from './tasks-nav';
 
 export interface SidePlacesProps {
@@ -61,7 +94,7 @@ export interface SidePlacesProps {
 
 const more = (page: MenuPage): string => `#/agents/${MORE_SUB}/${page}`;
 
-/** Consistent 20 px leading slot so every line's label starts at the exact same edge, with or without an icon. */
+/** Leading icon slot rendered ONLY when a row actually has an icon or lead — zero ghost blank gutters. */
 function Row({
   id,
   icon,
@@ -85,18 +118,22 @@ function Row({
   trailing?: ReactNode;
   children: ReactNode;
 }) {
+  const hasLead = Boolean(lead || icon);
   return (
     <a
       href={to}
       className="nx-line nx-side-line"
       data-next-line={id}
+      data-no-icon={hasLead ? undefined : ''}
       aria-current={lit ? 'page' : undefined}
       onClick={(e) => {
         onPress?.(e);
         onGo?.();
       }}
     >
-      <span className="nx-side-lead" aria-hidden="true">{lead ?? (icon ? <NextIcon name={icon} /> : null)}</span>
+      {hasLead && (
+        <span className="nx-side-lead" aria-hidden="true">{lead ?? (icon ? <NextIcon name={icon} /> : null)}</span>
+      )}
       <span className="nx-side-label">{children}</span>
       {small && <small>{small}</small>}
       {trailing}
@@ -169,9 +206,9 @@ function DiaryRecentDays({ query, onGo }: { query: string; onGo?: () => void }) 
             className="nx-line nx-side-line"
             data-next-line={`diary-day:${iso}`}
             data-diary-date={iso}
+            data-no-icon=""
             onClick={() => { openDiary({ day: iso }); onGo?.(); }}
           >
-            <span className="nx-side-lead" aria-hidden="true" />
             <span className="nx-side-label">{label}</span>
           </button>
         );
@@ -184,11 +221,11 @@ export function DiarySideBody({ locked, page, sub, query, onGo }: { locked: bool
   const t = useT();
   const activeSub = page === 'diary' ? sub[0] ?? '' : '';
 
-  const allLinks: { id: string; label: string; to: string; lit: boolean; wish?: 'today' | 'calendar' | 'earlier' }[] = [
-    { id: 'diary-today', label: t('diary.cal.today'), to: '#/diary', lit: page === 'diary' && !activeSub, wish: 'today' },
-    { id: 'diary-calendar', label: t('diary.cal.calendar'), to: '#/diary', lit: false, wish: 'calendar' },
-    { id: 'diary-on-this-day', label: t('next.side.onThisDay'), to: '#/diary', lit: false, wish: 'earlier' },
-    { id: 'diary-files', label: t('diary.tab.files'), to: '#/diary/files', lit: activeSub === 'files' },
+  const allLinks: { id: string; label: string; to: string; lit: boolean; lead: ReactNode; wish?: 'today' | 'calendar' | 'earlier' }[] = [
+    { id: 'diary-today', label: t('diary.cal.today'), to: '#/diary', lit: page === 'diary' && !activeSub, lead: <NextIcon name="diary" />, wish: 'today' },
+    { id: 'diary-calendar', label: t('diary.cal.calendar'), to: '#/diary', lit: false, lead: <CalendarDays size={16} strokeWidth={1.75} />, wish: 'calendar' },
+    { id: 'diary-on-this-day', label: t('next.side.onThisDay'), to: '#/diary', lit: false, lead: <History size={16} strokeWidth={1.75} />, wish: 'earlier' },
+    { id: 'diary-files', label: t('diary.tab.files'), to: '#/diary/files', lit: activeSub === 'files', lead: <FolderOpen size={16} strokeWidth={1.75} /> },
   ];
   const links = allLinks.filter((x) => matchesQuery(x.label, query, t.locale));
 
@@ -209,7 +246,7 @@ export function DiarySideBody({ locked, page, sub, query, onGo }: { locked: bool
             onGo?.();
           }}
         >
-          <span className="nx-side-lead" aria-hidden="true">{item.id === 'diary-today' ? <NextIcon name="diary" /> : null}</span>
+          <span className="nx-side-lead" aria-hidden="true">{item.lead}</span>
           <span className="nx-side-label">{item.label}</span>
         </a>
       ))}
@@ -263,10 +300,10 @@ export function ChatSideBody({ hers, page, sub, app, places, apps, query, onGo }
             type="button"
             className="nx-line nx-side-line nx-side-more"
             data-next-line={`chat-more:${key}`}
+            data-no-icon=""
             aria-expanded={Boolean(openBuckets[key])}
             onClick={() => setOpenBuckets((prev) => ({ ...prev, [key]: !prev[key] }))}
           >
-            <span className="nx-side-lead" aria-hidden="true" />
             <span className="nx-side-label">{openBuckets[key] ? t('rail.agent.showLessSessions') : t('shell.workspaces.noviesPlace.showMore')}</span>
           </button>
         )}
@@ -284,11 +321,12 @@ export function ChatSideBody({ hers, page, sub, app, places, apps, query, onGo }
       {renderBucket('earlier', t('next.menu.earlier'), buckets.earlier)}
 
       {hers && matchesQuery(t('next.menu.earlierTalks'), query, t.locale) && (
-        <Row id="chat-earlier" to={more('earlier')} lit={page === 'agents' && sub[0] === MORE_SUB && sub[1] === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
+        <Row id="chat-earlier" lead={<History size={16} strokeWidth={1.75} />} to={more('earlier')} lit={page === 'agents' && sub[0] === MORE_SUB && sub[1] === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
       )}
       {hers && matchesQuery(t('rail.archivedChats'), query, t.locale) && (
         <Row
           id="chat-archived"
+          lead={<Archive size={16} strokeWidth={1.75} />}
           to={more('earlier')}
           onPress={() => { requestArchivedList(); }}
           onGo={onGo}
@@ -299,7 +337,7 @@ export function ChatSideBody({ hers, page, sub, app, places, apps, query, onGo }
 
       <h2 className="nx-cat">{t('next.menu.workspace')}</h2>
       {places.projects && matchesQuery(surfaceLabel(t, 'projects'), query, t.locale) && (
-        <Row id="projects" to="#/projects" lit={on('projects') && !sub[0]} onGo={onGo}>{surfaceLabel(t, 'projects')}</Row>
+        <Row id="projects" lead={<Folder size={16} strokeWidth={1.75} />} to="#/projects" lit={on('projects') && !sub[0]} onGo={onGo}>{surfaceLabel(t, 'projects')}</Row>
       )}
       {visibleProjects.map((p) => (
         <Row key={p.id} id={`project:${p.id}`} to={`#/projects/${encodeURIComponent(p.id)}`} lit={page === 'projects' && sub[0] === p.id} onGo={onGo}>{p.name}</Row>
@@ -309,24 +347,24 @@ export function ChatSideBody({ hers, page, sub, app, places, apps, query, onGo }
           type="button"
           className="nx-line nx-side-line nx-side-more"
           data-next-line="projects-more"
+          data-no-icon=""
           aria-expanded={allProjects}
           onClick={() => setAllProjects((v) => !v)}
         >
-          <span className="nx-side-lead" aria-hidden="true" />
           <span className="nx-side-label">{allProjects ? t('rail.agent.showLessSessions') : t('shell.workspaces.noviesPlace.showMore')}</span>
         </button>
       )}
       {!hers && places.agents && matchesQuery(surfaceLabel(t, 'agents'), query, t.locale) && (
-        <Row id="agents" to="#/agents" lit={page === 'agents' && !sub[0]} onGo={onGo}>{surfaceLabel(t, 'agents')}</Row>
+        <Row id="agents" lead={<Sparkles size={16} strokeWidth={1.75} />} to="#/agents" lit={page === 'agents' && !sub[0]} onGo={onGo}>{surfaceLabel(t, 'agents')}</Row>
       )}
       {places.spaces && matchesQuery(surfaceLabel(t, 'spaces'), query, t.locale) && (
-        <Row id="spaces" to="#/spaces" lit={on('spaces')} onGo={onGo}>{surfaceLabel(t, 'spaces')}</Row>
+        <Row id="spaces" lead={<Layers size={16} strokeWidth={1.75} />} to="#/spaces" lit={on('spaces')} onGo={onGo}>{surfaceLabel(t, 'spaces')}</Row>
       )}
       {places.assistants && matchesQuery(surfaceLabel(t, 'assistants'), query, t.locale) && (
-        <Row id="assistants" to="#/assistants" lit={on('assistants')} onGo={onGo}>{surfaceLabel(t, 'assistants')}</Row>
+        <Row id="assistants" lead={<Bot size={16} strokeWidth={1.75} />} to="#/assistants" lit={on('assistants')} onGo={onGo}>{surfaceLabel(t, 'assistants')}</Row>
       )}
       {matchesQuery(t('shell.make.title'), query, t.locale) && (
-        <Row id="make" to="#/make" lit={on('make')} onGo={onGo}>{t('shell.make.title')}</Row>
+        <Row id="make" lead={<Sparkles size={16} strokeWidth={1.75} />} to="#/make" lit={on('make')} onGo={onGo}>{t('shell.make.title')}</Row>
       )}
       {apps.filter((w) => matchesQuery(w.name, query, t.locale)).map((w) => (
         <Row key={w.id} id={w.id} to={workspaceHash(w.id)} lit={app === w.id} onGo={onGo}>{w.name}</Row>
@@ -336,6 +374,7 @@ export function ChatSideBody({ hers, page, sub, app, places, apps, query, onGo }
       {matchesQuery(surfaceLabel(t, 'engine'), query, t.locale) && (
         <Row
           id="models"
+          lead={<Cpu size={16} strokeWidth={1.75} />}
           to="#/engine"
           lit={on('engine') || on('ai')}
           small={!engine ? undefined : t(engine.up === false ? 'next.menu.down' : 'next.menu.ready')}
@@ -348,28 +387,63 @@ export function ChatSideBody({ hers, page, sub, app, places, apps, query, onGo }
   );
 }
 
-function UnlockedChannels({ open, query, onGo }: { open: string | null; query: string; onGo?: () => void }) {
-  const { channels, allowed } = useAgentChannels();
-  if (!allowed) return null;
-  return channels
-    .filter((c) => matchesQuery(c.name, query))
-    .map((c) => (
-      <Row key={c.name} id={`channel:${c.name}`} to={`#/agents/channels/${encodeURIComponent(c.name)}`} lit={open === c.name.toLowerCase()} onGo={onGo}>
-        {c.name}
-      </Row>
-    ));
+function channelTypeIcon(type: ChannelWorkType): ReactNode {
+  switch (type) {
+    case 'code': return <Code2 size={13} strokeWidth={1.8} aria-hidden="true" />;
+    case 'tasks': return <ListChecks size={13} strokeWidth={1.8} aria-hidden="true" />;
+    case 'chat': return <MessageSquare size={13} strokeWidth={1.8} aria-hidden="true" />;
+    case 'novie': return <Sparkles size={13} strokeWidth={1.8} aria-hidden="true" />;
+    case 'general': return <Hash size={13} strokeWidth={1.8} aria-hidden="true" />;
+  }
 }
 
-function UnlockedEarlierTalks({ query, onGo }: { query: string; onGo?: () => void }) {
-  const { chats } = useWorkspace();
-  return chats
-    .filter((c) => !c.archived && c.title && matchesQuery(c.title, query))
-    .slice(0, 3)
-    .map((c) => (
-      <Row key={c.id} id={`talk:${c.id}`} to={`#/chat/${encodeURIComponent(c.id)}`} small={shortAge(c.updatedAt)} onGo={onGo}>
-        {c.title}
-      </Row>
-    ));
+function channelTypeLabel(type: ChannelWorkType, t: ReturnType<typeof useT>): string {
+  switch (type) {
+    case 'code': return surfaceLabel(t, 'code');
+    case 'tasks': return t('next.bar.tasks');
+    case 'chat': return t('next.bar.chat');
+    case 'novie': return t('shell.mode.novie');
+    case 'general': return t('settingsPage.general');
+  }
+}
+
+/** Channels grouped cleanly by type of work (`code`, `tasks`, `chat`, `novie`, `general`).
+ *  Never mounted while Novie is locked; sealed Diary channels are strictly excluded by `groupChannelsByType`. */
+function UnlockedChannels({ open, query, onGo }: { open: string | null; query: string; onGo?: () => void }) {
+  const t = useT();
+  const { channels, allowed } = useAgentChannels();
+  const groups = useMemo(() => {
+    if (!allowed) return [];
+    const matched = channels.filter((c) => matchesQuery(c.name, query, t.locale));
+    return groupChannelsByType(matched);
+  }, [allowed, channels, query, t.locale]);
+  if (!allowed || groups.length === 0) return null;
+  return (
+    <div className="nx-ch-groups" data-channel-groups="">
+      {groups.map((group) => (
+        <div key={group.type} className="nx-ch-group" data-channel-type={group.type}>
+          <div className="nx-ch-group-label" data-channel-group-label={group.type}>
+            {channelTypeIcon(group.type)}
+            <span>{channelTypeLabel(group.type, t)}</span>
+            <span className="nx-ch-group-count" aria-hidden="true">{formatCount(group.channels.length)}</span>
+          </div>
+          <div className="nx-ch-group-list">
+            {group.channels.map((c) => (
+              <Row
+                key={c.name}
+                id={`channel:${c.name}`}
+                to={`#/agents/channels/${encodeURIComponent(c.name)}`}
+                lit={open === c.name.toLowerCase()}
+                onGo={onGo}
+              >
+                {c.name}
+              </Row>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function UnlockedHerFoot() {
@@ -408,10 +482,10 @@ function AgentsRecentSessions({ activeRun, query, onGo }: { activeRun: string | 
           type="button"
           className="nx-line nx-side-line nx-side-more"
           data-next-line="sessions-more"
+          data-no-icon=""
           aria-expanded={showAll}
           onClick={() => setShowAll((v) => !v)}
         >
-          <span className="nx-side-lead" aria-hidden="true" />
           <span className="nx-side-label">{showAll ? t('rail.agent.showLessSessions') : t('rail.agent.showAllSessions')}</span>
         </button>
       )}
@@ -419,9 +493,10 @@ function AgentsRecentSessions({ activeRun, query, onGo }: { activeRun: string | 
   );
 }
 
-/** Novie place: Our talk, open Things (NovieThingsRailRows), earlier talks, Channels, What she made, Her screen, Her place, What opens her.
+/** Novie place: Our talk, open Things (NovieThingsRailRows), Earlier chats link, Channels grouped by type, What she made, Her screen, Her place, What opens her.
+ *  Generic Chat-with-a-model threads stay in ChatSideBody rather than cluttering Novie's sidebar.
  *  Non-Novie agents accounts (!hers && places.agents): Tasks, Channels, Recent sessions (item 6).
- *  LOCKED: ONLY names of places, NEVER channel names, talk titles, open things, passkey counts, Live badge, or mood/state footer. */
+ *  LOCKED: ONLY names of places, NEVER channel names, channel groups/counts, open things, passkey counts, Live badge, or mood/state footer. */
 export function NovieSideBody({ hers, locked, page, sub, app, places, query, onGo }: SidePlacesProps) {
   const t = useT();
   const { keys } = useHer();
@@ -450,15 +525,14 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
         <Row id="our-talk" icon="chat" to="#/agents" lit={page === 'agents' && sub.length === 0} onGo={onGo}>{t('rail.hers.talk')}</Row>
       )}
       {!locked && <NovieThingsRailRows onNavigate={() => onGo?.()} />}
-      {!locked && <UnlockedEarlierTalks query={query} onGo={onGo} />}
       {keep(t('next.menu.earlierTalks')) && (
-        <Row id="earlier" to={more('earlier')} lit={at === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
+        <Row id="earlier" lead={<History size={16} strokeWidth={1.75} />} to={more('earlier')} lit={at === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
       )}
 
       <h2 className="nx-cat">{t('next.menu.channels')}</h2>
       {!locked && <UnlockedChannels open={page === 'agents' && sub[0] === 'channels' ? (sub[1] ?? '').toLowerCase() : null} query={query} onGo={onGo} />}
       {keep(t('next.menu.allChannels')) && (
-        <Row id="channels" to={more('channels')} lit={at === 'channels'} onGo={onGo}>{t('next.menu.allChannels')}</Row>
+        <Row id="channels" lead={<Hash size={16} strokeWidth={1.75} />} to={more('channels')} lit={at === 'channels'} onGo={onGo}>{t('next.menu.allChannels')}</Row>
       )}
       {keep(t('next.menu.newChannel')) && (
         <button
@@ -467,7 +541,7 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
           data-next-line="channels-new"
           onClick={() => { requestNewChannel(); onGo?.(); }}
         >
-          <span className="nx-side-lead" aria-hidden="true" />
+          <span className="nx-side-lead" aria-hidden="true"><Plus size={16} strokeWidth={1.8} /></span>
           <span className="nx-side-label">{t('next.menu.newChannel')}</span>
         </button>
       )}
@@ -480,11 +554,12 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
         <Row id="screen" icon="screen" to={workspaceHash('novie-computer')} lit={app === 'novie-computer'} onGo={onGo}>{t('next.menu.screen')}</Row>
       )}
       {places.place && keep(t('next.menu.place')) && (
-        <Row id="place" to={workspaceHash('novies-place')} lit={app === 'novies-place'} onGo={onGo}>{t('next.menu.place')}</Row>
+        <Row id="place" lead={<Compass size={16} strokeWidth={1.75} />} to={workspaceHash('novies-place')} lit={app === 'novies-place'} onGo={onGo}>{t('next.menu.place')}</Row>
       )}
       {keep(t('next.menu.opens')) && (
         <Row
           id="opens"
+          lead={<KeyRound size={16} strokeWidth={1.75} />}
           to={more('opens')}
           lit={at === 'opens'}
           small={!locked && keys ? (keys.news ? t('rail.hers.newKey') : t.plural('next.menu.devices', keys.count)) : undefined}
@@ -510,17 +585,17 @@ export function TasksSideBody({ locked, query, onGo }: { locked: boolean; query:
 function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?: () => void; counts?: ReturnType<typeof taskCountsOf> }) {
   const t = useT();
   const baseHash = `#/agents/${TASKS_SUB}`;
-  const rows: { id: string; target: TasksTarget; label: string; count: number | null; tone?: 'needs' | 'ready' }[] = [
-    { id: 'tasks-needs', target: 'needs_you', label: t('nextTasks.g.needs_you'), count: counts?.needsYou ?? null, tone: 'needs' },
-    { id: 'tasks-working', target: 'working', label: t('nextTasks.g.working'), count: counts?.working ?? null },
-    { id: 'tasks-waiting', target: 'waiting', label: t('nextTasks.g.waiting'), count: counts?.waiting ?? null },
-    { id: 'tasks-ready', target: 'ready', label: t('nextTasks.g.ready'), count: counts?.ready ?? null, tone: 'ready' },
-    { id: 'tasks-done', target: 'done', label: t('nextTasks.g.done'), count: counts?.done ?? null },
+  const rows: { id: string; target: TasksTarget; label: string; count: number | null; tone?: 'needs' | 'ready'; lead: ReactNode }[] = [
+    { id: 'tasks-needs', target: 'needs_you', label: t('nextTasks.g.needs_you'), count: counts?.needsYou ?? null, tone: 'needs', lead: <AlertCircle size={16} strokeWidth={1.75} /> },
+    { id: 'tasks-working', target: 'working', label: t('nextTasks.g.working'), count: counts?.working ?? null, lead: <LoaderCircle size={16} strokeWidth={1.75} /> },
+    { id: 'tasks-waiting', target: 'waiting', label: t('nextTasks.g.waiting'), count: counts?.waiting ?? null, lead: <Clock size={16} strokeWidth={1.75} /> },
+    { id: 'tasks-ready', target: 'ready', label: t('nextTasks.g.ready'), count: counts?.ready ?? null, tone: 'ready', lead: <CheckCircle2 size={16} strokeWidth={1.75} /> },
+    { id: 'tasks-done', target: 'done', label: t('nextTasks.g.done'), count: counts?.done ?? null, lead: <Check size={16} strokeWidth={1.75} /> },
   ];
   const visible = rows.filter((r) => matchesQuery(r.label, query, t.locale));
-  const extraRows: { id: string; target: TasksTarget; label: string }[] = [
-    { id: 'tasks-schedule', target: 'schedule', label: t('nextTasks.g.schedule') },
-    { id: 'tasks-add', target: 'add', label: t('nextTasks.add') },
+  const extraRows: { id: string; target: TasksTarget; label: string; lead: ReactNode }[] = [
+    { id: 'tasks-schedule', target: 'schedule', label: t('nextTasks.g.schedule'), lead: <CalendarClock size={16} strokeWidth={1.75} /> },
+    { id: 'tasks-add', target: 'add', label: t('nextTasks.add'), lead: <Plus size={16} strokeWidth={1.8} /> },
   ];
   const extra = extraRows.filter((r) => matchesQuery(r.label, query, t.locale));
 
@@ -535,6 +610,7 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
         <Row
           key={r.id}
           id={r.id}
+          lead={r.lead}
           to={baseHash}
           onGo={onGo}
           onPress={jump(r.target)}
@@ -547,7 +623,7 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
       ))}
       {extra.length > 0 && <div className="nx-side-sep" aria-hidden="true" />}
       {extra.map((r) => (
-        <Row key={r.id} id={r.id} to={baseHash} onGo={onGo} onPress={jump(r.target)}>
+        <Row key={r.id} id={r.id} lead={r.lead} to={baseHash} onGo={onGo} onPress={jump(r.target)}>
           {r.label}
         </Row>
       ))}
@@ -572,7 +648,7 @@ export function CodeSideBody({ page, sub, query, onGo }: { page: Surface | null;
       {isAdmin && matchesQuery(t('projects.code.newTask'), query, t.locale) && (
         <Row id="code-new" icon="code" to="#/code/new" lit={page === 'code' && (!sub[0] || sub[0] === 'new')} onGo={onGo}>{t('projects.code.newTask')}</Row>
       )}
-      <Row id="code-room" to="#/agents/more/code" lit={page === 'agents' && sub[0] === 'more' && sub[1] === 'code'} onGo={onGo}>{t('next.side.codeHome')}</Row>
+      <Row id="code-room" lead={<ArrowUpRight size={16} strokeWidth={1.75} />} to="#/agents/more/code" lit={page === 'agents' && sub[0] === 'more' && sub[1] === 'code'} onGo={onGo}>{t('next.side.codeHome')}</Row>
       <div className="nx-side-sep" aria-hidden="true" />
       <CodeList surface={page} onNavigate={onGo} member={!isAdmin} />
     </div>
@@ -657,11 +733,11 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
                   type="button"
                   className="nx-line nx-side-line"
                   data-next-line={`settings:${id}`}
+                  data-no-icon=""
                   aria-current={slug === id ? 'page' : undefined}
                   aria-describedby={via ? `nx-settings-match-${id}` : undefined}
                   onClick={() => pick(p)}
                 >
-                  <span className="nx-side-lead" aria-hidden="true" />
                   <span className="nx-side-label">
                     {pageLabel(p)}
                     {via && <small id={`nx-settings-match-${id}`} className="nx-side-match">{t('rail.matchesWord', { word: via })}</small>}
@@ -678,6 +754,7 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
           href={todayHref}
           className="nx-line nx-side-line"
           data-next-line="today"
+          data-no-icon=""
           onClick={(e) => {
             if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
               recordFrontChoice(userId, 'today', { fromRootCutover });
@@ -685,7 +762,6 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
             onGo?.();
           }}
         >
-          <span className="nx-side-lead" aria-hidden="true" />
           <span className="nx-side-label">{t('next.menu.today')}</span>
         </a>
       )}

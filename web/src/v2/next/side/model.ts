@@ -90,6 +90,171 @@ export function groupChatsByDay<T extends { pinned?: boolean; archived?: boolean
   return out;
 }
 
+export type ChannelWorkType = 'code' | 'tasks' | 'chat' | 'novie' | 'general';
+
+export const CHANNEL_WORK_ORDER: readonly ChannelWorkType[] = ['code', 'tasks', 'chat', 'novie', 'general'];
+
+export interface ChannelLike {
+  id?: string;
+  name: string;
+  personaPrompt?: string;
+  /** Optional explicit typed channel metadata (e.g. Harness H30). */
+  kind?: string;
+  type?: string;
+  channelType?: string;
+  topic?: string;
+}
+
+export interface ChannelTypeGroup<T extends ChannelLike = ChannelLike> {
+  type: ChannelWorkType;
+  channels: T[];
+}
+
+const DIARY_CHANNEL_NAME_RE = /(?:^|[-_./\s:])diary(?:$|[-_./\s:])/i;
+const EXPLICIT_TAG_RE = /^(?:\[(code|tasks?|chat|novie|general)\]|(?:type|kind)\s*:\s*(code|tasks?|chat|novie|general)\b)/i;
+
+const EXPLICIT_TYPE_MAP: Record<string, ChannelWorkType> = {
+  code: 'code',
+  coding: 'code',
+  dev: 'code',
+  repo: 'code',
+  engineering: 'code',
+  pr: 'code',
+  git: 'code',
+  tasks: 'tasks',
+  task: 'tasks',
+  ops: 'tasks',
+  infra: 'tasks',
+  jobs: 'tasks',
+  schedule: 'tasks',
+  automation: 'tasks',
+  workflow: 'tasks',
+  monitor: 'tasks',
+  chat: 'chat',
+  discussion: 'chat',
+  talk: 'chat',
+  social: 'chat',
+  messages: 'chat',
+  thread: 'chat',
+  novie: 'novie',
+  her: 'novie',
+  personal: 'novie',
+  home: 'novie',
+  companion: 'novie',
+  duet: 'novie',
+  general: 'general',
+  misc: 'general',
+  default: 'general',
+};
+
+const NAME_SEGMENT_TYPE_MAP: Record<string, ChannelWorkType> = {
+  code: 'code',
+  coding: 'code',
+  dev: 'code',
+  eng: 'code',
+  repo: 'code',
+  pr: 'code',
+  bugs: 'code',
+  build: 'code',
+  ci: 'code',
+  backend: 'code',
+  frontend: 'code',
+  ui: 'code',
+  api: 'code',
+  web: 'code',
+  rs: 'code',
+  rust: 'code',
+  ts: 'code',
+  task: 'tasks',
+  tasks: 'tasks',
+  ops: 'tasks',
+  infra: 'tasks',
+  deploy: 'tasks',
+  alert: 'tasks',
+  alerts: 'tasks',
+  jobs: 'tasks',
+  cron: 'tasks',
+  schedule: 'tasks',
+  monitor: 'tasks',
+  watch: 'tasks',
+  inbox: 'tasks',
+  triage: 'tasks',
+  todo: 'tasks',
+  chat: 'chat',
+  talk: 'chat',
+  discuss: 'chat',
+  questions: 'chat',
+  ask: 'chat',
+  brainstorm: 'chat',
+  ideas: 'chat',
+  notes: 'chat',
+  random: 'chat',
+  novie: 'novie',
+  her: 'novie',
+  home: 'novie',
+  life: 'novie',
+  duet: 'novie',
+  screen: 'novie',
+  made: 'novie',
+};
+
+/** Hard sealed-Diary wall: never surface any Diary-typed or Diary-named channel in the side bar. */
+export function isDiaryChannel(channel: ChannelLike | null | undefined): boolean {
+  if (!channel || typeof channel.name !== 'string') return true;
+  const name = channel.name.trim();
+  if (!name) return true;
+  for (const raw of [channel.channelType, channel.type, channel.kind]) {
+    if (typeof raw === 'string' && raw.trim().toLowerCase() === 'diary') return true;
+  }
+  return DIARY_CHANNEL_NAME_RE.test(name);
+}
+
+/** Determine the work type of a channel from explicit metadata, name segments, or topic tag. */
+export function classifyChannelType(channel: ChannelLike): ChannelWorkType {
+  for (const raw of [channel.channelType, channel.type, channel.kind]) {
+    if (typeof raw === 'string') {
+      const hit = EXPLICIT_TYPE_MAP[raw.trim().toLowerCase()];
+      if (hit) return hit;
+    }
+  }
+  const segments = channel.name.trim().toLowerCase().split(/[-_\s./:]+/).filter(Boolean);
+  for (const seg of segments) {
+    const hit = NAME_SEGMENT_TYPE_MAP[seg];
+    if (hit) return hit;
+  }
+  for (const text of [channel.topic, channel.personaPrompt]) {
+    if (typeof text !== 'string') continue;
+    const m = text.trim().match(EXPLICIT_TAG_RE);
+    const key = (m?.[1] || m?.[2] || '').toLowerCase();
+    const hit = EXPLICIT_TYPE_MAP[key];
+    if (hit) return hit;
+  }
+  return 'general';
+}
+
+/**
+ * Group channels by type of work (`code`, `tasks`, `chat`, `novie`, `general`).
+ * Strictly excludes sealed Diary channels and omits empty groups (never invents fake channels).
+ */
+export function groupChannelsByType<T extends ChannelLike>(channels: readonly T[]): ChannelTypeGroup<T>[] {
+  const buckets = new Map<ChannelWorkType, T[]>();
+  for (const ch of channels) {
+    if (isDiaryChannel(ch)) continue;
+    const type = classifyChannelType(ch);
+    const list = buckets.get(type);
+    if (list) list.push(ch);
+    else buckets.set(type, [ch]);
+  }
+  const out: ChannelTypeGroup<T>[] = [];
+  for (const type of CHANNEL_WORK_ORDER) {
+    const list = buckets.get(type);
+    if (!list || list.length === 0) continue;
+    list.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    out.push({ type, channels: list });
+  }
+  return out;
+}
+
 export interface TaskCounts {
   needsYou: number;
   working: number;
