@@ -8,8 +8,13 @@ export function useRunFoot(changed?: () => void): RefCallback<HTMLElement> {
   return useCallback((foot: HTMLElement | null) => {
     const around = foot?.parentElement;
     if (!foot || !around || typeof ResizeObserver === 'undefined') return undefined;
-    const watch = new ResizeObserver(() => { around.style.setProperty('--foot-h', `${foot.offsetHeight}px`); tell.current?.(); });
+    const sync = () => {
+      const next = `${foot.offsetHeight}px`;
+      if (around.style.getPropertyValue('--foot-h') !== next) around.style.setProperty('--foot-h', next);
+    };
+    const watch = new ResizeObserver(() => { sync(); tell.current?.(); });
     around.dataset.foot = '';
+    sync();
     watch.observe(foot);
     return () => { watch.disconnect(); around.style.removeProperty('--foot-h'); delete around.dataset.foot; };
   }, []);

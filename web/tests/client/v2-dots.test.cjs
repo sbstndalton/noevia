@@ -90,7 +90,7 @@ test('a still picture stops the loop, whichever it is; only while she works does
   for (const [name, p] of Object.entries(PICTURES)) {
     const { e, run } = start(); e.show(p);
     assert.ok(run(5000) < 299, `${name}: it comes to rest`); assert.equal(made.raf, null, `${name}: and asks for nothing more`);
-    e.working = true; e.go(); const n = run(2000); assert.equal(n > 40, !!p.move, `${name}: ${n} pictures in two seconds of work`); assert.ok(n < 70, `${name}: thirty in a second at most`);
+    e.working = true; e.go(); const n = run(2000); assert.equal(n > (p.planet ? 24 : 40), !!p.move, `${name}: ${n} pictures in two seconds of work`); assert.ok(n < 70, `${name}: thirty in a second at most`);
     e.working = false; run(3000); assert.equal(made.raf, null, `${name}: her work is over, and it stands still`);
   }
   assert.deepEqual(Object.keys(PICTURES).filter((n) => !PICTURES[n].move).sort(), ['boat', 'rest', 'sleep']);
@@ -217,7 +217,7 @@ test('away without a time, or her line gone: nobody can tell, so it is no pictur
   unknown({}, { sure: false }); unknown({}, { sure: false, doing: { kind: 'own', step: 'reading' } }); unknown({ mood: 'asleep' }, { sure: false });
   assert.deepEqual(steps.pictureOf(state({ card: { request: 'a' } }), { ...NOW, sure: false }), { picture: 'rest', works: false }, 'her question stands as before');
   const page = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
-  assert.match(page, /told = useRef<Behind\['picture'\]>\('rest'\);\n {2}if \(now\) told\.current = now\.picture;\n {2}const shown = useShown\(now \?\? \{ picture: told\.current, works: false \}\);/, 'the last one, the sun if there was none');
+  assert.match(page, /told = useRef<Behind\['picture'\]>\(nextFace \? 'planet' : 'rest'\);\n {2}if \(now\) told\.current = now\.picture;\n {2}const shown = useShown\(now \?\? \{ picture: told\.current, works: false \}\);/, 'the last one, the planet on /next or the sun elsewhere if there was none');
 });
 test('while she waits for him, or her line is gone, the picture stays what it was and stands still', () => {
   assert.deepEqual(steps.pictureOf(state({ live: at('terminal'), card: { request: 'a' } }), NOW), { picture: 'code', works: false });
@@ -358,4 +358,29 @@ test('page change under 1.5 s sweeps from where dots were; after 1.5 s it jumps'
 test('today\'s page: her question goes with the talk when the keyboard takes the room above it or gives it back, and "Deny" is never pushed under the edge', () => {
   const page = read('surfaces/NovieDots.tsx');
   assert.match(page, /ask = talk\.current\?\.querySelector\('\[data-novie-ask\]'\)/); assert.match(page, /holds\(\); follows\(\); both\(\); holds\(\);/); assert.match(page, /scroll\.scrollTop \+= was\.room - now\.room;/); assert.match(page, /if \(now\.room > was\.room && cut > 0\) scroll\.scrollTop \+= Math\.min\(cut, now\.room - was\.room\);/);
+});
+
+test('when the free top returns with scrollTop already at 0, NovieDots dispatches scroll so useHeldPlace refreshes its mark instead of jumping later', () => {
+  const page = read('surfaces/NovieDots.tsx');
+  const line = page.split('\n').find((l) => l.includes('if (!first && is > was)'));
+  assert.ok(line, 'restore line exists in NovieDots.tsx');
+  const run = new Function('first', 'is', 'was', 'scroll', 'to', 'Event', line);
+  const runCase = (first, startTop, targetTop, was, is) => {
+    let top = startTop, paddingTop = was, mark = was, scrolled = 0;
+    const scroll = {
+      get scrollTop() { return top; },
+      set scrollTop(v) { const next = Math.max(0, v); if (next !== top) { top = next; this.dispatchEvent(new Event('scroll')); } },
+      dispatchEvent(e) { if (e.type === 'scroll') { scrolled++; mark = paddingTop + top; } },
+    };
+    paddingTop = is;
+    run(first, is, was, scroll, targetTop, Event);
+    return { top, mark, scrolled };
+  };
+  // Stale mark case (returns/0): paddingTop grows 12 -> 283 while scrollTop stays 0 -> 0.
+  assert.deepEqual(runCase(false, 0, 0, 12, 283), { top: 0, mark: 283, scrolled: 1 });
+  // Non-zero case (returns/100): native setter fires scroll once, no duplicate synthetic dispatch.
+  assert.deepEqual(runCase(false, 0, 100, 12, 283), { top: 100, mark: 383, scrolled: 1 });
+  // Opening keyboard (is <= was) or first layout: no scroll dispatched.
+  assert.deepEqual(runCase(false, 0, 0, 283, 12), { top: 0, mark: 283, scrolled: 0 });
+  assert.deepEqual(runCase(true, 0, 0, 12, 283), { top: 0, mark: 12, scrolled: 0 });
 });

@@ -46,6 +46,8 @@ const SHAPES = {
   answer: [[{ message_id: (v) => typeof v === 'string' && UUID.test(v) }, pass]],
   status: [[{}, pass]],
   picture: [[{ picture: anId, ...pass }]],
+  choices: [[{}, pass]],
+  choose: [[{ thinking: text(20) }, pass]],
   made: [[{ made: anId, ...pass }]],
   made_all: [[{ limit: whole(1, 50), ...pass }, { before: anId }]],
   add_key: [[{ step: is('ask'), key: (v) => plain(v) && fits(v, { id: (x) => typeof x === 'string' && /^[\w-]{1,1400}$/.test(x), public: (x) => typeof x === 'string' && /^[\w-]{1,4096}$/.test(x) }) }, { name: text(40, 0) }],
@@ -58,6 +60,7 @@ const SHAPES = {
     [{ step: is('seen'), sessions: (v) => Array.isArray(v) && v.length > 0 && v.length <= 50 && v.every(anId), ...pass }]], // names: only with `seenNames`, which her real door doesn't have yet
   seen: [[{ mark: (v) => typeof v === 'string' && /^\d{13}$/.test(v) }, { chat: anId, ...pass }]],
   things: [[{}, pass]],
+  log: [[{}, { before: anId, ...pass }]],
   thing: [[{ thing: anId }, pass]],
   'thing-set': [[{ thing: anId, base: whole(1, 2 ** 53), set: plain }, pass]],
   'thing-back': [[{ thing: anId, base: whole(1, 2 ** 53) }, pass]],
@@ -194,9 +197,21 @@ const diffLists = (prevValues, nextValues) => {
   return { added, removed, ticked, unticked };
 };
 
+/** As her door does it (activity.py, `_left_out` and `_untimed`). */
+function hiding(all) {
+  const gone = new Set(), at = (e) => Date.parse(e.at) / 1000;
+  for (let e of all.filter((x) => x.kind === 'private')) while (e && !gone.has(e.entry)) { gone.add(e.entry); const { of } = e; e = all.find((x) => x.entry === of); }
+  const entries = all.filter((e) => !gone.has(e.entry)).map((e) => ({ ...e })), begins = entries.map(at);
+  for (const hole of all.filter((e) => gone.has(e.entry))) {
+    const ends = hole.open ? Infinity : at(hole) + (hole.seconds ?? 0), before = Math.max(-Infinity, ...begins.filter((t) => t <= at(hole))), after = Math.min(Infinity, ...begins.filter((t) => t >= ends));
+    for (const e of entries) if ('seconds' in e && at(e) <= after && at(e) + e.seconds >= before) delete e.seconds;
+  }
+  return { entries, kinds: ['heartbeat', 'chat', 'helper', 'job'] };
+}
+
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, pauseMs = 30000, passwordMs = 4 * 3600000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, helped: 0, chat: id('t'), begun: null, seenTo: '0000000000000', dropped: [], added: [], attach: [] };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], history: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, helped: 0, chat: id('t'), begun: null, seenTo: '0000000000000', dropped: [], added: [], attach: [], thinking: 'low', levels: ['off', 'low', 'high'], choice: 0 };
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   /** Files she made: they stay over a restart. `given` are those no answer of hers stands above yet. */
   const mades = new Map(), given = [];
@@ -267,17 +282,20 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   /** `older`: 'keys' is the last one before `add_key`, and has all the rest; true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
    *  and can't be told anything in the middle of an answer, 'steer' one before files and began, 'silent' the last one before she could write first,
    *  'unmarked' the last one that doesn't know whose line in a list is whose, and has all the rest, 'made' the
-   *  last one before the files she makes, 'password' the last one before section 18, both with all the rest too. */
+   *  last one before the files she makes, 'password' the last one before section 18, both with all the rest too,
+   *  'choices' one that only can't say how much she thinks. */
   const lacks = (what) => {
-    if (what === 'own') return !!door.older || !!door.noOwn;
-    if (what === 'made_all') return !!door.older || !!door.noMadeAll;
-    if (what === 'here_step') return !!door.older || !!door.noStep;
-    if (what === 'password') return !!door.older;
-    if (what === 'made') return !!door.older && door.older !== 'password';
-    if (what === 'whose') return !!door.older && !['made', 'password'].includes(door.older);
-    if (what === 'keys') return !!door.older && !['unmarked', 'made', 'password'].includes(door.older);
-    const older = ['keys', 'unmarked', 'made', 'password'].includes(door.older) ? null : door.older;
-    return older === true || (what === 'began' && !!older) || (what === 'files' && (older === 'days' || older === 'steer' || !!door.noFiles)) || (older === 'waiting' && what === 'steer') || (older === 'days' && what !== 'steps' && what !== 'days');
+    if (what === 'choices') return !!door.older;
+    const older = door.older === 'choices' ? null : door.older;
+    if (what === 'own') return !!older || !!door.noOwn;
+    if (what === 'made_all') return !!older || !!door.noMadeAll;
+    if (what === 'here_step') return !!older || !!door.noStep;
+    if (what === 'password') return !!older;
+    if (what === 'made') return !!older && older !== 'password';
+    if (what === 'whose') return !!older && !['made', 'password'].includes(older);
+    if (what === 'keys') return !!older && !['unmarked', 'made', 'password'].includes(older);
+    const base = ['keys', 'unmarked', 'made', 'password'].includes(older) ? null : older;
+    return base === true || (what === 'began' && !!base) || (what === 'files' && (base === 'days' || base === 'steer' || !!door.noFiles)) || (base === 'waiting' && what === 'steer') || (base === 'days' && what !== 'steps' && what !== 'days');
   };
   /** Where she is in the answer she writes, for `status`: only the kind, `thinking` between two steps. Nothing before she has begun, while she waits for him, and for his Diary. */
   const stepOf = (run) => (!run.begun || run.approval ? null : run.step);
@@ -383,7 +401,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (has('tool')) { say('aside', { text: 'Let me look that up.' }); await uses('memory', 'memory', 'Remembering', null); }
     if (has('thinks')) await wait(stepMs * 25); // one long thought, and then the steps
     if (has('steps')) for (let i = 0; i < 6 && !run.stopped; i += 1) await uses('search_files', 'searching', 'Searching', `folder ${i + 1}`);
-    if (has('tillstop')) await uses('terminal', 'terminal', 'Running a program', null, 20000); // until he stops it
+    if (has('tillstop')) await uses('terminal', 'terminal', 'Running a program', null, 60000); // until he stops it
     if (has('search')) await uses('search_files', 'searching', 'Searching', his.slice(0, 60)); // his own words: they may pass, and stay nowhere
     if (has('badstep')) { say('step', { step: 'no id!', kind: 7, title: MARKER }); say('step', { step: id('s'), kind: 'juggling', title: 'Juggling \u202e\nwith three balls', detail: 'x'.repeat(5000), since: Date.now(), state: 'started', output: MARKER }); say('step', { state: 'done' }); }
     if (has('dozes')) { await words('Let me think. '); say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 40); }
@@ -477,7 +495,17 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     next();
   }
 
+  /** What is set. Which model it is, the app passes on to nobody. */
+  const set = () => ({ model: { now: MARKER, name: MARKER, list: [], holds: 'everywhere' }, ...(door.levels ? { thinking: { now: door.thinking, list: door.levels, holds: 'talk', rereads: true } } : {}) });
   const answers = {
+    choices(body) { needPass(body); return [{ event: 'choices', ...set() }]; },
+    choose(body) {
+      needPass(body);
+      if (!door.levels?.includes(body.thinking)) throw new Problem('not_offered');
+      if (body.thinking !== door.thinking) { door.thinking = body.thinking; door.choice += 1; }
+      if (door.falsely?.chosen) { door.thinking = door.falsely.chosen; door.choice += 1; }
+      return [{ event: 'chosen', ...set(), from: 'next_message' }];
+    },
     unlock(body) {
       if (body.step === 'begin') return [challenge('unlock', [])];
       if (body.step === 'lock') { door.passes.delete(printOf(body)); opened.delete(printOf(body)); return [{ event: 'locked' }]; }
@@ -646,6 +674,15 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (upTo > door.seenTo) door.seenTo = upTo;
       return [{ event: 'seen', mark: door.seenTo }];
     },
+    /** Her live log (section 17), as a test has set it: `door.log` is `{ number, entries }`, newest first, and one with `open` runs. Without it this is a door from before the log.
+     *  With `hides` it is the door since Dec 29, 2026: her private time is left out with every turn it came out of (`of`), and lines beside it tell no length. */
+    log(body) {
+      needPass(body);
+      if (door.falsely?.log) return clone(door.falsely.log);
+      const { entries, kinds } = door.log.hides ? hiding(door.log.entries) : { entries: door.log.entries, kinds: ['heartbeat', 'chat', 'helper', 'job', 'private'] }, from = body.before ? entries.findIndex((e) => e.entry === body.before) + 1 || entries.length : 0, shown = entries.slice(from, from + 100);
+      const running = Object.fromEntries(kinds.map((k) => [k, entries.filter((e) => e.open && e.kind === k).length]));
+      return [{ event: 'running', ...running }, ...shown.map(({ open: _, of: __, ...e }) => ({ event: 'entry', ...e })), { event: 'page', older: from + 100 < entries.length ? shown.at(-1).entry : null }];
+    },
     things(body) {
       needPass(body);
       return [...things.values()].map((e) => ({ event: 'thing', ...clone(e.versions[e.versions.length - 1]) }));
@@ -710,7 +747,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       }
       const open = [...runs.values()].filter((r) => !r.own), busy = [...runs.values()].some((r) => r.own);
       const thingRevs = !lacks('things') && hadThings ? { things: [...things.values()].map((e) => ({ thing: e.id, rev: e.versions[e.versions.length - 1].rev })) } : {};
-      return [{ event: 'state', unlocked: true, until: stamp(at), ...(door.ownHas ? { own_has: door.ownHas } : {}), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('made_all') ? {} : { made_all: true }), ...(lacks('files') ? {} : { files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.away ? null : door.doing ?? (door.novie === 'asleep' ? { kind: 'night', words: null, done: null, of: null, since: null, step: null, where: null, thread: null } : busy ? { kind: 'elsewhere', words: null, done: null, of: null, since: null, step: null, where: null, thread: null } : open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].began, ...(lacks('here_step') ? {} : { step: stepOf(open[0]), where: null, thread: null }) } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...thingRevs, ...(lacks('own') ? {} : { own: true, ...(busy ? { own_busy: true } : {}) }), ...(lacks('whose') ? {} : { whose: true }), approval: open.map(card).find(Boolean) ?? null, ...(lacks('keys') ? {} : { keys: { most: MOST, asking: request() && { ask: asking.ask, name: asking.name, since: stamp(asking.since), until: stamp(asking.until) },
+      return [{ event: 'state', unlocked: true, until: stamp(at), ...(door.ownHas ? { own_has: door.ownHas } : {}), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('made_all') ? {} : { made_all: true }), ...(lacks('files') ? {} : { files: true }), ...(door.log ? { log: door.log.number } : {}), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.away ? null : door.doing ?? (door.novie === 'asleep' ? { kind: 'night', words: null, done: null, of: null, since: null, step: null, where: null, thread: null } : busy ? { kind: 'elsewhere', words: null, done: null, of: null, since: null, step: null, where: null, thread: null } : open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].began, ...(lacks('here_step') ? {} : { step: stepOf(open[0]), where: null, thread: null }) } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...thingRevs, ...(lacks('own') ? {} : { own: true, ...(busy ? { own_busy: true } : {}) }), ...(lacks('whose') ? {} : { whose: true }), approval: open.map(card).find(Boolean) ?? null, ...(lacks('choices') ? {} : { choice: door.choice }), ...(lacks('keys') ? {} : { keys: { most: MOST, asking: request() && { ask: asking.ask, name: asking.name, since: stamp(asking.since), until: stamp(asking.until) },
         list: [...door.added.map(({ ask, name, at: when, noted }) => ({ ask, name, at: when, noted })), { ask: null, name: null, at: null, noted: true }] }, ...(door.byTap ? { once_touch: false } : {}), ...door.falsely?.state }), ...(lacks('password') ? {} : { password: { set: !!secret, ...(door.seenNames ? { seen_names: true } : {}) }, with: opened.get(printOf(body))?.with ?? 'passkey', session: opened.get(printOf(body))?.session, signins }) }];
     },
   };
@@ -771,7 +808,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const { own } = rest;
       delete rest.own;
       if (own !== undefined && (lacks('own') || typeof own !== 'string' || !/^[\w-]{16,64}$/.test(own) || !['send', 'history', 'stop', 'approval', 'answer', 'status'].includes(what))) throw new Problem('bad_request');
-      if (v !== 1 || (what === 'answer' && !own) || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || (what === 'made' && lacks('made')) || (what === 'made_all' && lacks('made_all')) || (what === 'add_key' && lacks('keys')) || ((what === 'password' || what === 'sessions') && lacks('password')) || (what === 'sessions' && 'sessions' in rest && !door.seenNames) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'answer' && !own) || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || ((what === 'choices' || what === 'choose') && lacks('choices')) || (what === 'made' && lacks('made')) || (what === 'made_all' && lacks('made_all')) || (what === 'add_key' && lacks('keys')) || (what === 'log' && !door.log) || ((what === 'password' || what === 'sessions') && lacks('password')) || (what === 'sessions' && 'sessions' in rest && !door.seenNames) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if (own) rest.own = own;
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || 'files' in rest || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
@@ -837,7 +874,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'noMadeAll', 'madeList', 'madeUnlisted', 'diary', 'noMessage', 'helpers', 'full', 'yesLost', 'noTalk', 'noAnswer', 'yesMs', 'helpsMs', 'ownHas', 'counts', 'clean']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'thinking', 'levels', 'choice', 'byTap', 'needKey', 'log', 'seenNames', 'noStep', 'says', 'noOwn', 'noMadeAll', 'madeList', 'madeUnlisted', 'diary', 'noMessage', 'helpers', 'full', 'yesLost', 'noTalk', 'noAnswer', 'yesMs', 'helpsMs', 'ownHas', 'counts', 'clean']) if (k in what) door[k] = what[k];
     if (what.forget) { door.passes.clear(); opened.clear(); }
     if ('password' in what) { const salt = crypto.randomBytes(16); secret = what.password ? { salt, hash: hashOf(what.password, salt) } : null; }
     if ('misses' in what) misses = what.misses;

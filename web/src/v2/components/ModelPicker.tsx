@@ -1586,7 +1586,7 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 }
 
 /** Flat 3-column model & thinking-level picker on desktop/tablet, stacked bottom sheet on mobile. */
-export function ModelPicker({ project = null, chatModel, className }: { project?: Project | null; /** The chat's own choice (#223 + #4074); without it a free chat follows the routing default and a project chat the project's setting. */ chatModel?: ChatModelProp; className?: string }) {
+export function ModelPicker({ project = null, chatModel, className, statusText, headerLine = false }: { project?: Project | null; /** The chat's own choice (#223 + #4074); without it a free chat follows the routing default and a project chat the project's setting. */ chatModel?: ChatModelProp; className?: string; /** Optional live status shown in place of the model name (e.g. header second line in /next Chat); pressing still opens the model picker. */ statusText?: string; headerLine?: boolean }) {
   const t = useT();
   const perChat = !project && !!chatModel;
   const held = chatModel?.choice ?? null;
@@ -1633,8 +1633,12 @@ export function ModelPicker({ project = null, chatModel, className }: { project?
   const label = own ? (effort ? t('chat.model.ariaThisChatEffort', { name, effort }) : t('chat.model.ariaThisChat', { name }))
     : effort ? t('chat.model.ariaEffort', { name, effort }) : t('chat.model.aria', { name });
   const tag = own ? t('chat.model.chipThisChat') : undefined;
+  const shownName = headerLine ? name : (statusText || name);
+  const shownTag = statusText ? undefined : tag;
+  const shownLevel = headerLine ? effort : (statusText ? '' : effort);
+  const shownLabel = statusText ? `${statusText} — ${label}` : label;
   return (
-    <ModelMenu label={label} name={name} tag={tag} level={effort} title={t('chat.model.title')} hint={t('chat.model.drawerHint')} className={className}>
+    <ModelMenu label={shownLabel} name={shownName} tag={shownTag} level={shownLevel} statusText={headerLine ? statusText : undefined} title={t('chat.model.title')} hint={t('chat.model.drawerHint')} className={className} headerLine={headerLine}>
       {(isMobile, done) => <PickerList project={project} chatModel={chatModel} isMobile={isMobile} onDone={done} />}
     </ModelMenu>
   );

@@ -14,6 +14,7 @@
 //!    and model IDs, with a measured-p95 deadline.
 //! 6. Telemetry and audit records are strictly counts & enum codes — never raw turn text.
 
+pub mod agent_picker;
 pub mod attention;
 pub mod cost_model;
 pub mod decide_speak;

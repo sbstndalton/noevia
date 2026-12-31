@@ -1,6 +1,6 @@
 // The frame of the next front end, after its concept: the header (the logo, which opens her menu, the page's name and what she is doing), the bar with its four places and the mark that slides
 // between them, and the side of a wide screen. What stands in the bar is decided in shell/nav-list.ts (`next`); the header itself is SurfaceLayout's, so every page keeps its own buttons.
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useOptionalActiveTasks } from '../data/active-tasks';
 import { useHer } from '../data/novie-mood';
 import { useT, type Translate } from '../i18n';
@@ -16,6 +16,7 @@ import { workspaceFromHash } from '../data/workspaces';
 import { cn } from '../lib/utils';
 import { HerLines, type HerLinesProps } from './HerMenu';
 import { herState } from './her-state';
+import { ChatHeaderContext } from './rooms/ChatSky';
 import { MORE_SUB } from './menu/pages';
 import { NextIcon, type NextIconName } from './icons';
 import { NextLogo } from './NextLogo';
@@ -108,7 +109,11 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
 /** A wide screen has no drawer: the per-place side bar stands at the side (236 px), always. */
 export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lines: HerLinesProps }) {
   const t = useT();
-  const tasksCount = [...nav.menu.first, ...(nav.menu.second ?? [])].find((p) => p.id === 'tasks')?.count ?? null;
+  const allPlaces = [...nav.menu.first, ...(nav.menu.second ?? [])];
+  const tasksCount = allPlaces.find((p) => p.id === 'tasks')?.count ?? null;
+  const codePlace = allPlaces.find((p) => p.id === 'code');
+  const codeCount = codePlace?.count ?? null;
+  const codeUnknown = Boolean(codePlace?.unknown);
   const page = useSurface();
   const sub = useHashParts();
   const app = workspaceFromHash(useHash());
@@ -120,7 +125,17 @@ export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lin
   void onPick;
   return (
     <aside className="nx-bar nx-side print:hidden" data-next-side="" data-sky-glass="thick" aria-label={t('shell.nav.main')}>
-      <HerLines {...lines} places={{ ...lines.places, code: hasCode }} page={sidePage} sub={sideSub} app={sideApp} side />
+      <HerLines
+        {...lines}
+        places={{ ...lines.places, code: hasCode }}
+        tasksCount={tasksCount}
+        codeCount={codeCount}
+        codeUnknown={codeUnknown}
+        page={sidePage}
+        sub={sideSub}
+        app={sideApp}
+        side
+      />
       {tasksCount !== null && <span className="sr-only" data-side-tasks-count={tasksCount} />}
     </aside>
   );
@@ -132,10 +147,11 @@ export function NextMark({ open, onOpen }: { open: boolean; onOpen: () => void }
   return <button type="button" className="nx-mark-button" data-menu-button="" aria-label={t('next.menu.open')} aria-haspopup="dialog" aria-expanded={open} onClick={onOpen}><NextLogo size={34} /></button>;
 }
 
-/** The Diary says that it is private, Code what runs there, and every other page shows what she is doing when known. */
+/** The Diary says that it is private, Code what runs there, Chat never shows Novie's state, and every other page shows what she is doing when known. */
 function useSays(): { id: string; text: string } | null {
   const t: Translate = useT(), surface = useSurface(), her = herState(useHer(), useTaskLights()), on = useNovieHome().on, code = useOptionalActiveTasks(), parts = useHashParts();
   const app = workspaceFromHash(useHash());
+  if (!app && surface === 'chat') return null;
   if (!app && surface === 'diary') return { id: 'private', text: t('next.her.private') };
   if (!app && (surface === 'code' || (surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'code'))) {
     if (!code) return null;
@@ -151,13 +167,15 @@ function useSays(): { id: string; text: string } | null {
 /** `heading`: it is the page's heading for a screen reader too (one-title.ts). */
 export function NextName({ title, heading = true }: { title: ReactNode; heading?: boolean }) {
   const says = useSays();
+  const chatHeader = useContext(ChatHeaderContext);
   // Her talk's siblings (Tasks, Made) wear "Novie" in the header; the page's own name stands below. Her screen has no heading below, so the header names it ("Her screen", concept line 1225).
   const surface = useSurface(), parts = useHashParts(), app = workspaceFromHash(useHash());
   const isTasks = surface === 'agents' && parts[0] === TASKS_SUB;
   const isMade = !app && surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'made';
+  const isChat = !app && surface === 'chat';
   const hers = isTasks || isMade;
   // Inside a task or a thread the way back says where he is.
   if (title === '') return <div className="nx-name" />;
   return <div className="nx-name">{/* Inside a task the task's own name is the heading; Made has its own visible h1. */}
-    {isTasks && !parts[1] ? <h1 className="sr-only">{title}</h1> : null}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{says && <p data-next-her={says.id}>{says.text}</p>}</div>;
+    {isTasks && !parts[1] ? <h1 className="sr-only">{title}</h1> : null}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{isChat && chatHeader?.node ? <div className="nx-chat-sub" data-next-chat-sub="">{chatHeader.node}</div> : says && <p data-next-her={says.id}>{says.text}</p>}</div>;
 }

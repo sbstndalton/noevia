@@ -237,6 +237,7 @@ export const EN_GB_CHAT = {
   "chat.openEngineToAdd": "Open Models to add one",
   "chat.askAdminToAdd": "Ask an administrator to add one.",
   "chat.homePlaceholder": "What are we working on?",
+  "chat.homePlaceholderShort": "Ask anything",
   "chat.suggestions": "Suggestions",
   "chat.archived.one": "{count} older message archived",
   "chat.archived.other": "{count} older messages archived",

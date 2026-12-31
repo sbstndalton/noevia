@@ -144,6 +144,7 @@ export function TaskFilesRow({
             role="listitem"
             className="nxtf-file"
             data-task-file={f.why ?? (f.id ? 'ready' : 'going')}
+            data-task-file-key={f.key}
             data-state={f.why ? 'error' : f.id ? 'ready' : 'going'}
           >
             <span className="nxtf-file-info">
@@ -235,6 +236,38 @@ export interface TaskFilesBoxProps {
   onSend: (payload: { text: string; files: string[]; held: HeldTaskFile[] }) => void;
 }
 
+/** Keeps the voice bar, hear error, or a newly refused file note visible inside `.nxtf-tray` without scrolling the outer page. */
+export function useTrayReveal(trayRef: RefObject<HTMLDivElement | null>, hearActive: boolean, hearWhy: HearWhy | null, errorKeys: string): void {
+  const prevHear = useRef(false);
+  const prevWhy = useRef<HearWhy | null>(null);
+  const prevErrors = useRef('');
+  useEffect(() => {
+    const tray = trayRef.current;
+    if (tray) {
+      if ((hearActive && !prevHear.current) || (hearWhy && hearWhy !== prevWhy.current)) {
+        tray.scrollTop = 0;
+      } else if (errorKeys && errorKeys !== prevErrors.current) {
+        const seen = new Set(prevErrors.current ? prevErrors.current.split('|') : []);
+        const added = errorKeys.split('|').filter((k) => !seen.has(k));
+        const newest = added[added.length - 1];
+        if (newest) {
+          const target = Array.from(tray.querySelectorAll<HTMLElement>('[data-task-file-key]'))
+            .find((el) => el.dataset.taskFileKey === newest);
+          if (target) {
+            const tr = tray.getBoundingClientRect();
+            const er = target.getBoundingClientRect();
+            if (er.top < tr.top) tray.scrollTop -= tr.top - er.top;
+            else if (er.bottom > tr.bottom) tray.scrollTop += er.bottom - tr.bottom;
+          }
+        }
+      }
+    }
+    prevHear.current = hearActive;
+    prevWhy.current = hearWhy;
+    prevErrors.current = errorKeys;
+  }, [trayRef, hearActive, hearWhy, errorKeys]);
+}
+
 /** Concept-matched Tasks message box (`+`, waiting file chips, `Talk`, `Send`), safe against older servers. */
 export function TaskFilesBox({
   spot,
@@ -260,6 +293,7 @@ export function TaskFilesBox({
 
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const pickerRef = useRef<HTMLInputElement>(null);
+  const trayRef = useRef<HTMLDivElement>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
@@ -275,6 +309,8 @@ export function TaskFilesBox({
     boxRef,
     hearDeps,
   );
+  const errorKeys = files.filter((f) => f.why).map((f) => f.key).join('|');
+  useTrayReveal(trayRef, at !== 'off', hearWhy, errorKeys);
 
   // Stop listening cleanly when locked or when voice capability disappears.
   useEffect(() => {
@@ -314,61 +350,65 @@ export function TaskFilesBox({
       data-task-files-on={filesOn ? '1' : '0'}
       data-task-hears={at}
     >
-      {mayHear && (
-        <>
-          <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
-            {hearWhy ? filesText(HEAR_WHY_KEY[hearWhy], undefined, active) : ''}
-          </p>
-          <p role="status" className="sr-only">{hearStatus}</p>
-          {hearStatus && (
-            <div className="nxtf-hear" data-task-hear-bar="">
-              <span className="nxtf-hear-state" aria-hidden>
-                {listening && <i className="nxtf-hear-dot" />}
-                {hearStatus}
-              </span>
-              {listening && (
-                <span className="nxtf-hear-time" role="timer" aria-live="off">
-                  {filesText('voice.time', { time: clock(seconds), max: clock(LONGEST_S) }, active)}
-                </span>
+      {mayHear && <p role="status" className="sr-only">{hearStatus}</p>}
+      {(mayHear || filesOn) && (
+        <div ref={trayRef} className="nxtf-tray" data-task-tray="">
+          {mayHear && (
+            <>
+              <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
+                {hearWhy ? filesText(HEAR_WHY_KEY[hearWhy], undefined, active) : ''}
+              </p>
+              {hearStatus && (
+                <div className="nxtf-hear" data-task-hear-bar="">
+                  <span className="nxtf-hear-state" aria-hidden>
+                    {listening && <i className="nxtf-hear-dot" />}
+                    {hearStatus}
+                  </span>
+                  {listening && (
+                    <span className="nxtf-hear-time" role="timer" aria-live="off">
+                      {filesText('voice.time', { time: clock(seconds), max: clock(LONGEST_S) }, active)}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="nx-chip nx-chip-quiet nxtf-hear-cancel"
+                    data-task-hear-cancel=""
+                    onClick={() => hearing.cancel()}
+                  >
+                    {filesText('voice.cancel', undefined, active)}
+                  </button>
+                </div>
               )}
-              <button
-                type="button"
-                className="nx-chip nx-chip-quiet nxtf-hear-cancel"
-                data-task-hear-cancel=""
-                onClick={() => hearing.cancel()}
-              >
-                {filesText('voice.cancel', undefined, active)}
-              </button>
-            </div>
+            </>
           )}
-        </>
-      )}
 
-      {filesOn && (
-        <>
-          <TaskFilesRow
-            files={files}
-            maxBytes={cap.maxBytes}
-            locale={active}
-            onRemove={(key) => bags.remove(spot, key)}
-            onRetry={(key) => bags.retry(spot, key)}
-          />
-          {tooMany && (
-            <p role="alert" className="nxtf-note" data-task-files-too-many="">
-              {filesText('files.tooMany', { count: cap.maxCount }, active)}
-            </p>
+          {filesOn && (
+            <>
+              <TaskFilesRow
+                files={files}
+                maxBytes={cap.maxBytes}
+                locale={active}
+                onRemove={(key) => bags.remove(spot, key)}
+                onRetry={(key) => bags.retry(spot, key)}
+              />
+              {tooMany && (
+                <p role="alert" className="nxtf-note" data-task-files-too-many="">
+                  {filesText('files.tooMany', { count: cap.maxCount }, active)}
+                </p>
+              )}
+              {(uploading || hasError) && (
+                <p role="status" className="nxtf-note" data-task-files-wait="">
+                  {filesText('files.waitUpload', undefined, active)}
+                </p>
+              )}
+              {needsWords && hasReadyFiles && !draft.trim() && !uploading && !hasError && (
+                <p role="status" className="nxtf-note" data-task-files-need-words="">
+                  {filesText('files.needWords', undefined, active)}
+                </p>
+              )}
+            </>
           )}
-          {(uploading || hasError) && (
-            <p role="status" className="nxtf-note" data-task-files-wait="">
-              {filesText('files.waitUpload', undefined, active)}
-            </p>
-          )}
-          {needsWords && hasReadyFiles && !draft.trim() && !uploading && !hasError && (
-            <p role="status" className="nxtf-note" data-task-files-need-words="">
-              {filesText('files.needWords', undefined, active)}
-            </p>
-          )}
-        </>
+        </div>
       )}
 
       <form
