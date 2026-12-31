@@ -242,7 +242,7 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
   padding: 0;
   border: 0;
   border-bottom: 1px solid var(--nx-line);
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   background: transparent;
   color: var(--text-muted);
   font: inherit;
@@ -252,8 +252,11 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
 .nxt-step-list {
   list-style: none;
   padding: 0;
-  margin: 6px 0 10px;
+  margin: 8px 0 12px;
   font-size: 0.9375rem;
+}
+@keyframes nxt-step-in {
+  from { opacity: 0; transform: translateY(-6px); }
 }
 .nxt-step-list > li {
   display: flex;
@@ -262,14 +265,26 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
   padding: 3px 0;
   color: var(--text-muted);
   overflow-wrap: anywhere;
+  animation: nxt-step-in 200ms cubic-bezier(.16, 1, .3, 1) 40ms backwards;
 }
+.nxt-step-list > li:nth-child(2) { animation-delay: 70ms; }
+.nxt-step-list > li:nth-child(3) { animation-delay: 100ms; }
+.nxt-step-list > li:nth-child(4) { animation-delay: 130ms; }
+.nxt-step-list > li:nth-child(5) { animation-delay: 160ms; }
+.nxt-step-list > li:nth-child(6) { animation-delay: 190ms; }
+.nxt-step-list > li:nth-child(7) { animation-delay: 220ms; }
+.nxt-step-list > li:nth-child(n+8) { animation-delay: 250ms; }
+@media (prefers-reduced-motion: reduce) {
+  .nxt-step-list > li { animation: none; }
+}
+html[data-front="next"][data-motion="reduce"] .nxt-step-list > li { animation: none; }
 .nxt-step-list > li.is-now { color: var(--text); font-weight: 500; }
 .nxt-step-list > li.is-failed { color: var(--text); }
 .nxt-step-state { font-size: 0.875rem; color: var(--text-muted); flex-shrink: 0; }
 .nxt-step-more { font-size: 0.875rem; font-style: italic; }
 
 .nxt-crew {
-  margin: 2px 0 12px;
+  margin: 2px 0 10px 22px;
   font-size: 0.875rem;
   color: var(--text-muted);
 }
@@ -415,6 +430,8 @@ html[data-front="next"] .nxt-one .nt-made-says {
   .nxt[data-inside] .nxt-cols { display: block; }
   /* The list begins as far down as the task beside it: the picture is over both. */
   [data-sky-on] .nxt-list .nxt-board-page:not(:has(> [data-sky-stage]), .nxt-beside *) { padding-top: var(--start); }
+  html[data-front="next"] .nxt[data-inside] { --start: clamp(96px, 17dvh, 190px); }
+  html[data-front="next"] .nxt-cols .nxt-h2 { margin-top: 20px; }
   html[data-front="next"] .nxt[data-inside] .nxt-cols > :first-child > .nxt-h2 { margin-top: 4px; }
   /* Keep the workspace's flat 24 px page padding; .nx-group owns its own 4 px card overhang. */
   .nxt[data-inside] .nxt-board-page,

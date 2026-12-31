@@ -1,7 +1,7 @@
 // Tasks in the new front end (concept port of noevia.html v61: `board`, `row`, `inside`):
 // concept markup, sizes, glass cards, state washes and multi-column desktop grid connected to the real store.
 // Logic for questions, cards, Stop and data stays untouched in data/novie-tasks.ts and surfaces/NovieTasks.tsx.
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Chip } from './Chip';
 import { asksNow, asksToRun, findTasks, groupOf, type NovieTasksStore, type Task, type TaskHelp, type TaskLineQueue, type TaskRow, type TasksState, type TaskStep, type TaskTold } from '../../data/novie-tasks';
 import { realFileDeps, type FileDeps } from '../../data/novie-files';
@@ -200,12 +200,12 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
           {list && !!list.rows.length && <p role="status" className={rows.length ? 'sr-only' : undefined}>{rows.length ? '' : t('novie.task.noneFound')}</p>}
           <div className="nxt-cols">
             {GROUPS.filter((g) => g !== 'done').map((g) => (
-              <span key={g} className="contents">
+              <Fragment key={g}>
                 <Group name={g} rows={rows} line={state.line} at={at} now={lost ? null : now} go={go} />
                 {g === 'waiting' && state.line && state.line.rows.length > 0 && !beside && (
                   <WaitingLineGroup line={state.line} store={store} lost={lost} />
                 )}
-              </span>
+              </Fragment>
             ))}
             {!words && !beside && <Schedules here={setPlans} />}
             <Group name="done" rows={rows} line={state.line} at={at} now={lost ? null : now} go={go} />
