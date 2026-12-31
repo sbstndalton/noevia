@@ -4,6 +4,7 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "shell.nav.chat": "Chat",
   "shell.nav.projects": "Proyectos",
   "shell.nav.diary": "Diario",
+  "shell.nav.next": "Nuevo Chat y Código",
   "shell.nav.engine": "Modelos",
   "shell.nav.spaces": "Espacios",
   "shell.nav.assistants": "Asistentes",
@@ -344,4 +345,10 @@ export const ES_ES_SHELL: Record<ShellKey, string> = {
   "settingsPage.mail": "Correo",
   "rail.hers.keys": "Qué la abre",
   "rail.hers.newKey": "Llave nueva",
+  "shell.one.tasks": "Tareas",
+  "shell.one.screen": "Pantalla",
+  "rail.hers.tasks": "Nuestras tareas",
+  "shell.waiting.hers": "Novie te pregunta algo",
+  "rail.hers.asks": "te pregunta algo",
+  "shell.nav.tryNext": "Probar el nuevo Noevia",
 };

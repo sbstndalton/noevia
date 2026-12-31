@@ -214,7 +214,7 @@ export function ModelLayers({ model, layers, names, source, layersSource }: { mo
   const id = useId();
   return (
     <div data-model-layers className="flex flex-col gap-2">
-      <Button type="button" variant="ghost" size="sm" aria-expanded={open} aria-controls={id} aria-label={t('engine.layers.toggleAria', { model })} onClick={() => setOpen((v) => !v)} className="h-8 self-start px-2 text-xs">{t('engine.layers.title')}</Button>
+      <Button type="button" variant="ghost" size="sm" aria-expanded={open} aria-controls={id} aria-label={t('engine.layers.toggleAria', { model })} onClick={() => setOpen((v) => !v)} className="h-line-8 self-start px-2 text-xs">{t('engine.layers.title')}</Button>
       <div id={id} hidden={!open}>{open && <LayerStrip model={model} layers={layers} names={names} source={source} layersSource={layersSource} />}</div>
     </div>
   );

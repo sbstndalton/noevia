@@ -1226,6 +1226,8 @@ const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCRE
 // QA_NOVIE_TAB=1 makes the Agents tab a chat with a made-up Novie (novie-tab-stub.cjs); POST /api/qa-novie-tab {set:{...}} changes her, and its answer holds the made-up passkey.
 const mail = require('./mail-stub.cjs')(process.env.QA_MAIL === '1'); // Settings > Mail; see that file
 const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]), process.env.QA_NOVIE_HEAR === '1');
+// QA_CONTINUE=<https origin>: #/continue passes a signed-in person on to that address (qa/continue-stub.cjs).
+const continuing = require('./continue-stub.cjs')(process.env.QA_CONTINUE || '', () => state.signedIn);
 // Configured workspaces, as the server publishes them in /api/features (workspaceHermes / workspaceN8n). Fixed at start-up: POST /api/qa-workspaces only takes an app down, the flag stays, so the switcher still probes and shows the drop-out.
 const configuredWorkspaces = new Set(workspaces);
 const HOSTILE_TEST_HTML = `<!doctype html><html><body><p>safe</p><script>window.__pwned=1;</script><img src="https://evil.invalid/x.png" onerror="window.__pwned=2;"></body></html>`;
@@ -1346,10 +1348,10 @@ http.createServer(async (req, res) => {
     // A3: the build the server would serve now. QA_VERSION=<id> reports it, so a page built with another STAMP_VERSION sees itself as stale and reloads once.
     if (p === '/version.json') { if (!process.env.QA_VERSION) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify({ version: process.env.QA_VERSION })); }
     // Like the real server, an address that is not a file (an old link such as /c/<chat> or /device) answers with the page.
-    let file = path.join(DIST, p === '/' || p === '/index.html' ? 'ui-v2.html' : p);
+    let file = path.join(DIST, p === '/' || p === '/index.html' ? 'ui-v2.html' : p === '/next' && process.env.QA_NEXT === '1' ? 'ui-next.html' : p);
     if (!path.extname(p) && (!fs.existsSync(file) || fs.statSync(file).isDirectory())) file = path.join(DIST, 'ui-v2.html');
     if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', ...(file.endsWith('.html') ? novieTab.page() : {}) });
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', ...(file.endsWith('.html') ? { ...novieTab.page(), ...continuing.page() } : {}) });
     return fs.createReadStream(file).pipe(res);
   }
   if (novieTab.hear(req, res, p)) return undefined;
@@ -1379,6 +1381,8 @@ http.createServer(async (req, res) => {
     for (const k of ['ageSeconds', 'parts', 'hiddenBytes', 'stylesDropped', 'covered']) if (typeof b[k] === 'number') noviesPlace[k] = b[k];
     return json(noviesPlace);
   }
+  const passed = continuing.serve(p, req.method, b);
+  if (passed) return json(passed[1], passed[0]);
   if (p === '/api/auth/session') return state.signedIn ? json({ user: USER }) : json({ error: 'not signed in' }, 401);
   if (p === '/api/auth/login/password') {
     if (ACCOUNTS[b.username] && b.password === 'qa-v2-password') { USER = ACCOUNTS[b.username]; state.signedIn = true; return json({ user: USER }); }
@@ -1442,7 +1446,7 @@ http.createServer(async (req, res) => {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ flags: { ...(TALK ? { diaryTalk: true } : {}), ...novieTab.flag, ...mail.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ ...(state.signedIn ? continuing.said : {}), flags: { ...(TALK ? { diaryTalk: true } : {}), ...(process.env.QA_TRY_NEW === '1' ? { tryNew: true } : {}), ...(process.env.QA_NEXT === '1' ? { nextPage: true } : {}), ...novieTab.flag, ...mail.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';
     if (req.method === 'PUT') { state.sharing.scope = b.scope === 'lan' ? 'lan' : 'off'; }

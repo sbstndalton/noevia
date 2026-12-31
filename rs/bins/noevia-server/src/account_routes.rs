@@ -163,6 +163,12 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let mut viewer_may_watch_novie = false;
     // Whose Agents tab is Novie: the same.
     let mut viewer_talks_to_novie = false;
+    // The one account allowed through the second-host fork door: nobody else sees `fork`.
+    let mut viewer_may_open_fork = false;
+    // Who may try what is new: the accounts named in the server's settings.
+    let mut viewer_may_try_new = false;
+    // The one account that is shown the new page.
+    let mut viewer_may_see_next_page = false;
     // Who may connect Gmail: the same account when NOEVIA_MAIL_SOCKET is set.
     let mut viewer_may_connect_mail = false;
     if framing || features {
@@ -182,6 +188,15 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 viewer_talks_to_novie = viewer_may_open_workspaces
                     && identity.account_role == server_auth::Role::Admin
                     && (app.config.novie_tab.as_ref()).is_some_and(|s| s.is_for(&identity.user.id));
+                viewer_may_open_fork = viewer_may_open_workspaces
+                    && identity.account_role == server_auth::Role::Admin
+                    && (app.config.fork_door.as_ref())
+                        .is_some_and(|s| identity.user.id == s.account);
+                viewer_may_try_new =
+                    matches!(identity.credential, server_auth::Credential::Session { .. })
+                        && app.config.try_new.has(&identity.user.id);
+                viewer_may_see_next_page =
+                    crate::next_page::allowed(&app.config.next_page, &identity);
                 viewer_may_connect_mail = viewer_may_open_workspaces
                     && identity.account_role == server_auth::Role::Admin
                     && (app.config.mail_connect.as_ref())
@@ -250,9 +265,23 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     };
     request.body = body;
     // Signing out also ends the unlock of the Agents tab in this browser (novie_tab.rs)
+    // and immediately cuts any open fork-door streams for this session (fork_door.rs).
     // and any pending Connect Gmail try owned by this session (mail_connect.rs).
     let novie_pass = if path == crate::novie_tab::SIGN_OUT && parts.method == "POST" {
         crate::novie_tab::before_sign_out(app, &request.creds).await
+    } else {
+        None
+    };
+    let fork_door_sid = if path == crate::fork_door::SIGN_OUT_PATH && parts.method == "POST" {
+        crate::fork_door::before_sign_out(app, &request.creds).await
+    } else {
+        None
+    };
+    // Ending a sign-in by hand does the same for that sign-in's fork-door streams.
+    let fork_door_ending = if parts.method == "DELETE"
+        && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX)
+    {
+        crate::fork_door::before_sessions_ended(app).await
     } else {
         None
     };
@@ -295,6 +324,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // `/app/hermes/` remembers whether any app token exists (workspace_token.rs).
     if request.method != "GET" && request.path.starts_with("/api/admin/service-tokens") {
         app.hermes_limits.forget_grants();
+    }
+    if let Some(before) = fork_door_ending {
+        crate::fork_door::after_sessions_ended(app, before).await;
     }
     match outcome {
         Outcome::Reply(r) => {
@@ -360,6 +392,27 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 &request.method,
                 &request.path,
                 crate::novie_tab::FLAG,
+                r,
+            );
+            let r = crate::fork_door::with_feature(
+                viewer_may_open_fork,
+                app.config.fork_door.as_ref(),
+                &request.method,
+                &request.path,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_try_new,
+                &request.method,
+                &request.path,
+                crate::try_new::FLAG,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_see_next_page,
+                &request.method,
+                &request.path,
+                crate::next_page::FLAG,
                 r,
             );
             let r = crate::chat_model::with_flag_named(
@@ -434,9 +487,18 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let signed_out = r.status == 200;
+            if request.path == crate::fork_door::PASSKEY_VERIFY_PATH
+                && request.method == "POST"
+                && r.status == 200
+            {
+                crate::fork_door::after_passkey_sign_in(app, &r.cookies);
+            }
             let mut res = account_response(r);
             if let Some(pass) = novie_pass.filter(|_| signed_out) {
                 crate::novie_tab::after_sign_out(app, pass, &mut res);
+            }
+            if let Some(sid) = fork_door_sid.filter(|_| signed_out) {
+                crate::fork_door::after_sign_out(app, sid);
             }
             if let Some(session_hash) = mail_session.filter(|_| signed_out) {
                 crate::mail_connect::after_sign_out(app, &session_hash);

@@ -244,6 +244,12 @@ fn marker_match_end(s: &str, at: usize) -> Option<usize> {
     if xid_len == 0 {
         return None;
     }
+    // Without a space before it the closing "--" is read as part of the id: Python's pattern gives
+    // it back.
+    if xid_len > 2 && rest.get(..xid_len)?.ends_with("--") && rest.get(xid_len..)?.starts_with('>')
+    {
+        return Some(consumed + xid_len + 1);
+    }
     consumed += xid_len;
     rest = rest.get(xid_len..)?;
     while let Some(c) = rest.chars().next() {
@@ -284,6 +290,67 @@ pub fn strip_markers(text: &str) -> String {
     out
 }
 
+/// `MARKER_RE.search(line)`: the mark of any exchange, however its spaces are written.
+fn any_marker(line: &str) -> bool {
+    line.match_indices("<!--")
+        .any(|(at, _)| marker_match_end(line, at).is_some())
+}
+
+/// Python's `[^\W\d_]`: a letter of any language.
+fn letter(c: char) -> bool {
+    c.is_alphanumeric() && unicode::decimal(c).is_none()
+}
+
+/// `s` after `min` to `max` ASCII digits, as many as there are.
+fn after_digits(s: &str, min: usize, max: usize) -> Option<&str> {
+    let count = s.bytes().take(max).take_while(u8::is_ascii_digit).count();
+    if count < min {
+        return None;
+    }
+    s.get(count..)
+}
+
+/// Whether a date begins here: `2030-05-04` or `May 4, 2030`, and no word goes on behind it.
+fn date_begins(s: &str) -> bool {
+    let iso = || {
+        let rest = after_digits(s, 4, 4)?.strip_prefix('-')?;
+        after_digits(after_digits(rest, 2, 2)?.strip_prefix('-')?, 2, 2)
+    };
+    let named = || {
+        let rest = s.trim_start_matches(letter);
+        if rest.len() == s.len() {
+            return None;
+        }
+        let rest = after_digits(rest.strip_prefix(' ')?, 1, 2)?;
+        after_digits(rest.strip_prefix(", ")?, 4, 4)
+    };
+    iso().or_else(named).is_some_and(|rest| {
+        !rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    })
+}
+
+/// Python's `_DAY_TITLE_RE`: a heading with one `#` that is a date, with one word before it or none.
+fn day_title(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("# ") else {
+        return false;
+    };
+    let rest = rest.trim_start_matches(' ');
+    if date_begins(rest) {
+        return true;
+    }
+    let word = rest.trim_start_matches(letter);
+    if word.len() == rest.len() {
+        return false;
+    }
+    let word = word.strip_prefix('.').unwrap_or(word);
+    let word = word.strip_prefix(',').unwrap_or(word);
+    let date = word.trim_start_matches(' ');
+    date.len() < word.len() && date_begins(date)
+}
+
 pub fn has_marker(text: &str, xid: &str) -> bool {
     text.contains(&format!("<!-- xid:{xid} -->"))
 }
@@ -295,12 +362,30 @@ fn exchange_bounds<'a>(text: &'a str, xid: &str) -> Option<(Vec<&'a str>, usize,
     }
     let lines: Vec<&str> = text.split('\n').collect();
     let marker_idx = lines.iter().position(|line| line.contains(&marker))?;
+    let mut noted = false;
     for index in (0..marker_idx).rev() {
         let line = lines.get(index)?;
+        // The exchange above ends at its mark, also when that stands on the line of its opener.
+        if any_marker(line) {
+            return None;
+        }
+        // One exchange has one note, an empty line before its label. Two of them are two exchanges,
+        // the upper one without a mark. Labels inside saved words are escaped; in an entry from
+        // before that, one right under a line of words is still taken for words.
+        let label = (line.starts_with("**Assistant:**") || line.starts_with("**Claude:**"))
+            && index
+                .checked_sub(1)
+                .and_then(|above| lines.get(above))
+                .is_some_and(|above| py_strip(above).is_empty());
+        if label && noted {
+            return None;
+        }
+        noted |= label;
         if line.starts_with("**Me:**") {
             return Some((lines, index, marker_idx));
         }
-        if line.starts_with("## ") || line.starts_with("### ") {
+        // Another day begins at its title: the next opener on the way up is not this one's.
+        if line.starts_with("## ") || line.starts_with("### ") || day_title(line) {
             return None;
         }
     }

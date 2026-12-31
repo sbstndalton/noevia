@@ -64,11 +64,14 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     };
     await p.goto(`${base}/ui-v2.html#/diary`); await box.waitFor({ timeout: 15000 }); await p.waitForTimeout(400);
     check(await p.locator('[data-turn]').count() === 0, `${at}: opens on today`); await shot('1-empty'); await whole('empty');
+    const pace = (slow) => ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { slow } } });
     for (const [n, words] of [H1, H2].entries()) {
+      // The second answer is held back until it was looked at: at its usual pace it is written in under two seconds, and a busy machine misses that.
+      if (n === 1) await pace(500);
       await box.fill(words); await p.locator('.composer [data-control=send]').click();
       await p.locator('.msg-u').nth(n).waitFor();
       check(await p.locator('.msg-u').nth(n).textContent() === words && await box.inputValue() === '', `${at}: his words stand there at once`);
-      if (n === 1) { await p.locator('[data-streaming]').waitFor(); await p.waitForTimeout(350); await shot('2-answering'); }
+      if (n === 1) { await p.locator('[data-streaming]').waitFor(); await p.waitForTimeout(350); await shot('2-answering'); await pace(30); }
       await p.locator('[data-summary-fold]').nth(n).waitFor({ timeout: 20000 });
     }
     await p.waitForTimeout(300); await shot('3-answered'); await whole('answered'); await atEnd('answered');

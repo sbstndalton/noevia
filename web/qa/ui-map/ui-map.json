@@ -1,0 +1,1848 @@
+{
+ "files": {
+  "shell/PhoneMenu.tsx": {
+   "place": "Menu"
+  },
+  "shell/Rail.tsx": {
+   "place": "Menu"
+  },
+  "shell/MenuButton.tsx": {
+   "place": "Menu"
+  },
+  "shell/SlimMenu.tsx": {
+   "place": "Menu"
+  },
+  "shell/CommandPalette.tsx": {
+   "place": "Menu > Search"
+  },
+  "shell/AppShell.tsx": {
+   "place": "Header"
+  },
+  "shell/SurfaceLayout.tsx": {
+   "place": "Header"
+  },
+  "components/ContextMeter.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/EngineLine.tsx": {
+   "place": "Header"
+  },
+  "surfaces/NovieChat.tsx": {
+   "place": "Chat"
+  },
+  "surfaces/NovieWords.tsx": {
+   "place": "Chat"
+  },
+  "surfaces/NovieCards.tsx": {
+   "place": "Chat"
+  },
+  "surfaces/NoviePictures.tsx": {
+   "place": "Chat"
+  },
+  "surfaces/NovieView.tsx": {
+   "place": "Chat"
+  },
+  "surfaces/NoviePreview.tsx": {
+   "place": "Chat"
+  },
+  "genui/Renderer.tsx": {
+   "place": "Chat"
+  },
+  "components/LiveSteps.tsx": {
+   "place": "Chat"
+  },
+  "components/FilePreview.tsx": {
+   "place": "Chat"
+  },
+  "components/SaveFile.tsx": {
+   "place": "Chat"
+  },
+  "components/ApprovalCard.tsx": {
+   "place": "Chat"
+  },
+  "components/Question.tsx": {
+   "place": "Chat"
+  },
+  "components/WaitingLine.tsx": {
+   "place": "Header"
+  },
+  "surfaces/Waiting.tsx": {
+   "place": "Chat"
+  },
+  "components/ActionCode.tsx": {
+   "place": "Chat"
+  },
+  "surfaces/NovieComputer.tsx": {
+   "place": "Menu > Her screen"
+  },
+  "surfaces/NovieKeyboard.tsx": {
+   "place": "Menu > Her screen"
+  },
+  "surfaces/NovieMade.tsx": {
+   "place": "Menu > What she made"
+  },
+  "components/PageSaveCard.tsx": {
+   "place": "Everyday bar > Chat (with a model), on the question"
+  },
+  "surfaces/NovieThings.tsx": {
+   "place": "Menu > Her place"
+  },
+  "shell/WorkspaceBar.tsx": {
+   "place": "Menu > Her place"
+  },
+  "surfaces/NovieKeys.tsx": {
+   "place": "Menu > What opens her"
+  },
+  "surfaces/NoviePassword.tsx": {
+   "place": "Menu > What opens her"
+  },
+  "shell/ContinuePage.tsx": {
+   "place": "Code"
+  },
+  "shell/DeviceApprovalPage.tsx": {
+   "place": "Menu > Settings > System"
+  },
+  "surfaces/EverythingFeed.tsx": {
+   "place": "Chat > channels"
+  },
+  "surfaces/AgentHome.tsx": {
+   "place": "Tasks"
+  },
+  "surfaces/Agents.tsx": {
+   "place": "Tasks"
+  },
+  "surfaces/TasksPanel.tsx": {
+   "place": "Tasks"
+  },
+  "components/TaskCard.tsx": {
+   "place": "Tasks"
+  },
+  "surfaces/AgentDraft.tsx": {
+   "place": "Tasks"
+  },
+  "surfaces/AgentsUsageCard.tsx": {
+   "place": "Tasks"
+  },
+  "surfaces/AgentsOff.tsx": {
+   "place": "Tasks"
+  },
+  "surfaces/RunDetail.tsx": {
+   "place": "Inside a task"
+  },
+  "surfaces/RunTimeline.tsx": {
+   "place": "Inside a task"
+  },
+  "components/TaskApproval.tsx": {
+   "place": "Inside a task"
+  },
+  "components/PipelineCards.tsx": {
+   "place": "Inside a task"
+  },
+  "surfaces/Diary.tsx": {
+   "place": "Diary"
+  },
+  "surfaces/DiaryTalk.tsx": {
+   "place": "Diary"
+  },
+  "surfaces/DiaryOnThisDay.tsx": {
+   "place": "Diary"
+  },
+  "surfaces/DiaryWaiting.tsx": {
+   "place": "Diary"
+  },
+  "surfaces/DiaryTagSuggestions.tsx": {
+   "place": "Diary"
+  },
+  "surfaces/DiaryLinks.tsx": {
+   "place": "Diary"
+  },
+  "surfaces/DiaryExtras.tsx": {
+   "place": "Diary"
+  },
+  "surfaces/DiaryCalendar.tsx": {
+   "place": "Diary > Calendar"
+  },
+  "surfaces/DiaryEditor.tsx": {
+   "place": "Diary > Edit the day's page"
+  },
+  "surfaces/DiaryFiles.tsx": {
+   "place": "Diary > Files"
+  },
+  "surfaces/DiaryFileEditor.tsx": {
+   "place": "Diary > Files"
+  },
+  "surfaces/DiaryTransfer.tsx": {
+   "place": "Diary > Files"
+  },
+  "surfaces/DiaryTrash.tsx": {
+   "place": "Diary > Files"
+  },
+  "surfaces/DiaryShare.tsx": {
+   "place": "Diary > Files"
+  },
+  "surfaces/DiaryStorage.tsx": {
+   "place": "Diary > Files"
+  },
+  "surfaces/Code.tsx": {
+   "place": "Code: the fork does this, the old screen goes in part 5"
+  },
+  "surfaces/CodeAction.tsx": {
+   "place": "Code: the fork does this, the old screen goes in part 5"
+  },
+  "surfaces/CodeBox.tsx": {
+   "place": "Code: the fork does this, the old screen goes in part 5"
+  },
+  "surfaces/CodeChoices.tsx": {
+   "place": "Code: the fork does this, the old screen goes in part 5"
+  },
+  "surfaces/CodeTalk.tsx": {
+   "place": "Code: the fork does this, the old screen goes in part 5"
+  },
+  "shell/CodeList.tsx": {
+   "place": "Code: the fork does this, the old screen goes in part 5"
+  },
+  "surfaces/Projects.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "surfaces/ProjectBrowser.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "surfaces/ProjectCards.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "surfaces/ProjectCodeLine.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "surfaces/ProjectFiles.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "surfaces/ProjectResearch.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "surfaces/ProjectSkills.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "components/NewFolderControl.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "components/StorageFilePicker.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "components/SkillPin.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "components/FrameChips.tsx": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "surfaces/Spaces.tsx": {
+   "place": "Menu > Workspace > Spaces"
+  },
+  "surfaces/SpacePageEditor.tsx": {
+   "place": "Menu > Workspace > Spaces"
+  },
+  "surfaces/space-parts.tsx": {
+   "place": "Menu > Workspace > Spaces"
+  },
+  "surfaces/Make.tsx": {
+   "place": "Menu > Workspace > Make"
+  },
+  "surfaces/Assistants.tsx": {
+   "place": "Menu > Workspace > Assistants"
+  },
+  "surfaces/AssistantForm.tsx": {
+   "place": "Menu > Workspace > Assistants"
+  },
+  "surfaces/AssistantConversation.tsx": {
+   "place": "Menu > Workspace > Assistants"
+  },
+  "surfaces/Chat.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/Composer.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/ToolsSheet.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/ModelMenu.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/ModelPicker.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/ModelSources.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/ModelTierRows.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/QueueStrip.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/QuickToggles.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/LoopDepthSwitch.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/ChatLinks.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/RouteFallbackNote.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/AccountEarlier.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/AttachmentChips.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/UploadList.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "surfaces/OldChatGpt.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "surfaces/Ai.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/AiModels.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/ModelsHome.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/ModelLibrary.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/LayerStrip.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/SlotEditor.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/ProviderDetail.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/CliProviders.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/AddProviderDialog.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/Engine.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineAdmin.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineAnimation.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineAutoTune.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineCalibration.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineConnections.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineDrawer.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineGet.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineMachineControls.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineModelEstimate.tsx": {
+   "place": "Menu > Models"
+  },
+  "surfaces/EngineSubscriptions.tsx": {
+   "place": "Menu > Models"
+  },
+  "components/DownloadsTray.tsx": {
+   "place": "Menu > Models"
+  },
+  "shell/AccountsAiPane.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/AddProviderWizard.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/ChatGptSection.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/ConnectorsSection.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/MailPane.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/ProvidersModelsPane.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/ProvidersSection.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/ServiceTokensPane.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/KeyExpiry.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/AllowedRoutingModesSection.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/AutoRolesEditor.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/DecisionServiceSection.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/EmbeddingAdminSection.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/RerankerAdminSection.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/MfaSection.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "components/SecretInput.tsx": {
+   "place": "Menu > Settings > Accounts and AI"
+  },
+  "shell/AssistantPane.tsx": {
+   "place": "Menu > Settings > Chat and assistant"
+  },
+  "shell/MemoryPane.tsx": {
+   "place": "Menu > Settings > Chat and assistant"
+  },
+  "shell/BrainMemorySection.tsx": {
+   "place": "Menu > Settings > Chat and assistant"
+  },
+  "shell/MorePanes.tsx": {
+   "place": "Menu > Settings > Chat and assistant"
+  },
+  "shell/AppearancePage.tsx": {
+   "place": "Menu > Settings > Appearance"
+  },
+  "shell/ThemePicker.tsx": {
+   "place": "Menu > Settings > Appearance"
+  },
+  "shell/SafeColors.tsx": {
+   "place": "Menu > Settings > Appearance"
+  },
+  "shell/LayoutEditor.tsx": {
+   "place": "Menu > Settings > Appearance"
+  },
+  "shell/ModsPane.tsx": {
+   "place": "Menu > Settings > Appearance"
+  },
+  "shell/ModsPreview.tsx": {
+   "place": "Menu > Settings > Appearance"
+  },
+  "shell/DescribeChange.tsx": {
+   "place": "Menu > Settings > Appearance"
+  },
+  "shell/MovingBackgroundRow.tsx": {
+   "place": "Menu > Settings > Appearance"
+  },
+  "shell/TryNew.tsx": {
+   "place": "Menu > Settings > Appearance"
+  },
+  "shell/AgentPane.tsx": {
+   "place": "Menu > Settings > Agents and automation"
+  },
+  "shell/AgentProvidersCard.tsx": {
+   "place": "Menu > Settings > Agents and automation"
+  },
+  "shell/EnvironmentsPane.tsx": {
+   "place": "Menu > Settings > Agents and automation"
+  },
+  "shell/HermesAppCard.tsx": {
+   "place": "Menu > Settings > Agents and automation"
+  },
+  "surfaces/AgentHarnesses.tsx": {
+   "place": "Menu > Settings > Agents and automation"
+  },
+  "shell/ConstitutionPane.tsx": {
+   "place": "Menu > Settings > Privacy and data"
+  },
+  "shell/DataPane.tsx": {
+   "place": "Menu > Settings > Privacy and data"
+  },
+  "shell/BackupsPane.tsx": {
+   "place": "Menu > Settings > Privacy and data"
+  },
+  "shell/StorageSection.tsx": {
+   "place": "Menu > Settings > Privacy and data"
+  },
+  "shell/StorageFolder.tsx": {
+   "place": "Menu > Settings > Privacy and data"
+  },
+  "shell/DiaryTaintStatus.tsx": {
+   "place": "Menu > Settings > Privacy and data"
+  },
+  "shell/NovieDiarySwitch.tsx": {
+   "place": "Menu > Settings > Privacy and data"
+  },
+  "shell/DevicesPane.tsx": {
+   "place": "Menu > Settings > System"
+  },
+  "shell/SignedInDevices.tsx": {
+   "place": "Menu > Settings > System"
+  },
+  "shell/AdminPanes.tsx": {
+   "place": "Menu > Settings > System"
+  },
+  "shell/WebAddressPane.tsx": {
+   "place": "Menu > Settings > System"
+  },
+  "shell/FeatureRows.tsx": {
+   "place": "Menu > Settings > System"
+  },
+  "shell/SettingsPage.tsx": {
+   "place": "Menu > Settings"
+  },
+  "shell/SettingsDialog.tsx": {
+   "place": "Menu > Settings"
+  },
+  "shell/SettingsPanes.tsx": {
+   "place": "Menu > Settings"
+  },
+  "shell/settings-ui.tsx": {
+   "place": "Menu > Settings"
+  },
+  "shell/SignIn.tsx": {
+   "place": "Sign in and first setup"
+  },
+  "shell/GetIn.tsx": {
+   "place": "Sign in and first setup"
+  },
+  "shell/MfaChallenge.tsx": {
+   "place": "Sign in and first setup"
+  },
+  "shell/SetupSteps.tsx": {
+   "place": "Sign in and first setup"
+  },
+  "shell/SetupWizard.tsx": {
+   "place": "Sign in and first setup"
+  },
+  "shell/ErrorBoundary.tsx": {
+   "place": "Everywhere"
+  },
+  "shell/SignOutAsk.tsx": {
+   "place": "Everywhere"
+  },
+  "next/Frame.tsx": {
+   "place": "Bar: the everyday one or Novie's"
+  },
+  "next/HerMenu.tsx": {
+   "place": "Menu"
+  },
+  "shell/HeaderEnd.tsx": {
+   "place": "Header"
+  },
+  "shell/OneNav.tsx": {
+   "place": "The one navigation (today's app, behind its switch)"
+  },
+  "components/HerButton.tsx": {
+   "place": "Everywhere (the look of a button)"
+  },
+  "surfaces/NovieTasks.tsx": {
+   "place": "Tasks"
+  },
+  "surfaces/OurTasks.tsx": {
+   "place": "Tasks"
+  },
+  "next/tasks/NextTasks.tsx": {
+   "place": "Tasks"
+  },
+  "next/tasks/Schedules.tsx": {
+   "place": "Tasks > On a schedule"
+  },
+  "next/chat/ChatTools.tsx": {
+   "place": "Chat > the box"
+  },
+  "next/chat/ChatWaiting.tsx": {
+   "place": "Chat > a message that waits"
+  },
+  "next/chat/MessageActs.tsx": {
+   "place": "Chat, tap a message"
+  },
+  "next/chat/Locked.tsx": {
+   "place": "Chat, when she is locked"
+  },
+  "next/diary/DiaryTop.tsx": {
+   "place": "Diary > top"
+  },
+  "next/diary/DiaryUnder.tsx": {
+   "place": "Diary > under the day"
+  },
+  "next/menu/opens/OpensHer.tsx": {
+   "place": "Menu > What opens her"
+  },
+  "next/menu/code/index.tsx": {
+   "place": "Code"
+  },
+  "next/menu/search/index.tsx": {
+   "place": "Menu > Search"
+  },
+  "next/menu/earlier/index.tsx": {
+   "place": "Menu > Earlier"
+  },
+  "next/menu/made/index.tsx": {
+   "place": "Menu > What she made"
+  },
+  "next/menu/channels/index.tsx": {
+   "place": "Menu > Channels"
+  },
+  "next/menu/screen/index.tsx": {
+   "place": "Menu > Her screen"
+  },
+  "next/menu/place/index.tsx": {
+   "place": "Menu > Her place"
+  },
+  "next/diary/index.tsx": {
+   "place": "Diary"
+  },
+  "next/HisAnswer.tsx": {
+   "place": "On her question, under her choices"
+  },
+  "next/chat/TaskAsk.tsx": {
+   "place": "Chat, on her question about a task, above the box"
+  },
+  "shell/TryNext.tsx": {
+   "place": "Menu (today's app: the way to the new one)"
+  },
+  "next/tasks/Chip.tsx": {
+   "place": "Tasks"
+  },
+  "next/diary/DiaryBox.tsx": {
+   "place": "Diary > the box"
+  },
+  "next/chat/HerFoot.tsx": {
+   "place": "Her screen, What she made > at the message box: the way to the talk"
+  },
+  "next/menu/made/AllSheMade.tsx": {
+   "place": "Menu > What she made > all her files"
+  },
+  "next/WaitingChip.tsx": {
+   "place": "Header, at its end"
+  }
+ },
+ "parts": {
+  "shell/Rail.tsx#ChannelsList": {
+   "place": "Menu > Channels"
+  },
+  "shell/Rail.tsx#RecentsList": {
+   "place": "Menu > Earlier"
+  },
+  "shell/Rail.tsx#ChatRowMenu": {
+   "place": "Menu > Earlier"
+  },
+  "shell/Rail.tsx#TagTree": {
+   "place": "Menu > Earlier"
+  },
+  "shell/Rail.tsx#ChatList": {
+   "place": "Menu > Earlier"
+  },
+  "shell/Rail.tsx#ProjectsList": {
+   "place": "Menu > Workspace > Projects"
+  },
+  "shell/Rail.tsx#AgentStopSection": {
+   "place": "Menu > Stop everything"
+  },
+  "surfaces/AgentHome.tsx#RunningStop": {
+   "place": "Menu > Stop everything"
+  },
+  "surfaces/EverythingFeed.tsx#RunningStop": {
+   "place": "Menu > Stop everything"
+  },
+  "shell/Rail.tsx#AgentsList": {
+   "place": "Tasks"
+  },
+  "surfaces/EverythingFeed.tsx#FeedScheduleProposalCard": {
+   "place": "Tasks"
+  },
+  "surfaces/EverythingFeed.tsx#FeedApprovalCard": {
+   "place": "Tasks"
+  },
+  "shell/Rail.tsx#DiaryList": {
+   "place": "Diary"
+  },
+  "shell/Rail.tsx#RailSearch": {
+   "place": "Menu > Search"
+  },
+  "shell/Rail.tsx#ProfileButton": {
+   "place": "Menu > Settings"
+  },
+  "shell/PhoneMenu.tsx#PhoneSettingsLinks": {
+   "place": "Menu > Settings"
+  },
+  "surfaces/NovieChat.tsx#Box": {
+   "place": "Chat > the box"
+  },
+  "surfaces/NovieChat.tsx#OneFile": {
+   "place": "Chat > the box"
+  },
+  "surfaces/NovieChat.tsx#Queue": {
+   "place": "Chat > the box"
+  },
+  "surfaces/NovieChat.tsx#Waits": {
+   "place": "Chat > the box"
+  },
+  "surfaces/NovieChat.tsx#Locked": {
+   "place": "Chat, when she is locked"
+  },
+  "surfaces/Agents.tsx#RemoteDesktop": {
+   "place": "Menu > Her screen"
+  },
+  "surfaces/Agents.tsx#Inspector": {
+   "place": "Inside a task"
+  },
+  "surfaces/Diary.tsx#DiarySurface": {
+   "place": "Diary > Calendar"
+  },
+  "surfaces/DiaryTalk.tsx#Row": {
+   "place": "Diary, tap a message"
+  },
+  "surfaces/DiaryTalk.tsx#Edit": {
+   "place": "Diary, tap a message"
+  },
+  "shell/MorePanes.tsx#ArchivePane": {
+   "place": "Menu > Settings > Privacy and data"
+  },
+  "shell/MorePanes.tsx#AboutPane": {
+   "place": "Menu > Settings > System"
+  },
+  "surfaces/AgentHome.tsx#ApprovalHomeRow": {
+   "place": "Inside a task"
+  },
+  "surfaces/NovieTasks.tsx#NovieTask": {
+   "place": "Inside a task"
+  },
+  "surfaces/NovieTasks.tsx#Talk": {
+   "place": "Inside a task"
+  },
+  "surfaces/NovieTasks.tsx#Along": {
+   "place": "Inside a task"
+  },
+  "surfaces/NovieTasks.tsx#Question": {
+   "place": "Inside a task"
+  },
+  "surfaces/NovieTasks.tsx#TaskBox": {
+   "place": "Inside a task"
+  },
+  "surfaces/NovieTasks.tsx#Way": {
+   "place": "Inside a task"
+  },
+  "next/tasks/NextTasks.tsx#Inside": {
+   "place": "Inside a task"
+  },
+  "next/tasks/NextTasks.tsx#Asked": {
+   "place": "Inside a task"
+  },
+  "next/Frame.tsx#NextMark": {
+   "place": "Header"
+  }
+ },
+ "controls": {
+  "components/AccountEarlier.tsx#AccountEarlier#button": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "One earlier chat with that account"
+  },
+  "components/ApprovalCard.tsx#Around#data-allow-around": {
+   "place": "Chat",
+   "name": "Allow or Approve (the button inside a question)"
+  },
+  "components/AttachmentChips.tsx#ComposerChips#Button": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Remove a file waiting in the box"
+  },
+  "components/AttachmentChips.tsx#ComposerChips#Button~2": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Remove a file waiting in the box"
+  },
+  "components/ChatLinks.tsx#ChatLinksGraph#data-graph-node": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "A linked chat in the links picture"
+  },
+  "components/ChatLinks.tsx#ChatLinksGraph#data-graph-node~2": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "A linked chat in the links picture"
+  },
+  "components/ChatLinks.tsx#ChatLinks#button": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "A tag of this chat"
+  },
+  "components/Composer.tsx#LoopDepthRow#LoopDepthSwitch": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "How long it may go on by itself"
+  },
+  "components/EngineLine.tsx#EngineLine#button": {
+   "place": "Header",
+   "name": "What the engine is doing: open or close"
+  },
+  "components/LiveSteps.tsx#StepRow#data-tap": {
+   "place": "Chat",
+   "name": "One step of an answer: open or close"
+  },
+  "components/LiveSteps.tsx#LiveSteps#data-steps-earlier": {
+   "place": "Chat",
+   "name": "Show the earlier steps"
+  },
+  "components/LiveSteps.tsx#LiveSteps#data-steps-toggle": {
+   "place": "Chat",
+   "name": "The steps of an answer: open or close"
+  },
+  "components/ModelMenu.tsx#ModelMenu#button": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Which model answers"
+  },
+  "components/ModelPicker.tsx#StarToggle#data-tap": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Mark a model as favourite"
+  },
+  "components/ModelPicker.tsx#StarToggle#data-tap~2": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Mark a model as favourite"
+  },
+  "components/ModelPicker.tsx#PickerList#data-accounts-note": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Which models an account sees"
+  },
+  "components/ModelPicker.tsx#PickerList#data-rail-item": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Models of one service: open or close"
+  },
+  "components/ModelSources.tsx#AccountModels#button": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "One model of an account"
+  },
+  "components/ModelSources.tsx#ContextChoice#button": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "How much it may hold in mind"
+  },
+  "components/ModelTierRows.tsx#TierGroups#button": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Models of one kind: open or close"
+  },
+  "components/PageSaveCard.tsx#PageSaveCard#ApproveButton": {
+   "place": "Everyday bar > Chat (with a model), on the question",
+   "name": "Save this page (yes)"
+  },
+  "components/PageSaveCard.tsx#PageSaveCard#DenyButton": {
+   "place": "Everyday bar > Chat (with a model), on the question",
+   "name": "Save this page (no)"
+  },
+  "components/PageSaveCard.tsx#StoppedPageSaveNote#a": {
+   "place": "Everyday bar > Chat (with a model), on the question",
+   "name": "Open the Space"
+  },
+  "components/Question.tsx#AnswerButton#data-answer-around": {
+   "place": "Chat",
+   "name": "An answer to a question in Code"
+  },
+  "components/Question.tsx#AnswerButton#data-answer": {
+   "place": "Chat",
+   "name": "An answer to a question in Code"
+  },
+  "components/Question.tsx#Question#data-question-more": {
+   "place": "Chat",
+   "name": "Read the rest of a question"
+  },
+  "components/Question.tsx#Question#data-question-again": {
+   "place": "Chat",
+   "name": "Send the answer again"
+  },
+  "components/StorageFilePicker.tsx#StorageFilePicker#button": {
+   "place": "Menu > Workspace > Projects",
+   "name": "One folder on the way to a file"
+  },
+  "components/StorageFilePicker.tsx#StorageFilePicker#data-storage-copy-dir": {
+   "place": "Menu > Workspace > Projects",
+   "name": "One folder in storage"
+  },
+  "components/ToolsSheet.tsx#Choice#data-choice": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "A choice for tools, such as Auto or On"
+  },
+  "components/ToolsSheet.tsx#ToolsSheet#data-tool": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "One tool on or off"
+  },
+  "components/ToolsSheet.tsx#ToolsSheet#data-tool~2": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "One set of tools: open or close"
+  },
+  "components/WaitingLine.tsx#WaitingLine#data-waiting-line": {
+   "place": "Header",
+   "name": "The line \"things wait for you\""
+  },
+  "genui/Renderer.tsx#Tick#input": {
+   "place": "Chat",
+   "name": "Tick one line of a card"
+  },
+  "genui/Renderer.tsx#TapRow#button": {
+   "place": "Chat",
+   "name": "Choose one line of a card"
+  },
+  "genui/Renderer.tsx#Choices#SendButton": {
+   "place": "Chat",
+   "name": "Send the choice on a card"
+  },
+  "genui/Renderer.tsx#GroupSend#SendButton": {
+   "place": "Chat",
+   "name": "Send all answers of a card"
+  },
+  "genui/Renderer.tsx#Form#textarea": {
+   "place": "Chat",
+   "name": "A long text field on a card"
+  },
+  "genui/Renderer.tsx#Form#Input": {
+   "place": "Chat",
+   "name": "A field on a card"
+  },
+  "shell/AccountsAiPane.tsx#CollapsibleSection#data-section-toggle": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "A part of Accounts and AI: open or close"
+  },
+  "shell/AddProviderWizard.tsx#AddProviderWizard#Input": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Name of a new service"
+  },
+  "shell/AddProviderWizard.tsx#AddProviderWizard#input": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Share a new service with everyone"
+  },
+  "shell/AddProviderWizard.tsx#AddProviderWizard#Input~2": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Address of a new service"
+  },
+  "shell/AddProviderWizard.tsx#AddProviderWizard#Input~3": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Model of a new service"
+  },
+  "shell/AddProviderWizard.tsx#AddProviderWizard#Input~4": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Memory size of a new service"
+  },
+  "shell/AdminPanes.tsx#Members#Input": {
+   "place": "Menu > Settings > System",
+   "name": "Type the name to remove a person"
+  },
+  "shell/AllowedRoutingModesSection.tsx#AllowedRoutingModesBody#input": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Allow one way of choosing models"
+  },
+  "shell/AppShell.tsx#Shell#data-open": {
+   "place": "Header",
+   "name": "Close the menu by tapping beside it"
+  },
+  "shell/AppearancePage.tsx#AppearancePage#data-theme-choice": {
+   "place": "Menu > Settings > Appearance",
+   "name": "Light, dark or as the device"
+  },
+  "shell/AppearancePage.tsx#AppearancePage#button": {
+   "place": "Menu > Settings > Appearance",
+   "name": "How round the corners are"
+  },
+  "shell/AppearancePage.tsx#AppearancePage#button~2": {
+   "place": "Menu > Settings > Appearance",
+   "name": "A part of Appearance: open or close"
+  },
+  "shell/AssistantPane.tsx#AssistantPane#button": {
+   "place": "Menu > Settings > Chat and assistant",
+   "name": "Style of the answers"
+  },
+  "shell/BackupsPane.tsx#DriveSection#a": {
+   "place": "Menu > Settings > Privacy and data",
+   "name": "The sign-in page for the backup"
+  },
+  "shell/BrainMemorySection.tsx#BrainMemory#data-brain-flag": {
+   "place": "Menu > Settings > Chat and assistant",
+   "name": "A switch for what it remembers"
+  },
+  "shell/CodeList.tsx#CodeList#data-only": {
+   "place": "Code: the fork does this, the old screen goes in part 5",
+   "name": "One project in the Code list's filter"
+  },
+  "shell/CommandPalette.tsx#CommandPalette#data-active": {
+   "place": "Menu > Search",
+   "name": "One result of the search"
+  },
+  "shell/ConnectorsSection.tsx#ModeControl#button": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "What a connection may do"
+  },
+  "shell/ContinuePage.tsx#ContinuePage#a": {
+   "place": "Code",
+   "name": "The way on, or back, when passing on to Code didn't work"
+  },
+  "shell/DecisionServiceSection.tsx#DecisionServiceBody#data-decision-timeout": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Time limit of the deciding service"
+  },
+  "shell/FeatureRows.tsx#FeatureRows#data-feature-switch": {
+   "place": "Menu > Settings > System",
+   "name": "One feature of the server on or off"
+  },
+  "shell/GetIn.tsx#PasswordInput#Input": {
+   "place": "Sign in and first setup",
+   "name": "Password"
+  },
+  "shell/GetIn.tsx#AcceptInviteForm#Input": {
+   "place": "Sign in and first setup",
+   "name": "User name (invitation)"
+  },
+  "shell/GetIn.tsx#AcceptInviteForm#Input~2": {
+   "place": "Sign in and first setup",
+   "name": "Your name (invitation)"
+  },
+  "shell/KeyExpiry.tsx#SwitchLine#Switch": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "A key that never ends"
+  },
+  "shell/LayoutEditor.tsx#LayoutPresetTiles#data-layout-preset": {
+   "place": "Menu > Settings > Appearance",
+   "name": "A ready-made layout"
+  },
+  "shell/LayoutEditor.tsx#LayoutImportExportSection#data-layout-export": {
+   "place": "Menu > Settings > Appearance",
+   "name": "The layout as text"
+  },
+  "shell/MailPane.tsx#MailCard#data-mail-connect": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Connect or repair a mail account"
+  },
+  "shell/MfaSection.tsx#MfaSection#input": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "I have saved the codes"
+  },
+  "shell/MfaSection.tsx#MfaSection#Input": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Code from the app"
+  },
+  "shell/MfaSection.tsx#MfaSection#Input~2": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Code to switch it off"
+  },
+  "shell/ModsPane.tsx#ModsPane#data-mods-import-input": {
+   "place": "Menu > Settings > Appearance",
+   "name": "A mod as text"
+  },
+  "shell/ModsPreview.tsx#ModsChooser#data-mods-choice": {
+   "place": "Menu > Settings > Appearance",
+   "name": "One ready-made mod"
+  },
+  "shell/NovieDiarySwitch.tsx#NovieDiaryRow#Switch": {
+   "place": "Menu > Settings > Privacy and data",
+   "name": "Novie can use the Diary"
+  },
+  "shell/PhoneMenu.tsx#PhoneMenu#RailRow": {
+   "place": "Menu",
+   "name": "Make"
+  },
+  "shell/PhoneMenu.tsx#PhoneMenu#RailRow~2": {
+   "place": "Menu",
+   "name": "Novie's Place"
+  },
+  "shell/PhoneMenu.tsx#PhoneMenu#RailRow~3": {
+   "place": "Menu",
+   "name": "Novie's computer"
+  },
+  "shell/PhoneMenu.tsx#PhoneMenu#RailRow~4": {
+   "place": "Menu",
+   "name": "Projects"
+  },
+  "shell/PhoneMenu.tsx#PhoneMenu#RailRow~5": {
+   "place": "Menu",
+   "name": "Assistants"
+  },
+  "shell/PhoneMenu.tsx#PhoneSettingsLinks#data-phone-link": {
+   "place": "Menu > Settings",
+   "name": "Another app, such as Hermes"
+  },
+  "shell/ProvidersModelsPane.tsx#ListRow#button": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "One service, machine or account in the list"
+  },
+  "shell/ProvidersModelsPane.tsx#ProvidersModelsPane#ListRow": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "One service in the list"
+  },
+  "shell/ProvidersModelsPane.tsx#ProvidersModelsPane#ListRow~2": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "One machine in the list"
+  },
+  "shell/ProvidersSection.tsx#ProviderForm#Input": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Name of a service"
+  },
+  "shell/ProvidersSection.tsx#ProviderForm#Input~2": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Address of a service"
+  },
+  "shell/ProvidersSection.tsx#ProviderForm#Input~3": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Model of a service"
+  },
+  "shell/ProvidersSection.tsx#ProviderForm#Input~4": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Memory size of a service"
+  },
+  "shell/ProvidersSection.tsx#ProviderForm#input": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "Share a service with everyone"
+  },
+  "shell/Rail.tsx#RailRow#button": {
+   "place": "Menu",
+   "name": "A row of the menu"
+  },
+  "shell/Rail.tsx#ProjectsList#button": {
+   "place": "Menu > Workspace > Projects",
+   "name": "Projects"
+  },
+  "shell/Rail.tsx#ProjectsList#button~2": {
+   "place": "Menu > Workspace > Projects",
+   "name": "One project"
+  },
+  "shell/Rail.tsx#ChatRowMenu#DropdownMenuItem": {
+   "place": "Menu > Earlier",
+   "name": "Move a chat to this project"
+  },
+  "shell/Rail.tsx#ChatList#RailRow": {
+   "place": "Menu > Earlier",
+   "name": "Projects"
+  },
+  "shell/Rail.tsx#ChannelsList#data-rail-channel": {
+   "place": "Menu > Channels",
+   "name": "One channel"
+  },
+  "shell/Rail.tsx#AgentStopSection#RailRow": {
+   "place": "Menu > Stop everything",
+   "name": "Let the agents go on"
+  },
+  "shell/Rail.tsx#AgentStopSection#RailRow~2": {
+   "place": "Menu > Stop everything",
+   "name": "Stop"
+  },
+  "shell/Rail.tsx#AgentsList#RailRow": {
+   "place": "Tasks",
+   "name": "Novie's Place"
+  },
+  "shell/Rail.tsx#AgentsList#RailRow~2": {
+   "place": "Tasks",
+   "name": "Novie's computer"
+  },
+  "shell/Rail.tsx#AgentsList#data-recent-run": {
+   "place": "Tasks",
+   "name": "One earlier run of an old agent"
+  },
+  "shell/Rail.tsx#HerList#RailRow": {
+   "place": "Menu",
+   "name": "Novie's computer"
+  },
+  "shell/Rail.tsx#HerList#RailRow~2": {
+   "place": "Menu",
+   "name": "Novie's Place"
+  },
+  "shell/Rail.tsx#DiaryList#RailRow": {
+   "place": "Diary",
+   "name": "The Diary's pages: Files, Extras"
+  },
+  "shell/ServiceTokensPane.tsx#ServiceTokens#input": {
+   "place": "Menu > Settings > Accounts and AI",
+   "name": "What a service token may do"
+  },
+  "shell/SettingsPage.tsx#Segmented#button": {
+   "place": "Menu > Settings",
+   "name": "A choice in Layout"
+  },
+  "shell/SettingsPage.tsx#SettingsPageBody#data-settings-group-btn": {
+   "place": "Menu > Settings",
+   "name": "One group of Settings"
+  },
+  "shell/SettingsPanes.tsx#PreferencesSection#button": {
+   "place": "Menu > Settings",
+   "name": "Which key sends"
+  },
+  "shell/SettingsPanes.tsx#PreferencesSection#Switch": {
+   "place": "Menu > Settings",
+   "name": "One kind of notice on this device"
+  },
+  "shell/SettingsPanes.tsx#PasskeysSection#Input": {
+   "place": "Menu > Settings",
+   "name": "New name for a passkey"
+  },
+  "shell/SettingsPanes.tsx#AccountPane#Input": {
+   "place": "Menu > Settings",
+   "name": "Your name"
+  },
+  "shell/SetupSteps.tsx#ProviderStep#Input": {
+   "place": "Sign in and first setup",
+   "name": "Name of the service (first setup)"
+  },
+  "shell/SetupSteps.tsx#ProviderStep#Input~2": {
+   "place": "Sign in and first setup",
+   "name": "Address of the service (first setup)"
+  },
+  "shell/SetupSteps.tsx#ProviderStep#Input~3": {
+   "place": "Sign in and first setup",
+   "name": "Model of the service (first setup)"
+  },
+  "shell/SetupSteps.tsx#PrefsStep#button": {
+   "place": "Sign in and first setup",
+   "name": "Light or dark (first setup)"
+  },
+  "shell/SetupWizard.tsx#AccountStep#Input": {
+   "place": "Sign in and first setup",
+   "name": "Setup code"
+  },
+  "shell/SetupWizard.tsx#AccountStep#Input~2": {
+   "place": "Sign in and first setup",
+   "name": "Address of the server"
+  },
+  "shell/SetupWizard.tsx#AccountStep#Input~3": {
+   "place": "Sign in and first setup",
+   "name": "User name (first setup)"
+  },
+  "shell/SetupWizard.tsx#AccountStep#Input~4": {
+   "place": "Sign in and first setup",
+   "name": "Your name (first setup)"
+  },
+  "shell/SignIn.tsx#SignIn#Input": {
+   "place": "Sign in and first setup",
+   "name": "User name (sign in)"
+  },
+  "shell/SlimMenu.tsx#Item#data-mode": {
+   "place": "Menu",
+   "name": "A place in the slim menu"
+  },
+  "shell/SlimMenu.tsx#SlimMenu#Item": {
+   "place": "Menu",
+   "name": "A place in the slim menu"
+  },
+  "shell/StorageFolder.tsx#StorageFolder#Input": {
+   "place": "Menu > Settings > Privacy and data",
+   "name": "Folder for the Diary"
+  },
+  "shell/StorageSection.tsx#StorageEditor#Input": {
+   "place": "Menu > Settings > Privacy and data",
+   "name": "Folder for the Diary"
+  },
+  "shell/StorageSection.tsx#StorageEditor#Input~2": {
+   "place": "Menu > Settings > Privacy and data",
+   "name": "Storage address"
+  },
+  "shell/StorageSection.tsx#StorageEditor#Input~3": {
+   "place": "Menu > Settings > Privacy and data",
+   "name": "Storage bucket"
+  },
+  "shell/StorageSection.tsx#StorageEditor#Input~4": {
+   "place": "Menu > Settings > Privacy and data",
+   "name": "Folder for Noevia's files"
+  },
+  "shell/StorageSection.tsx#StorageEditor#Input~5": {
+   "place": "Menu > Settings > Privacy and data",
+   "name": "User name for the storage"
+  },
+  "shell/StorageSection.tsx#StorageEditor#Input~6": {
+   "place": "Menu > Settings > Privacy and data",
+   "name": "App password for the storage"
+  },
+  "shell/ThemePicker.tsx#ThemePicker#data-held": {
+   "place": "Menu > Settings > Appearance",
+   "name": "One theme"
+  },
+  "shell/WorkspaceBar.tsx#SandboxedWorkspaceFrame#data-novies-place-caption-toggle": {
+   "place": "Menu > Her place",
+   "name": "The caption under her picture: open or close"
+  },
+  "shell/settings-ui.tsx#Choice#button": {
+   "place": "Menu > Settings",
+   "name": "A choice in Settings"
+  },
+  "surfaces/AddProviderDialog.tsx#AddProviderDialog#data-driver-option": {
+   "place": "Menu > Models",
+   "name": "One kind of service to add"
+  },
+  "surfaces/AddProviderDialog.tsx#AddProviderDialog#data-wizard-field": {
+   "place": "Menu > Models",
+   "name": "A field for the service to add"
+  },
+  "surfaces/AddProviderDialog.tsx#AddProviderDialog#data-wizard-field~2": {
+   "place": "Menu > Models",
+   "name": "Share the service with everyone"
+  },
+  "surfaces/AgentDraft.tsx#AgentDraft#input": {
+   "place": "Tasks",
+   "name": "Files for a task (the file window)"
+  },
+  "surfaces/AgentDraft.tsx#AgentDraft#data-draft-effort": {
+   "place": "Tasks",
+   "name": "How much a task may think"
+  },
+  "surfaces/AgentHome.tsx#AgentHome#data-agent-row-open": {
+   "place": "Tasks",
+   "name": "Open a running task"
+  },
+  "surfaces/AgentHome.tsx#AgentHome#data-agent-row-open~2": {
+   "place": "Tasks",
+   "name": "Open a finished task"
+  },
+  "surfaces/AgentHome.tsx#AgentHome#data-agent-row-open~3": {
+   "place": "Tasks",
+   "name": "Open a note of the old agents"
+  },
+  "surfaces/Agents.tsx#TreeNode#button": {
+   "place": "Tasks",
+   "name": "One helper in a run"
+  },
+  "surfaces/Agents.tsx#Segmented#button": {
+   "place": "Tasks",
+   "name": "A tab of the task list"
+  },
+  "surfaces/Agents.tsx#Wrapper#button": {
+   "place": "Tasks",
+   "name": "Open a card of the task list"
+  },
+  "surfaces/Agents.tsx#Inspector#data-run-rail-item": {
+   "place": "Inside a task",
+   "name": "One run beside the list"
+  },
+  "surfaces/Ai.tsx#AiSurface#data-device-tab": {
+   "place": "Menu > Models",
+   "name": "One device's models"
+  },
+  "surfaces/AiModels.tsx#AiModels#data-fit-only": {
+   "place": "Menu > Models",
+   "name": "Only models that fit"
+  },
+  "surfaces/AssistantForm.tsx#AssistantForm#Input": {
+   "place": "Menu > Workspace > Assistants",
+   "name": "Name of an assistant"
+  },
+  "surfaces/AssistantForm.tsx#AssistantForm#Input~2": {
+   "place": "Menu > Workspace > Assistants",
+   "name": "Sign of an assistant"
+  },
+  "surfaces/AssistantForm.tsx#AssistantForm#Button": {
+   "place": "Menu > Workspace > Assistants",
+   "name": "Colour of an assistant"
+  },
+  "surfaces/AssistantForm.tsx#AssistantForm#Textarea": {
+   "place": "Menu > Workspace > Assistants",
+   "name": "Instructions of an assistant"
+  },
+  "surfaces/AssistantForm.tsx#AssistantForm#Switch": {
+   "place": "Menu > Workspace > Assistants",
+   "name": "One tool of an assistant"
+  },
+  "surfaces/AssistantForm.tsx#AssistantForm#Switch~2": {
+   "place": "Menu > Workspace > Assistants",
+   "name": "One Space of an assistant"
+  },
+  "surfaces/Assistants.tsx#SpecialistRunView#a": {
+   "place": "Menu > Workspace > Assistants",
+   "name": "Open the page an assistant wrote"
+  },
+  "surfaces/Assistants.tsx#AssistantPage#Button": {
+   "place": "Menu > Workspace > Assistants",
+   "name": "One Space of an assistant"
+  },
+  "surfaces/Chat.tsx#LinkedText#data-tool-link": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "A link in a tool's answer"
+  },
+  "surfaces/Chat.tsx#ToolResult#data-tool-page": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "A page a tool found"
+  },
+  "surfaces/Chat.tsx#AssistantMessage#data-web-source": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "A source from the web"
+  },
+  "surfaces/Chat.tsx#AssistantMessage#data-reply-line": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Which model answered, and how fast"
+  },
+  "surfaces/Chat.tsx#ChatScreen#button": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "A suggestion to start with"
+  },
+  "surfaces/Code.tsx#StartPage#data-task-id": {
+   "place": "Code: the fork does this, the old screen goes in part 5",
+   "name": "A recent task in Code"
+  },
+  "surfaces/CodeAction.tsx#ChangedFile#button": {
+   "place": "Code: the fork does this, the old screen goes in part 5",
+   "name": "One changed file: open or close"
+  },
+  "surfaces/CodeChoices.tsx#Row#button": {
+   "place": "Code: the fork does this, the old screen goes in part 5",
+   "name": "One line of a choice in Code"
+  },
+  "surfaces/CodeChoices.tsx#FolderChoice#data-listed-under": {
+   "place": "Code: the fork does this, the old screen goes in part 5",
+   "name": "The project a task is listed under"
+  },
+  "surfaces/CodeChoices.tsx#FolderChoice#data-folder": {
+   "place": "Code: the fork does this, the old screen goes in part 5",
+   "name": "One folder for Code"
+  },
+  "surfaces/CodeChoices.tsx#MayChoice#data-may": {
+   "place": "Code: the fork does this, the old screen goes in part 5",
+   "name": "What a task may do"
+  },
+  "surfaces/CodeChoices.tsx#MayChoice#data-prepares": {
+   "place": "Code: the fork does this, the old screen goes in part 5",
+   "name": "Send as written, or plan first"
+  },
+  "surfaces/CodeChoices.tsx#AssistantChoice#data-assistant": {
+   "place": "Code: the fork does this, the old screen goes in part 5",
+   "name": "Which coding agent"
+  },
+  "surfaces/Diary.tsx#DiarySurface#Input": {
+   "place": "Diary > Calendar",
+   "name": "Write for another day (the date)"
+  },
+  "surfaces/Diary.tsx#DiarySurface#data-back-month": {
+   "place": "Diary > Calendar",
+   "name": "One month"
+  },
+  "surfaces/Diary.tsx#DiarySurface#button": {
+   "place": "Diary > Calendar",
+   "name": "The day before"
+  },
+  "surfaces/Diary.tsx#DiarySurface#button~2": {
+   "place": "Diary > Calendar",
+   "name": "The day after"
+  },
+  "surfaces/Diary.tsx#DiarySurface#button~3": {
+   "place": "Diary > Calendar",
+   "name": "One month"
+  },
+  "surfaces/DiaryCalendar.tsx#DiaryCalendar#button": {
+   "place": "Diary > Calendar",
+   "name": "The year before"
+  },
+  "surfaces/DiaryCalendar.tsx#DiaryCalendar#button~2": {
+   "place": "Diary > Calendar",
+   "name": "The year after"
+  },
+  "surfaces/DiaryCalendar.tsx#DiaryCalendar#data-day": {
+   "place": "Diary > Calendar",
+   "name": "One day"
+  },
+  "surfaces/DiaryExtras.tsx#ExtraTools#Switch": {
+   "place": "Diary",
+   "name": "One extra set of tools for the Diary"
+  },
+  "surfaces/DiaryFileEditor.tsx#DiaryFileEditor#button": {
+   "place": "Diary > Files",
+   "name": "Jump to a heading"
+  },
+  "surfaces/DiaryFileEditor.tsx#DiaryFileEditor#button~2": {
+   "place": "Diary > Files",
+   "name": "One file to link to"
+  },
+  "surfaces/DiaryFileEditor.tsx#DiaryFileEditor#Input": {
+   "place": "Diary > Files",
+   "name": "Move the file to"
+  },
+  "surfaces/DiaryFiles.tsx#DiaryFiles#button": {
+   "place": "Diary > Files",
+   "name": "One folder of the Diary"
+  },
+  "surfaces/DiaryFiles.tsx#DiaryFiles#Input": {
+   "place": "Diary > Files",
+   "name": "From or until which date"
+  },
+  "surfaces/DiaryFiles.tsx#DiaryFiles#data-diary-content-hit": {
+   "place": "Diary > Files",
+   "name": "One place where the word was found"
+  },
+  "surfaces/DiaryFiles.tsx#DiaryFiles#button~2": {
+   "place": "Diary > Files",
+   "name": "One file with that name"
+  },
+  "surfaces/DiaryLinks.tsx#LinkedNotes#Button": {
+   "place": "Diary",
+   "name": "One linked note"
+  },
+  "surfaces/DiaryTalk.tsx#DiaryTalk#data-day-before": {
+   "place": "Diary",
+   "name": "The day before"
+  },
+  "surfaces/DiaryTalk.tsx#DiaryTalk#data-day-after": {
+   "place": "Diary",
+   "name": "The day after"
+  },
+  "surfaces/DiaryTalk.tsx#Edit#Textarea": {
+   "place": "Diary, tap a message",
+   "name": "The words of an entry, or its summary"
+  },
+  "surfaces/DiaryTransfer.tsx#DiaryTransfer#input": {
+   "place": "Diary > Files",
+   "name": "The file to bring in"
+  },
+  "surfaces/DiaryTransfer.tsx#DiaryTransfer#Input": {
+   "place": "Diary > Files",
+   "name": "Name of the folder for it"
+  },
+  "surfaces/Engine.tsx#Models#ModelRow": {
+   "place": "Menu > Models",
+   "name": "One model"
+  },
+  "surfaces/Engine.tsx#AutoTunePicker#select": {
+   "place": "Menu > Models",
+   "name": "Which model to tune"
+  },
+  "surfaces/Engine.tsx#JumpNav#data-jump": {
+   "place": "Menu > Models",
+   "name": "Jump to a part of the page"
+  },
+  "surfaces/Engine.tsx#UnifiedDisclosure#data-engine-toggle": {
+   "place": "Menu > Models",
+   "name": "A part of the page: open or close"
+  },
+  "surfaces/EngineAdmin.tsx#DeleteModelDialog#input": {
+   "place": "Menu > Models",
+   "name": "Delete its settings, too"
+  },
+  "surfaces/EngineAdmin.tsx#CleanUpMissing#Button": {
+   "place": "Menu > Models",
+   "name": "Tidy up missing models"
+  },
+  "surfaces/EngineAdmin.tsx#BudgetSection#Input": {
+   "place": "Menu > Models",
+   "name": "How much memory models may use"
+  },
+  "surfaces/EngineAnimation.tsx#EngineAnimation#data-anim-tab": {
+   "place": "Menu > Models",
+   "name": "The moving picture or the plain facts"
+  },
+  "surfaces/EngineAutoTune.tsx#EngineAutoTune#button": {
+   "place": "Menu > Models",
+   "name": "Models that were left out"
+  },
+  "surfaces/EngineAutoTune.tsx#EngineAutoTune#data-autotune-q5": {
+   "place": "Menu > Models",
+   "name": "Allow a smaller memory format"
+  },
+  "surfaces/EngineAutoTune.tsx#EngineAutoTune#data-autotune-budget": {
+   "place": "Menu > Models",
+   "name": "How long tuning may take"
+  },
+  "surfaces/EngineCalibration.tsx#EngineCalibration#data-calibration-budget": {
+   "place": "Menu > Models",
+   "name": "Memory for measuring"
+  },
+  "surfaces/EngineCalibration.tsx#EngineCalibration#data-calibration-confirm": {
+   "place": "Menu > Models",
+   "name": "I know that answers pause meanwhile"
+  },
+  "surfaces/EngineConnections.tsx#AccountCard#Input": {
+   "place": "Menu > Models",
+   "name": "Model of an account"
+  },
+  "surfaces/EngineConnections.tsx#AccountCard#Input~2": {
+   "place": "Menu > Models",
+   "name": "Memory size of an account"
+  },
+  "surfaces/EngineConnections.tsx#AccountCard#input": {
+   "place": "Menu > Models",
+   "name": "Share an account with everyone"
+  },
+  "surfaces/EngineConnections.tsx#MachinesPanel#Input": {
+   "place": "Menu > Models",
+   "name": "Name of a machine"
+  },
+  "surfaces/EngineDrawer.tsx#EngineDrawer#data-effort-option": {
+   "place": "Menu > Models",
+   "name": "How much it thinks"
+  },
+  "surfaces/EngineGet.tsx#ModelSearch#PlacementPicker": {
+   "place": "Menu > Models",
+   "name": "Where a model should run"
+  },
+  "surfaces/EngineGet.tsx#ModelSearch#data-approve-untrusted-confirm": {
+   "place": "Menu > Models",
+   "name": "I trust this source"
+  },
+  "surfaces/EngineGet.tsx#QuantRows#input": {
+   "place": "Menu > Models",
+   "name": "One size of a model"
+  },
+  "surfaces/EngineMachineControls.tsx#MachineRemoteControls#data-machine-port": {
+   "place": "Menu > Models",
+   "name": "Port of a machine"
+  },
+  "surfaces/EngineModelEstimate.tsx#EngineModelEstimate#data-estimate-kv": {
+   "place": "Menu > Models",
+   "name": "Memory format for the estimate"
+  },
+  "surfaces/EverythingFeed.tsx#InlineTaskLinks#data-feed-channel-link": {
+   "place": "Chat > channels",
+   "name": "Open a channel from the feed"
+  },
+  "surfaces/EverythingFeed.tsx#InlineTaskLinks#data-feed-task-link": {
+   "place": "Chat > channels",
+   "name": "Open a task from the feed"
+  },
+  "surfaces/EverythingFeed.tsx#EverythingFeed#data-feed-channel-link": {
+   "place": "Chat > channels",
+   "name": "Open the channel a task went to"
+  },
+  "surfaces/EverythingFeed.tsx#EverythingFeed#data-feed-channel-link~2": {
+   "place": "Chat > channels",
+   "name": "Open the channel a task went to"
+  },
+  "surfaces/EverythingFeed.tsx#EverythingFeed#input": {
+   "place": "Chat > channels",
+   "name": "Files for a message (the file window)"
+  },
+  "surfaces/EverythingFeed.tsx#EverythingFeed#data-draft-effort": {
+   "place": "Chat > channels",
+   "name": "How much a task may think"
+  },
+  "surfaces/EverythingFeed.tsx#EverythingFeed#data-agent-card": {
+   "place": "Chat > channels",
+   "name": "Assistants"
+  },
+  "surfaces/Make.tsx#MakeSurface#data-make-wikilink": {
+   "place": "Menu > Workspace > Make",
+   "name": "A page this one links to"
+  },
+  "surfaces/Make.tsx#MakeSurface#data-make-backlink": {
+   "place": "Menu > Workspace > Make",
+   "name": "A page that links here"
+  },
+  "surfaces/Make.tsx#MakeSurface#data-make-page-card": {
+   "place": "Menu > Workspace > Make",
+   "name": "Open one page"
+  },
+  "surfaces/Make.tsx#MakeSurface#data-make-card": {
+   "place": "Menu > Workspace > Make",
+   "name": "Something to start with"
+  },
+  "surfaces/Make.tsx#MakeSurface#button": {
+   "place": "Menu > Workspace > Make",
+   "name": "Open one channel"
+  },
+  "surfaces/ModelsHome.tsx#Act#data-home-act": {
+   "place": "Menu > Models",
+   "name": "A thing to do on Models"
+  },
+  "surfaces/ModelsHome.tsx#Group#data-home-group": {
+   "place": "Menu > Models",
+   "name": "A part of Models: open or close"
+  },
+  "surfaces/ModelsHome.tsx#Role#summary": {
+   "place": "Menu > Models",
+   "name": "Who answers for one role"
+  },
+  "surfaces/NovieChat.tsx#Box#data-novie-waits-line": {
+   "place": "Chat > the box",
+   "name": "Messages that wait: open or close"
+  },
+  "surfaces/NovieKeys.tsx#Card#data-novie-new-number": {
+   "place": "Menu > What opens her",
+   "name": "The number from the new device"
+  },
+  "surfaces/NoviePassword.tsx#Word#data-novie-word": {
+   "place": "Menu > What opens her",
+   "name": "Password for Novie"
+  },
+  "surfaces/NovieThings.tsx#NovieThingCards#data-novie-thing-card": {
+   "place": "Menu > Her place",
+   "name": "Something she shows you"
+  },
+  "surfaces/NovieThings.tsx#NovieThingsRailRows#data-novie-thing-row": {
+   "place": "Menu > Her place",
+   "name": "Something she shows you"
+  },
+  "surfaces/NovieWords.tsx#Message#data-novie-message": {
+   "place": "Chat",
+   "name": "One message"
+  },
+  "surfaces/OldChatGpt.tsx#OldChatGpt#data-old-move": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Move the old projects over"
+  },
+  "surfaces/ProjectCodeLine.tsx#ProjectCodeLine#data-project-code": {
+   "place": "Menu > Workspace > Projects",
+   "name": "This project's tasks in Code"
+  },
+  "surfaces/ProjectFiles.tsx#LinkedFoldersSection#button": {
+   "place": "Menu > Workspace > Projects",
+   "name": "One linked folder"
+  },
+  "surfaces/ProjectSkills.tsx#SkillsCard#SkillRow": {
+   "place": "Menu > Workspace > Projects",
+   "name": "One skill"
+  },
+  "surfaces/Projects.tsx#EditProjectDialog#data-project-icon-opt": {
+   "place": "Menu > Workspace > Projects",
+   "name": "Sign of a project"
+  },
+  "surfaces/ProviderDetail.tsx#CommitField#data-provider-field": {
+   "place": "Menu > Models",
+   "name": "A field of a service"
+  },
+  "surfaces/RunDetail.tsx#RunDetail#data-run-detail-channel": {
+   "place": "Inside a task",
+   "name": "The channel of a task"
+  },
+  "surfaces/SlotEditor.tsx#AdminRow#data-slot-enabled": {
+   "place": "Menu > Models",
+   "name": "This role on or off"
+  },
+  "surfaces/SlotEditor.tsx#AdminRow#data-slot-residency": {
+   "place": "Menu > Models",
+   "name": "When this model stays loaded"
+  },
+  "surfaces/SlotEditor.tsx#AdminRow#data-slot-pin": {
+   "place": "Menu > Models",
+   "name": "Which device it runs on"
+  },
+  "surfaces/SlotEditor.tsx#AdminRow#Input": {
+   "place": "Menu > Models",
+   "name": "From which difficulty on"
+  },
+  "surfaces/SlotEditor.tsx#AdminRow#Input~2": {
+   "place": "Menu > Models",
+   "name": "From which length on"
+  },
+  "surfaces/SlotEditor.tsx#AdminRow#data-slot-ttl": {
+   "place": "Menu > Models",
+   "name": "How long it stays loaded"
+  },
+  "surfaces/SlotEditor.tsx#AdminRow#Input~3": {
+   "place": "Menu > Models",
+   "name": "How long to wait for a change of models"
+  },
+  "surfaces/SlotEditor.tsx#AdminRow#Switch": {
+   "place": "Menu > Models",
+   "name": "You may choose yourself"
+  },
+  "surfaces/SpacePageEditor.tsx#SpacePageEditorRoute#BackLink": {
+   "place": "Menu > Workspace > Spaces",
+   "name": "Back to the Space"
+  },
+  "surfaces/SpacePageEditor.tsx#SpacePageEditorRoute#BackLink~2": {
+   "place": "Menu > Workspace > Spaces",
+   "name": "Back to the Space"
+  },
+  "surfaces/SpacePageEditor.tsx#PageEditor#BackLink": {
+   "place": "Menu > Workspace > Spaces",
+   "name": "Back to the Space"
+  },
+  "surfaces/SpacePageEditor.tsx#PageEditor#data-field-size": {
+   "place": "Menu > Workspace > Spaces",
+   "name": "Title of the page"
+  },
+  "surfaces/Spaces.tsx#SpacePages#PageItem": {
+   "place": "Menu > Workspace > Spaces",
+   "name": "One page of a Space"
+  },
+  "surfaces/TasksPanel.tsx#TaskRow#data-tasks-row-open": {
+   "place": "Tasks",
+   "name": "Open a task"
+  },
+  "surfaces/TasksPanel.tsx#TasksPanel#data-tasks-tab": {
+   "place": "Tasks",
+   "name": "A tab of the tasks"
+  },
+  "surfaces/TasksPanel.tsx#TasksPanel#data-tasks-filter": {
+   "place": "Tasks",
+   "name": "A filter of the tasks"
+  },
+  "surfaces/TasksPanel.tsx#TasksPanel#TaskRow": {
+   "place": "Tasks",
+   "name": "One important task"
+  },
+  "surfaces/TasksPanel.tsx#TasksPanel#TaskRow~2": {
+   "place": "Tasks",
+   "name": "One finished task"
+  },
+  "surfaces/TasksPanel.tsx#TasksPanel#TaskRow~3": {
+   "place": "Tasks",
+   "name": "One archived task"
+  },
+  "surfaces/space-parts.tsx#BackLink#Button": {
+   "place": "Menu > Workspace > Spaces",
+   "name": "Back"
+  },
+  "surfaces/space-parts.tsx#NameDialog#Input": {
+   "place": "Menu > Workspace > Spaces",
+   "name": "Name of the Space"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#shell.menu.close": {
+   "place": "Side bar (phone sheet)",
+   "name": "Close menu (logo)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#shell.menu.close~2": {
+   "place": "Side bar (phone sheet)",
+   "name": "Close menu (button)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#input": {
+   "place": "Side bar > Search",
+   "name": "Filter inside the current place (Find a day in Diary)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-next-place": {
+   "place": "Side bar (computer)",
+   "name": "Switch place (Diary, Chat, Novie, Tasks, Code)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#next.side.searchAll": {
+   "place": "Side bar > Foot",
+   "name": "Search everything"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#common.settings": {
+   "place": "Side bar > Foot",
+   "name": "Settings"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-next-line": {
+   "place": "Side bar > Foot",
+   "name": "Account (opens Settings > Account)"
+  },
+  "next/side/SidePlaces.tsx#Row#data-next-line": {
+   "place": "Side bar",
+   "name": "One place link row (Chat, Novie, Tasks, Code)"
+  },
+  "next/side/SidePlaces.tsx#DiaryRecentDays#data-next-line": {
+   "place": "Side bar > Diary",
+   "name": "Open one recent day (ISO date only, unlocked only)"
+  },
+  "next/side/SidePlaces.tsx#DiarySideBody#data-next-line": {
+   "place": "Side bar > Diary",
+   "name": "Today, Calendar, On this day, or Files"
+  },
+  "next/side/SidePlaces.tsx#CodeSideBody#projects.active.codeTask": {
+   "place": "Side bar > Code",
+   "name": "Open one active Code thread"
+  },
+  "next/side/SidePlaces.tsx#CodeSideBody#projects.active.codeTask~2": {
+   "place": "Side bar > Code",
+   "name": "Open one earlier Code thread"
+  },
+  "next/side/SidePlaces.tsx#SettingsSideBody#common.back": {
+   "place": "Side bar > Settings",
+   "name": "Back to the previous place"
+  },
+  "next/side/SidePlaces.tsx#SettingsSideBody#data-next-line": {
+   "place": "Side bar > Settings",
+   "name": "Open one Settings section"
+  },
+  "next/side/SidePlaces.tsx#SettingsSideBody#next.menu.today": {
+   "place": "Side bar > Settings",
+   "name": "Today’s Noevia"
+  }
+ },
+ "removed": {}
+}

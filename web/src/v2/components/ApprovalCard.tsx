@@ -41,6 +41,8 @@ type CardProps = {
   children?: ReactNode;
   /** The buttons, in one order everywhere: Approve, Deny, then the wider permission. */
   actions?: ReactNode;
+  /** What stands below, outside of what he reads: then that scrolls by itself, and neither an answer nor a line that is said there can ever lie over it. */
+  below?: ReactNode;
   /** A folded part was opened: the card got longer, and its end must be seen anew. */
   onOpened?: () => void;
   /** Leads to what he hasn't seen yet, for a card with a rule of its own. */
@@ -52,7 +54,7 @@ type CardProps = {
   className?: string;
 } & Omit<ComponentProps<'div'>, 'title' | 'children'>;
 
-export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', which = asks, start, children, actions, onOpened, lead, onMissed, note, className, ...rest }: CardProps) {
+export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', which = asks, start, children, below, actions, onOpened, lead, onMissed, note, className, ...rest }: CardProps) {
   const t = useT();
   const [folded, setFolded] = useState(0);
   /** How many folded parts he opened: each makes the card longer, and its end another one. */
@@ -82,15 +84,21 @@ export function ApprovalCard({ as: Tag = 'div', title, open = true, asks = '', w
     else showEnd(end.current, own.current);
   }, [leads]);
   const says = open && said?.which === which ? said.why : null;
-  return (
-    <Tell.Provider value={onMissed ?? tell}><Asked.Provider value={which}><Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reads ? { seen: seen === 'seen', way: goesOn ? way : undefined } : null}>
-    <Tag ref={card} {...rest} onMouseDown={keepWritingOnButtons} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('relative flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)} data-asks={open && which ? which : undefined}>
+  const reading = (
+    <>
       {(reads || start) && <span ref={start ?? own} data-request-start="" aria-hidden="true" className="-mb-3 block h-px" />}
       <div className="flex min-w-0 flex-col gap-2">
         {open && <p className="flex items-center gap-2 font-semibold text-warning"><ShieldAlert className="size-4 shrink-0" strokeWidth={1.75} aria-hidden /><span>{t('common.approvalNeeded')}</span></p>}
         <div className="min-w-0 break-words text-base leading-snug text-fg">{title}</div>
       </div>
       {children}
+    </>
+  );
+  return (
+    <Tell.Provider value={onMissed ?? tell}><Asked.Provider value={which}><Folding.Provider value={count}><Folded.Provider value={folded > 0}><Reading.Provider value={reads ? { seen: seen === 'seen', way: goesOn ? way : undefined } : null}>
+    <Tag ref={card} {...rest} onMouseDown={keepWritingOnButtons} {...(reads ? { tabIndex: -1 } : {})} data-approval={open ? 'open' : 'answered'} className={cn('relative flex min-w-0 flex-col gap-3 p-4 text-sm', open ? 'nv-approval' : 'rounded-lg bg-surface text-fg', className)} data-asks={open && which ? which : undefined}>
+      {below ? <div data-approval-reads="" tabIndex={0} className="flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto">{reading}</div> : reading}
+      {below}
       {reads && <span ref={end} data-request-end="" aria-hidden="true" className="-mt-3 block h-px" />}
       {/* The way there goes away once the end was seen: the focus stays with the card, not nowhere. */}
       {goesOn && <Button type="button" size="sm" variant="ghost" id={way} data-question-more="" className={cn(TOUCH, 'self-start')} onClick={(e) => { if (mayTakeFocus(e)) e.currentTarget.closest<HTMLElement>('[data-approval]')?.focus({ preventScroll: true }); if (seen === 'above') showStart(own.current, end.current); else showEnd(end.current, own.current); }}>{t(seen === 'above' ? 'common.beginsAbove' : 'common.goesOnBelow')}</Button>}

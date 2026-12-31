@@ -11,6 +11,7 @@ import { PASTE_MAX, takeOver, TOOLS, type Hand, type HandEnd, type HandState, ty
 import { watchScreen, type NoPicture, type ScreenState, type ScreenTools, type Watching } from '../data/novie-screen';
 import { useT } from '../i18n';
 import { formatTime } from '../i18n/format';
+import { HeaderEnd } from '../shell/HeaderEnd';
 import { MenuButton } from '../shell/MenuButton';
 import '../i18n/shell';
 import { TypeHere } from './NovieKeyboard';
@@ -31,7 +32,8 @@ const HINT_KEY = 'noevia.v2.her-screen-hint';
 const HINT_MS = 12_000;
 const firstTime = () => { if (safeLocal.get(HINT_KEY)) return false; safeLocal.set(HINT_KEY, '1'); return true; };
 
-export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handTools?: HandTools }) {
+/** `framed`: a header stands above it already, with the page's name and the way to the menu. */
+export function NovieComputer({ tools, handTools, framed = false, back = '' }: { tools?: ScreenTools; handTools?: HandTools; framed?: boolean; /** The words of the way back to the talk with her, beside the button while she has it. */ back?: string }) {
   const t = useT();
   const canTakeOver = useFeature('workspaceNovieHand').on;
   const [able] = useState(() => (handTools ?? TOOLS).able());
@@ -136,12 +138,12 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
 
   return (
     <section className="her-screen" data-novie-computer={state.at} data-has-it={who.at === 'hers' ? 'novie' : who.at} data-soon={soon ? '' : undefined} data-typing={typing ? '' : undefined}
-      data-touch={touch ? '' : undefined} data-full={full ? '' : undefined} data-own-swipe={full ? '' : undefined} aria-labelledby="her-screen-title"
+      data-touch={touch ? '' : undefined} data-full={full ? '' : undefined} data-own-swipe={full ? '' : undefined} data-framed={framed ? '' : undefined} aria-labelledby="her-screen-title"
       onKeyDown={(e) => { if (full && !mine && e.key === 'Escape') setFull(false); }}>
       <header className="her-screen-head">
-        <MenuButton />
+        {!framed && <MenuButton />}
         <div className="min-w-0 flex-1">
-          <h1 id="her-screen-title" className="truncate">Novie&#39;s computer</h1>
+          {framed ? <h2 id="her-screen-title" className="sr-only">Novie&#39;s computer</h2> : <h1 id="her-screen-title" className="truncate">Novie&#39;s computer</h1>}
           <p role="status" className="her-screen-line"><span aria-hidden className="contents"><StatusDot state={soon ? 'waiting' : live ? 'connected' : state.at === 'off' ? 'waiting' : 'idle'} /></span><span className="her-screen-long">{line}</span>{short && <span className="her-screen-short">{short}</span>}</p>
         </div>
         {touch && (
@@ -154,8 +156,9 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
             {near ? <ZoomOut /> : <ZoomIn />} <span className="her-screen-word">{t(near ? 'shell.novieComputer.showAll' : 'shell.novieComputer.zoomIn')}</span>
           </Button>
         )}
+        {!framed && <HeaderEnd />}
       </header>
-      <div ref={room} className="her-screen-room" style={shape} data-own-swipe="">
+      <div ref={room} className="her-screen-room" data-sky-cover={framed ? '' : undefined} style={shape} data-own-swipe="">
         <div className="her-screen-frame" style={frame} data-near={near && live ? '' : undefined} data-mine={mine ? '' : undefined} onClick={() => { if (live && !mine) setTip(Date.now()); }}
           // The picture takes every key, Tab too. This is the way out for somebody without a mouse.
           onKeyDownCapture={(e) => { if (mine && e.shiftKey && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); main.current?.focus(); } }}>
@@ -175,12 +178,13 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
           <span className="her-screen-tip" aria-live="polite" data-shown={tip && live && !mine ? '' : undefined}>{tip && live && !mine ? t('shell.novieComputer.onlyWatching') : ''}</span>
         </div>
       </div>
-      {buttons && (
+      {(buttons || (back && !mine && !full)) && (
         <div className="her-screen-act">
-          <Button ref={main} variant={mine ? 'brand' : 'default'} className="her-screen-go" aria-disabled={who.at === 'asking' || undefined}
+          {buttons && <Button ref={main} variant={mine ? 'brand' : 'default'} className="her-screen-go" aria-disabled={who.at === 'asking' || undefined}
             onClick={() => { if (who.at === 'hers') take(); else if (mine) giveBack(); }}>
             {t(mine ? 'shell.novieComputer.giveBack' : who.at === 'asking' ? 'shell.novieComputer.asking' : 'shell.novieComputer.takeOver')}
-          </Button>
+          </Button>}
+          {back && !mine && !full && <a href="#/agents" className="nx-chip her-screen-back" data-next-screen-back="">{back}</a>}
           {mine && <>
             <Button variant="secondary" className="her-screen-touch" aria-pressed={typing} onPointerDown={(e) => e.preventDefault()} onClick={() => { if (typing) keys.current?.blur(); else keys.current?.focus(); }}><Keyboard /> <span className="her-screen-word">{t('shell.novieComputer.keyboard')}</span></Button>
             <Button variant="secondary" aria-disabled={!live || undefined} onPointerDown={(e) => { if (typing) e.preventDefault(); }} onClick={() => void paste()}><ClipboardPaste /> <span className="her-screen-word">{t('shell.novieComputer.paste')}</span></Button>

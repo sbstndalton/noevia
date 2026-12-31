@@ -1,0 +1,26 @@
+/* The locked page of the new front (Locked.tsx), and today's boxes on it and on "What opens her" (next/menu/opens). Colours are look.css's and tokens.css's. */
+html[data-front="next"] .nx-lock { container: nx-lock / size; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
+/* The page runs on beneath the bars; the lock stands between them. Inside another page that page keeps them clear. */
+html[data-front="next"] .run[data-bare="runs"] > .nx-lock { padding-block: var(--bar-top, 0px) var(--bar-bottom, 0px) }
+html[data-front="next"] .nx-lock-middle { display: flex; flex: 1 0 auto; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-3); width: 100%; max-width: 440px; margin-inline: auto; padding: var(--sp-6) var(--sp-5); text-align: center }
+html[data-front="next"] .nx-lock-middle > .nx-title { text-wrap: balance }
+html[data-front="next"] .nx-lock-middle > .nx-subtitle { margin: 0 0 var(--sp-2); text-wrap: pretty }
+html[data-front="next"] .nx-lock-middle > .nx-subtitle:empty, html[data-front="next"] .nx-lock-why:empty { display: none }
+html[data-front="next"] .nx-lock-why { color: var(--danger); font-size: 0.875rem }
+html[data-front="next"] .nx-lock-key { color: var(--text-muted); font-size: 0.9375rem; line-height: 1.5; text-wrap: pretty }
+html[data-front="next"] .nx-lock-heard { margin: var(--sp-1) 0 0; color: var(--text-muted); font-size: 0.875rem; line-height: 1.45; text-wrap: pretty }
+html[data-front="next"] .nx-lock-ways { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2); width: 100%; min-width: 0 }
+html[data-front="next"] .nx-lock-middle > [data-novie-ask] { width: 100%; text-align: start }
+html[data-front="next"] .nx-lock-wait { margin: auto; padding: var(--sp-6); color: var(--text-muted) }
+html[data-front="next"] :is(.nx-lock, .nx-opens) .nt-why { color: var(--danger); font-size: 0.875rem }
+html[data-front="next"] .nx-lock .np-ended { width: 100%; padding: var(--sp-3) var(--sp-4); border-radius: var(--nx-radius-card); background: var(--nx-card); box-shadow: var(--nx-edge); text-wrap: pretty }
+/* On a phone on its side, and with large letters, the first word of advice would push the button out of sight: there it comes last. Asked of the page itself, because its `rem` grows with the letters and a window's doesn't. */
+@container nx-lock (max-height: 30rem) { .nx-lock-heard { order: 1 } }
+/* Today's buttons in the new look. Her question and the card of a new device keep their own ground. */
+html[data-front="next"] :is(.nx-lock, .nx-opens) [data-slot="button"]:not(.nx-btn, .np-eye, [data-novie-ask] *, [data-novie-new-device] *) { min-height: var(--tap); padding-inline: 14px; border-radius: var(--nx-radius-chip); background: var(--nx-on); box-shadow: var(--nx-edge); color: var(--text) }
+html[data-front="next"] :is(.nx-lock, .nx-opens) .np-form [data-slot="button"][type="submit"] { background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow) }
+html[data-front="next"] :is(.nx-lock, .nx-opens) .np-form { padding: var(--sp-4); border-radius: var(--nx-radius-card); background: var(--nx-card); box-shadow: var(--nx-edge) }
+/* Beside the phone it is one of two quiet ways, not the loud one. */
+html[data-front="next"] .nx-lock-ways > [data-slot="button"][data-novie-password]:not(.nx-btn) { background: transparent; box-shadow: none; color: var(--text-muted); font-size: 0.9375rem }
+/* With large letters its words go onto a second line instead of to the edges. */
+html[data-front="next"] .nx-lock-middle :is(.nx-btn, [data-slot="button"][data-novie-password]) { height: auto; max-width: 100%; padding-block: var(--sp-2); white-space: normal; text-wrap: balance }

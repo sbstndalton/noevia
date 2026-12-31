@@ -192,6 +192,14 @@ fn push(dir: &Path, envelope: Value) {
 }
 
 async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot::Sender<()>) {
+    boot_with(data_dir, snap_dir, &[]).await
+}
+
+async fn boot_with(
+    data_dir: &Path,
+    snap_dir: Option<&Path>,
+    extra: &[(&str, &str)],
+) -> (SocketAddr, oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let mut env: HashMap<String, String> = HashMap::from([
@@ -255,6 +263,11 @@ async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot:
                 "NOEVIA_NOVIE_TAB_HOST_KEY_FILE".into(),
                 secret("door-host", &host),
             ),
+            // Two accounts may try what is new (try_new.rs), one of them no administrator.
+            (
+                "NOEVIA_TRY_NEW_ACCOUNTS".into(),
+                format!("{OWNER_A}, {MEMBER}"),
+            ),
             // And speaking into its box (novie_tab/hear.rs).
             ("NOEVIA_NOVIE_HEAR".into(), "1".into()),
             (
@@ -271,6 +284,11 @@ async fn boot(data_dir: &Path, snap_dir: Option<&Path>) -> (SocketAddr, oneshot:
             ),
         ]);
     }
+    env.extend(
+        extra
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned())),
+    );
     let config = Config::from_lookup(|k| env.get(k).cloned()).unwrap();
     let app = noevia_server::App::new(config);
     // Register native feature context so GET /api/features answers 200 instead of 503.
@@ -361,6 +379,7 @@ async fn flag_off_returns_404_and_omits_feature_flag() {
     let v = f.json();
     assert_ne!(v["flags"]["workspaceNoviesPlace"], json!(true));
     assert!(!f.body.to_lowercase().contains("noviecomputer"));
+    assert!(!f.body.contains("tryNew"), "nobody may try what is new");
 }
 
 #[tokio::test]
@@ -676,6 +695,7 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
     assert_eq!(f.json()["flags"]["novieTab"], json!(true));
     assert_eq!(f.json()["flags"]["novieHears"], json!(true));
     assert_eq!(f.json()["flags"]["workspaceNovieHand"], json!(true));
+    assert_eq!(f.json()["flags"]["tryNew"], json!(true));
     let bearer = format!("Bearer {DEVICE_TOKEN}");
     for (name, value) in [
         ("Cookie", COOKIE_OTHER_ADMIN),
@@ -689,6 +709,8 @@ async fn untainted_whatwg_path_normalization_and_sibling_prefix() {
         for word in ["noviecomputer", "noviehand", "novietab", "noviehears"] {
             assert!(!said.contains(word), "{value}: {word}");
         }
+        // What is new is offered to whoever is on its list, administrator or not, and to nobody else.
+        assert_eq!(said.contains("trynew"), value == COOKIE_MEMBER, "{value}");
     }
 
     // Direct WHATWG mismatch without forbidden characters returns 400 from novies_place_routes
@@ -802,4 +824,219 @@ async fn parts_and_covered_text_over_http() {
     }
     let head = send(addr, "HEAD", shown, &[("Cookie", COOKIE_OWNER)]).await;
     assert_eq!((head.status, head.body.as_str()), (200, ""));
+}
+
+// The new page (next_page.rs): the named account in a browser session, and nobody else.
+
+/// Everybody who can ask: three browsers, the old shared token, an app's and a service's token, and nobody at all.
+fn askers() -> [(&'static str, String); 7] {
+    [
+        ("Cookie", COOKIE_OWNER.to_owned()),
+        ("Cookie", COOKIE_OTHER_ADMIN.to_owned()),
+        ("Cookie", COOKIE_MEMBER.to_owned()),
+        ("Authorization", format!("Bearer {LEGACY_TOKEN}")),
+        ("Authorization", format!("Bearer {DEVICE_TOKEN}")),
+        ("Authorization", format!("Bearer {SERVICE_TOKEN}")),
+        ("X-Nobody", "1".to_owned()),
+    ]
+}
+
+/// Who is named in the setting, and which of [`askers`] that is.
+const NAMED: [(&str, Option<usize>); 3] = [("", None), (OWNER_A, Some(0)), (MEMBER, Some(2))];
+
+/// The whole answer but its date.
+fn whole(r: &Reply) -> (u16, Vec<(String, String)>, String) {
+    let mut headers: Vec<(String, String)> = r
+        .headers
+        .iter()
+        .filter(|(k, _)| *k != "date")
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    headers.sort();
+    (r.status, headers, r.body.clone())
+}
+
+#[tokio::test]
+async fn the_new_page_is_told_to_the_one_named_account_only() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), false);
+    let everyone = askers();
+    let ask = |addr, at: usize| {
+        let (name, value) = everyone[at].clone();
+        async move { send(addr, "GET", "/api/features", &[(name, &value)]).await }
+    };
+
+    // What everybody is told without the setting.
+    let (addr, tx) = boot(data.path(), None).await;
+    let mut before = Vec::new();
+    for at in 0..everyone.len() {
+        let r = ask(addr, at).await;
+        assert!(!r.body.contains("nextPage"), "{at}: {}", r.body);
+        before.push((r.status, r.body));
+    }
+    // The browsers and the old shared token do get the list, so their refusals below mean something.
+    for (status, body) in before.iter().take(4) {
+        assert_eq!(*status, 200, "{body}");
+    }
+    drop(tx);
+
+    for (named, sees) in NAMED {
+        let setting = [("NOEVIA_NEXT_PAGE_ACCOUNT", named)];
+        let (addr, _tx) = boot_with(data.path(), None, &setting).await;
+        for (at, (status, body)) in before.iter().enumerate() {
+            let r = ask(addr, at).await;
+            assert_eq!(r.status, *status, "{named:?} {at}: {}", r.body);
+            if sees == Some(at) {
+                assert_eq!(r.json()["flags"]["nextPage"], json!(true), "{}", r.body);
+                // Nothing else in the answer changed.
+                let mut got = r.json();
+                got["flags"].as_object_mut().unwrap().remove("nextPage");
+                assert_eq!(got, serde_json::from_str::<Value>(body).unwrap());
+            } else {
+                assert!(!r.body.contains("nextPage"), "{named:?} {at}: {}", r.body);
+                if *status == 200 {
+                    assert_eq!(&r.body, body, "{named:?} {at}");
+                }
+            }
+        }
+    }
+}
+
+const TODAYS_PAGE: &str = "<!doctype html><title>today</title>";
+const NEW_PAGE: &str = "<!doctype html><title>the new one</title>";
+
+/// Every way of asking for the file by its name, beside the same way of asking for a name that is in no build.
+const SPELLINGS: [(&str, &str); 16] = [
+    ("/ui-next.html", "/ui-none.html"),
+    ("/ui-next.html?x=1", "/ui-none.html?x=1"),
+    ("/UI-NEXT.HTML", "/UI-NONE.HTML"),
+    ("/ui-next.html/", "/ui-none.html/"),
+    ("/ui-next.html.br", "/ui-none.html.br"),
+    ("/ui-next.html.gz", "/ui-none.html.gz"),
+    ("/ui-next%2Ehtml", "/ui-none%2Ehtml"),
+    ("/%75i-next.html", "/%75i-none.html"),
+    ("/%2Fui-next.html", "/%2Fui-none.html"),
+    ("/x%2F..%2Fui-next.html", "/x%2F..%2Fui-none.html"),
+    ("//ui-next.html", "//ui-none.html"),
+    ("/./ui-next.html", "/./ui-none.html"),
+    ("/x/../ui-next.html", "/x/../ui-none.html"),
+    ("/x/%2e%2e/ui-next.html", "/x/%2e%2e/ui-none.html"),
+    ("/x\\..\\ui-next.html", "/x\\..\\ui-none.html"),
+    ("/api/../ui-next.html", "/api/../ui-none.html"),
+];
+
+fn build() -> tempfile::TempDir {
+    let dist = tempfile::tempdir().unwrap();
+    for (name, text) in [("index.html", TODAYS_PAGE), ("ui-next.html", NEW_PAGE)] {
+        std::fs::write(dist.path().join(name), text).unwrap();
+    }
+    dist
+}
+
+async fn boot_page(data: &Path, dist: &Path, named: &str) -> (SocketAddr, oneshot::Sender<()>) {
+    let dist = dist.display().to_string();
+    let setting = [
+        ("NOEVIA_WEB_DIST", dist.as_str()),
+        ("NOEVIA_NEXT_PAGE_ACCOUNT", named),
+    ];
+    boot_with(data, None, &setting).await
+}
+
+/// The ways of asking that an answer can turn on: a browser's page load, a script's fetch, a tool's `HEAD` and a write.
+const WAYS: [(&str, &str); 4] = [
+    ("GET", "document"),
+    ("GET", "empty"),
+    ("HEAD", "document"),
+    ("POST", "empty"),
+];
+
+#[tokio::test]
+async fn next_answers_the_new_page_with_todays_headers() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), false);
+    let dist = build();
+    let (addr, _tx) = boot_page(data.path(), dist.path(), OWNER_A).await;
+    let me = [("Cookie", COOKIE_OWNER)];
+
+    let today = send(addr, "GET", "/", &me).await;
+    assert_eq!((today.status, today.body.as_str()), (200, TODAYS_PAGE));
+    for target in ["/next", "/next?_shell=2", "/ui-next.html"] {
+        let new = send(addr, "GET", target, &me).await;
+        assert_eq!((new.status, new.body.as_str()), (200, NEW_PAGE), "{target}");
+        assert_eq!(new.hdr("cache-control"), Some("no-store"), "{target}");
+        // Every header of today's page, with the same value but for what names the content.
+        let own = ["date", "etag", "content-length"];
+        let strip = |r: &Reply| {
+            let (_, mut headers, _) = whole(r);
+            headers.retain(|(k, _)| !own.contains(&k.as_str()));
+            headers
+        };
+        assert_eq!(strip(&new), strip(&today), "{target}");
+        assert!(new.hdr("etag").is_some(), "{target}");
+    }
+    let head = send(addr, "HEAD", "/next", &me).await;
+    assert_eq!((head.status, head.body.as_str()), (200, ""));
+    assert_eq!(
+        head.hdr("content-length"),
+        Some(NEW_PAGE.len().to_string().as_str())
+    );
+    // Only those two methods: anything else gets what it got.
+    let post = send(addr, "POST", "/next", &me).await;
+    assert!(!post.body.contains(NEW_PAGE), "{}", post.body);
+
+    // Before the build has the file, /next is an unknown address for him too.
+    std::fs::remove_file(dist.path().join("ui-next.html")).unwrap();
+    let headers = [("Cookie", COOKIE_OWNER), ("Sec-Fetch-Dest", "document")];
+    let gone = send(addr, "GET", "/next", &headers).await;
+    assert_eq!((gone.status, gone.body.as_str()), (404, TODAYS_PAGE));
+}
+
+#[tokio::test]
+async fn whoever_may_not_have_the_new_page_gets_what_an_unknown_address_gets() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), false);
+    let dist = build();
+    let everyone = askers();
+    let targets: Vec<(&str, &str)> = SPELLINGS
+        .into_iter()
+        .chain([("/next", "/nest"), ("/next?x=1", "/nest?x=1")])
+        .collect();
+    for (named, sees) in NAMED {
+        let (addr, _tx) = boot_page(data.path(), dist.path(), named).await;
+        for (at, (name, value)) in everyone.iter().enumerate() {
+            if sees == Some(at) {
+                continue;
+            }
+            for (method, dest) in WAYS {
+                let headers = [(*name, value.as_str()), ("Sec-Fetch-Dest", dest)];
+                for (asked, unknown) in &targets {
+                    let case = format!("{named:?} {at} {method} {dest} {asked}");
+                    let got = send(addr, method, asked, &headers).await;
+                    let want = send(addr, method, unknown, &headers).await;
+                    assert!(!got.body.contains("the new one"), "{case}: {}", got.body);
+                    assert_eq!(whole(&got), whole(&want), "{case}");
+                }
+            }
+        }
+    }
+    // The comparison is with something: a browser's page load of an unknown address is today's page as a 404.
+    let (addr, _tx) = boot_page(data.path(), dist.path(), "").await;
+    let headers = [("Cookie", COOKIE_OWNER), ("Sec-Fetch-Dest", "document")];
+    let r = send(addr, "GET", "/next", &headers).await;
+    assert_eq!((r.status, r.body.as_str()), (404, TODAYS_PAGE));
+}
+
+/// A browser whose account has read the Diary: what stays open to it is named (legacy_proxy.rs), and the new page is
+/// named there as today's is.
+#[tokio::test]
+async fn a_locked_account_still_gets_its_new_page() {
+    let data = tempfile::tempdir().unwrap();
+    seed(data.path(), true);
+    let dist = build();
+    let (addr, _tx) = boot_page(data.path(), dist.path(), OWNER_A).await;
+    let me = [("Cookie", COOKIE_OWNER), ("Sec-Fetch-Dest", "document")];
+    for target in ["/next", "/ui-next.html"] {
+        let r = send(addr, "GET", target, &me).await;
+        assert_eq!((r.status, r.body.as_str()), (200, NEW_PAGE), "{target}");
+    }
 }

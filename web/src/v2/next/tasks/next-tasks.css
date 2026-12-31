@@ -1,0 +1,262 @@
+/* Tasks in the new front end (NextTasks.tsx, Schedules.tsx): ported line by line from concept noevia.html v61 + noevia-look.css (data-g=d).
+ * Uses only existing tokens from tokens.css / look.css (no hard-coded colours). */
+.nxt { position: relative; isolation: isolate; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.nxt-ws { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.nxt-list, .nxt-one { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+
+/* What scrolls runs on under the box (.run-foot) and has faded out before that ends: the frame does it (next/frame.css, data-sky-scroll). */
+.nxt-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.nxt-board-page {
+  width: 100%;
+  max-width: none;
+  padding: 14px max(16px, calc((100% - 680px) / 2)) 18px;
+}
+.nxt-head { margin: 0; }
+.nxt-big {
+  margin: 0;
+  font-family: var(--display-font);
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.1;
+  text-shadow: var(--nx-text-glow);
+}
+.nxt-sub { margin: 4px 0 14px; color: var(--text-muted); }
+@media (max-height: 620px) {
+  .nxt-big { font-size: 1.625rem; }
+}
+
+/* Concept .find + .find input */
+.nxt-find { display: flex; gap: 8px; margin: 0 0 8px; }
+.nxt-search {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  padding: 0 14px;
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font: inherit;
+}
+.nxt-search::placeholder { color: var(--text-muted); opacity: 1; }
+.nxt-plan { margin-top: 8px; }
+
+/* Concept .board .cols */
+.nxt-cols { display: block; }
+.nxt-col { min-width: 0; }
+html[data-front="next"] .nxt-h2 {
+  margin: 20px 0 4px;
+  font-family: var(--display-font);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.1;
+  text-shadow: var(--nx-text-glow);
+}
+
+/* Concept .g .group */
+.nxt-group {
+  display: block;
+  position: relative;
+  isolation: isolate;
+  list-style: none;
+  border-radius: var(--nx-radius-card);
+  padding: 2px 14px;
+  margin: 8px -4px 4px;
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+}
+.nxt-group > li { list-style: none; margin: 0; padding: 0; }
+.nxt-group > li:last-child > .nxt-row,
+.nxt-group > li:last-child > .nxt-row-acts { border-bottom-color: transparent; }
+
+/* Concept .row, .seat, .row[aria-current] */
+.nxt-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr);
+  gap: 0 12px;
+  align-items: baseline;
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 0;
+  border: 0;
+  border-bottom: 1px solid var(--nx-line);
+  background: transparent;
+  text-align: start;
+  color: var(--text);
+}
+.nxt-row-static { border-bottom-color: transparent; padding-bottom: 4px; }
+.nxt-row > .nxt-seat {
+  grid-column: 1;
+  grid-row: 1;
+  width: 3px;
+  height: 15px;
+  border-radius: var(--nx-radius-mark);
+  align-self: center;
+  justify-self: center;
+}
+.nxt-seat[data-state="waiting"],
+.nxt-seat[data-state="done"] { opacity: 0.35; }
+.nxt-seat[data-state="needs"] {
+  background: var(--warning);
+  opacity: 1;
+  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--warning) 60%, transparent);
+}
+.nxt-seat[data-state="ready"] {
+  background: var(--success);
+  opacity: 1;
+  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--success) 60%, transparent);
+}
+.nxt-row-b {
+  grid-column: 2;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.nxt-row-small {
+  grid-column: 2;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+/* Her question stands whole; anything else keeps to two lines. */
+.nxt-row-small + .nxt-row-small:not([data-whole]) {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.nxt-row[aria-current="true"] {
+  background: var(--nx-on2);
+  border-radius: var(--nx-radius-chip);
+  margin: 2px -8px;
+  width: calc(100% + 16px);
+  padding-inline: 8px;
+  border-bottom-color: transparent;
+}
+.nxt-planned { padding: 0; }
+.nxt-row-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 0 10px 22px;
+  border-bottom: 1px solid var(--nx-line);
+}
+
+/* Concept one task (.tv, .tk, .ask, .acts) */
+/* Inside a task the words begin higher (.intask). */
+html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px); }
+.nxt-tv { width: 100%; max-width: 760px; margin-inline: auto; padding: 14px max(16px, calc((100% - 680px) / 2)) 18px; }
+/* Where the stage has its row, --start stands in the place of the page's own room at the top. Without a picture (data-sky-on) the first line begins below the fade under the header (34px, frame.css). */
+.nxt-board-page:has(> [data-sky-stage]), .nxt-tv:has(> [data-sky-stage]) { padding-top: 34px; }
+[data-sky-on] :is(.nxt-board-page, .nxt-tv):has(> [data-sky-stage]) { padding-top: 0; }
+.nxt-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 10px;
+}
+.nxt-count { color: var(--text-muted); font-size: 0.875rem; }
+.nxt-name {
+  margin: 0;
+  font-family: var(--display-font);
+  font-size: 1.6875rem;
+  line-height: 1.14;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  outline: none;
+}
+.nxt-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 5px 0 12px;
+  color: var(--text-muted);
+}
+.nxt-em { font-style: normal; font-weight: 600; color: var(--text); }
+.nxt-em[data-state="needs_you"] { color: var(--warning); }
+.nxt-em[data-state="ready"] { color: var(--success); }
+.nxt-em[data-state="waiting"],
+.nxt-em[data-state="done"] { color: var(--text-muted); }
+.nxt-line { margin: 0 0 12px; }
+.nxt-later { margin: 0 0 12px; color: var(--text-muted); font-size: 0.875rem; }
+.nxt-no-line { width: 100%; max-width: var(--prose-max); margin: 0 auto 8px; padding-inline: 16px; }
+.nxt-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+html[data-front="next"] .nxt-ask {
+  padding: 10px 14px 12px;
+  margin-bottom: 14px;
+}
+.nxt-ask > h2 {
+  margin: 0 0 2px;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-weight: 600;
+}
+.nxt-ask .nxt-acts { margin: 8px 0 0; }
+/* The page is a `.nt` too, so that her question gets the clothes it has in the talk (next/chat/question.css). What scrolls keeps its own distance from the header. */
+html[data-front="next"] .nt.nxt { padding-block: 0; }
+html[data-front="next"] .nxt > .nt-foot-run > .nt-docked ~ * { display: none; }
+html[data-front="next"]:root .nt.nxt .nt-docked.nv-approval { padding-bottom: 14px; }
+.nxt-foot {
+  width: 100%;
+  max-width: var(--prose-max);
+  margin-inline: auto;
+  padding: 8px 16px 16px;
+}
+
+/* The message box is the look's (.nx-box), as in Chat; here only that it grows with his words. */
+html[data-front="next"] .nxt-box .nx-box-row { align-items: flex-end; }
+html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, calc(var(--visible-viewport-height, 100dvh) * 0.4)); padding: 10px; overflow-y: auto; line-height: 1.5; }
+
+/* No word here is pink: what folds out or leads on stands back. */
+html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: var(--text-muted); }
+
+/* Beside the talk (TasksBeside): one narrow column, whatever the width of the window. */
+.nxt-beside-name { margin: 4px 0; text-shadow: var(--nx-text-glow); font-family: var(--display-font); font-size: 1.375rem; font-weight: 600; line-height: 1.1; }
+.nxt-beside .nxt-cols { display: block; }
+.nxt-beside .nxt-board-page { padding-inline: 16px; }
+
+/* Concept responsive split: phone shows one view; desktop shows multi-column board or list beside task. */
+.nxt[data-inside] .nxt-list { display: none; }
+@media (min-width: 900px) {
+  .nxt-board-page { padding-inline: 24px; }
+  .nxt-cols {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+    gap: 0 26px;
+    align-items: start;
+  }
+  .nxt[data-inside] .nxt-ws {
+    display: grid;
+    grid-template-columns: minmax(230px, 290px) minmax(0, 760px);
+    gap: 0 28px;
+    padding-inline: 24px;
+  }
+  .nxt[data-inside] .nxt-list { display: flex; }
+  /* Beside an open task only the groups; a search that is open keeps its way to be closed. */
+  .nxt[data-inside] .nxt-chips:not(:has([aria-expanded="true"])) { display: none; }
+  .nxt[data-inside] .nxt-cols { display: block; }
+  /* The list begins as far down as the task beside it: the picture is over both. */
+  [data-sky-on] .nxt-list .nxt-board-page:not(:has(> [data-sky-stage]), .nxt-beside *) { padding-top: var(--start); }
+  html[data-front="next"] .nxt[data-inside] .nxt-cols > :first-child > .nxt-h2 { margin-top: 4px; }
+  /* The cards reach 4 px over the edge of their words on both sides. */
+  .nxt[data-inside] .nxt-list { margin-inline: -4px; }
+  .nxt[data-inside] .nxt-board-page { padding-inline: 4px; }
+  .nxt[data-inside] .nxt-tv { padding-inline: 4px; }
+  .nxt[data-inside] .nxt-big,
+  .nxt[data-inside] .nxt-sub { display: none; }
+}
