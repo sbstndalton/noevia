@@ -5,15 +5,16 @@
 import { createContext, useState, type ReactNode } from 'react';
 import { useHer } from '../../data/novie-mood';
 import { useBehindHer } from '../../lib/dots/shown';
-import type { SceneName } from '../../lib/dots/pictures';
 import type { ToolCallView } from '../../../shared/types';
-import { Sky } from '../Sky';
+import { Sky, type SkyPicture } from '../Sky';
 import { SkyRoom } from '../sky-room';
 import '../menu/menu.css';
 
+type ChatScene = Exclude<SkyPicture, 'moon' | 'last'>;
+
 export interface ChatSkyState {
   writing: boolean;
-  picture: SceneName | null;
+  picture: ChatScene | null;
   asks: string | null;
 }
 
@@ -32,7 +33,7 @@ export function chatToolScene(
   calls: readonly ToolCallView[] | undefined,
   streaming: boolean,
   hasReasoning: boolean,
-): SceneName | null {
+): ChatScene | null {
   if (calls?.some((c) => c.status === 'pending')) return null;
   if (!streaming) return null;
   if (calls?.length) {
@@ -56,9 +57,9 @@ export function NextChatGround({ children }: { children: ReactNode }) {
   const her = useBehindHer();
   const [sky, setSky] = useState<ChatSkyState>({ writing: false, picture: null, asks: null });
   const [header, setHeader] = useState<ChatHeaderState | null>(null);
-  const quietPic: SceneName = her.picture === 'rest' ? 'planet' : her.picture;
+  const quietPic: ChatScene = her.picture === 'rest' ? 'planet' : her.picture;
   const asking = Boolean(sky.asks);
-  const activePic: SceneName = asking ? quietPic : sky.writing ? (sky.picture ?? 'write') : quietPic;
+  const activePic: ChatScene = asking ? quietPic : sky.writing ? (sky.picture ?? 'write') : quietPic;
   // Novie's lock is hers, not Chat's: in a quiet model chat Saturn turns (still only while an approval waits — Chat's or Novie's — or under reduced motion).
   const activeWorks = asking || herState.asks ? false : sky.writing ? true : activePic === 'planet' ? true : (!her.between && her.works);
   const activeCalm = asking || herState.asks ? false : sky.writing ? false : !!her.between;
