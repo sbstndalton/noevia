@@ -34,9 +34,19 @@ pub struct PageReader {
     skip: u64,
     /// The start of a message whose length is not known yet; never more than eight bytes.
     head: Vec<u8>,
+    /// When true, keys (4), pointer (5), and clipboard (6) are refused as errors instead of skipped.
+    strict: bool,
 }
 
 impl PageReader {
+    /// Strict view-only reader for the screen card: rejects keys, pointer, and clipboard messages.
+    pub fn strict() -> Self {
+        PageReader {
+            strict: true,
+            ..Self::default()
+        }
+    }
+
     /// How many times the page said it is ready for the next picture. That is all that is ever learned from it.
     pub fn feed(&mut self, bytes: &[u8]) -> Result<u32, Unknown> {
         let mut ready = 0u32;
@@ -78,16 +88,16 @@ impl PageReader {
             [2] | [2, _] | [2, _, _] => return Ok(false), // encodings: length still coming
             [2, _, a, b] => u64::from(u16::from_be_bytes([a, b])) * 4,
             [3] => 9, // ready for the next picture
-            [4] => 7, // a key
-            [5] => 5, // the pointer
-            [6, _, _, _, a, b, c, d] => {
+            [4] if !self.strict => 7, // a key
+            [5] if !self.strict => 5, // the pointer
+            [6, _, _, _, a, b, c, d] if !self.strict => {
                 let len = i32::from_be_bytes([a, b, c, d]).unsigned_abs();
                 if len > CLIPBOARD_MAX {
                     return Err(Unknown);
                 }
                 u64::from(len)
             }
-            [6, ..] => return Ok(false), // clipboard: length still coming
+            [6, ..] if !self.strict => return Ok(false), // clipboard: length still coming
             _ => return Err(Unknown),
         };
         let ready = self.head.first() == Some(&3);
@@ -173,6 +183,27 @@ mod tests {
         let mut long = vec![6, 0, 0, 0];
         long.extend_from_slice(&(CLIPBOARD_MAX + 1).to_be_bytes());
         assert_eq!(opened().feed(&long), Err(Unknown));
+    }
+
+    #[test]
+    fn strict_reader_refuses_key_pointer_and_clipboard() {
+        let mut p = PageReader::strict();
+        assert_eq!(p.feed(OPENING), Ok(0));
+        assert_eq!(
+            p.feed(&[vec![0, 0, 0, 0], PIXEL_FORMAT.to_vec()].concat()),
+            Ok(0)
+        );
+        assert_eq!(p.feed(&[2, 0, 0, 1, 0, 0, 0, 7]), Ok(0));
+        assert_eq!(p.feed(&READY), Ok(1));
+        for forbidden in [
+            vec![4, 1, 0, 0, 0, 0, 0, b'k'],
+            vec![5, 1, 0, 10, 0, 20],
+            clipboard(b"hi"),
+        ] {
+            let mut s = PageReader::strict();
+            assert_eq!(s.feed(OPENING), Ok(0));
+            assert_eq!(s.feed(&forbidden), Err(Unknown), "{forbidden:?}");
+        }
     }
 
     #[test]

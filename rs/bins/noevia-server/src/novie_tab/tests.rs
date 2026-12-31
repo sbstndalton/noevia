@@ -258,8 +258,11 @@ async fn the_examples_of_the_format_are_understood() {
             "drop" => "drop",
             "file" => "file",
             "picture" => "picture",
+            "choices" => "choices",
+            "choose" => "choose",
             "made" => "made",
             "add_key" => "add_key",
+            "log" => "log",
             "password" => "password",
             "sessions" => "sessions",
             "things" => "things",
@@ -353,7 +356,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["why"], line["why"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 27);
+    assert_eq!(words.len(), 28);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -1120,6 +1123,41 @@ fn a_file_is_named_once_and_whole() {
     ] {
         assert!(Named::of(&bad).is_none(), "{bad}");
     }
+}
+
+/// Choices that aren't the format are left out whole, and the model never comes along.
+#[test]
+fn a_choice_that_cannot_be_read_is_not_shown() {
+    let read = |v: Value| {
+        let Event::Choices { thinking } = serde_json::from_value(v).unwrap() else {
+            unreachable!()
+        };
+        json!(thinking)
+    };
+    let model = json!({"now": "MARKER", "name": "MARKER", "list": [], "holds": "everywhere"});
+    let good = json!({"now": "low", "list": ["off", "low"], "holds": "talk", "rereads": true});
+    let mut more = good.clone();
+    more["why"] = json!("MARKER");
+    assert_eq!(
+        read(
+            json!({"event": "choices", "model": model, "thinking": more, "permissions": {"now": "MARKER"}})
+        ),
+        good
+    );
+    for (field, bad) in [
+        ("now", json!("a level")),
+        ("now", json!("x".repeat(21))),
+        ("list", json!(["off", ""])),
+        ("list", json!(["off", "<b>"])),
+        ("holds", json!("sometimes")),
+        ("rereads", json!("yes")),
+    ] {
+        let mut thinking = good.clone();
+        thinking[field] = bad;
+        let said = read(json!({"event": "choices", "model": model, "thinking": thinking}));
+        assert_eq!(said, Value::Null, "{field}");
+    }
+    assert_eq!(read(json!({"event": "choices"})), Value::Null);
 }
 
 /// What goes on by itself ends by itself: with its answer, or after its time when her door hangs, and gives its place back.

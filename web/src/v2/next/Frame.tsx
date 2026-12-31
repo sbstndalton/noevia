@@ -109,7 +109,11 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
 /** A wide screen has no drawer: the per-place side bar stands at the side (236 px), always. */
 export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lines: HerLinesProps }) {
   const t = useT();
-  const tasksCount = [...nav.menu.first, ...(nav.menu.second ?? [])].find((p) => p.id === 'tasks')?.count ?? null;
+  const allPlaces = [...nav.menu.first, ...(nav.menu.second ?? [])];
+  const tasksCount = allPlaces.find((p) => p.id === 'tasks')?.count ?? null;
+  const codePlace = allPlaces.find((p) => p.id === 'code');
+  const codeCount = codePlace?.count ?? null;
+  const codeUnknown = Boolean(codePlace?.unknown);
   const page = useSurface();
   const sub = useHashParts();
   const app = workspaceFromHash(useHash());
@@ -121,7 +125,17 @@ export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lin
   void onPick;
   return (
     <aside className="nx-bar nx-side print:hidden" data-next-side="" data-sky-glass="thick" aria-label={t('shell.nav.main')}>
-      <HerLines {...lines} places={{ ...lines.places, code: hasCode }} page={sidePage} sub={sideSub} app={sideApp} side />
+      <HerLines
+        {...lines}
+        places={{ ...lines.places, code: hasCode }}
+        tasksCount={tasksCount}
+        codeCount={codeCount}
+        codeUnknown={codeUnknown}
+        page={sidePage}
+        sub={sideSub}
+        app={sideApp}
+        side
+      />
       {tasksCount !== null && <span className="sr-only" data-side-tasks-count={tasksCount} />}
     </aside>
   );

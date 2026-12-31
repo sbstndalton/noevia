@@ -1633,12 +1633,12 @@ export function ModelPicker({ project = null, chatModel, className, statusText, 
   const label = own ? (effort ? t('chat.model.ariaThisChatEffort', { name, effort }) : t('chat.model.ariaThisChat', { name }))
     : effort ? t('chat.model.ariaEffort', { name, effort }) : t('chat.model.aria', { name });
   const tag = own ? t('chat.model.chipThisChat') : undefined;
-  const shownName = statusText || name;
+  const shownName = headerLine ? name : (statusText || name);
   const shownTag = statusText ? undefined : tag;
-  const shownLevel = statusText ? '' : effort;
+  const shownLevel = headerLine ? effort : (statusText ? '' : effort);
   const shownLabel = statusText ? `${statusText} — ${label}` : label;
   return (
-    <ModelMenu label={shownLabel} name={shownName} tag={shownTag} level={shownLevel} title={t('chat.model.title')} hint={t('chat.model.drawerHint')} className={className} headerLine={headerLine}>
+    <ModelMenu label={shownLabel} name={shownName} tag={shownTag} level={shownLevel} statusText={headerLine ? statusText : undefined} title={t('chat.model.title')} hint={t('chat.model.drawerHint')} className={className} headerLine={headerLine}>
       {(isMobile, done) => <PickerList project={project} chatModel={chatModel} isMobile={isMobile} onDone={done} />}
     </ModelMenu>
   );

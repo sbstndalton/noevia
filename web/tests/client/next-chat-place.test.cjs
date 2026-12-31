@@ -84,6 +84,66 @@ test('ContextMeter hides below 70% in /next chat when not compactable, shows fro
   });
 });
 
+test('ContextMemoryMenuSection exposes Chat memory breakdown and Compact below 70% and when unmeasured', async () => {
+  const makeState = (view, compactable = false) => ({
+    show: true,
+    compactable,
+    busy: false,
+    status: '',
+    failed: false,
+    compact: async () => false,
+    view,
+  });
+  const lowView = {
+    level: 'ok',
+    percent: 38,
+    used: 3800,
+    meter: { limit: 10000, reserve: 1000, safety: 500, threshold: 7500, parts: [{ name: 'Conversation', tokens: 2300 }], compactedAt: null, covered: 0 },
+  };
+  await withDom(server, { role: 'admin', hash: '#/chat/c1' }, async (d) => {
+    const { ContextMemoryMenuSection } = await d.ssr('/src/v2/components/ContextMeter.tsx');
+    await d.mount(d.React.createElement(ContextMemoryMenuSection, { state: makeState(lowView, true) }));
+    const rootEl = d.q('[data-context-memory-menu="ok"]');
+    assert.ok(rootEl, 'menu section shown at 38%');
+    assert.equal(d.q('[data-context-memory-details]'), null, 'details collapsed initially');
+    await d.click(rootEl.querySelector('button[aria-expanded]'));
+    assert.ok(d.q('[data-context-memory-details]'), 'details expanded after click');
+    assert.ok(rootEl.querySelector('button:not([aria-expanded])'), 'Compact button shown when compactable');
+
+    await d.mount(d.React.createElement(ContextMemoryMenuSection, { state: makeState(null, false) }));
+    assert.ok(d.q('[data-context-memory-menu="ok"]'), 'menu section shown when unmeasured');
+  });
+});
+
+test('ModelMenu keeps model name beside statusText on desktop headerLine', async () => {
+  await withDom(server, { role: 'admin', hash: '#/chat/c1' }, async (d) => {
+    const { ModelMenu } = await d.ssr('/src/v2/components/ModelMenu.tsx');
+    await d.mount(d.React.createElement(ModelMenu, {
+      label: 'Writing — Auto',
+      name: 'Auto',
+      level: 'High',
+      statusText: 'Writing',
+      title: 'Model',
+      hint: 'Pick a model',
+      headerLine: true,
+      children: () => null,
+    }));
+    const btn = d.q('.nx-chat-model-btn');
+    assert.ok(btn, 'header model button rendered');
+    assert.match(btn.textContent, /Writing · Auto/, `expected "Writing · Auto", got ${btn.textContent}`);
+  });
+});
+
+test('round1-chat CSS invariants: 1.45 reply paragraph line-height, heavy + matching Novie, and visible Novie attached file info', () => {
+  const modelCss = read('src/v2/next/rooms/model-chat.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.match(modelCss, /\.msg-a \.markdown-preview p\s*\{[^}]*line-height:\s*1\.45/);
+  assert.match(modelCss, /\.nxr-plus\s*\{[^}]*font-size:\s*1\.5rem;[^}]*font-weight:\s*400;[^}]*line-height:\s*1/);
+  const novieCss = read('src/v2/next/chat/chat.css').replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(novieCss, /\[data-novie-file="there"\]\s*:is\(small,\s*svg\.size-5\)\s*\{\s*display:\s*none/);
+  const chatSrc = read('src/v2/surfaces/Chat.tsx');
+  assert.match(chatSrc, /compose=\{empty \? undefined : \(\) => go\('chat'\)\}/);
+});
+
 test('model-chat.css stays scoped to /next and enforces guard and look invariants', () => {
   const css = read('src/v2/next/rooms/model-chat.css');
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
