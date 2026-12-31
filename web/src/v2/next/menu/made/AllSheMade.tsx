@@ -1,10 +1,10 @@
 // Everything Novie gave him, the newest first: from the talk, from older ones and from his tasks. Each opens and is saved as under her message (surfaces/NovieMade.tsx). The list is read at her door
 // each time and lives in this page only while it is open: nothing of it is kept in the browser. What isn't for this list her door leaves out, and says nothing of it; neither does the page.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { novieTabOf, type NovieTab } from '../../../data/novie-tab';
-import type { Given, GivenPage } from '../../../data/novie-made';
+import { LOOKS, type GivenPage, type Made } from '../../../data/novie-made';
 import { useTasksOf } from '../../../data/novie-tasks';
-import { NovieMadeOne, NovieMadeOpen } from '../../../surfaces/NovieMade';
+import { NovieMadeOpen, NovieMadeTile } from '../../../surfaces/NovieMade';
 import { goPath } from '../../../shell/routes';
 import { TASKS_SUB } from '../../../shell/nav-list';
 import { useT } from '../../../i18n';
@@ -25,6 +25,7 @@ export function joined(old: GivenPage, now: GivenPage): GivenPage {
 
 export function AllSheMade({ userId, tab }: { userId: string; /** Only a test gives one. */ tab?: Pick<NovieTab, 'made' | 'tasks'> }) {
   const t = useT(), { made: store, tasks } = tab ?? novieTabOf(userId), hasTasks = useTasksOf(tasks).on, [seen, setSeen] = useState<Seen>({ how: 'loading' }), list = useRef<HTMLUListElement>(null), going = useRef<AbortController | null>(null), now = useRef(seen), goes = useRef(false);
+  const { peeks, missed } = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   now.current = seen;
   // The button he pressed is gone with the list that began again: the focus goes to the new one.
   useEffect(() => { if (goes.current && list.current) { goes.current = false; list.current.focus({ preventScroll: true }); } }, [seen]);
@@ -54,23 +55,77 @@ export function AllSheMade({ userId, tab }: { userId: string; /** Only a test gi
   };
   useEffect(() => {
     void begin(false);
-    const back = () => { if (document.visibilityState === 'visible') void begin(true); };
+    const back = () => { const here = document.visibilityState === 'visible'; store.restPeeks(!here); if (here) void begin(true); };
     document.addEventListener('visibilitychange', back);
-    return () => { document.removeEventListener('visibilitychange', back); going.current?.abort(); };
+    store.restPeeks(document.visibilityState !== 'visible');
+    // The small pictures are for this visit: they go when he does.
+    return () => { document.removeEventListener('visibilitychange', back); going.current?.abort(); store.peekAll(false); };
   }, [store]);
   const page = seen.how === 'here' ? seen.page : null;
+  const byId = page ? new Map(page.list.map((g) => [g.made, g])) : null;
+  const extra = (it: Made) => {
+    const given = byId?.get(it.made);
+    if (!given) return undefined;
+    return {
+      about: <time dateTime={given.at}>{formatDateTime(new Date(given.at))}</time>,
+      acts: hasTasks && given.task ? (
+        <a
+          href={`#/agents/${TASKS_SUB}/${given.task}`}
+          className="nx-chip"
+          data-next-made-task=""
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            store.shut();
+            goPath('agents', TASKS_SUB, given.task!);
+          }}
+        >
+          {t('nextMenu.made.inTask')}
+        </a>
+      ) : undefined,
+    };
+  };
   return (
     <section aria-label={t('novie.made.list')} data-next-made-hers={seen.how}>
-      <NovieMadeOpen store={store} />
+      <NovieMadeOpen store={store} extra={extra} />
       <div role="status">
         {seen.how === 'loading' && <p className="nx-empty">{t('nextMenu.made.loading')}</p>}
         {page?.complete && !page.list.length && <p className="nx-empty" data-next-made-nothing="">{t('nextMenu.made.nothing')}</p>}
       </div>
       {seen.how === 'lost' && <Unknown again={() => void begin(false)} />}
       {seen.how === 'none' && <div><p className="nx-prose m-0">{t('nextMenu.made.inTalks')}</p><div className="nx-actions"><a href="#/agents" className="nx-btn" data-next-made-open-chat="">{t('rail.hers.talk')}</a></div></div>}
+      {page?.list.some((x) => !x.gone && LOOKS[x.type] === 'picture') && (
+        <div className="nx-actions"><button type="button" className="nx-chip" data-next-made-pictures={peeks ? 'on' : 'off'} onClick={() => store.peekAll(!peeks)}>{t(peeks ? 'nextMenu.made.hidePictures' : 'nextMenu.made.showPictures')}</button></div>
+      )}
+      <div role="status">{peeks && missed && <p className="nx-empty" data-next-made-missed="">{t('nextMenu.made.picturesMissed')}</p>}</div>
       {!!page?.list.length && (
-        <ul ref={list} tabIndex={-1} className="nt-made nxm-made" data-sky-glass="" aria-label={t('novie.made.list')}>
-          {page.list.map((it) => <NovieMadeOne key={it.made} it={it} gone={it.gone} store={store}><Where it={it} task={hasTasks ? it.task : null} /></NovieMadeOne>)}
+        <ul ref={list} tabIndex={-1} className="nxm-grid nxm-made" data-sky-glass="" aria-label={t('novie.made.list')}>
+          {page.list.map((it) => (
+            <NovieMadeTile
+              key={it.made}
+              it={it}
+              gone={it.gone}
+              store={store}
+              goneFooter={(
+                <p className="nt-made-says nxm-where">
+                  <time dateTime={it.at}>{formatDateTime(new Date(it.at))}</time>
+                  {hasTasks && it.task && (
+                    <a
+                      href={`#/agents/${TASKS_SUB}/${it.task}`}
+                      data-next-made-task=""
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        goPath('agents', TASKS_SUB, it.task!);
+                      }}
+                    >
+                      {t('nextMenu.made.inTask')}
+                    </a>
+                  )}
+                </p>
+              )}
+            />
+          ))}
         </ul>
       )}
       {page?.older && <div className="nx-actions"><button type="button" className="nx-btn" data-next-made-more="" aria-disabled={seen.how === 'here' && seen.more === 'loading' || undefined} onClick={() => { if (seen.how === 'here' && seen.more !== 'loading') void further(page); }}>{t('nextMenu.made.more')}</button></div>}
@@ -84,13 +139,4 @@ export function AllSheMade({ userId, tab }: { userId: string; /** Only a test gi
 function Unknown({ again }: { again: () => void }) {
   const t = useT();
   return <div className="nx-unknown" role="alert" data-next-made-lost=""><p className="nx-row-title m-0">{t('nextMenu.made.unknown')}</p><div className="nx-actions"><button type="button" className="nx-btn" data-next-made-again="" onClick={again}>{t('nextMenu.made.retry')}</button></div></div>;
-}
-
-/** When she gave it to him, and the way to the task it came from. */
-function Where({ it, task }: { it: Given; task: string | null }) {
-  const t = useT();
-  return (
-    <p className="nt-made-says nxm-where"><time dateTime={it.at}>{formatDateTime(new Date(it.at))}</time>
-      {task && <a href={`#/agents/${TASKS_SUB}/${task}`} data-next-made-task="" onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; e.preventDefault(); goPath('agents', TASKS_SUB, task); }}>{t('nextMenu.made.inTask')}</a>}</p>
-  );
 }

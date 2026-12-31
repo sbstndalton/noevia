@@ -27,7 +27,7 @@ async function view(browser, { w, h, phone = false, lang = 'en-US' }) {
   try {
     for (let i = 0; i < 100; i += 1) { try { if ((await fetch(`${base}/api/ready`)).status < 500) break; } catch { /* not yet */ } await new Promise((r) => setTimeout(r, 100)); }
     const ctx = await browser.newContext({ viewport: { width: w, height: h }, timezoneId: 'UTC', locale: lang, colorScheme: 'dark', deviceScaleFactor: 2, reducedMotion: 'reduce', ...(phone ? { isMobile: true, hasTouch: true } : {}) });
-    await ctx.addInitScript(() => { try { localStorage.setItem('noevia.v2.theme', JSON.stringify('dark')); localStorage.setItem('noevia.v2.appearance', JSON.stringify({ trueBlack: true })); } catch { /* no storage */ } });
+    await ctx.addInitScript(() => { try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify('dark')); localStorage.setItem('noevia.v2.appearanceNext', JSON.stringify({ trueBlack: true })); } catch { /* no storage */ } });
     await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
     await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { days, records, next: [{ answer: HER, summary: NOTE }] } } });
     const p = await ctx.newPage();

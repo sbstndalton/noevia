@@ -102,6 +102,7 @@ export function NextMadePage() {
       <div className="nx-scroll run-scroll" data-sky-scroll=""><div data-sky-stage="" aria-hidden="true" />
       <div className="nx-page" data-next-page="made">
         <h1 className="nx-title">{t('nextMenu.made.title')}</h1>
+        <p className="nx-subtitle">{t('nextMenu.made.subtitle')}</p>
 
         {hers && <AllSheMade userId={userId} />}
 

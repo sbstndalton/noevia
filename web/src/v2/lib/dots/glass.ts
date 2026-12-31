@@ -7,6 +7,8 @@ export function collectGlass(root: Element, ox: number, oy: number, clipTop = 0,
   const els = root.querySelectorAll('[data-sky-glass]');
   for (const el of els) {
     if (el.closest('[data-novie-ask]')) continue;
+    // The phone's sheet lies over everything, wherever it is on its way just now: nothing else is glass then, and nothing has to be measured again when it stands.
+    if (el.getAttribute('data-sky-sheet') !== null) return [{ x: -10, y: -10, w: 1e5, h: 1e5, sheet: true }];
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) continue;
     const top = Math.max(r.top, clipTop);

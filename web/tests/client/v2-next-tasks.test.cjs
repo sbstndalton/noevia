@@ -40,7 +40,9 @@ test('all tasks: how many need him first and large, the groups in his order, upr
     const tab = await show(d, m); assert.equal(d.q('.nxt-list .nxt-big').textContent, '1 needs you'); assert.ok(!d.q('.nxt-list h1'), 'the page has one h1, and that is its name');
     const rolls = d.q('[data-sky-scroll]'), room = d.q('[data-sky-stage]'); assert.equal(rolls.firstElementChild.firstElementChild, room, 'the planet has the first row'); assert.equal(room.getAttribute('aria-hidden'), 'true'); assert.equal(room.textContent, '');
     assert.deepEqual(d.qa('[data-sky-floor]').map((x) => x.dataset.taskBox), ['new']);
-    assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['needs_you', 'ready', 'waiting', 'failed', 'schedule', 'done']); assert.match(d.q('[data-task-group=waiting]').textContent, /hasn’t begun.*asleep/); assert.match(d.q('.nx-subtitle').textContent, /None is working/);
+    assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['needs_you', 'ready', 'waiting', 'failed', 'schedule', 'done']); assert.match(d.q('[data-task-group=waiting]').textContent, /hasn’t begun.*asleep/); assert.match(d.q('.nx-subtitle').textContent, /No task is running\./);
+    hers.is('Shelf', 'working'); await d.act(async () => { await tab.open(); await tick(40); }); assert.match(d.q('.nx-subtitle').textContent, /^She is on 1\.$/);
+    hers.is('Shelf', 'done', { result: 'It stands.' }); await d.act(async () => { await tab.open(); await tick(40); }); assert.match(d.q('.nx-subtitle').textContent, /No task is running\./);
     for (const r of d.qa('[data-task]')) { assert.ok(r.querySelector('.nx-mark')); assert.ok(r.querySelector('small').textContent.trim(), 'a word beside each bar'); }
     // What isn't there is left out. That there is no waiting line he hears when he tries a second one, beside the refusal.
     assert.doesNotMatch(d.w.document.body.textContent, /Not there yet/); assert.ok(!d.q('[data-task-no-line]')); await d.setValue(d.q('textarea'), 'A second one'); await press(d, d.q('[data-task-send]')); assert.equal(d.q('[data-task-why]').dataset.taskWhy, 'one_at_a_time'); assert.match(d.q('[data-task-no-line]').textContent, /no waiting line yet/); assert.equal(d.q('textarea').value, 'A second one', 'his words stay');
@@ -100,6 +102,16 @@ test('Search opens its field and closes it again, with nothing left out; Repeat 
   await withDom(server, answers(null), async (d) => { const m = madeUp(), tab = await show(d, m); assert.equal(d.qa('[data-task-repeats], [data-task-seeks]').length, 0); tab.close(); });
 });
 
+test('put off by her: a group of its own without a light or a number, her words once, "Ask again" and Done, and no word of it in the box of the browser', async () => {
+  await withDom(server, answers(null), async (d) => {
+    const m = madeUp(), one = m.its.add(TITLE), why = 'PUTOFF4412 the oven is busy'; m.hers.putsOff(TITLE, why, 'I looked at it.');
+    const tab = await show(d, m); assert.deepEqual(d.qa('[data-task-group]').map((g) => g.dataset.taskGroup), ['put_off']); assert.equal(d.q('.nxt-list .nxt-big').textContent, 'Nothing needs you'); assert.equal(d.q('[data-task-group=put_off] .nx-mark').dataset.state, 'waiting', 'no light'); assert.match(d.q('[data-task]').textContent, /PUTOFF4412/);
+    await press(d, d.q('[data-task]')); await show(d, m, one.task, tab); assert.match(d.q('[data-task-stands]').textContent, /Put off by Novie/); assert.equal(d.q('[data-task-put-off]').textContent, why); assert.doesNotMatch(d.q('[data-next-task]').textContent, /TASK-NOT-NOW/); assert.match(d.q('.nk-record').textContent, /I looked at it\./);
+    assert.ok(!d.q('[data-task-retry]') && !d.q('[data-task-stop]') && d.q('[data-task-done]') && d.q('[data-task-box] textarea')); assert.doesNotMatch(JSON.stringify({ ...d.w.localStorage }), /PUTOFF4412/);
+    await press(d, d.q('[data-task-ask-again]')); assert.equal(m.writes('retry').length, 1); assert.equal(d.q('[data-next-task]').dataset.state, 'working'); assert.ok(!d.q('[data-task-put-off]')); tab.close();
+  });
+});
+
 test('F: a command of this task stands here with the same guarded card, and nothing else here could answer it', async () => {
   await withDom(server, answers(null), async (d) => {
     const m = madeUp(), one = m.its.add(TITLE), two = m.its.add('Water plan'); m.hers.ends('Water plan', 'x'); m.hers.wantsToRun(TITLE); m.ask({ run: 'r_1', request: 'a_1', generation: 1, command: 'rm -r made-up', reason: '', choices: ['once', 'deny'], expires: new Date(Date.now() + 200_000).toISOString(), task: one.task });
@@ -134,10 +146,10 @@ test('the lights on the other pages: the same as on this one, no word of a task 
     const m = madeUp(), { useFillTaskLights, skyOf } = await d.ssr('/src/v2/next/tasks/lights.ts'), { getTaskLights } = await d.ssr('/src/v2/lib/dots/task-lights.ts'), { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts'), tab = new NovieTab('u1', m.deps);
     const a = m.its.add(TITLE).task, b = m.its.add('Water plan').task; m.hers.ends('Water plan', 'On Mondays.'); m.hers.is(TITLE, 'waiting'); await tab.open(); await tick(20); let there = true;
     const Fills = () => { useFillTaskLights(tab.tasks); return null; }, draw = () => d.mount(there ? d.React.createElement(Fills) : null), look = async () => { await d.act(async () => { await tab.open(); await tick(40); }); };
-    await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [{ id: b, state: 'ready' }], known: true }, 'not begun yet: no light');
-    m.hers.is(TITLE, 'working'); await look(); const both = getTaskLights(), s = tab.tasks.snapshot(), page = skyOf(true, s); assert.deepEqual(both, { tasks: page.tasks, known: page.known }); assert.deepEqual(both.tasks.map((x) => x.id).sort(), [a, b].sort()); assert.doesNotMatch(JSON.stringify(both), /Frost|Water|Mondays/);
-    m.hers.is(TITLE, 'checking'); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false }, 'being checked: as it was, and still'); m.hers.is(TITLE, 'working'); await look(); assert.equal(getTaskLights().known, true);
-    m.lock(); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false }); there = false; await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [], known: false }); tab.close();
+    await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [{ id: b, state: 'ready' }], known: true, done: [] }, 'not begun yet: no light');
+    m.hers.is(TITLE, 'working'); await look(); const both = getTaskLights(), s = tab.tasks.snapshot(), page = skyOf(true, s); assert.deepEqual(both, { tasks: page.tasks, known: page.known, done: [] }); assert.deepEqual(both.tasks.map((x) => x.id).sort(), [a, b].sort()); assert.doesNotMatch(JSON.stringify(both), /Frost|Water|Mondays/);
+    m.hers.is(TITLE, 'checking'); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false, done: [] }, 'being checked: as it was, and still'); m.hers.is(TITLE, 'working'); await look(); assert.equal(getTaskLights().known, true);
+    m.lock(); await look(); assert.deepEqual(getTaskLights(), { tasks: both.tasks, known: false, done: [] }); there = false; await draw(); await settle(d); assert.deepEqual(getTaskLights(), { tasks: [], known: false, done: [] }); tab.close();
   });
 });
 

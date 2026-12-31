@@ -25,6 +25,10 @@ export interface NavWho {
   /** Her door has tasks, and how many wait for an answer. Null: nobody knows, so nothing is said, not even 0. */
   tasks: boolean;
   count: number | null;
+  /** Code tasks waiting for approval. Null: not known or not read yet. */
+  codeCount?: number | null;
+  /** Code tasks could not be read right now. */
+  codeUnknown?: boolean;
   /** Whose app it was the last time. Only for where things stand while the server is asked. */
   last: Home;
 }
@@ -51,6 +55,7 @@ export interface NavPlace {
   /** Her place while the server is asked: there, and empty. */
   kept?: true;
   count?: number;
+  unknown?: true;
 }
 
 export interface Nav {
@@ -160,7 +165,13 @@ function one(who: NavWho, at: NavAt, base: Base): Nav {
     agent: at.page === 'agents' && !ofTasks && (hers ? !at.sub[0] : true), tasks: ofTasks, screen: at.app === 'novie-computer', classic: CHATS.includes(at.page),
     code: inCode, diary: at.page === 'diary', make: at.page === 'make', settings: at.page === 'settings',
   };
-  const place = (id: PlaceId): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) });
+  const place = (id: PlaceId): NavPlace => ({
+    id,
+    lit: !!lit[id],
+    ...(id === 'tasks' && !at.locked && who.count ? { count: who.count }
+      : id === 'code' && who.codeCount ? { count: who.codeCount }
+      : id === 'code' && who.codeUnknown ? { unknown: true as const } : {}),
+  });
   const bar: PlaceId[] = hers ? ['agent', ...(who.tasks ? ['tasks' as const] : []), ...(who.screen ? ['screen' as const] : [])] : ['classic', ...(who.diary ? ['diary' as const] : [])];
   // One place alone is no choice: then there is no bar, and the menu has the place.
   const enough = bar.length + (who.code ? 1 : 0) > 1;
@@ -197,7 +208,13 @@ function next(who: NavWho, at: NavAt, base: Base): Nav {
     diary: at.page === 'diary', classic: at.page === 'chat', code: who.code && (at.page === 'code' || (at.page === 'agents' && at.sub[0] === 'more' && at.sub[1] === 'code')),
     agent: at.page === 'agents' && (!at.sub[0] || at.sub[0] === 'channels'), tasks: at.page === 'agents' && at.sub[0] === TASKS_SUB, made: at.page === 'agents' && at.sub[0] === 'more' && at.sub[1] === 'made', screen: at.app === 'novie-computer',
   };
-  const place = (id: PlaceId): NavPlace => ({ id, lit: !!lit[id], ...(id === 'tasks' && !at.locked && who.count ? { count: who.count } : {}) });
+  const place = (id: PlaceId): NavPlace => ({
+    id,
+    lit: !!lit[id],
+    ...(id === 'tasks' && !at.locked && who.count ? { count: who.count }
+      : id === 'code' && who.codeCount ? { count: who.codeCount }
+      : id === 'code' && who.codeUnknown ? { unknown: true as const } : {}),
+  });
   const day = (leads: boolean): NavPlace[] => [...(who.diary ? ['diary' as const] : []), 'classic' as const, ...(leads && who.novie ? ['novie' as const, 'tasks' as const] : []), ...(who.code ? ['code' as const] : [])].map(place);
   const own: NavPlace[] = who.novie ? (['made', 'agent', 'tasks', 'screen'] as const).map(place) : [];
   const hers = who.novie && isHers(at.page, at.sub, at.app);

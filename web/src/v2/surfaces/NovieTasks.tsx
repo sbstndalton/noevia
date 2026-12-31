@@ -16,7 +16,9 @@ import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT, type Translate } from '../i18n';
 import { formatLasting, formatMonthDay, formatTime } from '../i18n/format';
 import { Ask } from './NovieChat';
+import { NovieRichText } from './NovieCards';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
+import { CARD_LANG, novieMessagePlainText } from '../lib/novie-cards';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-tasks.css';
@@ -54,20 +56,30 @@ export function standing(r: TaskRow, now: number | null, t: Translate): string {
   return t(`novie.task.s.${r.state}`);
 }
 const REASONS = { busy: 'novie.task.r.busy', behind: 'novie.task.r.behind', helpers: 'novie.task.r.helpers', asleep: 'novie.task.r.asleep', kept: 'novie.task.r.kept', limit: 'novie.task.r.limit', model: 'novie.task.r.model', too_long: 'novie.task.r.tooLong', not_sent: 'novie.task.r.notSent', approval: 'novie.task.r.approval', no_words: 'novie.task.r.noWords' } as const;
+/** What his Stop did to her helpers. How many it ended is a fact and stays; whether one still works is said only while it is known, and that none does only when her door has said exactly that. It is said of helpers alone: a command she started may go on, and her door doesn't count those. None ended and none left: nothing is said, he may never have known of one. */
+function helped(r: TaskRow, t: Translate, known: boolean): (string | false)[] {
+  if (!r.helpers) return [known && r.why === 'helpers' && t('novie.task.r.helperGoesOn')];
+  const { ended, left } = r.helpers;
+  return [ended !== null && ended > 0 && t.plural('novie.task.r.helpersEnded', ended), left === 0 ? ended !== 0 && t('novie.task.r.noHelperWorks') : known && (left === null ? t('novie.task.r.helpersUnknown') : t.plural('novie.task.r.helpersLeft', left))];
+}
 /** Why it stands so, where there is more to say than the state. */
 export function reason(r: TaskRow, t: Translate, /** Out of reach nobody knows what goes on right now. */ known = true): string | null {
   if (r.state === 'unclear') return t('novie.task.r.unclear');
+  if (r.state === 'put_off' && r.since) {
+    const at = new Date(r.since), time = formatTime(at);
+    return at.toDateString() === new Date().toDateString() ? t('novie.task.r.putOffAt', { time }) : t('novie.task.r.putOffOn', { day: formatMonthDay(at), time });
+  }
   // A Stop takes nothing back that had already run, and nobody here knows whether it had.
   // Nor does it end a helper she had sent out. The server says that only while it is known.
   if (r.state === 'stopped') {
     const at = r.allowed ? new Date(r.allowed) : null, time = at ? formatTime(at) : '';
     const ran = at && (at.toDateString() === new Date().toDateString() ? t('novie.task.r.allowed', { time }) : t('novie.task.r.allowedOn', { day: formatMonthDay(at), time }));
-    return [known && r.why === 'helpers' && t('novie.task.r.helperGoesOn'), ran].filter(Boolean).join(' ') || null;
+    return [...helped(r, t, known), ran].filter(Boolean).join(' ') || null;
   }
   return r.why && Object.hasOwn(REASONS, r.why) ? t(REASONS[r.why as keyof typeof REASONS]) : null;
 }
-/** The next concrete thing about it, under its name: her question whole, else why it stands so, else the beginning of what she said. */
-export const nextOf = (r: TaskRow, t: Translate, known = true): string | null => (asksNow(r) ? r.question ?? t('novie.task.asksInTalk') : reason(r, t, known) ?? (r.state === 'ready' || r.state === 'done' ? r.result : null));
+/** The next concrete thing about it, under its name: her question whole, else her not-now words, else why it stands so, else the beginning of what she said. */
+export const nextOf = (r: TaskRow, t: Translate, known = true): string | null => (asksNow(r) ? r.question ?? t('novie.task.asksInTalk') : r.state === 'put_off' ? r.putOff ?? r.result : reason(r, t, known) ?? (r.state === 'ready' || r.state === 'done' ? r.result : null));
 export const plain = (words: string): string => showDirectionControls(words);
 
 /** What he sees of tasks: her tab (it knows whether she is open, and asks her door), and the store of the tasks in it. */
@@ -191,6 +203,7 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
           <Known state={state} />
           {!state.lost && one!.how === 'lost' && <p role="status" className="nk-says" data-task-stale="">{t('novie.task.stale')}</p>}
           {says && <p className="nk-line" data-task-line="">{says}</p>}
+          {it.state === 'put_off' && it.putOff && <p className="nk-words" dir="auto" data-task-put-off="">{plain(it.putOff)}</p>}
           {/* A command she wants to run in this talk: the same card with the same guard as in her open talk (ApprovalCard), and only the one that belongs to this very task. */}
           {her.card?.task === id && <Ask key={her.card.request} card={her.card} state={her} tab={tab} />}
           {busy && <p className="nk-says" data-task-chat-waits="">{t('novie.task.chatWaits')}</p>}
@@ -198,7 +211,9 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
           {asks && <Question task={it} store={store} />}
           {(it.can.stop || it.can.retry || it.can.done) && (
             <div className="nk-acts">
-              {it.can.retry && <HerButton kind="go" data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</HerButton>}
+              {it.can.retry && (it.state === 'put_off'
+                ? <HerButton kind="go" data-task-ask-again="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('novie.task.askAgain')}</HerButton>
+                : <HerButton kind="go" data-task-retry="" disabled={state.lost || going('retry')} onClick={() => store.retry(id)}>{t('common.tryAgain')}</HerButton>)}
               {it.can.stop && <HerButton kind="pill" icon={<Square className="fill-current" />} data-task-stop="" disabled={going('stop') || it.stopping} onClick={() => store.stop(id)}>{t(going('stop') || it.stopping ? 'novie.task.stopping' : 'novie.task.stop')}</HerButton>}
               {it.can.done && <HerButton kind="pill" icon={<CircleCheck />} data-task-done="" disabled={state.lost || going('done')} onClick={() => store.done(id)}>{t('novie.task.done')}</HerButton>}
             </div>
@@ -213,20 +228,22 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
   );
 }
 
-/** What she says before her question, whole. The question itself stands below, with its buttons. */
-const before = (text: string): string => { const at = text.lastIndexOf('TASK-QUESTION:'); return (at < 0 ? text : text.slice(0, at)).trim(); };
+/** What she says before her question or not-now line, whole. The line itself stands separately below. */
+const before = (text: string, mark: string): string => { const at = text.lastIndexOf(mark); return (at < 0 ? text : text.slice(0, at)).trim(); };
 /** The talk of this task: everything he and she have said in it, read from her door each time and kept nowhere. Without it the beginning of her answer stands here, if that was written down. */
 export function Talk({ task, store, tab, older }: { task: Task; store: NovieTasksStore; tab: NovieTab; older: boolean }) {
   const t = useT(), { talk } = task;
-  if (!talk) return <>{task.result && <p className="nk-words" dir="auto">{plain(task.result)}{task.cut && '…'}</p>}<p role="status" className="nk-says" data-task-no-talk="">{t('novie.task.noTalk')}</p></>;
-  // Her question stands below, with its buttons: here only what she said before it. With more choices than buttons it stands here, whole, as she wrote it.
-  const last = talk.at(-1), asked = asksNow(task) && task.question && !asText(task) ? last : null;
+  if (!talk) return <>{task.result && <p className="nk-words" dir="auto">{plain(novieMessagePlainText(task.result, t('novie.card.bad')))}{task.cut && '…'}</p>}<p role="status" className="nk-says" data-task-no-talk="">{t('novie.task.noTalk')}</p></>;
+  // Her question or not-now words stand on their own: here only what she said before them. With more choices than buttons it stands here, whole, as she wrote it.
+  const last = talk.at(-1);
+  const trimMark = asksNow(task) && task.question && !asText(task) ? 'TASK-QUESTION:' : task.state === 'put_off' && task.putOff && last?.who === 'novie' && last.text.includes('TASK-NOT-NOW:') ? 'TASK-NOT-NOW:' : null;
+  const asked = trimMark ? last : null;
   // His first words are the name of the task, above.
   const lines = talk.filter((l, i) => !(i === 0 && !task.older && l.who === 'him' && l.text === task.title));
   return (
     <section aria-label={t('novie.task.said')} className="nk-record">
       {task.older && <HerButton kind="text" data-task-lines="" disabled={older} onClick={() => void store.readOlder(task.task)}>{t('novie.task.olderLines')}</HerButton>}
-      {lines.map((l) => (l === asked && !before(l.text) && !l.made.length ? null : <Line key={l.id} line={l} words={l === asked ? before(l.text) : l.text} tab={tab} />))}
+      {lines.map((l) => (l === asked && !before(l.text, trimMark!) && !l.made.length ? null : <Line key={l.id} line={l} words={l === asked ? before(l.text, trimMark!) : l.text} tab={tab} />))}
     </section>
   );
 }
@@ -235,7 +252,7 @@ function Line({ line: l, words, tab }: { line: TaskLine; words: string; tab: Nov
   return (
     <article className="nk-entry" data-entry={l.id} data-who={l.who === 'him' ? 'him' : 'her'} aria-label={`${name}, ${when}`}>
       <p className="nk-whose" aria-hidden>{name} · {when}</p>
-      {words && <p className="nk-words" dir="auto">{plain(words)}</p>}
+      {words && (l.who === 'him' || !words.includes(CARD_LANG) ? <p className="nk-words" dir="auto">{plain(words)}</p> : <div dir="auto" className="nk-words" data-novie-words=""><NovieRichText text={words} at={l.at} cut={l.cut} /></div>)}
       {l.cut && <p className="nk-whose">{t('novie.cut')}</p>}
       {l.made.length > 0 && <NovieMadeCards made={l.made} store={tab.made} />}
     </article>

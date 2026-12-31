@@ -22,6 +22,7 @@ import { SettingsDialog } from './SettingsDialog';
 import { modelsPhoneHash, useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
 import { useIsMobile } from '../lib/use-mobile';
+import { isNext } from '../front';
 
 // Each pane of Settings other than Appearance and Layout is fetched when it is first opened.
 const AccountsAiPane = lazyNamed(() => import('./AccountsAiPane'), 'AccountsAiPane');
@@ -170,7 +171,7 @@ function ResetUiButton({ onReset, line = false }: { onReset: () => void; line?: 
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('settings.reset.title')}</AlertDialogTitle>
-          <AlertDialogDescription>{t('settings.reset.body')} {t('settings.reset.note')}</AlertDialogDescription>
+          <AlertDialogDescription>{t(isNext() ? 'settings.reset.bodyNext' : 'settings.reset.body')} {t('settings.reset.note')}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>

@@ -206,7 +206,7 @@ test('what the page has no word for is the sun, and still: his Diary, a word nob
   is(REST, { at: 'locked', live: at('reading') });
 });
 test('the boat is there only where the page says asleep, or away with the time she is back; and it lies still', () => {
-  const SLEEPS = { picture: 'sleep', works: false };
+  const SLEEPS = { picture: 'sleep', works: true, between: true };
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep' }), NOW), SLEEPS);
   assert.deepEqual(steps.pictureOf(state({ mood: 'away' }), { ...NOW, away: '2027-01-01T07:00:00Z' }), SLEEPS);
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep', live: { ...LIVE, asleepUntil: '2027-01-01T07:00:00Z' } }), NOW), SLEEPS);
@@ -282,7 +282,7 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
   const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust|words)|moving-background'|\/NovieDots')/.test(read(f))).sort();
   assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('next', 'Sky.tsx'), path.join('next', 'SkyBehind.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
   assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
-  assert.match(read('lib/moving-background.ts'), /isNext\(\) \? readPref<unknown>\(NEXT_KEY, readPref<unknown>\(KEY, true\)\) : readPref<unknown>\(KEY, false\)\) === true/);
+  assert.match(read('lib/moving-background.ts'), /isNext\(\) \? readPref<unknown>\(NEXT_KEY, true\) : readPref<unknown>\(KEY, false\)\) === true/);
 });
 
 test('planet uses accent dots never behind words, turns only while working, and moons orbit behind it at 12 %', () => {

@@ -133,7 +133,7 @@ test('one that is gone says so, one that didn\'t arrive can be asked for again, 
     m.she.answer = (init) => new Promise((_, no) => { init.signal.addEventListener('abort', () => no(new Error('aborted'))); });
     await press(d, card(d, 0).querySelector('.nt-made-look')); assert.match(d.q('[data-novie-made-open=fetching]').textContent, /Fetching it/); await shut(d); assert.equal(m.fetched().at(-1).signal.aborted, true);
     m.she.answer = () => refuse('locked', 423);
-    await press(d, card(d, 0).querySelector('.nt-made-look')); await d.waitFor(() => d.q('[data-novie-tab="locked"]')); assert.equal(d.q('[data-novie-made-open]'), null); assert.deepEqual(tab.made.snapshot(), { open: null, cards: {} });
+    await press(d, card(d, 0).querySelector('.nt-made-look')); await d.waitFor(() => d.q('[data-novie-tab="locked"]')); assert.equal(d.q('[data-novie-made-open]'), null); assert.deepEqual(tab.made.snapshot(), { open: null, cards: {}, peeks: null, missed: false });
   });
 });
 
@@ -196,7 +196,7 @@ test('leaving her page closes the open file, and a sign-out leaves nothing of an
     await look(d, 0); let go; m.she.answer = () => new Promise((r) => { go = () => r(new Response('abc', { headers: { 'content-type': 'application/octet-stream' } })); });
     await d.act(async () => { void tab.made.save({ made: 'a_0000000002', name: 'b.bin', type: 'application/octet-stream', size: 3 }); await tick(); });
     await d.act(async () => { tab.close(); go(); await tick(20); });
-    assert.deepEqual([tab.made.snapshot(), m.fetched().at(-1).signal.aborted, m.saved], [{ open: null, cards: {} }, true, []]);
+    assert.deepEqual([tab.made.snapshot(), m.fetched().at(-1).signal.aborted, m.saved], [{ open: null, cards: {}, peeks: null, missed: false }, true, []]);
   });
 });
 
@@ -208,7 +208,7 @@ test('a lock drops what is on its way to be saved, and what a card said', async 
     await press(d, card(d, 1).querySelector('.nt-made-save')); assert.equal(tab.made.snapshot().cards.a_0000000002, 'fetching');
     m.she.unlocked = false; await d.act(async () => { await tab.refresh(true); await tick(20); }); await d.waitFor(() => d.q('[data-novie-tab="locked"]'));
     assert.equal(m.fetched().at(-1).signal.aborted, true); await d.act(async () => { go(); await tick(20); });
-    assert.deepEqual([tab.made.snapshot(), m.saved], [{ open: null, cards: {} }, []], 'nothing is saved behind the lock');
+    assert.deepEqual([tab.made.snapshot(), m.saved], [{ open: null, cards: {}, peeks: null, missed: false }, []], 'nothing is saved behind the lock');
   });
 });
 

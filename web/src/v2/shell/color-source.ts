@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { isNext } from '../front';
 import { coloringMods, type useMods } from './mods';
 import { resolveThemeModOverrides, THEME_COLOR_TOKENS, type ThemeModTokens } from './mods-model';
 import type { Look, ThemeChoice, useTheme } from './theme';
@@ -16,7 +17,7 @@ export function useColorSource(themeState: ReturnType<typeof useTheme>, modsStat
   const { theme, setTheme, appearance, setAppearance } = themeState;
   const { mods, setModColors } = modsState;
   const [taken, setTaken] = useState<Taken | null>(null);
-  const setting = coloringMods(mods);
+  const setting = isNext() ? [] : coloringMods(mods);
   // Switched on again, or removed, elsewhere: nothing to undo here. The same for own colours that are there again.
   const still = taken ? taken.ids.map((id, i) => ({ id, name: taken.names[i] })).filter(({ id }) => mods.some((m) => m.id === id && m.colorsOff)) : [];
   const names = still.map((m) => m.name);
