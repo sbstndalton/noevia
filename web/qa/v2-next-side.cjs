@@ -321,6 +321,13 @@ async function runDesktop(browser) {
 
     // Real rendered phone sheet width is already asserted in runPhone against window.innerWidth.
     check(await page.locator('[data-next-side] [data-her-stop]').count() === 0, 'desktop side bar has no duplicate data-her-stop button');
+    // Stop row text must never truncate (desktop 236 px side bar).
+    const desktopStop = await page.evaluate(() => {
+      const span = document.querySelector('[data-next-side] .nx-side-stop-line .nav-i > span:not(.badge):not(.avatar)');
+      if (!span || !span.getClientRects().length) return null;
+      return { text: span.textContent, scrollW: span.scrollWidth, clientW: span.clientWidth };
+    });
+    check(desktopStop === null || desktopStop.scrollW <= desktopStop.clientW + 1, 'desktop Stop row text fits without clipping', desktopStop);
   } finally {
     child.kill();
     await ctx?.close().catch(() => {});
@@ -486,7 +493,7 @@ async function runPhone(browser) {
 }
 
 async function run320German200(browser) {
-  const { base, child } = startStub();
+  const { base, child } = startStub({ QA_RUNNING_AGENTS: '1' });
   let ctx;
   try {
     await waitUp(base);
@@ -502,7 +509,24 @@ async function run320German200(browser) {
     await page.waitForTimeout(400);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check(overflow <= 0, '320px German 200% phone sheet has zero horizontal overflow', overflow);
+    const stopFit = await page.evaluate(() => {
+      const span = document.querySelector('.nx-menu-panel .nx-side-stop-line .nav-i > span:not(.badge):not(.avatar)');
+      if (!span || !span.getClientRects().length) return null;
+      return { text: span.textContent, scrollW: span.scrollWidth, clientW: span.clientWidth, overflow: getComputedStyle(span).textOverflow, wrap: getComputedStyle(span).whiteSpace };
+    });
+    check(stopFit && stopFit.scrollW <= stopFit.clientW + 1 && stopFit.wrap !== 'nowrap', '320px German 200% Stop row wraps and fits without clipping', stopFit);
     await page.screenshot({ path: path.join(OUT, 'phone-320-de-200-sheet.png') });
+    // Also check at 100% in 236 px desktop German side bar so German "Frühere Aufgaben stoppen" fits cleanly there too.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = '100%'; });
+    await page.waitForTimeout(400);
+    const deSideStop = await page.evaluate(() => {
+      const span = document.querySelector('[data-next-side] .nx-side-stop-line .nav-i > span:not(.badge):not(.avatar)');
+      if (!span || !span.getClientRects().length) return null;
+      return { text: span.textContent, scrollW: span.scrollWidth, clientW: span.clientWidth, h: Math.round(span.getBoundingClientRect().height) };
+    });
+    check(deSideStop && deSideStop.scrollW <= deSideStop.clientW + 1, '1440px German 236px side bar Stop row wraps and fits without clipping', deSideStop);
+    await page.screenshot({ path: path.join(OUT, 'desktop-1440-de-stop.png') });
   } finally {
     child.kill();
     await ctx?.close().catch(() => {});

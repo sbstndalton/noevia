@@ -13,6 +13,7 @@ import {
   type ProjectFileTextSearch,
 } from '../../../../shared/sidebar-search';
 import { useFeature } from '../../../data/features';
+import type { Made } from '../../../data/novie-made';
 import { findTasks, type TaskRow } from '../../../data/novie-tasks';
 import { useWorkspace } from '../../../data/workspace';
 import { SETTINGS_PAGES } from '../../../lib/entry-routes';
@@ -32,14 +33,22 @@ import '../../../i18n/next';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../menu.css';
+import './search.css';
 
 const QUICK_PLACES: Place[] = ['agents', 'chat', 'diary', 'projects', 'assistants', 'engine', 'spaces'];
 const MAX_CHATS = 12;
 const MAX_PROJECTS = 6;
 const MAX_ARCHIVED = 6;
 const MAX_TASKS = 8;
+const MAX_MADE = 8;
 const MORE_STEP = 50;
-type Listed = 'tasks' | 'chats' | 'projects' | 'archived';
+type Listed = 'tasks' | 'made' | 'chats' | 'projects' | 'archived';
+
+/** A file Novie already gave him, read only from lists the page holds in memory. `task`: task id if it came from an opened task. */
+export interface SearchMadeFile {
+  made: Made;
+  task?: string | null;
+}
 
 interface Hit {
   key: string;
@@ -52,8 +61,8 @@ interface Hit {
   run: () => void;
 }
 
-/** `tasks`: Novie tasks already held by the page. When omitted or null, that group is left out. */
-export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null }) {
+/** `tasks` and `made`: Novie lists already held by the page. When omitted or null (e.g. while locked), those groups are left out. */
+export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | null; made?: readonly SearchMadeFile[] | null }) {
   const t = useT();
   const shell = useContext(ShellContext);
   const facts = useNavFacts();
@@ -115,6 +124,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
 
   const pending = (!loaded && !workspaceError) || (askChatText && !chatAnswer) || (askFileText && !fileAnswer);
   const hasTasks = Array.isArray(tasks);
+  const hasMade = Array.isArray(made);
 
   const openSettings = (slug: string) => {
     if (shell) shell.openSettings(SETTINGS_PAGES[slug]);
@@ -202,6 +212,19 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
       add('tasks', t('nextMenu.search.groupTasks'), taskItems, MAX_TASKS, (n) => t.plural('nextMenu.search.moreTasks', n));
     }
 
+    if (hasMade && !tagQuery && textQuery) {
+      const madeItems = made
+        .filter((item) => has(item.made.name))
+        .map((item): Hit => ({
+          key: `made:${item.made.made}`,
+          label: item.made.name,
+          kindLabel: t('nextMenu.search.kindMade'),
+          href: item.task ? `#/agents/${TASKS_SUB}/${encodeURIComponent(item.task)}` : '#/agents/more/made',
+          run: () => (item.task ? goPath('agents', TASKS_SUB, item.task) : goPath('agents', 'more', 'made')),
+        }));
+      add('made', t('nextMenu.search.groupMade'), madeItems, MAX_MADE, (n) => t.plural('nextMenu.search.moreMade', n));
+    }
+
     add('chats', t('nextMenu.search.groupChats'), liveChats.filter(chatMatches).map(chatHit), MAX_CHATS, (n) => t.plural('rail.moreChats', n));
 
     if (!tagQuery && textQuery) {
@@ -248,7 +271,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
 
     add('archived', t('nextMenu.search.groupArchived'), chats.filter((c) => c.archived && chatMatches(c)).map(chatHit), MAX_ARCHIVED, (n) => t.plural('rail.moreArchived', n));
     return [out, false];
-  }, [q, textQuery, tagQuery, parsed.tags, chats, projects, tasks, hasTasks, facts, mailOn, novie, chatAnswer, fileAnswer, more, t, shell]);
+  }, [q, textQuery, tagQuery, parsed.tags, chats, projects, tasks, hasTasks, made, hasMade, facts, mailOn, novie, chatAnswer, fileAnswer, more, t, shell]);
 
   const flat = groups.flatMap((g) => g.items);
   const safeActive = Math.min(active, Math.max(0, flat.length - 1));
@@ -283,7 +306,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
       <div className="nx-page" data-next-page="search">
         <h1 className="nx-title">{t('nextMenu.search.title')}</h1>
         <p className="nx-subtitle" data-next-search-never-diary="">
-          {t(hasTasks ? 'nextMenu.search.subtitleWithTasks' : 'nextMenu.search.subtitle')} {t('nextMenu.search.neverDiary')}
+          {t(hasTasks && hasMade ? 'nextMenu.search.subtitleWithTasksAndMade' : hasTasks ? 'nextMenu.search.subtitleWithTasks' : hasMade ? 'nextMenu.search.subtitleWithMade' : 'nextMenu.search.subtitle')} {t('nextMenu.search.neverDiary')}
         </p>
 
         <div className="nxm-find">
@@ -343,7 +366,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
           {groups.map((g) => (
             <div key={g.id} role="group" aria-label={g.label}>
               <div className="nx-heading">{g.label}</div>
-              <div className="nx-group">
+              <div data-sky-glass="" className="nx-group">
                 {g.items.map((item) => {
                   cursor += 1;
                   const mine = cursor;

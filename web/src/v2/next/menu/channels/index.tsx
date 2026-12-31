@@ -36,6 +36,16 @@ import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../menu.css';
 
+/** First non-empty trimmed line of a channel's specialty, or empty string when none is written. */
+export function firstSpecialtyLine(prompt: string | undefined): string {
+  if (!prompt) return '';
+  for (const line of prompt.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) return trimmed;
+  }
+  return '';
+}
+
 /** Above one channel, which is today's page. */
 export function NextChannelNote() {
   const t = useT();
@@ -293,6 +303,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
               <div className="nx-group" data-next-channels-list="">
                 {visible.map((ch) => {
                   const mark = channelStateMark(ch.name);
+                  const note = firstSpecialtyLine(ch.personaPrompt);
                   return (
                     <div key={ch.id} data-next-channel-row={ch.name} className="nxm-row-wrap">
                       <a
@@ -309,8 +320,8 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
                           <Hash className="size-3.5 shrink-0 opacity-70" aria-hidden />
                           <span className="truncate">{ch.name}</span>
                         </b>
-                        {ch.personaPrompt && (
-                          <small className="nx-row-meta">{ch.personaPrompt}</small>
+                        {note && (
+                          <small className="nx-row-meta nxm-channel-note">{note}</small>
                         )}
                       </a>
                       <DropdownMenu>
