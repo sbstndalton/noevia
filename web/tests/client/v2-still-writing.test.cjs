@@ -49,13 +49,24 @@ function createWorld() {
     return true;
   }
 
-  function install(d) {
+  function install(d, t) {
     const inner = global.fetch;
-    // Record any away-notification attempt (failure notice must not fire on an early close of a kept turn).
-    d.w.Notification = class {
+    // Record any away-notification attempt (failure notice must NOT fire on an early close of a kept turn,
+    // and MUST fire on an early close of a non-kept turn).
+    const hadGlobal = Object.prototype.hasOwnProperty.call(globalThis, 'Notification');
+    const prevGlobal = globalThis.Notification;
+    const FakeNotification = class {
       static permission = 'granted';
       constructor(title, options) { notices.push({ title, body: options?.body, tag: options?.tag }); }
+      close() {}
     };
+    d.w.Notification = FakeNotification;
+    globalThis.Notification = FakeNotification;
+    t?.after?.(() => {
+      if (hadGlobal) globalThis.Notification = prevGlobal;
+      else delete globalThis.Notification;
+    });
+    try { d.w.localStorage.setItem('noevia:notify', '1'); } catch { /* ignore */ }
     Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: 'hidden' });
     global.fetch = (input, init = {}) => {
       const rel = String(input).replace(/^https?:\/\/[^/]+/, '');
@@ -79,12 +90,12 @@ function createWorld() {
   return { store, streams, notices, opts, handler, install, serverAppend };
 }
 
-async function setup(d, world) {
+async function setup(d, world, t) {
   try { (await d.ssr('/src/v2/data/chat-streams.ts')).resetChatStreams(); } catch { /* fresh */ }
   (await d.ssr('/src/v2/data/streaming-state.ts')).resetStreamingState();
   (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
   try { d.w.sessionStorage.clear(); } catch { /* none */ }
-  world.install(d);
+  world.install(d, t);
   const { useChat } = await d.ssr('/src/v2/data/use-chat.ts');
   const { WorkspaceProvider, useWorkspace } = await d.ssr('/src/v2/data/workspace.tsx');
   const { React } = d;
@@ -101,10 +112,10 @@ async function setup(d, world) {
   return { get chat() { return latest; } };
 }
 
-test('early close on a kept turn with the page open: shows "Still writing this reply", no failure, no notice, then the whole saved reply arrives', async () => {
+test('early close on a kept turn with the page open: shows "Still writing this reply", no failure, no notice, then the whole saved reply arrives', async (t) => {
   const world = createWorld();
   await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
-    const h = await setup(d, world);
+    const h = await setup(d, world, t);
     await d.act(async () => { void h.chat.send('Slow phone question'); });
     await d.waitFor(() => world.streams.length === 1, { what: 'stream started' });
     const s = world.streams[0];
@@ -138,13 +149,13 @@ test('early close on a kept turn with the page open: shows "Still writing this r
   });
 });
 
-test('real loss on a kept turn with the page open: after the limit, shows the honest failure instead of "Still writing"', async () => {
+test('real loss on a kept turn with the page open: after the limit, shows the honest failure instead of "Still writing"', async (t) => {
   const world = createWorld();
   world.opts.running = false;
   const realNow = Date.now;
   try {
     await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
-      const h = await setup(d, world);
+      const h = await setup(d, world, t);
       await d.act(async () => { void h.chat.send('Lost kept question'); });
       await d.waitFor(() => world.streams.length === 1, { what: 'stream started' });
       const s = world.streams[0];
@@ -166,10 +177,10 @@ test('real loss on a kept turn with the page open: after the limit, shows the ho
   }
 });
 
-test('early close on a non-kept turn still fails immediately', async () => {
+test('early close on a non-kept turn still fails immediately', async (t) => {
   const world = createWorld();
   await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
-    const h = await setup(d, world);
+    const h = await setup(d, world, t);
     await d.act(async () => { void h.chat.send('Not kept question'); });
     await d.waitFor(() => world.streams.length === 1, { what: 'stream started' });
     const s = world.streams[0];
@@ -179,5 +190,6 @@ test('early close on a non-kept turn still fails immediately', async () => {
     const end = h.chat.messages.at(-1);
     assert.equal(end?.error, true);
     assert.equal(end?.keptRunning ?? false, false);
+    assert.equal(world.notices.length, 1, 'failure notification fires on a non-kept early close');
   });
 });
