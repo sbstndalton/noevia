@@ -20,7 +20,7 @@ import type { useTheme } from './theme';
 import { Later, lazyNamed } from './lazy';
 import { SurfaceLayout } from './SurfaceLayout';
 import { SettingsDialog } from './SettingsDialog';
-import { modelsPhoneHash, useHashFragment, useSubroute } from './routes';
+import { modelsPhoneHash, useHash, useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
 import { useIsMobile } from '../lib/use-mobile';
 import { isNext } from '../front';
@@ -86,8 +86,11 @@ import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
 import '../i18n/common';
+import '../i18n/next';
 import '../i18n/shell';
 import '../i18n/settings';
+import { activeRouteForSwitch, isCutoverAtRoot, isTasksEnabledOnToday, recordFrontChoice, todayFrontUrl } from '../lib/front-switch';
+import { getSettingsBackHash, matchesQuery } from '../next/side/model';
 import { useT, type V2Key } from '../i18n';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
 import { scrollPaneTo } from '../lib/scroll-pane';
@@ -360,8 +363,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const activeMods = modsState ?? fallbackMods;
   const slug = useSubroute();
   const fragment = useHashFragment();
+  const sessionUser = useSession().user;
+  const userId = sessionUser.id;
   // Members, Service tokens, Backups, Web address and Agent are for administrators only.
-  const isAdmin = useSession().user.role === 'admin';
+  const isAdmin = sessionUser.role === 'admin';
+  const currentHash = useHash();
   // The server's switches, read once here and shown on the pages they belong to.
   const switches = useServerSwitches(isAdmin);
   const [unfinishedOn] = useUnfinishedSetting();
@@ -510,7 +516,15 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel, keywords);
   const searching = Boolean(query.trim());
   const values = useSettingsValues(themeState, !isMobile || onList, view.page);
-  const noMatch = Boolean(query.trim()) && (isMobile ? matches.length : pageMatches.length) === 0;
+  const todayHit = nextFace && isMobile && onList && searching && matchesQuery(t('next.menu.today'), query, t.locale);
+  const noMatch = Boolean(query.trim()) && (isMobile ? matches.length === 0 && !todayHit : pageMatches.length === 0);
+  const fromRootCutover = nextFace && isCutoverAtRoot();
+  const todayHref = nextFace
+    ? todayFrontUrl(activeRouteForSwitch(currentHash, getSettingsBackHash()), {
+        cutoverAtRoot: fromRootCutover,
+        tasksEnabledOnToday: isTasksEnabledOnToday(userId),
+      })
+    : '/';
   // Two pages answer to "sign out": Enter opens the one that signs you out of Noevia, not of an AI account.
   const bestPage = (found: typeof pageMatches, typed: string) => (found.find((m) => m.byName) ?? (/^(sign|log) ?out$/i.test(typed.trim()) ? found.find((m) => m.page === 'Account') : undefined) ?? found[0])?.page;
 
@@ -781,6 +795,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
       {isMobile ? searchBar : sidebar}
       {onList && (
         <nav aria-label={t('settings.pagesNav')} className="snav snav-list">
+          {matches.length > 0 && (
           <div role="group" data-settings-group="consolidated" className="snav-group">
             {matches.flatMap((m) => {
               const { Icon, subtitle } = GROUP_META[m.groupId];
@@ -827,6 +842,25 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
               })];
             })}
           </div>
+          )}
+          {nextFace && (!searching || matchesQuery(t('next.menu.today'), query, t.locale)) && (
+            <div role="group" data-settings-group="front-way-back" className="snav-group">
+              <a
+                href={todayHref}
+                data-today-front=""
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                    recordFrontChoice(userId, 'today', { fromRootCutover });
+                  }
+                }}
+              >
+                <RotateCcw aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-fg-subtle" />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="font-medium text-fg">{t('next.menu.today')}</span>
+                </span>
+              </a>
+            </div>
+          )}
           {noMatch && pane}
         </nav>
       )}
