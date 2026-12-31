@@ -474,7 +474,17 @@ impl<H: Host> Turn<'_, H> {
             let before_compact = |cp: context_fit::CompactionCheckpoint| {
                 let id_ref = id.clone();
                 async move {
-                    let _ = host.save_compaction_checkpoint(&id_ref, &cp).await;
+                    if let Err(err) = host.save_compaction_checkpoint(&id_ref, &cp).await {
+                        host.audit(
+                            "compaction_checkpoint_failed",
+                            &js::obj([
+                                ("contextId", js::s(id_ref.clone())),
+                                ("reason", js::s(cp.reason.clone())),
+                                ("error", js::s(err.clone())),
+                            ]),
+                        );
+                        return Err(err);
+                    }
                     Ok(())
                 }
             };
@@ -556,7 +566,17 @@ impl<H: Host> Turn<'_, H> {
         let before_compact = |cp: context_fit::CompactionCheckpoint| {
             let id_ref = id.clone();
             async move {
-                let _ = host.save_compaction_checkpoint(&id_ref, &cp).await;
+                if let Err(err) = host.save_compaction_checkpoint(&id_ref, &cp).await {
+                    host.audit(
+                        "compaction_checkpoint_failed",
+                        &js::obj([
+                            ("contextId", js::s(id_ref.clone())),
+                            ("reason", js::s(cp.reason.clone())),
+                            ("error", js::s(err.clone())),
+                        ]),
+                    );
+                    return Err(err);
+                }
                 Ok(())
             }
         };
@@ -582,23 +602,44 @@ impl<H: Host> Turn<'_, H> {
             return false;
         }
         let now = host.now_ms();
+        let raw_original = context_fit::without_refused_turns(
+            &p.messages,
+            &JValue::Arr(p.tools.clone()),
+            fit.limit,
+            p.compact_only,
+        );
+        let remapped = context_fit::remap_saved_to_raw_history(
+            &s.messages,
+            &c.state,
+            &raw_original,
+            fit.covered,
+        );
+        let persisted_covered = remapped.as_ref().map_or(fit.covered, |r| r.covered);
         s.messages = c.messages;
         s.changed = true;
         s.overflow_pending_compaction = false;
-        s.continuation = Some((now, c.state.covered));
+        s.continuation = Some((now, persisted_covered));
         let mut snapshot = host.read_state(&id);
         if !snapshot.is_object() {
             snapshot = JValue::Obj(Vec::new());
         }
         let mut m = meter_json(&c.meter, &p.model, &fit.limit_source, now);
         js::set(&mut m, "historyCount", js::count(fit.history_count));
-        js::set(&mut m, "compactedAt", js::n(now));
-        js::set(&mut m, "covered", js::count(c.state.covered));
-        if let Some(sum) = c.state.summary.as_ref() {
-            if c.state.covered > 0 {
+        js::set(
+            &mut m,
+            "compactedAt",
+            if remapped.is_some() {
+                js::n(now)
+            } else {
+                fit.compacted_at.map_or(JValue::Null, js::n)
+            },
+        );
+        js::set(&mut m, "covered", js::count(persisted_covered));
+        if let Some(ref saved) = remapped {
+            if let Some(sum) = saved.summary.as_ref() {
                 js::set(&mut snapshot, "summary", js::s(sum.clone()));
-                js::set(&mut snapshot, "covered", js::count(c.state.covered));
-                if let Some(pref) = c.state.prefix.as_ref() {
+                js::set(&mut snapshot, "covered", js::count(saved.covered));
+                if let Some(pref) = saved.prefix.as_ref() {
                     js::set(&mut snapshot, "prefix", js::s(pref.clone()));
                 }
                 js::set(&mut snapshot, "compactedAt", js::n(now));
@@ -636,7 +677,17 @@ impl<H: Host> Turn<'_, H> {
         let before_compact = |cp: context_fit::CompactionCheckpoint| {
             let id_ref = id.clone();
             async move {
-                let _ = host.save_compaction_checkpoint(&id_ref, &cp).await;
+                if let Err(err) = host.save_compaction_checkpoint(&id_ref, &cp).await {
+                    host.audit(
+                        "compaction_checkpoint_failed",
+                        &js::obj([
+                            ("contextId", js::s(id_ref.clone())),
+                            ("reason", js::s(cp.reason.clone())),
+                            ("error", js::s(err.clone())),
+                        ]),
+                    );
+                    return Err(err);
+                }
                 Ok(())
             }
         };
@@ -658,17 +709,30 @@ impl<H: Host> Turn<'_, H> {
             return;
         };
         let now = host.now_ms();
+        let raw_original = context_fit::without_refused_turns(
+            &p.messages,
+            &JValue::Arr(p.tools.clone()),
+            fit.limit,
+            p.compact_only,
+        );
+        let remapped = context_fit::remap_saved_to_raw_history(
+            &post_messages,
+            &c.state,
+            &raw_original,
+            fit.covered,
+        );
+        let persisted_covered = remapped.as_ref().map_or(fit.covered, |r| r.covered);
         s.messages = c.messages;
         s.overflow_pending_compaction = false;
         let mut snapshot = host.read_state(&id);
         if !snapshot.is_object() {
             snapshot = JValue::Obj(Vec::new());
         }
-        if let Some(sum) = c.state.summary.as_ref() {
-            if c.state.covered > 0 {
+        if let Some(ref saved) = remapped {
+            if let Some(sum) = saved.summary.as_ref() {
                 js::set(&mut snapshot, "summary", js::s(sum.clone()));
-                js::set(&mut snapshot, "covered", js::count(c.state.covered));
-                if let Some(pref) = c.state.prefix.as_ref() {
+                js::set(&mut snapshot, "covered", js::count(saved.covered));
+                if let Some(pref) = saved.prefix.as_ref() {
                     js::set(&mut snapshot, "prefix", js::s(pref.clone()));
                 }
                 js::set(&mut snapshot, "compactedAt", js::n(now));
@@ -680,13 +744,13 @@ impl<H: Host> Turn<'_, H> {
         js::set(
             &mut m,
             "compactedAt",
-            if c.compacted {
+            if remapped.is_some() {
                 js::n(now)
             } else {
-                JValue::Null
+                fit.compacted_at.map_or(JValue::Null, js::n)
             },
         );
-        js::set(&mut m, "covered", js::count(c.state.covered));
+        js::set(&mut m, "covered", js::count(persisted_covered));
         js::set(&mut snapshot, "meter", m.clone());
         let _ = host.save_state(&id, &snapshot);
         host.emit(&Self::context_event(m));
