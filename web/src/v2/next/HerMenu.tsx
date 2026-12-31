@@ -26,6 +26,10 @@ export interface HerLinesProps {
   places: { screen: boolean; place: boolean; projects: boolean; spaces: boolean; assistants: boolean; agents: boolean; code?: boolean };
   /** The other apps that answer. */
   apps: readonly Workspace[];
+  /** Waiting counts for the desktop side-bar switcher (tasks gated on unlocked, code always visible). */
+  tasksCount?: number | null;
+  codeCount?: number | null;
+  codeUnknown?: boolean;
   /** At the side of a wide screen: what stands in the groups above isn't said twice. */
   side?: boolean;
   /** The drawer closes when a line is taken. */
@@ -40,7 +44,7 @@ export function HerLines(props: HerLinesProps) {
 export function HerMenu({ menu, lines }: { menu: PhoneMenuState; lines: HerLinesProps }) {
   const t = useT();
   const place = sidePlaceOf(lines.page, lines.sub, lines.app, lines.hers);
-  const label = placeHeading(place, t);
+  const label = placeHeading(place, t, lines.hers);
   return (
     <div className="nx-menu" data-open={menu.open ? 'true' : undefined} data-next-menu="" data-side-place={place}>
       <div ref={menu.shade} className="nx-menu-veil" aria-hidden="true" onClick={() => menu.show(false)} />

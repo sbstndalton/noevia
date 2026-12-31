@@ -1,7 +1,7 @@
 // Tasks in the new front end (concept port of noevia.html v61: `board`, `row`, `inside`):
 // concept markup, sizes, glass cards, state washes and multi-column desktop grid connected to the real store.
 // Logic for questions, cards, Stop and data stays untouched in data/novie-tasks.ts and surfaces/NovieTasks.tsx.
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Chip } from './Chip';
 import { asksNow, asksToRun, findTasks, groupOf, type NovieTasksStore, type Task, type TaskHelp, type TaskLineQueue, type TaskRow, type TasksState, type TaskStep, type TaskTold } from '../../data/novie-tasks';
 import { realFileDeps, type FileDeps } from '../../data/novie-files';
@@ -14,7 +14,7 @@ import { goPath } from '../../shell/routes';
 import { SurfaceLayout } from '../../shell/SurfaceLayout';
 import { TASKS_SUB } from '../../shell/nav-tasks';
 import { activeLocale, useT, type Translate } from '../../i18n';
-import { NovieMadeOpen } from '../../surfaces/NovieMade';
+import { NovieMadeOpen, useMade } from '../../surfaces/NovieMade';
 import { AskAboveBox } from '../../surfaces/NovieChat';
 import { Along, Known, lasts, nextOf, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
 import { asButtons, HisAnswer } from '../HisAnswer';
@@ -23,7 +23,7 @@ import { skyOf } from './lights';
 import { Schedules } from './Schedules';
 import { TaskFileBags } from './files-contract';
 import { filesText } from './files-i18n';
-import { TaskFilesRow, TaskLineFilesNote, TaskRetryFilesNote, useTaskFiles, useTaskVoice } from './files';
+import { TaskFilesRow, TaskLineFilesNote, TaskRetryFilesNote, useTaskFiles, useTaskVoice, useTrayReveal } from './files';
 import { TaskVersionsStore } from './versions-model';
 import { TaskVersionActions, TaskVersionsSection } from './versions';
 import '../../i18n/common';
@@ -114,12 +114,26 @@ export function NextTasks({ id, tab: given, fileDeps, hearDeps }: { id?: string;
               {it && id && <AskAboveBox key={id} state={her.card && her.card.task !== id ? { ...her, card: null } : her} tab={tab} stop={it.can.stop ? { off: store.busy('stop', id) || it.stopping, under: store.busy('stop', id) || it.stopping, go: () => store.stop(id), why: state.why[id] && state.why[id] !== 'line_full' ? t(`novie.task.why.${state.why[id]}`) : null } : null} />}
               {it && id
               ? <Foot key={id} it={it} id={id} cardHere={her.card?.task === id} tab={tab} store={store} state={state} bags={bags} hearDeps={hearDeps} t={t} />
-              : <>
-                {state.why[''] === 'one_at_a_time' && !state.line && <p className="nxt-later nxt-no-line" data-task-no-line="">{t('nextTasks.noLine')}</p>}
-                {state.why[''] === 'line_full' && <p role="alert" className="nxt-later nxt-no-line" data-task-line-full="">{t('nextTasks.line.full', { max: String(state.line?.max ?? 20) })}</p>}
-                {state.line && state.list?.rows.some((r) => r.state === 'working') && !state.why[''] && <p className="nxt-later nxt-no-line" data-task-adds-line="">{t('nextTasks.line.adds')}</p>}
-                <NextTaskBox floor tab={tab} store={store} state={state.why[''] === 'line_full' ? { ...state, why: Object.fromEntries(Object.entries(state.why).filter(([k]) => k !== '')) } : state} name="" mode="add" placeholder={t('nextTasks.add')} busy={store.busy('add')} bags={bags} hearDeps={hearDeps} send={(text, files, onRefuseFiles) => store.add(text, files, onRefuseFiles)} />
-              </>}</div>}
+              : <NextTaskBox
+                floor
+                tab={tab}
+                store={store}
+                state={state.why[''] === 'line_full' ? { ...state, why: Object.fromEntries(Object.entries(state.why).filter(([k]) => k !== '')) } : state}
+                name=""
+                mode="add"
+                placeholder={t('nextTasks.add')}
+                busy={store.busy('add')}
+                bags={bags}
+                hearDeps={hearDeps}
+                aboveNotes={
+                  <>
+                    {state.why[''] === 'one_at_a_time' && !state.line && <p className="nxt-no-line" data-task-no-line="">{t('nextTasks.noLine')}</p>}
+                    {state.why[''] === 'line_full' && <p role="alert" className="nxt-no-line" data-task-line-full="">{t('nextTasks.line.full', { max: String(state.line?.max ?? 20) })}</p>}
+                    {state.line && state.list?.rows.some((r) => r.state === 'working') && !state.why[''] && <p className="nxt-no-line" data-task-adds-line="">{t('nextTasks.line.adds')}</p>}
+                  </>
+                }
+                send={(text, files, onRefuseFiles) => store.add(text, files, onRefuseFiles)}
+              />}</div>}
           </>
           : <Closed her={her} tab={tab} state={state} />}
       </div>
@@ -200,12 +214,12 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
           {list && !!list.rows.length && <p role="status" className={rows.length ? 'sr-only' : undefined}>{rows.length ? '' : t('novie.task.noneFound')}</p>}
           <div className="nxt-cols">
             {GROUPS.filter((g) => g !== 'done').map((g) => (
-              <span key={g} className="contents">
+              <Fragment key={g}>
                 <Group name={g} rows={rows} line={state.line} at={at} now={lost ? null : now} go={go} />
                 {g === 'waiting' && state.line && state.line.rows.length > 0 && !beside && (
                   <WaitingLineGroup line={state.line} store={store} lost={lost} />
                 )}
-              </span>
+              </Fragment>
             ))}
             {!words && !beside && <Schedules here={setPlans} />}
             <Group name="done" rows={rows} line={state.line} at={at} now={lost ? null : now} go={go} />
@@ -304,7 +318,7 @@ function Row({ row, lineRow, here, now, t, go }: { row: TaskRow; lineRow: TaskLi
 
 /** One task from the inside: its question or result first, then what the two of them said about it, and nothing else. */
 function Inside({ id, her, tab, store, state, versions }: { id: string; her: NovieState; tab: NovieTab; store: NovieTasksStore; state: TasksState; versions: TaskVersionsStore }) {
-  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it;
+  const t = useT(), { cards: madeCards } = useMade(tab.made), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it;
   useEffect(() => store.watch(id), [store, id]);
   useEffect(() => { if (here) title.current?.focus({ preventScroll: true }); }, [here, id]);
   const all = inOrder(state.list?.rows ?? []), n = all.findIndex((r) => r.task === id), next = all.length > 1 && n >= 0 ? all[(n + 1) % all.length]! : null;
@@ -363,8 +377,18 @@ function Inside({ id, her, tab, store, state, versions }: { id: string; her: Nov
             )}</p>
           )}
           {asks && <Asked task={it} store={store} lost={state.lost} />}
+          {/* When turning versions on against a real door, verify once that the made-file route still serves older-version files. */}
           {state.versionsOn && (
-            <TaskVersionsSection taskId={id} taskTitle={it.title} state={it.state} store={versions} lost={state.lost} />
+            <TaskVersionsSection
+              taskId={id}
+              taskTitle={it.title}
+              state={it.state}
+              store={versions}
+              lost={state.lost}
+              fileStates={madeCards}
+              onOpenFile={(file) => { void tab.made.look(file); }}
+              onSaveFile={(file) => { void tab.made.save(file); }}
+            />
           )}
           {!it.can.retry && it.retryFilesGone && <TaskRetryFilesNote />}
           {!it.can.retry && it.retryWhy === 'not_kept' && <p role="status" className="nxt-later" data-task-retry-not-kept="">{t('nextTasks.retryNotKept')}</p>}
@@ -535,10 +559,10 @@ const HEAR_WHY_KEY = {
 const clockOf = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** Tasks box with speaking enabled wherever `novieHears` is on, and files enabled only when `GET /tasks` advertises `files` (never during `tell`). */
-function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, cardHere = false, hidden = false, floor, maxBytes, busy, bags, hearDeps, send }: {
+function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, cardHere = false, hidden = false, floor, maxBytes, busy, bags, hearDeps, aboveNotes, send }: {
   tab: NovieTab; store: NovieTasksStore; state: TasksState; name: string; mode: 'add' | 'reply' | 'answer' | 'tell';
   placeholder: string; asks?: number | null; cardHere?: boolean; hidden?: boolean; floor?: boolean; maxBytes?: number; busy: boolean;
-  bags: TaskFileBags; hearDeps?: HearDeps; send: (text: string, files?: string[], onRefuseFiles?: (spent: boolean) => void) => void;
+  bags: TaskFileBags; hearDeps?: HearDeps; aboveNotes?: ReactNode; send: (text: string, files?: string[], onRefuseFiles?: (spent: boolean) => void) => void;
 }) {
   const t = useT();
   const locale = t.locale;
@@ -547,6 +571,7 @@ function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, 
   const filesOn = cap !== null;
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const pickerRef = useRef<HTMLInputElement>(null);
+  const trayRef = useRef<HTMLDivElement>(null);
   const draft = state.drafts[name] ?? '';
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -559,6 +584,8 @@ function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, 
     boxRef,
     hearDeps,
   );
+  const errorKeys = files.filter((f) => f.why).map((f) => f.key).join('|');
+  useTrayReveal(trayRef, at !== 'off', hearWhy, errorKeys);
   useEffect(() => { if (!mayHear && at !== 'off') hearing.cancel(); }, [mayHear, at, hearing]);
   useEffect(() => { if (cardHere) hearing.hidden(); }, [cardHere, hearing]);
 
@@ -570,44 +597,49 @@ function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, 
 
   const addFiles = (chosen: File[]) => { if (filesOn && chosen.length) bags.add(name, chosen); };
 
-  const above = (
+  const above = (aboveNotes || mayHear || filesOn) ? (
     <>
-      {mayHear && (
-        <>
-          <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
-            {hearWhy ? filesText(HEAR_WHY_KEY[hearWhy], undefined, locale) : ''}
-          </p>
-          <p role="status" className="sr-only">{hearStatus}</p>
-          {hearStatus && (
-            <div className="nxtf-hear" data-task-hear-bar="">
-              <span className="nxtf-hear-state" aria-hidden>
-                {listening && <i className="nxtf-hear-dot" />}
-                {hearStatus}
-              </span>
-              {listening && (
-                <span className="nxtf-hear-time" role="timer" aria-live="off">
-                  {filesText('voice.time', { time: clockOf(seconds), max: clockOf(LONGEST_S) }, locale)}
-                </span>
+      {aboveNotes}
+      {mayHear && <p role="status" className="sr-only">{hearStatus}</p>}
+      {(mayHear || filesOn) && (
+        <div ref={trayRef} className="nxtf-tray" data-task-tray="">
+          {mayHear && (
+            <>
+              <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
+                {hearWhy ? filesText(HEAR_WHY_KEY[hearWhy], undefined, locale) : ''}
+              </p>
+              {hearStatus && (
+                <div className="nxtf-hear" data-task-hear-bar="">
+                  <span className="nxtf-hear-state" aria-hidden>
+                    {listening && <i className="nxtf-hear-dot" />}
+                    {hearStatus}
+                  </span>
+                  {listening && (
+                    <span className="nxtf-hear-time" role="timer" aria-live="off">
+                      {filesText('voice.time', { time: clockOf(seconds), max: clockOf(LONGEST_S) }, locale)}
+                    </span>
+                  )}
+                  <button type="button" className="nx-chip nx-chip-quiet nxtf-hear-cancel" data-task-hear-cancel="" onClick={() => hearing.cancel()}>
+                    {filesText('voice.cancel', undefined, locale)}
+                  </button>
+                </div>
               )}
-              <button type="button" className="nx-chip nx-chip-quiet nxtf-hear-cancel" data-task-hear-cancel="" onClick={() => hearing.cancel()}>
-                {filesText('voice.cancel', undefined, locale)}
-              </button>
-            </div>
+            </>
           )}
-        </>
-      )}
-      {filesOn && (
-        <>
-          <TaskFilesRow files={files} maxBytes={cap.maxBytes} locale={locale} onRemove={(k) => bags.remove(name, k)} onRetry={(k) => bags.retry(name, k)} />
-          {tooMany && <p role="alert" className="nxtf-note" data-task-files-too-many="">{filesText('files.tooMany', { count: cap.maxCount }, locale)}</p>}
-          {(uploading || hasError) && <p role="status" className="nxtf-note" data-task-files-wait="">{filesText('files.waitUpload', undefined, locale)}</p>}
-          {mode !== 'reply' && hasReady && !draft.trim() && !uploading && !hasError && (
-            <p role="status" className="nxtf-note" data-task-files-need-words="">{filesText('files.needWords', undefined, locale)}</p>
+          {filesOn && (
+            <>
+              <TaskFilesRow files={files} maxBytes={cap.maxBytes} locale={locale} onRemove={(k) => bags.remove(name, k)} onRetry={(k) => bags.retry(name, k)} />
+              {tooMany && <p role="alert" className="nxtf-note" data-task-files-too-many="">{filesText('files.tooMany', { count: cap.maxCount }, locale)}</p>}
+              {(uploading || hasError) && <p role="status" className="nxtf-note" data-task-files-wait="">{filesText('files.waitUpload', undefined, locale)}</p>}
+              {mode !== 'reply' && hasReady && !draft.trim() && !uploading && !hasError && (
+                <p role="status" className="nxtf-note" data-task-files-need-words="">{filesText('files.needWords', undefined, locale)}</p>
+              )}
+            </>
           )}
-        </>
+        </div>
       )}
     </>
-  );
+  ) : undefined;
 
   const leading = filesOn ? (
     <>

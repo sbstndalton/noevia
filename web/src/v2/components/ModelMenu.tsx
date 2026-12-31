@@ -20,8 +20,8 @@ function topChromeBottom(): number {
 }
 
 /** `children` gets whether this is a phone, and how to close the menu. */
-export function ModelMenu({ label, name, tag, level, title, hint, short = false, className, children, headerLine = false }: {
-  label: string; /** Without it the button says only the level. */ name?: string; tag?: string; level?: string; title: string; hint: string;
+export function ModelMenu({ label, name, tag, level, statusText, title, hint, short = false, className, children, headerLine = false }: {
+  label: string; /** Without it the button says only the level. */ name?: string; tag?: string; level?: string; statusText?: string; title: string; hint: string;
   /** Only as high and wide as what is in it. */
   short?: boolean;
   className?: string; headerLine?: boolean; children: (isMobile: boolean, done: () => void) => ReactNode;
@@ -44,6 +44,10 @@ export function ModelMenu({ label, name, tag, level, title, hint, short = false,
       },
     },
   }), []);
+  const shownName = headerLine && statusText
+    ? (isMobile ? statusText : `${statusText} · ${name}`)
+    : (statusText || name);
+  const shownLevel = headerLine && statusText && isMobile ? '' : level;
   const trigger = (
     <button
       ref={triggerRef}
@@ -52,9 +56,9 @@ export function ModelMenu({ label, name, tag, level, title, hint, short = false,
       onMouseDown={(e) => e.preventDefault()}
       className={cn(headerLine ? 'nx-chat-model-btn' : 'chip-btn min-w-0 max-w-36 @lg:max-w-48', className)}
     >
-      {name !== undefined && <span className="truncate">{name}</span>}
+      {shownName !== undefined && <span className="truncate">{shownName}</span>}
       {tag && <span className="shrink-0 rounded-sm bg-hover px-1 text-xs text-fg-muted">{tag}</span>}
-      {level && <span className="text-fg-subtle">{level}</span>}
+      {shownLevel && <span className="text-fg-subtle">{shownLevel}</span>}
       <ChevronDown className="i s" />
     </button>
   );
@@ -65,6 +69,11 @@ export function ModelMenu({ label, name, tag, level, title, hint, short = false,
         <DrawerTrigger asChild>{trigger}</DrawerTrigger>
         <DrawerContent data-model-picker="mobile" className={cn('model-picker-sheet', short && 'is-short')}>
           <DrawerTitle className="sr-only">{title}</DrawerTitle>
+          {headerLine && (
+            <p data-model-picker-current="" className="px-4 pt-1 text-xs font-medium text-fg-muted truncate">
+              {name}{level ? ` · ${level}` : ''}
+            </p>
+          )}
           <DrawerDescription>{hint}</DrawerDescription>
           {list}
         </DrawerContent>
