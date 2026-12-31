@@ -185,15 +185,18 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   text-shadow: var(--nx-text-halo);
 }
 .nxt-em { font-style: normal; font-weight: 600; color: var(--text); }
+.nxt-em[data-state="needs_you"] { color: var(--warning); }
+.nxt-em[data-state="ready"] { color: var(--success); }
 .nxt-em[data-state="waiting"],
 .nxt-em[data-state="done"] { color: var(--text-muted); }
 .nxt-line { margin: 0 0 12px; text-shadow: var(--nx-text-halo); }
 .nxt-later { margin: 0 0 12px; color: var(--text-muted); font-size: 0.875rem; text-shadow: var(--nx-text-halo); }
-.nxt-no-line { width: 100%; max-width: var(--prose-max); margin: 0 auto 8px; padding-inline: 16px; }
+.nxt-no-line { margin: 0; padding: 0 10px 4px; color: var(--text-muted); font-size: 0.875rem; line-height: 1.4; }
 .nxt-line-why { margin: 2px 0 6px; color: var(--text-muted); font-size: 0.875rem; line-height: 1.4; }
 .nxt-acts {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin: 8px 0 12px;
 }
@@ -242,7 +245,7 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
   padding: 0;
   border: 0;
   border-bottom: 1px solid var(--nx-line);
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   background: transparent;
   color: var(--text-muted);
   font: inherit;
@@ -252,8 +255,11 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
 .nxt-step-list {
   list-style: none;
   padding: 0;
-  margin: 6px 0 10px;
+  margin: 8px 0 12px;
   font-size: 0.9375rem;
+}
+@keyframes nxt-step-in {
+  from { opacity: 0; transform: translateY(-6px); }
 }
 .nxt-step-list > li {
   display: flex;
@@ -262,23 +268,35 @@ html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: 
   padding: 3px 0;
   color: var(--text-muted);
   overflow-wrap: anywhere;
+  animation: nxt-step-in var(--nx-dur-in) var(--nx-ease-slide) calc(var(--nx-dur-in) * 0.2) backwards;
 }
+.nxt-step-list > li:nth-child(2) { animation-delay: calc(var(--nx-dur-in) * 0.35); }
+.nxt-step-list > li:nth-child(3) { animation-delay: calc(var(--nx-dur-in) * 0.5); }
+.nxt-step-list > li:nth-child(4) { animation-delay: calc(var(--nx-dur-in) * 0.65); }
+.nxt-step-list > li:nth-child(5) { animation-delay: calc(var(--nx-dur-in) * 0.8); }
+.nxt-step-list > li:nth-child(6) { animation-delay: calc(var(--nx-dur-in) * 0.95); }
+.nxt-step-list > li:nth-child(7) { animation-delay: calc(var(--nx-dur-in) * 1.1); }
+.nxt-step-list > li:nth-child(n+8) { animation-delay: calc(var(--nx-dur-in) * 1.25); }
+@media (prefers-reduced-motion: reduce) {
+  .nxt-step-list > li { animation: none; }
+}
+html[data-front="next"][data-motion="reduce"] .nxt-step-list > li { animation: none; }
 .nxt-step-list > li.is-now { color: var(--text); font-weight: 500; }
 .nxt-step-list > li.is-failed { color: var(--text); }
 .nxt-step-state { font-size: 0.875rem; color: var(--text-muted); flex-shrink: 0; }
 .nxt-step-more { font-size: 0.875rem; font-style: italic; }
 
 .nxt-crew {
-  margin: 2px 0 12px;
+  margin: 2px 0 10px 22px;
   font-size: 0.875rem;
   color: var(--text-muted);
 }
 .nxt-crew > p {
   margin: 0;
   padding: 4px 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 10px;
 }
 .nxt-crew b { color: var(--text); font-weight: 500; }
 
@@ -415,6 +433,7 @@ html[data-front="next"] .nxt-one .nt-made-says {
   .nxt[data-inside] .nxt-cols { display: block; }
   /* The list begins as far down as the task beside it: the picture is over both. */
   [data-sky-on] .nxt-list .nxt-board-page:not(:has(> [data-sky-stage]), .nxt-beside *) { padding-top: var(--start); }
+  html[data-front="next"] .nxt-cols .nxt-h2 { margin-top: 20px; }
   html[data-front="next"] .nxt[data-inside] .nxt-cols > :first-child > .nxt-h2 { margin-top: 4px; }
   /* Keep the workspace's flat 24 px page padding; .nx-group owns its own 4 px card overhang. */
   .nxt[data-inside] .nxt-board-page,

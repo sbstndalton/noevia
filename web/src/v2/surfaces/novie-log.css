@@ -1,0 +1,67 @@
+/* What she is doing (surfaces/NovieLog.tsx). Its letters follow the browser's text size. */
+.nt-log { --fs-13: .8125rem; --fs-14: .875rem; --fs-15: .9375rem; --fs-17: 1.0625rem }
+/* The button: at the end of the phone's bar, in the corner of her page on a computer. */
+.nt-log-button { position: relative; display: grid; place-items: center; flex: none; width: var(--tap); height: var(--tap); border-radius: var(--radius-md); color: var(--text-muted) }
+.nt-log-button:focus-visible, .nt-log :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.nt-log-button[aria-expanded="true"] { background: var(--surface); color: var(--text) }
+.nt-log-button[aria-disabled] { opacity: .45 }
+@media (hover: hover) and (pointer: fine) { .nt-log-button:not([aria-disabled]):hover { background: var(--hover); color: var(--text) } }
+.nt-log-button > span { position: absolute; top: 3px; inset-inline-end: 1px; min-width: 1.545em; padding-inline: 4px; border-radius: var(--radius-full); background: var(--accent); color: var(--accent-fg); --fs-count: min(.6875rem, 14px); font-size: var(--fs-count); font-weight: 700; line-height: 1.545; text-align: center; font-variant-numeric: tabular-nums }
+.phone-page .top[data-mobile]:has(.nt-log-button) > [data-menu-button] + .title:has(.nt-bar) { padding-inline-end: 0 }
+.nt { position: relative; --nt-head: 0px }
+header.nt-bar { position: relative }
+header.nt-bar > .nt-log-button { position: absolute; top: var(--sp-3); inset-inline-end: var(--sp-4) }
+
+.nt-log { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); color: var(--text) }
+.nt-log[data-novie-log="side"] { flex: 0 0 clamp(340px, 40%, 460px); border-inline-start: 1px solid var(--border) }
+/* In the talk's place, from the bar down to the message box. The talk stays as it is under it: its place, and what he was reading. */
+.nt:has(> header.nt-bar) { --nt-head: max(60px, calc(var(--sp-4) + 2.35rem + 6px)) }
+.nt-log[data-novie-log="over"] { position: absolute; inset: calc(var(--bar-top, 0px) + var(--nt-head)) 0 calc(var(--foot-h, 0px) + var(--bar-bottom, 0px)) }
+.nt[data-log-over] > :is(.nt-scroll, .nt-sky), .nt[data-log-over] > .nt-foot-run > :is(.nt-below, .nt-jump) { visibility: hidden }
+
+.nt-log-head { display: flex; flex: none; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4) var(--sp-2) }
+.nt-log-head > div { flex: 1; min-width: 0 }
+.nt-log-head h2 { font-size: var(--fs-17); font-weight: 600; line-height: 1.3; outline: none; overflow-wrap: anywhere }
+.nt-log-head p:not(.sr-only) { color: var(--text-muted); font-size: var(--fs-14); line-height: 1.4; overflow-wrap: anywhere }
+.nt-log-head > .nt-log-button { margin: calc(var(--sp-2) * -1) calc(var(--sp-2) * -1) 0 0 }
+.nt-log-new { display: flex; flex: none; align-items: center; gap: var(--sp-1); min-height: 36px; padding-inline: var(--sp-3); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: var(--fs-14); font-weight: 600; white-space: nowrap }
+.nt-log-list { display: flex; flex: 1; flex-direction: column; gap: var(--sp-3); min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; padding: var(--sp-1) var(--sp-2) var(--sp-4) }
+.nt-log-list:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px }
+.nt-log-list > * { flex: none }
+.nt-log ol { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none }
+.nt-log-now { padding-block: var(--sp-1); border-radius: var(--radius-lg); background: var(--surface) }
+.nt-log-day h3 { padding: var(--sp-2) var(--sp-2) var(--sp-1); color: var(--text-muted); font-size: var(--fs-13); font-weight: 500 }
+.nt-log-row { display: grid; grid-template-columns: var(--nt-time, 8ch) minmax(0, 1fr); gap: 0 var(--sp-3); align-items: baseline; padding: 5px var(--sp-2); font-size: var(--fs-15); line-height: 1.4 }
+.nt-log-row time { color: var(--text-muted); font-size: var(--fs-13); font-variant-numeric: tabular-nums; white-space: nowrap }
+.nt-log-row p { min-width: 0; overflow-wrap: anywhere }
+.nt-log-row b { font-weight: 600 }
+/* How long and how it ended stay together: they go to the next line as one. */
+.nt-log-row small { display: inline-block; max-width: 100%; color: var(--text-muted); font-size: var(--fs-13) }
+.nt-log-row small:empty { display: none }
+/* The gap belongs to the words before it, so that on a line of its own it begins where they do. */
+.nt-log-row :is(b, bdi):has(+ small:not(:empty)) { margin-inline-end: var(--sp-2) }
+.nt-log-row i { display: inline-block; width: 7px; height: 7px; margin-inline-end: var(--sp-2); border-radius: 50%; background: var(--accent); vertical-align: .133em }
+@media (forced-colors: active) { .nt-log-row i { background: Highlight; forced-color-adjust: none } }
+.nt-log-row [data-novie-log-end="failed"] { color: var(--danger); font-weight: 600 }
+.nt-log-note { padding-inline: var(--sp-2); color: var(--text-muted); font-size: var(--fs-14) }
+.nt-log-older { align-self: center; min-height: 36px; padding-inline: var(--sp-4); border-radius: var(--radius-full); font-size: var(--fs-14); font-weight: 600 }
+@media (hover: hover) and (pointer: fine) { .nt-log-older:hover { background: var(--hover) } }
+@media (pointer: coarse) { .nt-log-older, .nt-log-new, .nt-log-engine a { min-height: var(--tap) } }
+
+.nt-log-engine { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-2) var(--sp-4) var(--sp-3); border-top: 1px solid var(--border); font-size: var(--fs-14); line-height: 1.4 }
+.nt-log-engine h3 { font-size: var(--fs-13); font-weight: 600 }
+.nt-log-engine a { display: inline-flex; align-items: center; color: var(--text); font-size: var(--fs-13); text-decoration: underline; text-underline-offset: 3px }
+/* A low view, also what the keyboard leaves, and a small phone: all of it scrolls, and the engine comes after the log. Standing there it would leave the log two lines. */
+:root[data-short-viewport] .nt-log { overflow-y: auto; overscroll-behavior: contain }
+:root[data-short-viewport] .nt-log > * { flex: none }
+:root[data-short-viewport] .nt-log > .nt-log-list { overflow: visible }
+:root[data-short-viewport] .nt-log > .nt-log-head { padding-top: var(--sp-2) }
+/* There the title and the sentence share a line, so that two lines of the log are in view. */
+:root[data-short-viewport] .nt-log-head > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-3) }
+@media (max-height: 45rem) {
+  .nt-log { overflow-y: auto; overscroll-behavior: contain }
+  .nt-log > * { flex: none }
+  .nt-log > .nt-log-list { overflow: visible }
+  /* The way to what is new stands in the head: that stays. */
+  :root:not([data-short-viewport]) .nt-log > .nt-log-head { position: sticky; top: 0; background: var(--bg) }
+}

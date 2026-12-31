@@ -125,6 +125,7 @@ COPY rs/contracts/novie-door/tasks-79-sample.json /rs/contracts/novie-door/tasks
 COPY rs/crates/server-projects/src/config.rs /rs/crates/server-projects/src/config.rs
 # The font licence test reads it from the root of the repo (#4633); a packed release keeps the root's own files under noevia/.
 COPY noevia/THIRD_PARTY_NOTICES.md /THIRD_PARTY_NOTICES.md
+COPY noevia/packages/noevia-look /packages/noevia-look
 COPY --from=dav-parse /out/dav-parse.wasm ./server/wasm/dav-parse.wasm
 # #1279: finish both Rust compiler stages before the suite and isolated timing phase.
 COPY --from=front /out/ /tmp/qualified-front/

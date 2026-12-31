@@ -16,6 +16,76 @@ import { COMPACT_CONFIRM, meterSentence, partWord } from '../lib/context-model';
 
 const fmt = (n: number) => formatShort(n);
 
+/** Menu-friendly Chat memory section (always reachable in /next header "..." menu, including below 70 % or when unmeasured). */
+export function ContextMemoryMenuSection({ state, disabled }: { state: ContextState; disabled?: boolean }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const { view, show, compactable, busy, status, failed } = state;
+  if (!show) return null;
+  const warn = view ? meterSentence(view.level, compactable) : '';
+  const tone = view?.level === 'full' ? 'bg-danger' : view?.level === 'warn' ? 'bg-warning' : 'bg-brand';
+  const canCompact = compactable && !busy && !disabled;
+  return (
+    <section aria-label={t('chat.memory.title')} data-context-memory-menu={view?.level ?? 'ok'} className="flex flex-col gap-1.5 px-2 py-1 text-xs text-fg-muted">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-8 phone:min-h-touch w-full items-center justify-between gap-2 rounded-md px-1.5 text-left hover:bg-hover hover:text-fg"
+      >
+        <span className="min-w-0 truncate text-sm text-fg">{t('chat.memory.title')}</span>
+        <span className="inline-flex shrink-0 items-center gap-2 tabular-nums">
+          {view ? (
+            <>
+              <span role="meter" aria-label={t('chat.memory.used')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={view.percent} className="relative h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-selected">
+                <span className={cn('absolute inset-0 origin-left rtl:origin-right rounded-full', tone)} style={{ transform: `scaleX(${Number.isFinite(view.percent) ? Math.max(0, Math.min(100, view.percent)) / 100 : 0})` }} />
+              </span>
+              <span>{t('chat.memory.full', { percent: formatPct(view.percent) })}</span>
+            </>
+          ) : <span>{t('chat.memory.notMeasured')}</span>}
+        </span>
+      </button>
+      {open && (
+        <div data-context-memory-details="" className="flex flex-col gap-2 rounded-md bg-field/60 px-2.5 py-2 text-xs">
+          {view ? (
+            <>
+              <p className="text-fg">{t('chat.memory.about', { used: fmt(view.used), limit: fmt(view.meter.limit), percent: formatPct(view.percent) })}</p>
+              <dl className="flex flex-col gap-1">
+                {[...view.meter.parts, { name: 'Thinking & answer reserve', tokens: view.meter.reserve }, { name: 'Estimation safety buffer', tokens: view.meter.safety },
+                  { name: 'Free space', tokens: Math.max(0, view.meter.limit - view.used - view.meter.reserve - view.meter.safety) }].map((p) => (
+                  <div key={p.name} className="flex items-baseline justify-between gap-3"><dt className="min-w-0">{partWord(p.name)}</dt><dd className="shrink-0 tabular-nums">~{fmt(p.tokens)}</dd></div>
+                ))}
+              </dl>
+              <p className="text-fg-subtle">{t('chat.memory.estimates', { percent: formatPct(Math.round((view.meter.threshold / view.meter.limit) * 100)) })}</p>
+              {view.meter.compactedAt && view.meter.covered > 0 && <p className="text-fg-subtle">{t.plural('chat.memory.covered', view.meter.covered)}</p>}
+            </>
+          ) : <p>{t('chat.memory.notMeasuredBody')}</p>}
+        </div>
+      )}
+      {warn && <p role="status" data-memory-says="" className={cn(view?.level === 'full' ? 'text-danger' : 'text-warning')}>{warn}</p>}
+      {status && <p role="status" className={cn(failed && 'text-danger')}>{status}</p>}
+      {compactable && (
+        <Button type="button" size="sm" variant={view && view.level !== 'ok' ? 'secondary' : 'ghost'} className="w-full justify-start phone:min-h-touch" disabled={!canCompact} onClick={() => setAsking(true)}>
+          <Minimize2 /> {busy ? t('chat.memory.compacting') : t('chat.memory.compact')}
+        </Button>
+      )}
+      <AlertDialog open={asking} onOpenChange={setAsking}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{COMPACT_CONFIRM.title}</AlertDialogTitle>
+            <AlertDialogDescription>{COMPACT_CONFIRM.body}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('chat.memory.notNow')}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void state.compact()}>{t('chat.memory.compact')}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </section>
+  );
+}
+
 /** C15: a thin gauge of how full the chat's memory is, the warning when it nears full, and Compact (asks first). */
 export function ContextMeter({ state, disabled, nextChat = false }: { state: ContextState; disabled?: boolean; nextChat?: boolean }) {
   const t = useT();

@@ -622,3 +622,521 @@ async fn malformed_inputs_body_bounds_and_per_user_rate_limit() {
 
     let _ = stop.send(());
 }
+
+// ── L29: Restart survival & concurrent duplicate-approve idempotency probes ──
+
+const USER_ADMIN: &str = "33333333-3333-4333-8333-333333333333";
+const COOKIE_ADMIN: &str = "cowork_session=qa-offer-admin; cowork_csrf=csrf";
+
+fn seed_admin_for_code_tasks(dir: &Path) {
+    let db = Connection::open(dir.join("cowork.db")).unwrap();
+    let now = noevia_server::identity::now_ms();
+    db.execute(
+        "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'qa-admin','qa-admin','Synthetic Admin','admin','x',?1,1,1)",
+        [USER_ADMIN],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO sessions VALUES(?1,?2,?3,?4,?4,?5,'ua','127.0.0.1')",
+        (
+            hex("qa-offer-admin"),
+            USER_ADMIN,
+            hex("csrf"),
+            now,
+            now + DAY,
+        ),
+    )
+    .unwrap();
+    let admin_dir = dir.join("users").join(USER_ADMIN);
+    std::fs::create_dir_all(&admin_dir).unwrap();
+    let projects = json!({
+        "projects": [
+            {
+                "id": "proj-normal",
+                "name": "Engine",
+                "chats": []
+            }
+        ]
+    });
+    std::fs::write(admin_dir.join("projects.json"), projects.to_string()).unwrap();
+}
+
+fn code_store(user_dir: &Path) -> server_projects::task_store::Store {
+    server_projects::task_store::Store::new(
+        user_dir,
+        server_projects::task_store::Options {
+            kinds: Some(vec!["code".into()]),
+            durable: false,
+            retain_ms: 30.0 * 86_400_000.0,
+            max_jobs: 500,
+        },
+    )
+}
+
+fn append_job_event(user_dir: &Path, task_id: &str, kind: &str, data: Value) {
+    let store = code_store(user_dir);
+    let jv = js_json::wtf16::parse(&data.to_string()).unwrap();
+    store.append(task_id, kind, jv).unwrap();
+}
+
+fn create_code_job(user_dir: &Path, project_id: &str) -> String {
+    let caps = vec!["read_repository".to_owned(), "edit_file".to_owned()];
+    code_store(user_dir)
+        .create(server_projects::task_store::NewJob {
+            kind: "code",
+            project_id: Some(project_id),
+            parent_id: None,
+            capabilities: &caps,
+        })
+        .unwrap()
+}
+
+fn journal_event_kinds(user_dir: &Path, task_id: &str) -> Vec<String> {
+    let raw = std::fs::read_to_string(user_dir.join("jobs").join(format!("{task_id}.jsonl")))
+        .unwrap();
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            let v: Value = serde_json::from_str(l).unwrap();
+            v["type"].as_str().unwrap().to_owned()
+        })
+        .collect()
+}
+
+fn review_request_payload(approval_id: &str) -> Value {
+    json!({
+        "action": "review_change",
+        "title": "Accept finished change",
+        "arguments": {
+            "branch": "code/qa-l29",
+            "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "files": ["src/qa.rs"]
+        },
+        "parked": {
+            "id": approval_id,
+            "kind": "review",
+            "failed": null,
+            "cause": null,
+            "reviewed": true,
+            "verdict": "approve",
+            "headSha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "result": {"summary": "qa synthetic patch"}
+        }
+    })
+}
+
+async fn start_with_code(dir: &Path) -> (SocketAddr, oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let env: HashMap<&str, String> = HashMap::from([
+        ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9".into()),
+        ("UI_DATA_DIR", dir.display().to_string()),
+        ("TRUST_PROXY", "true".into()),
+        ("PUBLIC_ORIGIN", format!("http://{addr}")),
+        ("MODEL_MANAGER_BASE_URL", "http://127.0.0.1:9".into()),
+        ("NOEVIA_TRY_NEW_ACCOUNTS", USER_TRY_NEW.to_owned()),
+        ("NOEVIA_TASK_OFFER", "1".into()),
+        ("NOEVIA_FEATURE_CODE_HARNESS", "true".into()),
+        ("PATH", std::env::var("PATH").unwrap_or_default()),
+    ]);
+    let app = App::new(Config::from_lookup(|k| env.get(k).cloned()).unwrap());
+    noevia_server::before_serving(&app).await;
+    let (stop, rx) = oneshot::channel();
+    tokio::spawn(serve(listener, app, Limits::default(), async {
+        let _ = rx.await;
+    }));
+    (addr, stop)
+}
+
+#[tokio::test]
+async fn task_offer_is_stateless_across_restart_and_concurrent_repeats() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    let users_dir = tmp.path().join("users");
+    let before = snapshot_tree(&users_dir);
+
+    let payload = json!({
+        "message": "Refactor auth.rs and session.rs to share token checks and then add tests",
+        "chatId": "chat-in-normal-project",
+        "projectId": "proj-normal"
+    })
+    .to_string();
+
+    // Server instance 1: concurrent duplicate offer requests return identical JSON with no writes.
+    let (addr1, stop1) = start(tmp.path(), true, USER_TRY_NEW).await;
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let b = std::sync::Arc::clone(&barrier);
+        let p = payload.clone();
+        tasks.push(tokio::spawn(async move {
+            b.wait().await;
+            send(
+                addr1,
+                "POST",
+                PATH,
+                &authed_headers(addr1, COOKIE_TRY_NEW),
+                &p,
+            )
+            .await
+        }));
+    }
+    let mut replies = Vec::new();
+    for t in tasks {
+        replies.push(t.await.unwrap());
+    }
+    let first = replies[0].json();
+    assert_eq!(replies[0].status, 200, "{}", replies[0].body);
+    assert_eq!(first["suggestTask"], true);
+    for r in &replies[1..] {
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json(), first);
+    }
+
+    // Offers-only invariant: there is no /approve mutation route under /api/chat/task-offer
+    // (exact-path dispatch only; falls through to unreachable legacy upstream -> 502).
+    assert!(
+        noevia_server::routes::dispatch("POST", "/api/chat/task-offer/approve").is_none(),
+        "/api/chat/task-offer/approve must not be routed natively"
+    );
+    let no_approve = send(
+        addr1,
+        "POST",
+        "/api/chat/task-offer/approve",
+        &authed_headers(addr1, COOKIE_TRY_NEW),
+        "{}",
+    )
+    .await;
+    assert_eq!(no_approve.status, 502, "{}", no_approve.body);
+    let _ = stop1.send(());
+
+    // Server instance 2 (full restart over the same UI_DATA_DIR): identical offer and sticky Diary mark survives.
+    let (addr2, stop2) = start(tmp.path(), true, USER_TRY_NEW).await;
+    let after_restart = send(
+        addr2,
+        "POST",
+        PATH,
+        &authed_headers(addr2, COOKIE_TRY_NEW),
+        &payload,
+    )
+    .await;
+    assert_eq!(after_restart.status, 200, "{}", after_restart.body);
+    assert_eq!(after_restart.json(), first);
+
+    let diary_after_restart = send(
+        addr2,
+        "POST",
+        PATH,
+        &authed_headers(addr2, COOKIE_TRY_NEW),
+        &json!({
+            "message": "Refactor auth.rs and session.rs and then add tests",
+            "chatId": "chat-diary-marked",
+            "override": "plan"
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(diary_after_restart.status, 200);
+    assert_eq!(diary_after_restart.json()["reasonCode"], "diary_excluded");
+    assert_eq!(diary_after_restart.json()["offer"], Value::Null);
+    let _ = stop2.send(());
+
+    assert_eq!(snapshot_tree(&users_dir), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_task_review_survives_restart_and_concurrent_approve_is_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    seed_admin_for_code_tasks(tmp.path());
+    let admin_dir = tmp.path().join("users").join(USER_ADMIN);
+
+    let approval_id = "1111aaaa-1111-4111-8111-111111111111";
+    let half_approval_id = "2222bbbb-2222-4222-8222-222222222222";
+
+    // 1. Pending review card waiting for human approval.
+    let task_review = create_code_job(&admin_dir, "proj-normal");
+    append_job_event(&admin_dir, &task_review, "job.started", json!({"request": "qa"}));
+    append_job_event(
+        &admin_dir,
+        &task_review,
+        "approval.requested",
+        review_request_payload(approval_id),
+    );
+
+    // 2. Half-committed review card: approval.decided persisted before crash, job.completed missing.
+    let task_half_commit = create_code_job(&admin_dir, "proj-normal");
+    append_job_event(
+        &admin_dir,
+        &task_half_commit,
+        "job.started",
+        json!({"request": "qa half"}),
+    );
+    append_job_event(
+        &admin_dir,
+        &task_half_commit,
+        "approval.requested",
+        review_request_payload(half_approval_id),
+    );
+    append_job_event(
+        &admin_dir,
+        &task_half_commit,
+        "approval.decided",
+        json!({"decision": "approve", "action": "review_change"}),
+    );
+
+    // 3. Control task: non-parked running job left by a crashed process MUST become interrupted.
+    let task_running_crash = create_code_job(&admin_dir, "proj-normal");
+    append_job_event(
+        &admin_dir,
+        &task_running_crash,
+        "job.started",
+        json!({"request": "qa crashed"}),
+    );
+
+    // Server boot #1: read state before restart.
+    let (addr1, stop1) = start_with_code(tmp.path()).await;
+    let r = send(
+        addr1,
+        "GET",
+        &format!("/api/projects/proj-normal/code/{task_review}"),
+        &authed_headers(addr1, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let view_before = r.json();
+    assert_eq!(view_before["status"], "waiting_approval", "{view_before}");
+    assert_eq!(view_before["holds"], false, "{view_before}");
+    assert_eq!(view_before["approval"]["id"], approval_id, "{view_before}");
+    assert_eq!(
+        view_before["approval"].get("parked"),
+        None,
+        "internal parked note must not leak"
+    );
+
+    // Non-parked control task was recovered as interrupted by store.recover().
+    let crashed = send(
+        addr1,
+        "GET",
+        &format!("/api/projects/proj-normal/code/{task_running_crash}"),
+        &authed_headers(addr1, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(crashed.status, 200, "{}", crashed.body);
+    assert_eq!(
+        crashed.json()["status"],
+        "interrupted",
+        "non-parked running task must recover as interrupted: {}",
+        crashed.body
+    );
+
+    // Half-committed task finished closing on restart recovery without duplicating approval.decided.
+    let half = send(
+        addr1,
+        "GET",
+        &format!("/api/projects/proj-normal/code/{task_half_commit}"),
+        &authed_headers(addr1, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(half.status, 200, "{}", half.body);
+    assert_eq!(half.json()["status"], "completed", "{}", half.body);
+    assert_eq!(
+        half.json()["result"]["review"]["accepted"],
+        true,
+        "{}",
+        half.body
+    );
+    let half_kinds = journal_event_kinds(&admin_dir, &task_half_commit);
+    assert_eq!(
+        half_kinds.iter().filter(|k| *k == "approval.decided").count(),
+        1,
+        "half-commit recovery must not duplicate approval.decided: {half_kinds:?}"
+    );
+    assert_eq!(
+        half_kinds.iter().filter(|k| *k == "job.completed").count(),
+        1,
+        "half-commit recovery must write exactly one job.completed: {half_kinds:?}"
+    );
+    let _ = stop1.send(());
+
+    // Server boot #2 (full restart over the same UI_DATA_DIR): pending card is intact.
+    let (addr2, stop2) = start_with_code(tmp.path()).await;
+    let r = send(
+        addr2,
+        "GET",
+        &format!("/api/projects/proj-normal/code/{task_review}"),
+        &authed_headers(addr2, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let view_after = r.json();
+    assert_eq!(view_after["status"], "waiting_approval", "{view_after}");
+    assert_eq!(
+        view_after["approval"], view_before["approval"],
+        "approval card must survive full server restart unchanged"
+    );
+
+    // Fire 8 concurrent POST .../approve calls for the same approvalId behind a barrier.
+    let approve_path = format!("/api/projects/proj-normal/code/{task_review}/approve");
+    let approve_body = json!({"decision": "approve", "approvalId": approval_id}).to_string();
+    let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let b = std::sync::Arc::clone(&barrier);
+        let p = approve_path.clone();
+        let body = approve_body.clone();
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            send(addr2, "POST", &p, &authed_headers(addr2, COOKIE_ADMIN), &body).await
+        }));
+    }
+    let mut ok_count = 0usize;
+    let mut conflict_count = 0usize;
+    for h in handles {
+        let reply = h.await.unwrap();
+        match reply.status {
+            200 => {
+                assert_eq!(reply.json(), json!({"ok": true}), "{}", reply.body);
+                ok_count += 1;
+            }
+            409 => {
+                assert_eq!(reply.json()["code"], "answered", "{}", reply.body);
+                conflict_count += 1;
+            }
+            other => panic!("unexpected approve status {other}: {}", reply.body),
+        }
+    }
+    assert_eq!(ok_count, 1, "exactly one concurrent approve must succeed");
+    assert_eq!(
+        conflict_count, 7,
+        "all 7 duplicate concurrent approves must return 409 answered"
+    );
+
+    let kinds = journal_event_kinds(&admin_dir, &task_review);
+    assert_eq!(
+        kinds.iter().filter(|k| *k == "approval.decided").count(),
+        1,
+        "concurrent approve must append exactly one approval.decided: {kinds:?}"
+    );
+    assert_eq!(
+        kinds.iter().filter(|k| *k == "job.completed").count(),
+        1,
+        "concurrent approve must append exactly one job.completed: {kinds:?}"
+    );
+    let _ = stop2.send(());
+
+    // Server boot #3 (full restart after approval): completed state persists and repeat approve is 409.
+    let (addr3, stop3) = start_with_code(tmp.path()).await;
+    let done = send(
+        addr3,
+        "GET",
+        &format!("/api/projects/proj-normal/code/{task_review}"),
+        &authed_headers(addr3, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    let done_json = done.json();
+    assert_eq!(done_json["status"], "completed", "{done_json}");
+    assert_eq!(done_json["approval"], Value::Null, "{done_json}");
+    assert_eq!(done_json["result"]["review"]["accepted"], true, "{done_json}");
+
+    let repeat = send(
+        addr3,
+        "POST",
+        &approve_path,
+        &authed_headers(addr3, COOKIE_ADMIN),
+        &approve_body,
+    )
+    .await;
+    assert_eq!(repeat.status, 409, "{}", repeat.body);
+    assert_eq!(repeat.json()["code"], "answered", "{}", repeat.body);
+    let _ = stop3.send(());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn code_task_asleep_survives_restart_without_interrupting_or_corrupting() {
+    let tmp = tempfile::tempdir().unwrap();
+    seed(tmp.path());
+    seed_admin_for_code_tasks(tmp.path());
+    let admin_dir = tmp.path().join("users").join(USER_ADMIN);
+
+    let asleep_approval_id = "3333cccc-3333-4333-8333-333333333333";
+    let task_asleep = create_code_job(&admin_dir, "proj-normal");
+    append_job_event(
+        &admin_dir,
+        &task_asleep,
+        "job.started",
+        json!({"request": "qa asleep"}),
+    );
+    append_job_event(
+        &admin_dir,
+        &task_asleep,
+        "approval.requested",
+        json!({
+            "action": "edit_file",
+            "title": "Edit src/qa.rs",
+            "asleep": true,
+            "parked": {
+                "id": asleep_approval_id,
+                "kind": "asleep",
+                "standing": [],
+                "canStand": false,
+                "soFar": {},
+                "prompt": "edit qa.js",
+                "domains": [],
+                "harness": "synthetic",
+                "model": null,
+                "promptPreparation": "direct",
+                "timeZone": null,
+                "review": false,
+                "guarded": false
+            }
+        }),
+    );
+
+    let kinds_before = journal_event_kinds(&admin_dir, &task_asleep);
+
+    // Server boot #1 -> restart -> Server boot #2: asleep card remains intact and un-interrupted.
+    let (addr1, stop1) = start_with_code(tmp.path()).await;
+    let r1 = send(
+        addr1,
+        "GET",
+        &format!("/api/projects/proj-normal/code/{task_asleep}"),
+        &authed_headers(addr1, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(r1.status, 200, "{}", r1.body);
+    let v1 = r1.json();
+    assert_eq!(v1["status"], "waiting_approval", "{v1}");
+    assert_eq!(v1["holds"], false, "{v1}");
+    assert_eq!(v1["approval"]["asleep"], true, "{v1}");
+    assert_eq!(v1["approval"]["id"], asleep_approval_id, "{v1}");
+    assert_eq!(v1["approval"].get("parked"), None);
+    let _ = stop1.send(());
+
+    let (addr2, stop2) = start_with_code(tmp.path()).await;
+    let r2 = send(
+        addr2,
+        "GET",
+        &format!("/api/projects/proj-normal/code/{task_asleep}"),
+        &authed_headers(addr2, COOKIE_ADMIN),
+        "",
+    )
+    .await;
+    assert_eq!(r2.status, 200, "{}", r2.body);
+    assert_eq!(r2.json()["status"], "waiting_approval", "{}", r2.body);
+    assert_eq!(r2.json()["approval"], v1["approval"]);
+    assert_eq!(
+        journal_event_kinds(&admin_dir, &task_asleep),
+        kinds_before,
+        "restart must not mutate or append spurious events to an asleep task journal"
+    );
+    let _ = stop2.send(());
+}

@@ -271,12 +271,17 @@ html[data-front="next"] [data-next-chat] [data-role="assistant"]:not([data-open]
   }
 }
 
-/* Assistant reply (plain on the sky, no bubble). */
+/* Assistant reply (plain on the sky, no bubble; 1.45 matches the concept's 23.2 px at 16 px). */
 html[data-front="next"] [data-next-chat] .msg-a {
   gap: 10px;
   font-size: 1rem;
-  line-height: 1.5;
+  line-height: 1.45;
   text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-next-chat] .msg-a .text-prose,
+html[data-front="next"] [data-next-chat] .msg-a .markdown-preview,
+html[data-front="next"] [data-next-chat] .msg-a .markdown-preview p {
+  line-height: 1.45;
 }
 html[data-front="next"] [data-next-chat] .msg-by {
   color: var(--text-muted);
@@ -594,7 +599,11 @@ html[data-front="next"] [data-next-chat] .dock > * {
 html[data-front="next"] [data-next-chat] .nxr-composer > .composer {
   display: flex;
   flex-direction: column;
+  flex-wrap: nowrap;
   gap: 2px;
+  max-height: max(calc(var(--tap) + 14px), calc(var(--visible-viewport-height, 100dvh) - 156px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 7px;
   border: 0;
   border-radius: var(--nx-radius-pane);
@@ -621,11 +630,23 @@ html[data-front="next"] [data-next-chat] .nxr-main-row {
   gap: 6px;
   min-width: 0;
 }
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer > ul {
+  flex: none;
+  max-height: calc(var(--visible-viewport-height, 100dvh) * 0.12);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer > p {
+  flex: none;
+  max-height: calc(var(--visible-viewport-height, 100dvh) * 0.08);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 html[data-front="next"] [data-next-chat] .nxr-main-row > textarea {
   flex: 1 1 8rem;
   min-width: 8rem;
   min-height: var(--tap);
-  max-height: 12rem;
+  max-height: min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.35));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 10px 6px;
@@ -634,6 +655,14 @@ html[data-front="next"] [data-next-chat] .nxr-main-row > textarea {
   line-height: 1.45;
   color: var(--text);
 }
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(> ul, > p) .nxr-main-row > textarea {
+  max-height: min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.18));
+}
+html[data-front="next"] [data-next-chat] .nxr-main-row > textarea:placeholder-shown {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 html[data-front="next"] [data-next-chat] .nxr-main-row > textarea::placeholder {
   color: var(--nx-placeholder);
   opacity: 1;
@@ -641,7 +670,7 @@ html[data-front="next"] [data-next-chat] .nxr-main-row > textarea::placeholder {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Guard #4: .nxr-end may shrink & wrap; Steer/Queue give way, NEVER Stop. */
+/* Guard #4: .nxr-end may shrink & wrap; Steer/Queue give way, NEVER Stop. Keep Stop pinned inside the scrolling box in low windows without words bleeding through. */
 html[data-front="next"] [data-next-chat] .nxr-end {
   display: flex;
   flex: 0 1 auto;
@@ -653,8 +682,40 @@ html[data-front="next"] [data-next-chat] .nxr-end {
   max-width: 100%;
   margin-inline-start: auto;
 }
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row {
+  position: sticky;
+  bottom: 0;
+  flex: none;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
+  position: sticky;
+  bottom: 0;
+}
+/* Solid ground is only needed on short viewports (<= 550 px, incl. keyboard up) where the composer scrolls under sticky controls. */
+html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row,
+html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
+  border-radius: var(--nx-radius-box-chip);
+  background-color: var(--elevated);
+  background-image: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
+}
+@media (max-width: 480px) {
+  html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
+    width: 100%;
+  }
+}
 html[data-front="next"] [data-next-chat] .nxr-plus {
   position: relative;
+  display: grid;
+  flex: none;
+  place-content: center;
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 1.5rem;
+  font-weight: 400;
+  line-height: 1;
 }
 html[data-front="next"] [data-next-chat] .nxr-plus-dot,
 html[data-front="next"] .nxr-menu-dot {
@@ -777,15 +838,25 @@ html[data-front="next"] [data-next-chat] .nxr-composer .send {
   font-weight: 500;
   transition: transform var(--nx-dur-chip), opacity var(--nx-dur-chip);
 }
-/* Queue & Steer while writing: same quiet box-chip shape as Stop (never an oval pill, never louder than Stop). */
+/* Queue & Steer while writing: same quiet box-chip shape as Stop (never an oval pill, never louder than Stop); wrap long German labels instead of cutting. */
 html[data-front="next"] [data-next-chat] .nxr-composer .nxr-end [data-slot="button"] {
   min-height: var(--tap);
+  max-width: 100%;
+  height: auto;
+  padding-block: 8px;
   border: 0;
   border-radius: var(--nx-radius-box-chip);
   background: var(--nx-on-pane);
   box-shadow: var(--nx-edge);
   color: var(--text);
   font-weight: 500;
+  white-space: normal;
+  text-align: start;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .nxr-end [data-slot="button"] > span {
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
 }
 html[data-front="next"] [data-next-chat] .nxr-composer .send.stop {
   flex: none;
@@ -869,6 +940,7 @@ html[data-front="next"][data-motion="reduce"] [data-next-chat] :is(.suggest butt
 }
 @media (forced-colors: active) {
   html[data-front="next"] [data-next-chat] :is(.msg-u, .suggest button, [data-queue-strip], .nxr-composer > .composer),
+  html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) :is(.nxr-main-row, .nxr-end),
   html[data-front="next"] :is([data-model-picker], [data-next-plus-pop], [data-next-plus-sheet]) {
     background-color: Canvas;
     background-image: none;
