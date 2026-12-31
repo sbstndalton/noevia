@@ -171,3 +171,31 @@ test('tasksWaitingAttribute formats 0..999 and clears on lock, sign-out, unreach
   assert.match(shellSrc, /setAttribute\('data-noevia-tasks-waiting',\s*tasksWaitingAttr\)/);
   assert.match(shellSrc, /removeAttribute\('data-noevia-tasks-waiting'\)/);
 });
+
+test('shouldPollWhileHidden keeps the Tasks count fresh once a minute only inside the app', () => {
+  const esbuild = require('esbuild');
+  const compiled = esbuild.buildSync({
+    entryPoints: [path.join(ROOT, 'src/v2/data/novie-asks.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    external: ['react'],
+    write: false,
+  });
+  const mod = { exports: {} };
+  const fakeRequire = (id) => (id === 'react' ? { useEffect() {} } : require(id));
+  new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(fakeRequire, mod, mod.exports);
+  const { shouldPollWhileHidden, ASKS_MS } = mod.exports;
+
+  assert.equal(shouldPollWhileHidden('hidden', 'strip'), true);
+  assert.equal(shouldPollWhileHidden('hidden', 'side'), true);
+  assert.equal(shouldPollWhileHidden('hidden', null), false);
+  assert.equal(shouldPollWhileHidden('hidden', 'bogus'), false);
+  assert.equal(shouldPollWhileHidden('visible', 'strip'), false);
+  assert.equal(ASKS_MS.hidden, 60_000);
+  assert.ok(ASKS_MS.overdue > ASKS_MS.hidden);
+
+  const asksSrc = fs.readFileSync(path.join(ROOT, 'src/v2/data/novie-asks.ts'), 'utf8');
+  assert.match(asksSrc, /unlocked === false[\s\S]*?tellNavTasks\(\{ on: true, count: null \}\)/);
+  assert.match(asksSrc, /Date\.now\(\) - lastGoodAt > ASKS_MS\.overdue[\s\S]*?tellNavTasks\(\{ on: true, count: null \}\)/);
+});
