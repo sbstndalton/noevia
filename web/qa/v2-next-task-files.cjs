@@ -164,9 +164,14 @@ async function run() {
         { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Shelf notes') },
         { name: 'lemon.png', mimeType: 'image/png', buffer: TINYPNG },
       ]);
-      await page.waitForFunction(() => document.querySelectorAll('[data-task-file="ready"]').length === 2, { timeout: 10000 });
+      let readyChips = 0;
+      for (let i = 0; i < 100; i += 1) {
+        readyChips = await page.locator('[data-task-file="ready"]').count();
+        if (readyChips === 2) break;
+        await wait(100);
+      }
       await wait(150);
-      check((await page.locator('[data-task-file]').count()) === 2, `${s.name}: 2 waiting file chips shown`);
+      check(readyChips === 2 && (await page.locator('[data-task-file]').count()) === 2, `${s.name}: 2 waiting file chips shown`, String(readyChips));
 
       // Measure touch targets on +, Talk, Send, and chip remove buttons (plus overflow).
       const geom = await page.evaluate(() => {
@@ -219,11 +224,12 @@ async function run() {
         await page.locator('[data-task-hear-bar]').waitFor({ timeout: 8000 });
         await wait(250);
         await page.locator('[data-task-speak="listening"]').click();
-        await page.waitForFunction(() => {
-          const el = document.querySelector('[data-task-box] textarea');
-          return el && el.value.includes('Check the garden hose');
-        }, { timeout: 8000 });
-        const val = await page.locator('[data-task-box] textarea').inputValue();
+        let val = '';
+        for (let i = 0; i < 80; i += 1) {
+          val = await page.locator('[data-task-box] textarea').inputValue();
+          if (val.includes('Check the garden hose')) break;
+          await wait(100);
+        }
         check(val.includes('Check the garden hose'), `${s.name}: voice words land in box`, val);
         check(taskPosts.length === postsBefore, `${s.name}: voice does not auto-send`, `${taskPosts.length}`);
       }
