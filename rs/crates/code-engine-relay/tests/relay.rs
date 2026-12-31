@@ -1927,3 +1927,189 @@ async fn a_slow_but_reading_client_and_slow_upstream_are_not_dropped() {
     );
     lease.close();
 }
+
+/// L38-Fix (P1): a reader sustaining continuous slow socket write progress while draining a large
+/// buffered frame under full `CLIENT_FRAMES` backpressure for longer than `client_send_timeout`
+/// completes cleanly with all chunks in exact FIFO order and is not disconnected, whereas a reader
+/// that stalls completely (zero socket bytes written for `client_send_timeout`) still detaches
+/// promptly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_progressing_reader_draining_large_frame_under_full_fifo_is_not_dropped() {
+    let r = rig_with(|o| o.max_concurrent = 1, Fake::default());
+    let logs = Arc::clone(&r.logs);
+    let limits = bind::Limits {
+        max_connections: 2,
+        client_send_timeout: Duration::from_millis(250),
+        ..bind::SERVER_LIMITS
+    };
+    let (addr, relay, fake) = listening(r, limits).await;
+    let lease = relay.open("slow-progress-1", None, None).await.unwrap();
+
+    async fn read_step(sock: &mut TcpStream, out: &mut Vec<u8>, step: usize) -> bool {
+        let mut got = 0usize;
+        let mut buf = [0u8; 16 * 1024];
+        while got < step {
+            let want = buf.len().min(step - got);
+            let n = tokio::time::timeout(Duration::from_secs(3), sock.read(&mut buf[..want]))
+                .await
+                .expect("read timed out")
+                .expect("read failed");
+            if n == 0 {
+                return false;
+            }
+            out.extend_from_slice(&buf[..n]);
+            got += n;
+        }
+        true
+    }
+
+    // (a) Large initial frame (8 MiB) + 24 follow-up frames (> CLIENT_FRAMES = 16) so `pump`
+    // fills the mpsc FIFO while hyper is still writing frame 0. The client reads continuously
+    // (128 KiB every 20 ms), taking well over `client_send_timeout` (250 ms) while frame 0 drains
+    // and no mpsc slot can free yet.
+    let mut reader = small_buf_connect(addr).await;
+    reader
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if fake.turns.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fake.turns.load(Ordering::SeqCst), 1);
+
+    let big_pad = "p".repeat(8 * 1024 * 1024);
+    let tx_a = fake.senders.lock().unwrap().pop().unwrap();
+    tx_a.send(Ok(format!("seq=000|{big_pad}|end=000\n").into_bytes()))
+        .unwrap();
+    for seq in 1..=24u32 {
+        tx_a.send(Ok(format!("seq={seq:03}\n").into_bytes()))
+            .unwrap();
+    }
+    drop(tx_a);
+
+    let start = tokio::time::Instant::now();
+    let mut raw_a = Vec::new();
+    while read_step(&mut reader, &mut raw_a, 128 * 1024).await {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed > limits.client_send_timeout * 2,
+        "test must exercise continuous drain longer than 2x client_send_timeout (elapsed={elapsed:?})"
+    );
+    let (head_a, body_a, clean_eof_a) = decode_http_chunked_body(&raw_a);
+    assert!(head_a.starts_with("HTTP/1.1 200"), "{head_a}");
+    assert!(
+        clean_eof_a,
+        "continuously progressing reader under full FIFO must complete with clean EOF"
+    );
+    let first = body_a
+        .lines()
+        .find(|l| l.starts_with("seq=000|"))
+        .expect("missing large first chunk");
+    assert!(first.ends_with("|end=000"));
+    assert_eq!(first.len(), "seq=000||end=000".len() + big_pad.len());
+    let seqs: Vec<u32> = body_a
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("seq=")
+                .and_then(|rest| rest.split('|').next())
+                .and_then(|n| n.parse::<u32>().ok())
+        })
+        .collect();
+    assert_eq!(seqs, (0..=24u32).collect::<Vec<_>>());
+
+    let freed_a = tokio::time::timeout(Duration::from_secs(2), async {
+        while fake.released.load(Ordering::SeqCst) < 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(freed_a.is_ok(), "stream (a) must release its turn");
+    let recorded_a: Vec<String> = logs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::stringify(e).unwrap())
+        .collect();
+    assert!(
+        recorded_a.iter().all(|l| !l.contains("slowReader")),
+        "progressing reader must not log slowReader: {recorded_a:?}"
+    );
+
+    // (b) Same large-frame + full-FIFO setup: progress for ~400 ms (> 250 ms timeout) at the
+    // same steady rate, verify the stream is still alive, then stall completely (zero reads) and
+    // verify prompt detach.
+    let mut stalled = small_buf_connect(addr).await;
+    stalled
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if fake.turns.load(Ordering::SeqCst) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fake.turns.load(Ordering::SeqCst), 2);
+    let tx_b = fake.senders.lock().unwrap().pop().unwrap();
+    let dropped_b = Arc::clone(fake.dropped.lock().unwrap().last().unwrap());
+    tx_b.send(Ok(format!("seq=000|{big_pad}|end=000\n").into_bytes()))
+        .unwrap();
+    for seq in 1..=24u32 {
+        tx_b.send(Ok(format!("seq={seq:03}\n").into_bytes()))
+            .unwrap();
+    }
+    let mut partial_b = Vec::new();
+    for _ in 0..20 {
+        let more = read_step(&mut stalled, &mut partial_b, 128 * 1024).await;
+        assert!(more, "reader must stay connected while still progressing");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !dropped_b.load(Ordering::SeqCst),
+        "upstream must not be dropped while reader is still progressing"
+    );
+    let stall_started = tokio::time::Instant::now();
+    let detached = tokio::time::timeout(Duration::from_secs(2), async {
+        while !(fake.released.load(Ordering::SeqCst) >= 2 && dropped_b.load(Ordering::SeqCst)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        detached.is_ok(),
+        "stalled reader after initial progress must detach promptly (elapsed={:?}, released={}, dropped={})",
+        stall_started.elapsed(),
+        fake.released.load(Ordering::SeqCst),
+        dropped_b.load(Ordering::SeqCst)
+    );
+    drop(tx_b);
+
+    let mut rest_b = Vec::new();
+    let closed =
+        tokio::time::timeout(Duration::from_secs(2), stalled.read_to_end(&mut rest_b)).await;
+    assert!(closed.is_ok(), "stalled socket must close");
+    partial_b.extend_from_slice(&rest_b);
+    assert!(
+        !partial_b.windows(5).any(|w| w == b"0\r\n\r\n"),
+        "stalled detach must never emit clean final chunk"
+    );
+
+    let recorded_b: Vec<String> = logs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::stringify(e).unwrap())
+        .collect();
+    assert!(
+        recorded_b.iter().any(|l| l.contains(r#""event":"relay.failed""#)
+            && l.contains(r#""taskId":"slow-progress-1""#)
+            && l.contains(r#""code":"slowReader""#)),
+        "expected slowReader log after genuine stall: {recorded_b:?}"
+    );
+    lease.close();
+}

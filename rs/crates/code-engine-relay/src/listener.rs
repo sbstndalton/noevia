@@ -20,7 +20,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -50,25 +50,58 @@ impl std::fmt::Display for Cut {
 
 impl std::error::Error for Cut {}
 
+/// Shared monotonic write-progress clock for a single client connection: `TimedWriteStream`
+/// advances it on every socket write returning `> 0` bytes so `pump` does not time out a healthy
+/// reader that is actively draining a large buffered frame while `mpsc` remains full.
+struct WriteProgress {
+    origin: tokio::time::Instant,
+    last_ns: AtomicU64,
+}
+
+impl WriteProgress {
+    fn new() -> Self {
+        Self {
+            origin: tokio::time::Instant::now(),
+            last_ns: AtomicU64::new(0),
+        }
+    }
+
+    fn mark(&self) {
+        let ns = u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.last_ns.fetch_max(ns, Ordering::Release);
+    }
+
+    fn last_at(&self) -> tokio::time::Instant {
+        self.origin + Duration::from_nanos(self.last_ns.load(Ordering::Acquire))
+    }
+}
+
 /// Wraps a client `TcpStream` with a per-write progress bound: if `poll_write` / `poll_write_vectored`
 /// / `poll_flush` / `poll_shutdown` stays `Pending` without making forward progress for `timeout`,
 /// it fails the socket with `TimedOut` so hyper tears down the wedged connection and releases its
-/// response body and connection slot. Any write progress clears the timer; idle reads (including
-/// slow upstream generation) are untouched.
+/// response body and connection slot. Any write progress clears the timer and updates
+/// [`WriteProgress`]; idle reads (including slow upstream generation) are untouched.
 struct TimedWriteStream {
     inner: TcpStream,
     timeout: Duration,
     deadline: Option<Pin<Box<tokio::time::Sleep>>>,
     timed_out: Arc<AtomicBool>,
+    progress: Arc<WriteProgress>,
 }
 
 impl TimedWriteStream {
-    fn new(inner: TcpStream, timeout: Duration, timed_out: Arc<AtomicBool>) -> Self {
+    fn new(
+        inner: TcpStream,
+        timeout: Duration,
+        timed_out: Arc<AtomicBool>,
+        progress: Arc<WriteProgress>,
+    ) -> Self {
         Self {
             inner,
             timeout,
             deadline: None,
             timed_out,
+            progress,
         }
     }
 
@@ -118,6 +151,9 @@ impl AsyncWrite for TimedWriteStream {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let res = Pin::new(&mut this.inner).poll_write(cx, buf);
+        if matches!(res, Poll::Ready(Ok(n)) if n > 0) {
+            this.progress.mark();
+        }
         this.poll_bounded(cx, res)
     }
 
@@ -128,6 +164,9 @@ impl AsyncWrite for TimedWriteStream {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let res = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        if matches!(res, Poll::Ready(Ok(n)) if n > 0) {
+            this.progress.mark();
+        }
         this.poll_bounded(cx, res)
     }
 
@@ -168,15 +207,17 @@ impl hyper::body::Body for ClientBody {
 }
 
 /// Pump chunks from `relayed` into the client's bounded `mpsc` queue in strict FIFO order.
-/// Detaches a stalled reader after `send_timeout` once the buffer fills (matching `chat_detach`),
-/// immediately dropping `relayed` (freeing the upstream stream, concurrency slot, and machine
-/// turn) and cancelling `conn_cut` so hyper closes the socket without a clean final chunk.
+/// Detaches a stalled reader once the buffer fills and neither a slot frees nor any socket bytes
+/// are written for a full `send_timeout`, immediately dropping `relayed` (freeing the upstream
+/// stream, concurrency slot, and machine turn) and cancelling `conn_cut` so hyper closes the
+/// socket without a clean final chunk.
 async fn pump<M: Machines>(
     mut relayed: Relayed<M::Upstream>,
     tx: mpsc::Sender<FrameItem>,
     send_timeout: Duration,
     conn_cut: CancellationToken,
     write_timed_out: Arc<AtomicBool>,
+    write_progress: Arc<WriteProgress>,
 ) {
     let cancel = relayed.cancel_token();
     let deadline_at = relayed.deadline();
@@ -206,34 +247,53 @@ async fn pump<M: Machines>(
                     Err(mpsc::error::TrySendError::Full(frame)) => {
                         let send = tx.send(frame);
                         tokio::pin!(send);
-                        let stall = tokio::time::sleep(send_timeout);
+                        let wait_start = tokio::time::Instant::now();
+                        let mut stall_at = write_progress.last_at().max(wait_start) + send_timeout;
+                        let stall = tokio::time::sleep_until(stall_at);
                         tokio::pin!(stall);
                         let deadline = tokio::time::sleep_until(deadline_at);
                         tokio::pin!(deadline);
-                        tokio::select! {
-                            biased;
-                            () = cancel.cancelled() => {
-                                cut = true;
-                                break;
-                            }
-                            sent = &mut send => {
-                                if sent.is_err() {
-                                    if write_timed_out.load(Ordering::Acquire) {
-                                        relayed.note_failed("slowReader");
+                        let mut stop = false;
+                        loop {
+                            tokio::select! {
+                                biased;
+                                () = cancel.cancelled() => {
+                                    cut = true;
+                                    stop = true;
+                                    break;
+                                }
+                                sent = &mut send => {
+                                    if sent.is_err() {
+                                        if write_timed_out.load(Ordering::Acquire) {
+                                            relayed.note_failed("slowReader");
+                                        }
+                                        stop = true;
                                     }
                                     break;
                                 }
+                                () = &mut stall => {
+                                    let latest = write_progress.last_at().max(wait_start);
+                                    let next_stall_at = latest + send_timeout;
+                                    if next_stall_at > stall_at {
+                                        stall_at = next_stall_at;
+                                        stall.as_mut().reset(stall_at);
+                                        continue;
+                                    }
+                                    relayed.note_failed("slowReader");
+                                    cut = true;
+                                    stop = true;
+                                    break;
+                                }
+                                () = &mut deadline => {
+                                    relayed.note_failed("answerCut");
+                                    cut = true;
+                                    stop = true;
+                                    break;
+                                }
                             }
-                            () = &mut stall => {
-                                relayed.note_failed("slowReader");
-                                cut = true;
-                                break;
-                            }
-                            () = &mut deadline => {
-                                relayed.note_failed("answerCut");
-                                cut = true;
-                                break;
-                            }
+                        }
+                        if stop {
+                            break;
                         }
                     }
                 }
@@ -305,6 +365,7 @@ async fn answer<M: Machines>(
     limits: Limits,
     conn_cut: CancellationToken,
     write_timed_out: Arc<AtomicBool>,
+    write_progress: Arc<WriteProgress>,
 ) -> Result<Response<Body>, Cut> {
     let (parts, body) = req.into_parts();
     let request = Request {
@@ -334,6 +395,7 @@ async fn answer<M: Machines>(
                 limits.client_send_timeout,
                 conn_cut.clone(),
                 write_timed_out,
+                write_progress,
             ));
             let mut res = Response::new(BodyExt::boxed_unsync(ClientBody { rx, cut: conn_cut }));
             *res.status_mut() = status;
@@ -373,20 +435,26 @@ pub async fn serve<M: Machines>(
             let _slot = slot;
             let conn_cut = CancellationToken::new();
             let write_timed_out = Arc::new(AtomicBool::new(false));
+            let write_progress = Arc::new(WriteProgress::new());
             let service = service_fn({
                 let conn_cut = conn_cut.clone();
                 let write_timed_out = Arc::clone(&write_timed_out);
+                let write_progress = Arc::clone(&write_progress);
                 move |req| {
                     let relay = Arc::clone(&relay);
                     let conn_cut = conn_cut.clone();
                     let write_timed_out = Arc::clone(&write_timed_out);
-                    async move { answer(&relay, req, limits, conn_cut, write_timed_out).await }
+                    let write_progress = Arc::clone(&write_progress);
+                    async move {
+                        answer(&relay, req, limits, conn_cut, write_timed_out, write_progress).await
+                    }
                 }
             });
             let io = TokioIo::new(TimedWriteStream::new(
                 stream,
                 limits.client_send_timeout,
                 write_timed_out,
+                write_progress,
             ));
             let conn = http1::Builder::new()
                 .timer(TokioTimer::new())
