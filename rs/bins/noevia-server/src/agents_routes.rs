@@ -2738,11 +2738,6 @@ pub(crate) fn refusal_text(r: server_agents::Refusal) -> &'static str {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-async fn cancel(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
-    cancel_with_app(None, svc, user, id, body).await
-}
-
 async fn cancel_with_app(
     app: Option<&Arc<App>>,
     svc: Arc<Service>,

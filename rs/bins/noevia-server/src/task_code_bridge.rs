@@ -1682,6 +1682,7 @@ mod tests {
             "UI_DATA_DIR" => Some(data.clone()),
             "NOEVIA_AGENTS_FEED" => Some("1".into()),
             "NOEVIA_FEATURE_NATIVE_CLIENT_AUTH" => Some("1".into()),
+            "TRUST_PROXY" => Some("true".into()),
             "PUBLIC_ORIGIN" => Some("http://127.0.0.1:8080".into()),
             _ => extra_env
                 .iter()
@@ -1705,6 +1706,12 @@ mod tests {
             })
             .unwrap();
         (dir, app)
+    }
+
+    /// Initializes the tenant's Code service store once (running startup crash-recovery on an
+    /// empty `jobs/` directory) before tests seed synthetic live Code journals on disk.
+    async fn warm_code_tenant(app: &Arc<App>, data_dir: &Path, user: &str) {
+        let _ = code_routes::facts(app, data_dir, user).await;
     }
 
     fn write_journal(data_dir: &Path, user: &str, job_id: &str, events: &[Value]) {
@@ -1893,6 +1900,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn end_to_end_tasks_to_code_watched_in_tasks_progress_approval_result_and_feed() {
         let (dir, app) = seed_test_app(&[]);
+        warm_code_tenant(&app, dir.path(), QA_ADMIN).await;
         let svc = app.agents.as_ref().unwrap().clone();
         let now = identity::now_ms();
 
@@ -2368,6 +2376,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn cancel_propagates_from_task_run_to_linked_code_task() {
         let (dir, app) = seed_test_app(&[]);
+        warm_code_tenant(&app, dir.path(), QA_ADMIN).await;
         let svc = app.agents.as_ref().unwrap().clone();
         let now = identity::now_ms();
 
