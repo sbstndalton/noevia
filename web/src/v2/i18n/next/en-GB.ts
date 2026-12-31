@@ -27,7 +27,7 @@ export const EN_GB_NEXT = {
   "next.her.working": "Working",
   "next.her.awake": "Here",
   "next.her.asleep": "Asleep",
-  "next.menu.earlierTalks": "Earlier talks and tasks",
+  "next.menu.earlierTalks": "Earlier chats",
   "next.step.planning": "Planning",
   "next.step.memory": "Looking into her memory",
   "next.step.reading": "Reading",

@@ -104,6 +104,19 @@ test('how high the bar is said to be is always a number, also when the one that 
   });
 });
 
+test('on an account without Code the everyday phone bar fills the width with 4 equal places; her own bar stays 5 slotted', async () => {
+  await withDom(server, {}, async (d) => {
+    markIt(d.w);
+    const { NextBar } = await d.ssr('/src/v2/next/Frame.tsx'), E = d.React.createElement;
+    await d.mount(E(NextBar, { nav: { hers: false, bar: ['diary', 'classic', 'novie', 'tasks'].map((id) => ({ id, lit: id === 'diary' })) }, onPick() {}, inert: false }));
+    assert.equal(d.q('[data-next-bar]').style.getPropertyValue('--n'), '4');
+    assert.deepEqual(d.qa('[data-next-bar] > button').map((b) => [b.dataset.nextPlace, b.style.gridColumn]), [['diary', '1'], ['classic', '2'], ['novie', '3'], ['tasks', '4']]);
+    await d.mount(E(NextBar, { nav: { hers: true, bar: ['back', 'made', 'agent', 'tasks', 'screen'].map((id) => ({ id, lit: id === 'agent' })) }, onPick() {}, inert: false }));
+    assert.equal(d.q('[data-next-bar]').style.getPropertyValue('--n'), '5');
+    assert.deepEqual(d.qa('[data-next-bar] > button').map((b) => [b.dataset.nextPlace, b.style.gridColumn]), [['back', '1'], ['made', '2'], ['agent', '3'], ['tasks', '4'], ['screen', '5']]);
+  });
+});
+
 test('the logo is drawn in dots for its width, with a light for what is known: she works, something needs him', async () => {
   const { levelFor, logoInside, dotsOf } = await server.ssrLoadModule('/src/v2/next/logo.ts');
   assert.deepEqual([20, 27, 44, 66, 150].map(levelFor), ['xs', 's', 'm', 'l', 'xl']);

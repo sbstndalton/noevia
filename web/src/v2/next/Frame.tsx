@@ -53,8 +53,8 @@ const TURNS_MS = 320;
  *  on behind it (`--nx-bar`, frame.css). Its place is kept, empty, until the server has said whose app it is. */
 export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; inert: boolean }) {
   const t = useT(), bar = useRef<HTMLElement>(null), last = useRef(0), inside = useRef(false);
-  const there = !!nav.bar, hers = !!nav.hers, places = nav.bar ?? [], five = places.some((p) => p.id === 'novie' || p.id === 'back');
-  const slotOf = (p: NavPlace, i: number) => (five ? SLOT[p.id] ?? i : i);
+  const there = !!nav.bar, hers = !!nav.hers, places = nav.bar ?? [], isOwn = places.some((p) => p.id === 'back');
+  const slotOf = (p: NavPlace, i: number) => (isOwn ? SLOT[p.id] ?? i : i);
   // What stood there before the last change, for as long as it takes to go. None at the first look.
   const [was, setWas] = useState<{ hers: boolean; places: NavPlace[]; old: NavPlace[] }>({ hers, places, old: [] });
   if (places.length > 0 && (was.hers !== hers || was.places.length === 0)) setWas({ hers, places, old: was.places });
@@ -85,7 +85,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
   }, [hers]);
   if (!nav.bar) return null;
   if (places.length === 0) return <div ref={bar as never} className="nx-bar" data-next-bar="kept" data-sky-floor="" data-sky-glass="thick" aria-hidden="true" />;
-  const lit = places.findIndex((p) => p.lit), n = five ? 5 : places.length;
+  const lit = places.findIndex((p) => p.lit), n = isOwn ? 5 : places.length;
   // On a page that is none of its places the mark goes out where it was, and comes back from there.
   if (lit >= 0) last.current = slotOf(places[lit], lit);
   return (
@@ -116,10 +116,11 @@ export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lin
   const sidePage = page === 'settings' ? 'settings' : lines.page;
   const sideSub = page === 'settings' ? sub : lines.sub;
   const sideApp = page === 'settings' ? app : lines.app;
+  const hasCode = lines.places.code ?? nav.menu.first.some((p) => p.id === 'code');
   void onPick;
   return (
     <aside className="nx-bar nx-side print:hidden" data-next-side="" data-sky-glass="thick" aria-label={t('shell.nav.main')}>
-      <HerLines {...lines} page={sidePage} sub={sideSub} app={sideApp} side />
+      <HerLines {...lines} places={{ ...lines.places, code: hasCode }} page={sidePage} sub={sideSub} app={sideApp} side />
       {tasksCount !== null && <span className="sr-only" data-side-tasks-count={tasksCount} />}
     </aside>
   );

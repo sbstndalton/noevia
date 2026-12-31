@@ -32,6 +32,7 @@ import '../../../i18n/common';
 import '../../../i18n/next';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
+import { CodeThreadsSearchGroup, useCodeSearchStatus } from '../../code/lights-ui';
 import '../menu.css';
 import './search.css';
 
@@ -122,7 +123,9 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
   }, [askFileText, q, attempt]);
   const fileAnswer = fileText?.query === q ? fileText : null;
 
-  const pending = (!loaded && !workspaceError) || (askChatText && !chatAnswer) || (askFileText && !fileAnswer);
+  const codeQuery = !tagQuery && textQuery ? textQuery : '';
+  const codeStatus = useCodeSearchStatus(codeQuery);
+  const pending = (!loaded && !workspaceError) || (askChatText && !chatAnswer) || (askFileText && !fileAnswer) || (!!codeQuery && codeStatus.loading);
   const hasTasks = Array.isArray(tasks);
   const hasMade = Array.isArray(made);
 
@@ -347,7 +350,7 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
 
         {pending && <p className="nx-empty" role="status" data-next-search-pending="">{t('nextMenu.search.searching')}</p>}
 
-        {!pending && q && flat.length === 0 && failures.length === 0 && (
+        {!pending && q && flat.length === 0 && codeStatus.count === 0 && failures.length === 0 && !codeStatus.error && (
           <p className="nx-reply" role="status" data-next-search-empty="">
             {truncated
               ? t('rail.noMatchPart', { query: shortQuery })
@@ -422,6 +425,8 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
           ))}
           </div>
         )}
+
+        {!tagQuery && textQuery && <CodeThreadsSearchGroup query={textQuery} />}
 
         {flat.length > 0 && (truncated || cut) && (
           <p className="nx-empty" role="status">

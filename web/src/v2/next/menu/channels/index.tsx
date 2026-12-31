@@ -57,6 +57,15 @@ export function NextChannelNote() {
   );
 }
 
+const NEW_CHANNEL_EVENT = 'noevia:channels-new';
+let newChannelAsked = false;
+/** Open the channels page directly with the create-channel form open. */
+export function requestNewChannel(): void {
+  newChannelAsked = true;
+  goPath('agents', 'more', 'channels');
+  window.dispatchEvent(new CustomEvent(NEW_CHANNEL_EVENT));
+}
+
 export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
   const t = useT();
   const channelSlug = rest[0] ? rest[0].toLowerCase() : null;
@@ -67,6 +76,18 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
   const backend = useAgentsBackend(null);
 
   const [adding, setAdding] = useState(false);
+
+  useEffect(() => {
+    const take = () => {
+      if (!newChannelAsked) return;
+      newChannelAsked = false;
+      setAdding(true);
+      setFormError(null);
+    };
+    take();
+    window.addEventListener(NEW_CHANNEL_EVENT, take);
+    return () => window.removeEventListener(NEW_CHANNEL_EVENT, take);
+  }, []);
   const [nameDraft, setNameDraft] = useState('');
   const [personaDraft, setPersonaDraft] = useState('');
   const [formBusy, setFormBusy] = useState(false);
