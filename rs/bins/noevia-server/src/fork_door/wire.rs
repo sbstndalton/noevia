@@ -8,7 +8,7 @@ use super::session::{ensure_t3_door_session, session_still_live_sync, DoorSessio
 use super::settings::{
     decode_canonical_b64url_32, note, Settings, ALLOWED_WS_PATHS, CONNECT_TIMEOUT, DOOR_COOKIE,
     HOST_ALIAS, HTTP_QUEUE_TIMEOUT, MAX_REQ_BODY, MAX_WS_FRAME_BYTES, REJECT_WS_BINARY,
-    RESPONSE_IDLE_TIMEOUT, VOICE_WS_PATH,
+    RESPONSE_IDLE_TIMEOUT, TOO_MANY_RETRY_AFTER, VOICE_WS_PATH,
 };
 use super::ws_guard::WsFrameGuard;
 use super::{not_found_response, plain_down_response, sha256_bytes, State};
@@ -179,6 +179,42 @@ fn starting_response(json_reply: bool) -> Response<Body> {
     let mut r = plain_down_response(StatusCode::SERVICE_UNAVAILABLE, "Starting…", None, json_reply);
     r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("6"));
     r
+}
+
+fn too_many_connections_response(json_reply: bool) -> Response<Body> {
+    let mut r = plain_down_response(StatusCode::TOO_MANY_REQUESTS, "Too many connections.", None, json_reply);
+    r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static(TOO_MANY_RETRY_AFTER));
+    r
+}
+
+/// RAII guard owning both the active upstream HTTP slot (`http_slots`) and the bounded queue
+/// admission permit (`http_admitted`). Field order releases `_active` before `_admit` so queued
+/// waiters claim freed slots ahead of new arrivals; drop on EOF, cancel, timeout, or panic leaks nothing.
+pub(super) struct HttpSlotGuard {
+    _active: OwnedSemaphorePermit,
+    _admit: OwnedSemaphorePermit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HttpSlotReject {
+    QueueFull,
+    QueueTimeout,
+}
+
+/// Fails closed immediately with `QueueFull` when `http_admitted` is saturated, and fails closed
+/// with `QueueTimeout` if no active slot opens within `queue_timeout`.
+pub(super) async fn acquire_http_slot(
+    state: &State,
+    queue_timeout: Duration,
+) -> Result<HttpSlotGuard, HttpSlotReject> {
+    let admit = Arc::clone(&state.http_admitted)
+        .try_acquire_owned()
+        .map_err(|_| HttpSlotReject::QueueFull)?;
+    let active = timeout(queue_timeout, Arc::clone(&state.http_slots).acquire_owned())
+        .await
+        .map_err(|_| HttpSlotReject::QueueTimeout)?
+        .map_err(|_| HttpSlotReject::QueueFull)?;
+    Ok(HttpSlotGuard { _active: active, _admit: admit })
 }
 
 fn wants_upgrade(h: &HeaderMap) -> bool {
@@ -428,13 +464,13 @@ pub async fn serve_proxied(
     }
     if ws {
         let Ok(permit) = Arc::clone(&state.ws_slots).try_acquire_owned() else {
-            return plain_down_response(StatusCode::TOO_MANY_REQUESTS, "Too many connections.", None, json_reply);
+            return too_many_connections_response(json_reply);
         };
         let on_upgrade = hyper::upgrade::on(&mut req);
         return relay_ws(settings, state, session, req, on_upgrade, permit, req_path, json_reply, since).await;
     }
-    let Ok(Ok(permit)) = timeout(HTTP_QUEUE_TIMEOUT, Arc::clone(&state.http_slots).acquire_owned()).await else {
-        return plain_down_response(StatusCode::TOO_MANY_REQUESTS, "Too many connections.", None, json_reply);
+    let Ok(slot) = acquire_http_slot(state, HTTP_QUEUE_TIMEOUT).await else {
+        return too_many_connections_response(json_reply);
     };
     let (pooled, _tok, res, req_done) = match send_upstream(
         settings, state, &session, req, false, MAX_REQ_BODY, true, json_reply,
@@ -454,18 +490,18 @@ pub async fn serve_proxied(
         return plain_down_response(StatusCode::BAD_GATEWAY, "Unsafe response refused.", None, json_reply);
     }
     let reusable = !says_close && !is_sse(&rparts.headers);
-    stream_http_response(session, rparts, incoming, pooled, permit, reusable, req_done, since)
+    stream_http_response(session, rparts, incoming, pooled, slot, reusable, req_done, since)
 }
 
 /// ONE shared body pump for HTTP, SSE, `Connection: close`, and non-101 WS responses.
-/// Holds BOTH `pooled` AND `permit` INSIDE the pump until EOF / client disconnect / timeout.
+/// Holds BOTH `pooled` AND `slot` INSIDE the pump until EOF / client disconnect / timeout.
 #[allow(clippy::too_many_arguments)]
 fn stream_http_response(
     session: Arc<DoorSession>,
     rparts: axum::http::response::Parts,
     mut incoming: hyper::body::Incoming,
     pooled: PooledConn,
-    permit: OwnedSemaphorePermit,
+    slot: HttpSlotGuard,
     reusable: bool,
     req_done: Arc<AtomicBool>,
     since: Instant,
@@ -475,7 +511,7 @@ fn stream_http_response(
     let sess_c = Arc::clone(&session);
     let pump = egress::spawn_in_context(async move {
         let mut conn = Some(pooled);
-        let _permit = permit;
+        let _slot = slot;
         let outcome = loop {
             let next = if sse {
                 tokio::select! {

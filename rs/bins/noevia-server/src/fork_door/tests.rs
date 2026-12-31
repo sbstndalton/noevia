@@ -1354,3 +1354,84 @@ fn desktop_ticket_ttl_60s_single_use_purpose_and_supersede() {
         Some("mismatch")
     );
 }
+
+#[test]
+fn http_slot_limits_keep_headroom_below_tasks_max() {
+    assert_eq!(settings::HTTP_MAX_OPEN, 10);
+    assert_eq!(settings::HTTP_MAX_QUEUE, 160);
+    assert_eq!(settings::HTTP_MAX_ADMITTED, settings::HTTP_MAX_OPEN + settings::HTTP_MAX_QUEUE);
+    assert_eq!(settings::WS_MAX_OPEN, 8);
+    assert_eq!(settings::TOO_MANY_RETRY_AFTER, "2");
+    // At ~4 tasks per SSH session on the remote door slice, max active HTTP + WS stays < 128.
+    assert!(
+        (settings::HTTP_MAX_OPEN + settings::WS_MAX_OPEN) * 4 < 128,
+        "HTTP_MAX_OPEN + WS_MAX_OPEN must stay well below TasksMax=128"
+    );
+    let st = State::new();
+    assert_eq!(st.http_slots.available_permits(), settings::HTTP_MAX_OPEN);
+    assert_eq!(st.http_admitted.available_permits(), settings::HTTP_MAX_ADMITTED);
+    assert_eq!(st.ws_slots.available_permits(), settings::WS_MAX_OPEN);
+}
+
+#[tokio::test]
+async fn acquire_http_slot_allow_queue_full_timeout_cancel_and_panic_release() {
+    let st = Arc::new(State::new());
+
+    // 1. Normal allow acquires one of each permit and releases both on drop.
+    let g = acquire_http_slot(&st, Duration::from_millis(50)).await.expect("allow");
+    assert_eq!(st.http_slots.available_permits(), settings::HTTP_MAX_OPEN - 1);
+    assert_eq!(st.http_admitted.available_permits(), settings::HTTP_MAX_ADMITTED - 1);
+    drop(g);
+    assert_eq!(st.http_slots.available_permits(), settings::HTTP_MAX_OPEN);
+    assert_eq!(st.http_admitted.available_permits(), settings::HTTP_MAX_ADMITTED);
+
+    // 2. Saturated admission queue fails closed immediately with QueueFull (never waits).
+    let held_admit = Arc::clone(&st.http_admitted)
+        .try_acquire_many_owned(settings::HTTP_MAX_ADMITTED as u32)
+        .unwrap();
+    let t0 = Instant::now();
+    assert!(matches!(
+        acquire_http_slot(&st, Duration::from_secs(5)).await,
+        Err(HttpSlotReject::QueueFull)
+    ));
+    assert!(t0.elapsed() < Duration::from_millis(200), "queue full must return immediately");
+    drop(held_admit);
+    assert_eq!(st.http_admitted.available_permits(), settings::HTTP_MAX_ADMITTED);
+
+    // 3. Active slots busy with queue space: times out with QueueTimeout and frees admission permit.
+    let held_active = Arc::clone(&st.http_slots)
+        .try_acquire_many_owned(settings::HTTP_MAX_OPEN as u32)
+        .unwrap();
+    let t1 = Instant::now();
+    assert!(matches!(
+        acquire_http_slot(&st, Duration::from_millis(40)).await,
+        Err(HttpSlotReject::QueueTimeout)
+    ));
+    assert!(t1.elapsed() >= Duration::from_millis(35));
+    assert!(t1.elapsed() < Duration::from_millis(500));
+    assert_eq!(st.http_admitted.available_permits(), settings::HTTP_MAX_ADMITTED);
+    assert_eq!(st.http_slots.available_permits(), 0);
+
+    // 4. Dropping a queued future mid-wait releases its admission permit immediately.
+    let st_w = Arc::clone(&st);
+    let waiter = tokio::spawn(async move {
+        let _ = acquire_http_slot(&st_w, Duration::from_secs(30)).await;
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(st.http_admitted.available_permits(), settings::HTTP_MAX_ADMITTED - 1);
+    waiter.abort();
+    let _ = waiter.await;
+    assert_eq!(st.http_admitted.available_permits(), settings::HTTP_MAX_ADMITTED);
+    drop(held_active);
+    assert_eq!(st.http_slots.available_permits(), settings::HTTP_MAX_OPEN);
+
+    // 5. Panic unwinding drops HttpSlotGuard and restores both permits.
+    let g_panic = acquire_http_slot(&st, Duration::from_millis(50)).await.expect("allow");
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _owned = g_panic;
+        panic!("simulated handler panic");
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(st.http_slots.available_permits(), settings::HTTP_MAX_OPEN);
+    assert_eq!(st.http_admitted.available_permits(), settings::HTTP_MAX_ADMITTED);
+}

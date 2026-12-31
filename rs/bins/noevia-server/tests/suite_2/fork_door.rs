@@ -3644,3 +3644,262 @@ async fn desktop_exchange_post_is_bare_404_and_consumes_nothing() {
         "authed request must not consume desktop ticket"
     );
 }
+
+#[tokio::test]
+async fn door_bounded_queue_caps_ssh_returns_429_and_releases_slots() {
+    let bin = tempfile::tempdir().unwrap();
+    let events_file = bin.path().join("ssh_events.txt");
+    let spawns_file = bin.path().join("ssh_spawns.txt");
+    let events_str = events_file.display().to_string();
+    let spawns_str = spawns_file.display().to_string();
+    install_fake_ssh(
+        bin.path(),
+        &format!(
+            r#"
+import fcntl, sys, time
+
+def log_event(path, line):
+    with open(path, "a") as ef:
+        fcntl.flock(ef, fcntl.LOCK_EX)
+        ef.write(line + "\n")
+        ef.flush()
+        fcntl.flock(ef, fcntl.LOCK_UN)
+
+log_event("{spawns_str}", "spawn")
+while True:
+    raw = b""
+    while b"\r\n\r\n" not in raw:
+        chunk = sys.stdin.buffer.read1(4096)
+        if not chunk:
+            sys.exit(0)
+        raw += chunk
+    head = raw.decode("latin1")
+    first = head.split("\r\n", 1)[0]
+    if "/hold-sse" in first:
+        sys.stdout.buffer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+            b"d\r\ndata: hello\n\n\r\n"
+        )
+        sys.stdout.buffer.flush()
+        time.sleep(30)
+        sys.exit(0)
+    if "/slow" in first:
+        log_event("{events_str}", "+")
+        time.sleep(0.2)
+        log_event("{events_str}", "-")
+    body = b"ok"
+    resp = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n" + body
+    sys.stdout.buffer.write(resp)
+    sys.stdout.buffer.flush()
+"#
+        ),
+    );
+    let f = fixture(true, Some(bin.path()), &[]);
+    let state = f.app.fork_door.as_ref().unwrap();
+    assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
+    assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);
+    assert_eq!(state.ws_slots.available_permits(), fork_door::WS_MAX_OPEN);
+
+    let dc = mint_and_exchange(&f.app, "owner-sess", "owner-csrf").await;
+
+    // 1. Burst of 16 concurrent HTTP requests (> HTTP_MAX_OPEN=10) must queue cleanly, cap
+    //    simultaneous SSH sessions strictly at <= HTTP_MAX_OPEN, and return 200 for every request.
+    let burst = fork_door::HTTP_MAX_OPEN + 6;
+    let mut joins = Vec::with_capacity(burst);
+    for i in 0..burst {
+        let app = Arc::clone(&f.app);
+        let dc_c = dc.clone();
+        joins.push(tokio::spawn(async move {
+            let res = send(
+                &app,
+                home_peer(),
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("/slow/{i}"))
+                    .header(header::HOST, DOOR_HOST)
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::COOKIE, format!("{}={dc_c}", fork_door::DOOR_COOKIE))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            let status = res.status();
+            let body = res.into_body().collect().await.unwrap().to_bytes();
+            (status, body)
+        }));
+    }
+    for j in joins {
+        let (status, body) = j.await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.as_ref(), b"ok");
+    }
+    let spawns = std::fs::read_to_string(&spawns_file).unwrap().lines().count();
+    assert!(spawns > 0 && spawns < burst, "expected SSH reuse across burst (spawns={spawns}, burst={burst})");
+    let mut cur = 0usize;
+    let mut max_active = 0usize;
+    for line in std::fs::read_to_string(&events_file).unwrap().lines() {
+        if line == "+" {
+            cur += 1;
+            max_active = max_active.max(cur);
+        } else if line == "-" {
+            cur = cur.saturating_sub(1);
+        }
+    }
+    assert_eq!(cur, 0);
+    assert!(
+        max_active <= fork_door::HTTP_MAX_OPEN,
+        "max_active {max_active} exceeded HTTP_MAX_OPEN {}",
+        fork_door::HTTP_MAX_OPEN
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
+    assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);
+
+    // 2. Saturated admission queue returns 429 + Retry-After (never 502) and spawns zero SSH.
+    let spawns_before_429 = std::fs::read_to_string(&spawns_file).unwrap().lines().count();
+    let held_admit = Arc::clone(&state.http_admitted)
+        .try_acquire_many_owned(fork_door::HTTP_MAX_ADMITTED as u32)
+        .unwrap();
+    for accept in ["text/html", "application/json"] {
+        let res = send(
+            &f.app,
+            home_peer(),
+            Request::builder()
+                .method(Method::GET)
+                .uri("/saturated")
+                .header(header::HOST, DOOR_HOST)
+                .header(header::ACCEPT, accept)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, format!("{}={dc}", fork_door::DOOR_COOKIE))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS, "{accept}");
+        assert_eq!(
+            res.headers().get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()),
+            Some(fork_door::TOO_MANY_RETRY_AFTER),
+            "{accept}"
+        );
+        assert_eq!(res.headers().get(header::CACHE_CONTROL).unwrap(), "no-store", "{accept}");
+        assert_eq!(res.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY", "{accept}");
+        assert!(res.headers().get(header::CONTENT_SECURITY_POLICY).is_some(), "{accept}");
+        assert!(res.headers().get(header::SET_COOKIE).is_none(), "{accept}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&spawns_file).unwrap().lines().count(),
+        spawns_before_429,
+        "429 path must not spawn SSH"
+    );
+
+    // 3. No queue-saturation oracle: strangers, wrong cookies, and bad origins still get bare 404.
+    for (uri, cookie, site) in [
+        ("/probe", String::new(), "same-origin"),
+        ("/probe", format!("{}=bad", fork_door::DOOR_COOKIE), "same-origin"),
+        ("/probe", format!("{}={dc}", fork_door::DOOR_COOKIE), "cross-site"),
+    ] {
+        let mut req = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header(header::HOST, DOOR_HOST)
+            .header("sec-fetch-site", site);
+        if !cookie.is_empty() {
+            req = req.header(header::COOKIE, cookie);
+        }
+        let res = send(&f.app, home_peer(), req.body(Body::empty()).unwrap()).await;
+        assert_bare_not_found(res, "stranger during saturation").await;
+    }
+    drop(held_admit);
+
+    // 4. Queued waiter completes with 200 once an active slot is released.
+    let held_active = Arc::clone(&state.http_slots)
+        .try_acquire_many_owned((fork_door::HTTP_MAX_OPEN - 1) as u32)
+        .unwrap();
+    let last_slot = Arc::clone(&state.http_slots).try_acquire_owned().unwrap();
+    let app_q = Arc::clone(&f.app);
+    let dc_q = dc.clone();
+    let queued = tokio::spawn(async move {
+        send(
+            &app_q,
+            home_peer(),
+            Request::builder()
+                .method(Method::GET)
+                .uri("/queued")
+                .header(header::HOST, DOOR_HOST)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, format!("{}={dc_q}", fork_door::DOOR_COOKIE))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+    });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED - 1);
+    assert!(!queued.is_finished(), "request must wait while all active slots are busy");
+    drop(last_slot);
+    let q_res = tokio::time::timeout(Duration::from_secs(3), queued)
+        .await
+        .expect("queued request did not wake")
+        .unwrap();
+    assert_eq!(q_res.status(), StatusCode::OK);
+    let _ = q_res.into_body().collect().await.unwrap();
+    drop(held_active);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
+    assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);
+
+    // 5. SSE client drop releases BOTH http_slots and http_admitted.
+    let sse = send(
+        &f.app,
+        home_peer(),
+        Request::builder()
+            .method(Method::GET)
+            .uri("/hold-sse")
+            .header(header::HOST, DOOR_HOST)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, format!("{}={dc}", fork_door::DOOR_COOKIE))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sse.status(), StatusCode::OK);
+    let mut sse_body = sse.into_body();
+    assert!(sse_body.frame().await.is_some());
+    assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN - 1);
+    assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED - 1);
+    drop(sse_body);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
+    assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);
+
+    // 6. WS saturation returns 429 + Retry-After (never 502) and leaves HTTP permits untouched.
+    let held_ws = Arc::clone(&state.ws_slots)
+        .try_acquire_many_owned(fork_door::WS_MAX_OPEN as u32)
+        .unwrap();
+    let ws_429 = send(
+        &f.app,
+        home_peer(),
+        Request::builder()
+            .method(Method::GET)
+            .uri("/ws")
+            .header(header::HOST, DOOR_HOST)
+            .header(header::ORIGIN, DOOR_ORIGIN)
+            .header(header::CONNECTION, "upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .header(header::COOKIE, format!("{}={dc}", fork_door::DOOR_COOKIE))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(ws_429.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        ws_429.headers().get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()),
+        Some(fork_door::TOO_MANY_RETRY_AFTER)
+    );
+    assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
+    assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);
+    drop(held_ws);
+    assert_eq!(state.ws_slots.available_permits(), fork_door::WS_MAX_OPEN);
+}
