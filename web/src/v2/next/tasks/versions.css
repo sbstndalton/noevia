@@ -204,6 +204,18 @@ html[data-front="next"] .nxv-list .nx-chip {
   gap: 8px;
 }
 
+.nxv-file-status {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.nxv-file-status:empty {
+  display: none;
+}
+
 .nxv-acts-wrap {
   display: flex;
   flex-direction: column;

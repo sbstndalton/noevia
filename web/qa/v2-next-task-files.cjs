@@ -323,6 +323,7 @@ async function run() {
     });
     const ver = await openTasksPage(browser, stub, { width: 390, height: 844, phone: true, locale: 'en-GB' });
     const madeBody = 'Cedar box plan: basil and mint in shade, rosemary in full sun.';
+    let madeMode = 'ok';
     await ver.page.route('**/api/novie-tab/task-version*', async (route) => {
       await route.fulfill({
         status: 200,
@@ -336,12 +337,28 @@ async function run() {
           cut: false,
           kept: false,
           gone: false,
-          file_count: 1,
-          files: [{ made: 'made-plan-1', name: 'plan.txt', type: 'text/plain', size: Buffer.byteLength(madeBody) }],
+          file_count: 2,
+          files: [
+            { made: 'made-plan-1', name: 'plan.txt', type: 'text/plain', size: Buffer.byteLength(madeBody) },
+            { made: 'made-plan-2', name: 'notes.txt', type: 'text/plain', size: Buffer.byteLength(madeBody) },
+          ],
         }),
       });
     });
     await ver.page.route('**/api/novie-tab/made*', async (route) => {
+      const id = new URL(route.request().url()).searchParams.get('made');
+      if (id === 'made-plan-2') {
+        await route.abort('failed');
+        return;
+      }
+      if (madeMode === 'gone') {
+        await route.fulfill({
+          status: 404,
+          contentType: 'application/json',
+          body: JSON.stringify({ event: 'error', code: 'not_found' }),
+        });
+        return;
+      }
       await route.fulfill({
         status: 200,
         contentType: 'text/plain; charset=utf-8',
@@ -387,6 +404,21 @@ async function run() {
     check(viewerText.includes(madeBody), 'real task version: Open file opens made viewer with exact text', viewerText.slice(0, 80));
     await ver.page.keyboard.press('Escape');
     await ver.page.locator('[data-novie-made-open]').waitFor({ state: 'hidden', timeout: 8000 });
+    // Save file when server reports 404 not_found -> "This file is gone." and both buttons aria-disabled.
+    madeMode = 'gone';
+    await saveBtn.click();
+    await ver.page.locator('[data-version-file="made-plan-1"] [data-version-file-status="gone"]').waitFor({ timeout: 8000 });
+    const goneText = await ver.page.locator('[data-version-file="made-plan-1"] [data-version-file-status="gone"]').innerText();
+    check(/This file is gone\./.test(goneText), 'real task version: Save 404 shows gone sentence', goneText);
+    check(
+      (await openBtn.getAttribute('aria-disabled')) === 'true' && (await saveBtn.getAttribute('aria-disabled')) === 'true',
+      'real task version: gone disables Open and Save with aria-disabled',
+    );
+    // Save file when server does not answer -> "It couldn’t be fetched."
+    await ver.page.locator('[data-version-file-save="made-plan-2"]').click();
+    await ver.page.locator('[data-version-file="made-plan-2"] [data-version-file-status="lost"]').waitFor({ timeout: 8000 });
+    const lostText = await ver.page.locator('[data-version-file="made-plan-2"] [data-version-file-status="lost"]').innerText();
+    check(/It couldn’t be fetched\./.test(lostText), 'real task version: Save network failure shows lost sentence', lostText);
     // Open the Not quite note box and check Done height + shot.
     await ver.page.locator('[data-version-not-quite]').click();
     await ver.page.locator('[data-version-note]').waitFor({ timeout: 8000 });

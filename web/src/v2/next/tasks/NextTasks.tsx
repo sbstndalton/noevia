@@ -14,7 +14,7 @@ import { goPath } from '../../shell/routes';
 import { SurfaceLayout } from '../../shell/SurfaceLayout';
 import { TASKS_SUB } from '../../shell/nav-tasks';
 import { activeLocale, useT, type Translate } from '../../i18n';
-import { NovieMadeOpen } from '../../surfaces/NovieMade';
+import { NovieMadeOpen, useMade } from '../../surfaces/NovieMade';
 import { AskAboveBox } from '../../surfaces/NovieChat';
 import { Along, Known, lasts, nextOf, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
 import { asButtons, HisAnswer } from '../HisAnswer';
@@ -304,7 +304,7 @@ function Row({ row, lineRow, here, now, t, go }: { row: TaskRow; lineRow: TaskLi
 
 /** One task from the inside: its question or result first, then what the two of them said about it, and nothing else. */
 function Inside({ id, her, tab, store, state, versions }: { id: string; her: NovieState; tab: NovieTab; store: NovieTasksStore; state: TasksState; versions: TaskVersionsStore }) {
-  const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it;
+  const t = useT(), { cards: madeCards } = useMade(tab.made), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it;
   useEffect(() => store.watch(id), [store, id]);
   useEffect(() => { if (here) title.current?.focus({ preventScroll: true }); }, [here, id]);
   const all = inOrder(state.list?.rows ?? []), n = all.findIndex((r) => r.task === id), next = all.length > 1 && n >= 0 ? all[(n + 1) % all.length]! : null;
@@ -363,6 +363,7 @@ function Inside({ id, her, tab, store, state, versions }: { id: string; her: Nov
             )}</p>
           )}
           {asks && <Asked task={it} store={store} lost={state.lost} />}
+          {/* When turning versions on against a real door, verify once that /api/novie-tab/made?made=<id> still serves older-version files. */}
           {state.versionsOn && (
             <TaskVersionsSection
               taskId={id}
@@ -370,6 +371,7 @@ function Inside({ id, her, tab, store, state, versions }: { id: string; her: Nov
               state={it.state}
               store={versions}
               lost={state.lost}
+              fileStates={madeCards}
               onOpenFile={(file) => { void tab.made.look(file); }}
               onSaveFile={(file) => { void tab.made.save(file); }}
             />

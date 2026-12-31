@@ -13,7 +13,9 @@ import {
 import { useVersionsT } from './versions-i18n';
 import { useTooSoon } from '../chat/too-soon';
 import { formatSize } from '../../i18n/format';
-import { LOOKS } from '../../data/novie-made';
+import { useT } from '../../i18n';
+import '../../i18n/novie';
+import { LOOKS, type MadeState } from '../../data/novie-made';
 import { plain } from '../../surfaces/NovieTasks';
 import './versions.css';
 
@@ -34,6 +36,7 @@ export interface TaskVersionsSectionProps {
   lost?: boolean;
   onOpenFile?: (file: TaskVersionFile) => void;
   onSaveFile?: (file: TaskVersionFile) => void;
+  fileStates?: MadeState['cards'];
 }
 
 /**
@@ -52,8 +55,10 @@ export function TaskVersionsSection({
   lost = false,
   onOpenFile,
   onSaveFile,
+  fileStates,
 }: TaskVersionsSectionProps) {
   const t = useVersionsT();
+  const appT = useT();
   const snap = useVersionsOf(store);
   if (!snap.supported) return null;
 
@@ -142,39 +147,48 @@ export function TaskVersionsSection({
                 <h3 className="nxv-files-heading">{t('nextVersions.files')}</h3>
                 {active.detail.files.length > 0 && (
                   <ul className="nxv-files" data-version-files="" aria-label={t('nextVersions.files')}>
-                    {active.detail.files.map((file) => (
-                      <li key={file.made} className="nxv-file" data-version-file={file.made}>
-                        <div className="nxv-file-info">
-                          <span className="nxv-file-name" dir="auto">
-                            <bdi>{plain(file.name)}</bdi>
-                          </span>
-                          <span className="nxv-file-meta">
-                            {formatSize(file.size).replace(/\s/g, '\u00a0')}
-                          </span>
-                        </div>
-                        {(onOpenFile || onSaveFile) && (
-                          <div className="nxv-file-acts">
-                            {onOpenFile && LOOKS[file.type] !== null && (
-                              <Chip
-                                data-version-file-open={file.made}
-                                onClick={() => onOpenFile(file)}
-                              >
-                                {t('nextVersions.openFile')}
-                              </Chip>
-                            )}
-                            {onSaveFile && (
-                              <Chip
-                                kind="quiet"
-                                data-version-file-save={file.made}
-                                onClick={() => onSaveFile(file)}
-                              >
-                                {t('nextVersions.saveFile')}
-                              </Chip>
-                            )}
+                    {active.detail.files.map((file) => {
+                      const how = fileStates?.[file.made];
+                      const gone = how === 'gone';
+                      return (
+                        <li key={file.made} className="nxv-file" data-version-file={file.made} data-gone={gone ? 'true' : undefined} data-how={how}>
+                          <div className="nxv-file-info">
+                            <span className="nxv-file-name" dir="auto">
+                              <bdi>{plain(file.name)}</bdi>
+                            </span>
+                            <span className="nxv-file-meta">
+                              {formatSize(file.size).replace(/\s/g, '\u00a0')}
+                            </span>
                           </div>
-                        )}
-                      </li>
-                    ))}
+                          {(onOpenFile || onSaveFile) && (
+                            <div className="nxv-file-acts">
+                              {onOpenFile && LOOKS[file.type] !== null && (
+                                <Chip
+                                  data-version-file-open={file.made}
+                                  aria-disabled={gone || undefined}
+                                  onClick={() => { if (!gone) onOpenFile(file); }}
+                                >
+                                  {t('nextVersions.openFile')}
+                                </Chip>
+                              )}
+                              {onSaveFile && (
+                                <Chip
+                                  kind="quiet"
+                                  data-version-file-save={file.made}
+                                  aria-disabled={gone || undefined}
+                                  onClick={() => { if (!gone) onSaveFile(file); }}
+                                >
+                                  {t('nextVersions.saveFile')}
+                                </Chip>
+                              )}
+                            </div>
+                          )}
+                          <p role="status" className="nxv-file-status" data-version-file-status={how ?? undefined}>
+                            {how === 'fetching' ? appT('novie.made.fetching') : how ? appT(how === 'gone' ? 'novie.made.gone' : 'novie.made.lost') : ''}
+                          </p>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
                 {missing > 0 && (
