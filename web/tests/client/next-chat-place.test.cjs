@@ -65,3 +65,15 @@ test('model-chat.css stays scoped to /next and clean of forbidden literals or ap
   assert.doesNotMatch(noComments, /\.nv-approval|data-approval="open"/);
   assert.match(noComments, /html\[data-front="next"\]/);
 });
+
+test('planet mode keeps two waiting yellow lights apart when words push both to the margin', async () => {
+  const { arrange, EDGE } = await server.ssrLoadModule('/src/v2/lib/dots/lights.ts');
+  const makeLight = (id, place) => ({
+    id, place, state: 'needs', crew: [place + 1], merged: true, loud: false, aside: false, behind: false, slot: -1, spot: [0, 0], hidden: false,
+  });
+  const list = [makeLight('t1', 0), makeLight('t2', 1)];
+  const fakeWords = { beside: () => 6 }; // simulates narrow 320-de column pushing both to left edge x=6
+  arrange(list, { stage: { x: 0, y: 54, w: 320, h: 200 }, W: 320, H: 700, R: 80, cx: 160, cy: 154, cover: 300, sky: 0, words: fakeWords, planet: true });
+  const dist = Math.hypot(list[0].spot[0] - list[1].spot[0], list[0].spot[1] - list[1].spot[1]);
+  assert.ok(dist >= EDGE - 1, `expected waiting lights >= ${EDGE}px apart on planet, got ${dist}px (${JSON.stringify(list.map((k) => k.spot))})`);
+});

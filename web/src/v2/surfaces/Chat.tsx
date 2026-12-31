@@ -1003,7 +1003,7 @@ function ChatScreen() {
       ) : empty ? (
         // One box, one place in the page, on every width: turning a phone keeps its focus, its caret and an open sheet. The styles dock it at the bottom
         // (prototype.css, data-home-docked), where it stays from the first frame through typing and sending.
-        <div className="run-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" onMouseDown={keepMessageFocus}>
+        <div className="run-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" data-sky-scroll={next ? '' : undefined} onMouseDown={keepMessageFocus}>
           <div className="chat-home">
             <div className="chat-home-body">
               <Greet className="greet">

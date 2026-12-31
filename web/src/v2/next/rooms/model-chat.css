@@ -20,8 +20,8 @@ html[data-front="next"] [data-nav="next"] .top:has(+ .run [data-next-chat]) .nx-
   -webkit-line-clamp: unset;
 }
 
-/* Empty chat holds the sticky composer inside the scroller: never mask it. */
-html[data-front="next"] [data-nav="next"] main .run [data-next-chat-ground] [data-next-chat] .run-scroll[data-home-docked] {
+/* Empty chat keeps data-sky-scroll so SkyBehind anchors Saturn below the header (not at y=0), while never masking the sticky composer. */
+html[data-front="next"] [data-nav="next"] main .run [data-next-chat-ground] [data-next-chat] .run-scroll[data-home-docked][data-sky-scroll] {
   mask-image: none;
 }
 
