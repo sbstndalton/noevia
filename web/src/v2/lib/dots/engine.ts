@@ -215,7 +215,7 @@ export class NoeviaDots {
     if (emptied && !document.hidden) this.safely(() => { this.words.look(); this.follow(0); this.draw(); }); // another size empties a canvas: not one picture without the dots
   }
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
-  over(): void { this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.wake(); }
+  over(): void { this.dustDirty = true; if (!this.still && !this.reduced) this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.wake(); }
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. Keeps in-flight waves, fading lights, and known state for quick returning switches (< 1.5 s). */
   leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.last = 0; this.finger = null; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
@@ -544,7 +544,7 @@ export class NoeviaDots {
   /** Follows the place where the words begin. */
   private follow(dt: number): boolean {
     const s = this.stage, to = this.words.begin(s.y, s.x, s.x + s.w) ?? s.y + s.h + 100;
-    if (this.cover === null || this.reduced) { this.cover = to; return false; }
+    if (this.cover === null || this.reduced || this.still) { this.cover = to; return false; }
     this.cover += (to - this.cover) * (1 - Math.exp(-14 * dt));
     if (Math.abs(to - this.cover) >= 0.5) return true;
     this.cover = to; return false;
