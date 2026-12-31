@@ -185,6 +185,8 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
   text-shadow: var(--nx-text-halo);
 }
 .nxt-em { font-style: normal; font-weight: 600; color: var(--text); }
+.nxt-em[data-state="needs_you"] { color: var(--warning); }
+.nxt-em[data-state="ready"] { color: var(--success); }
 .nxt-em[data-state="waiting"],
 .nxt-em[data-state="done"] { color: var(--text-muted); }
 .nxt-line { margin: 0 0 12px; text-shadow: var(--nx-text-halo); }

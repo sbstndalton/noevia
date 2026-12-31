@@ -22,10 +22,11 @@ test('row 6: task question card overrides .nx-group with concept padding and bot
   assert.match(css, /html\[data-front="next"\] \.nx-group\.nxt-ask\s*\{[^}]*padding:\s*10px 14px 12px;[^}]*margin-bottom:\s*14px;/s);
 });
 
-test('row 7: task state word stays white for working/needs/ready, and quiet helper notes sit below the talk', async () => {
+test('row 7: task state word is yellow for needs_you, green for ready, white otherwise, muted for waiting/done, and quiet helper notes sit below the talk', async () => {
   const css = read('src/v2/next/tasks/next-tasks.css');
-  assert.doesNotMatch(css, /\.nxt-em\[data-state="needs_you"\]/);
-  assert.doesNotMatch(css, /\.nxt-em\[data-state="ready"\]/);
+  assert.match(css, /\.nxt-em\s*\{[^}]*color:\s*var\(--text\);/);
+  assert.match(css, /\.nxt-em\[data-state="needs_you"\]\s*\{\s*color:\s*var\(--warning\);\s*\}/);
+  assert.match(css, /\.nxt-em\[data-state="ready"\]\s*\{\s*color:\s*var\(--success\);\s*\}/);
   assert.match(css, /\.nxt-em\[data-state="waiting"\],\s*\.nxt-em\[data-state="done"\]\s*\{\s*color:\s*var\(--text-muted\);\s*\}/);
 
   await withDom(server, answers(), async (d) => {
