@@ -155,22 +155,26 @@ async function runSize(browser, cfg) {
     const activeTheme = await page.evaluate(() => document.documentElement.dataset.theme);
     check(activeTheme === cfg.scheme, `${cfg.name}: active theme matches ${cfg.scheme}`, { activeTheme });
 
-    // 0. While genuinely locked (auto-unlock can fire on sign-in with virtual WebAuthn), even if door has screenCard: true,
-    // neither card nor "Live" stands on the page.
-    await page.evaluate(() => fetch('/api/novie-tab/unlock', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ step: 'lock' }),
-    }));
-    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 15000 });
+    // 0. Ensure genuinely locked (virtual WebAuthn can auto-unlock on sign-in), then verify neither card nor "Live" stands
+    // on the page even if door has screenCard: true.
+    await page.locator('[data-novie-unlock], [data-novie-box]').first().waitFor({ timeout: 15000 });
+    if (await page.locator('[data-novie-box]').count()) {
+      await page.evaluate(() => fetch('/api/novie-tab/unlock', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ step: 'lock' }),
+      }));
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await page.locator('[data-novie-unlock]').waitFor({ timeout: 15000 });
+    }
     await door(base, { screenCard: true });
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.waitForTimeout(300);
-    check(await page.locator('[data-novie-screen-card], [data-novie-screen-card-open]').count() === 0, `${cfg.name}: card and Live absent while locked`);
+    await page.waitForTimeout(400);
+    const lockedCount = await page.locator('[data-novie-screen-card], [data-novie-screen-card-open]').count();
+    check(lockedCount === 0, `${cfg.name}: card and Live absent while locked`, { lockedCount });
     await door(base, { screenCard: null });
     await unlockIfLocked(page);
-    await page.locator('[data-novie-tab="open"]').waitFor({ timeout: 15000 });
+    await page.locator('[data-novie-box]').waitFor({ timeout: 15000 });
 
     // 1. Default: neither card nor memory percent shown.
     check(await page.locator('[data-novie-screen-card]').count() === 0, `${cfg.name}: card absent by default`);
