@@ -24,15 +24,17 @@ EARLIER_FILE="rs/bins/noevia-server/src/earlier_handoff.rs"
 ASSETS_FILE="rs/crates/server-projects/src/assets.rs"
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/h08-noevia-run.XXXXXXXX")"
-cp -p "$EARLIER_FILE" "$SCRATCH/earlier_handoff.rs.orig"
-cp -p "$ASSETS_FILE" "$SCRATCH/assets.rs.orig"
+cp "$EARLIER_FILE" "$SCRATCH/earlier_handoff.rs.orig"
+cp "$ASSETS_FILE" "$SCRATCH/assets.rs.orig"
 
 restore_sources() {
   if [[ -f "$SCRATCH/earlier_handoff.rs.orig" ]]; then
-    cp -p "$SCRATCH/earlier_handoff.rs.orig" "$EARLIER_FILE"
+    cp "$SCRATCH/earlier_handoff.rs.orig" "$EARLIER_FILE"
+    touch "$EARLIER_FILE"
   fi
   if [[ -f "$SCRATCH/assets.rs.orig" ]]; then
-    cp -p "$SCRATCH/assets.rs.orig" "$ASSETS_FILE"
+    cp "$SCRATCH/assets.rs.orig" "$ASSETS_FILE"
+    touch "$ASSETS_FILE"
   fi
 }
 
@@ -69,6 +71,7 @@ run_targeted_green() {
 }
 
 echo "=== 1. CLEAN PRE-FAULT GREEN ==="
+touch "$EARLIER_FILE" "$ASSETS_FILE"
 run_targeted_green "PRE"
 echo "H08_NOEVIA_CLEAN_PRE=PASS"
 
@@ -82,7 +85,7 @@ run_planted_fault() {
   local test_cmd="$6"
 
   restore_sources
-  cp -p "$orig_copy" "$target_file"
+  cp "$orig_copy" "$target_file"
 
   python3 - "$target_file" "$name" "$anchor" "$replacement" <<'PY'
 import pathlib, sys
