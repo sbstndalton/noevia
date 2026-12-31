@@ -356,3 +356,22 @@ test('round1 item 7: CodeSideBody reuses the shared CodeList without duplicate s
   assert.equal(checkCode(placesSrc.replace('<CodeList surface={page}', '<div'), barSrc), false, 'planted fault: removing CodeList must fail');
   assert.equal(checkCode(placesSrc, barSrc.replace(" && place !== 'code'", '')), false, 'planted fault: duplicate outer search must fail');
 });
+
+test('round1 items 3 & 11: SettingsSideBody searches keywords & admin switches, Back calls closeSettingsPage(), Close stays visible + planted faults', () => {
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+  const cssSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/side.css'), 'utf8');
+
+  const checkItem3 = (s) => /searchSettingsPages\(sidebarPages, query, pageLabel, keywords\)/.test(s)
+    && /adminKeywords\(/.test(s)
+    && /useServerSwitches\(isAdmin\)/.test(s)
+    && /rail\.matchesWord/.test(s);
+  const checkItem11 = (bs, cs) => /const handleBack = \(\) => \{\s*closeSettingsPage\(\);\s*\};/.test(bs)
+    && /\[data-settings-modal\] > \[data-slot="dialog-close"\]\s*\{\s*display: inline-flex !important;/.test(cs)
+    && /\[data-settings-modal\] \[data-lazy-loading\]\s*\{\s*display: flex !important;/.test(cs);
+
+  assert.equal(checkItem3(placesSrc), true, 'SettingsSideBody reuses keyword and admin switch search');
+  assert.equal(checkItem11(barSrc, cssSrc), true, 'Settings Back uses closeSettingsPage() and Close/loading stay visible');
+  assert.equal(checkItem3(placesSrc.replace('useServerSwitches(isAdmin)', '{ list: [] }')), false, 'planted fault: missing admin switch search must fail');
+  assert.equal(checkItem11(barSrc.replace('closeSettingsPage();', "window.location.hash = '#/chat';"), cssSrc), false, 'planted fault: history-pushing Back must fail');
+});

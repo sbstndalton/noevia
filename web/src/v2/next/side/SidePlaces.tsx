@@ -13,6 +13,7 @@ import { useFeature } from '../../data/features';
 import { useHer } from '../../data/novie-mood';
 import { novieTabOf } from '../../data/novie-tab';
 import { useTasksOf } from '../../data/novie-tasks';
+import { switchName, useServerSwitches } from '../../data/server-switches';
 import { SessionContext } from '../../data/session';
 import { shortAge, useWorkspace } from '../../data/workspace';
 import { workspaceHash, type Workspace, type WorkspaceId } from '../../data/workspaces';
@@ -28,7 +29,8 @@ import '../../i18n/settings';
 import '../../i18n/shell';
 import { useTaskLights } from '../../lib/dots/task-lights';
 import { requestArchivedList } from '../../lib/entry-routes';
-import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, type SettingsGroupId, type SettingsPageName } from '../../lib/settings-search';
+import { isFeaturePlace, switchesFor } from '../../lib/feature-places';
+import { adminKeywords, searchSettingsPages, SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, SETTINGS_KEYWORDS, withLocalWords, type AppearanceGroup, type SettingsGroupId, type SettingsPageName } from '../../lib/settings-search';
 import { useIsMobile } from '../../lib/use-mobile';
 import { CodeList } from '../../shell/CodeList';
 import { useSubroute, type Surface } from '../../shell/routes';
@@ -531,14 +533,33 @@ const GROUP_LABEL: Record<SettingsGroupId, V2Key> = {
   system: 'settings.cat.system',
 };
 
-/** Settings lives in the side bar: Back on top returns to the previous place; sections match SETTINGS_GROUPS with old addresses preserved. */
+/** Settings lives in the side bar: Back on top returns to the previous place; sections match SETTINGS_GROUPS with old addresses preserved.
+ *  Reuses searchSettingsPages + keywords + local words + admin switch-name search from SettingsPage.tsx (item 3). */
 export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBack: () => void; onGo?: () => void }) {
   const t = useT();
   const isMobile = useIsMobile();
   const slug = useSubroute();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
   const mailOn = useFeature('mail').on;
+  const switches = useServerSwitches(isAdmin);
   const canSee = (p: SettingsPageName) => (p === 'Mail' ? mailOn : isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(p));
+  const pageLabel = (p: SettingsPageName) => settingsPageLabel(t, p);
+
+  const localWords: Record<AppearanceGroup, string> = {
+    themes: t('settings.words.themes'),
+    colors: t('settings.words.colors'),
+    fonts: t('settings.words.fonts'),
+    shape: t('settings.words.shape'),
+    transparency: t('settings.words.transparency'),
+  };
+  const switchWords = (page: string) => (isFeaturePlace(page) ? switchesFor(page, switches.list) : []).flatMap((f) => [switchName(f), f.label, t('settingsPage.features')]);
+  const keywords = withLocalWords(
+    isAdmin ? adminKeywords((page) => switchWords(page)) : SETTINGS_KEYWORDS,
+    { Appearance: Object.values(localWords).join(' '), General: t('settings.words.motion'), Mail: t('settings.words.mail') },
+  );
+  const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSee);
+  const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel, keywords);
+  const matchByPage = new Map(pageMatches.map((m) => [m.page, m]));
 
   const pick = (pageName: SettingsPageName) => {
     selectSettingsPage(pageName);
@@ -553,12 +574,19 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
       </button>
       {SETTINGS_GROUPS.map((group) => {
         const groupLabel = t(GROUP_LABEL[group.id]);
-        const visiblePages = group.pages.filter((p) => canSee(p) && matchesQuery(`${groupLabel} ${settingsPageLabel(t, p)}`, query, t.locale));
-        if (!visiblePages.length) return null;
+        const groupMatches = group.pages
+          .filter((p) => canSee(p))
+          .flatMap((p) => {
+            const hit = matchByPage.get(p);
+            if (hit) return [hit];
+            if (query.trim() && matchesQuery(groupLabel, query, t.locale)) return [{ page: p, byName: false, via: null }];
+            return [];
+          });
+        if (!groupMatches.length) return null;
         return (
           <div key={group.id} data-side-settings-group={group.id}>
             <h2 className="nx-cat">{groupLabel}</h2>
-            {visiblePages.map((p) => {
+            {groupMatches.map(({ page: p, via }) => {
               const id = settingsSlug(p);
               return (
                 <button
@@ -567,10 +595,14 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
                   className="nx-line nx-side-line"
                   data-next-line={`settings:${id}`}
                   aria-current={slug === id ? 'page' : undefined}
+                  aria-describedby={via ? `nx-settings-match-${id}` : undefined}
                   onClick={() => pick(p)}
                 >
                   <span className="nx-side-lead" aria-hidden="true" />
-                  <span className="nx-side-label">{settingsPageLabel(t, p)}</span>
+                  <span className="nx-side-label">
+                    {pageLabel(p)}
+                    {via && <small id={`nx-settings-match-${id}`} className="nx-side-match">{t('rail.matchesWord', { word: via })}</small>}
+                  </span>
                 </button>
               );
             })}

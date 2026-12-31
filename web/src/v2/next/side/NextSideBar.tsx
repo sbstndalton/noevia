@@ -12,11 +12,11 @@ import '../../i18n/common';
 import '../../i18n/next';
 import '../../i18n/shell';
 import { AgentStopSection } from '../../shell/Rail';
-import { openSettingsPage } from '../../shell/settings-nav';
+import { closeSettingsPage, openSettingsPage } from '../../shell/settings-nav';
 import { NextIcon, type NextIconName } from '../icons';
 import { NextLogo } from '../NextLogo';
 import { MORE_SUB } from '../menu/pages';
-import { getSettingsBackHash, getSideScroll, rememberNonSettingsHash, setSideScroll, sidePlaceOf, type SidePlace } from './model';
+import { getSideScroll, rememberNonSettingsHash, setSideScroll, sidePlaceOf, type SidePlace } from './model';
 import { ChatSideBody, CodeSideBody, DiarySideBody, NovieSideBody, SettingsSideBody, TasksSideBody, type SidePlacesProps } from './SidePlaces';
 import './side.css';
 
@@ -106,8 +106,7 @@ export function NextSideBar({
   }, [place]);
 
   const handleBack = () => {
-    const target = getSettingsBackHash('#/chat');
-    window.location.hash = target;
+    closeSettingsPage();
   };
 
   const switcherPlaces: Exclude<SidePlace, 'settings' | 'search'>[] = [

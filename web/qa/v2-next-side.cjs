@@ -252,8 +252,15 @@ async function runDesktop(browser) {
           };
         });
         check(sCheck.bg !== 'rgb(255, 255, 255)' && sCheck.bg !== 'rgb(0, 0, 0)' && !/^rgb\(\d+, \d+, \d+\)$/.test(sCheck.bg || ''), 'desktop settings sits over translucent sky glass (not flat opaque bg)', sCheck);
-        check(sCheck.closeDisplay === 'none', 'desktop settings hides X close button (Back does it)', sCheck);
-        check(sCheck.lazyCount === 0, 'desktop settings shows no Loading... flash', sCheck);
+        check(sCheck.closeDisplay !== 'none', 'desktop settings keeps a visible Close button (item 11)', sCheck);
+        // Item 3: Settings side bar keyword search matches pages by task word ("backup" -> Backups).
+        const sSearch = page.locator('[data-next-side] [data-side-search] input');
+        await sSearch.fill('backup');
+        await page.waitForTimeout(200);
+        const backupVisible = await page.locator('[data-next-side] [data-next-line="settings:backups"]').count();
+        check(backupVisible === 1, 'desktop Settings keyword search finds Backups for "backup"', backupVisible);
+        await sSearch.fill('');
+        await page.waitForTimeout(150);
       }
 
       await page.screenshot({ path: path.join(OUT, `desktop-${name}-dark.png`) });

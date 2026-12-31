@@ -98,6 +98,22 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
     max-width: 780px;
     padding-inline: 24px;
   }
+  /* Item 11: keep a visible Close button (>= 44 px) and quiet loading note over the glass. */
+  html[data-front="next"] [data-settings-modal] > [data-slot="dialog-close"] {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+  html[data-front="next"] [data-settings-modal] [data-settings-engine] {
+    margin-right: 2.75rem !important;
+  }
+  html[data-front="next"] [data-settings-modal] [data-lazy-loading] {
+    display: flex !important;
+    color: var(--nx-side-note);
+    background: transparent;
+  }
 }
 
 /* Shell layout inside both desktop side bar and phone sheet. */
@@ -336,6 +352,14 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
 .nx-side-shell .nx-side-more {
   color: var(--nx-side-note);
   font-size: 0.875rem;
+}
+.nx-side-match {
+  display: block;
+  color: var(--nx-side-note);
+  font-size: 0.75rem;
+  font-weight: 400;
+  line-height: 1.25;
+  margin-top: 1px;
 }
 
 /* Reused CodeList styled calmly inside the translucent frosted side bar (item 7). */
