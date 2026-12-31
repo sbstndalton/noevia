@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS jobs (
   last_error TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_project ON jobs(project);
+CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(state, kind, generation, key) WHERE state = 'pending';
 CREATE TABLE IF NOT EXISTS tombstones (project TEXT PRIMARY KEY, generation INTEGER NOT NULL, at INTEGER NOT NULL);
 INSERT OR IGNORE INTO meta (key, value) VALUES ('generation', 0);
 ";
@@ -72,6 +73,7 @@ fn open(dir: &Path) -> Result<Connection, OutboxError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.execute_batch(SCHEMA)?;
     ensure_error_column(&mut conn)?;
+    let _ = conn.execute_batch("PRAGMA optimize=0x10002;");
     Ok(conn)
 }
 
@@ -968,6 +970,49 @@ mod tests {
             )
             .unwrap(),
             (0, 0)
+        );
+    }
+
+    #[test]
+    fn pending_job_polls_use_jobs_pending_index() {
+        let d = tempfile::tempdir().unwrap();
+        let conn = open(d.path()).unwrap();
+        let eqp = |sql: &str| -> Vec<String> {
+            let mut stmt = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap();
+            stmt.query_map([], |r| r.get::<_, String>(3))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let q337 = eqp(
+            "SELECT key, project, payload, generation, attempts FROM jobs \
+             WHERE state = 'pending' AND kind = 'sweep' ORDER BY generation, key",
+        );
+        let q447 = eqp(
+            "SELECT key,project,file,generation,attempts,kind FROM jobs \
+             WHERE kind IN ('index','unindex') AND state='pending' ORDER BY generation,key",
+        );
+        println!("EQP_OUTBOX_337={q337:?}");
+        println!("EQP_OUTBOX_447={q447:?}");
+        assert!(
+            q337.iter()
+                .any(|l| l.contains("SEARCH jobs USING INDEX jobs_pending")),
+            "q337 missing jobs_pending: {q337:?}"
+        );
+        assert!(
+            !q337.iter().any(|l| l.contains("TEMP B-TREE")),
+            "q337 unexpected TEMP B-TREE: {q337:?}"
+        );
+        assert!(
+            q447.iter()
+                .any(|l| l.contains("SEARCH jobs USING INDEX jobs_pending")),
+            "q447 missing jobs_pending: {q447:?}"
+        );
+        assert!(
+            !q447.iter().any(|l| l.contains("TEMP B-TREE")),
+            "q447 unexpected TEMP B-TREE: {q447:?}"
         );
     }
 }

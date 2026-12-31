@@ -535,8 +535,10 @@ impl Store {
             }
             ensure_agent_admin_task_tools(&tx)?;
             ensure_runs_constitution_sha256(&tx)?;
+            ensure_perf_indexes(&tx)?;
             tx.commit()?;
         }
+        let _ = conn.execute_batch("PRAGMA optimize=0x10002;");
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -1814,19 +1816,36 @@ impl Store {
     /// 200 (ended ones only; their events go with them). The audit is never pruned.
     pub fn prune(&self, now: i64) -> Result<()> {
         self.with(|c| {
-            c.execute(
+            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
                 "DELETE FROM feed_items WHERE created_at<?1",
                 [now - KEEP_FEED_MS],
             )?;
-            let old = format!(
-                "SELECT id FROM runs r WHERE state NOT IN {ACTIVE} AND \
-                 (SELECT COUNT(*) FROM runs n WHERE n.user_id=r.user_id AND n.created_at>r.created_at)>=?1"
-            );
-            c.execute(
-                &format!("DELETE FROM run_events WHERE run_id IN ({old})"),
-                [KEEP_RUNS],
-            )?;
-            c.execute(&format!("DELETE FROM runs WHERE id IN ({old})"), [KEEP_RUNS])?;
+            let old_ids: Vec<String> = {
+                let sql = format!(
+                    "SELECT id FROM (\
+                       SELECT id, state, \
+                         RANK() OVER (PARTITION BY user_id ORDER BY created_at DESC) - 1 AS newer_count \
+                       FROM runs\
+                     ) WHERE state NOT IN {ACTIVE} AND newer_count >= ?1"
+                );
+                let mut stmt = tx.prepare(&sql)?;
+                let rows = stmt.query_map([KEEP_RUNS], |r| r.get(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            const CHUNK: usize = 500;
+            for chunk in old_ids.chunks(CHUNK) {
+                let placeholders = vec!["?"; chunk.len()].join(",");
+                tx.execute(
+                    &format!("DELETE FROM run_events WHERE run_id IN ({placeholders})"),
+                    rusqlite::params_from_iter(chunk.iter()),
+                )?;
+                tx.execute(
+                    &format!("DELETE FROM runs WHERE id IN ({placeholders})"),
+                    rusqlite::params_from_iter(chunk.iter()),
+                )?;
+            }
+            tx.commit()?;
             Ok(())
         })
     }
@@ -2214,11 +2233,18 @@ fn put_settings_in(
 }
 
 fn tokens_since(c: &Connection, user: Option<&str>, since: i64) -> rusqlite::Result<i64> {
-    c.query_row(
-        "SELECT COALESCE(SUM(tokens_in+tokens_out),0) FROM runs WHERE created_at>=?2 AND (?1 IS NULL OR user_id=?1)",
-        params![user, since],
-        |r| r.get(0),
-    )
+    match user {
+        Some(u) => c.query_row(
+            "SELECT COALESCE(SUM(tokens_in+tokens_out),0) FROM runs WHERE user_id=?1 AND created_at>=?2",
+            params![u, since],
+            |r| r.get(0),
+        ),
+        None => c.query_row(
+            "SELECT COALESCE(SUM(tokens_in+tokens_out),0) FROM runs WHERE created_at>=?1",
+            params![since],
+            |r| r.get(0),
+        ),
+    }
 }
 
 /// Validates an admin PUT's allowed-users list (account ids, bounded).
@@ -2468,6 +2494,18 @@ fn ensure_runs_constitution_sha256(conn: &Connection) -> Result<()> {
             [],
         )?;
     }
+    Ok(())
+}
+
+/// Additive, rollback-safe performance indexes (no `SCHEMA` bump so older v4 binaries stay compatible).
+fn ensure_perf_indexes(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS runs_created_tokens ON runs(created_at, tokens_in, tokens_out);
+         CREATE INDEX IF NOT EXISTS runs_user_created_tokens ON runs(user_id, created_at, tokens_in, tokens_out);
+         CREATE INDEX IF NOT EXISTS runs_user_ended ON runs(user_id, ended_at);
+         CREATE INDEX IF NOT EXISTS feed_items_created ON feed_items(created_at);
+         CREATE INDEX IF NOT EXISTS feed_items_user_approval ON feed_items(user_id, approval_id) WHERE approval_id IS NOT NULL;",
+    )?;
     Ok(())
 }
 
