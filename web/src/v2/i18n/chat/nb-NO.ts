@@ -238,6 +238,7 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.openEngineToAdd": "Åpne Modeller for å legge til en",
   "chat.askAdminToAdd": "Be en administrator om å legge til en.",
   "chat.homePlaceholder": "Hva jobber vi med?",
+  "chat.homePlaceholderShort": "Spør om noe",
   "chat.suggestions": "Forslag",
   "chat.archived.one": "{count} eldre melding arkivert",
   "chat.archived.other": "{count} eldre meldinger arkivert",

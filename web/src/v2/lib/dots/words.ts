@@ -4,14 +4,40 @@ export type Box = readonly [left: number, top: number, right: number, bottom: nu
 /** So much around a line belongs to it: more than half a dot. */
 const ACROSS = 4, UP = 2;
 
-/** Boxes, looked up by the row a dot is in. */
+/** Boxes, looked up by the row a dot is in using a dense array instead of a Map for fast per-frame lookups. */
 class Rows {
-  private rows = new Map<number, number[]>();
+  private rows: (number[] | undefined)[] = [];
+  private minY = 0;
+  private maxY = -1;
   constructor(readonly boxes: readonly Box[]) {
-    for (const [l, t, r, b] of boxes) for (let y = Math.floor(t - UP); y <= Math.ceil(b + UP); y++) { const row = this.rows.get(y); if (row) row.push(l - ACROSS, r + ACROSS); else this.rows.set(y, [l - ACROSS, r + ACROSS]); }
+    if (!boxes.length) return;
+    let lo = Infinity, hi = -Infinity;
+    for (const [, t, , b] of boxes) {
+      const y0 = Math.floor(t - UP), y1 = Math.ceil(b + UP);
+      if (y0 < lo) lo = y0;
+      if (y1 > hi) hi = y1;
+    }
+    this.minY = lo; this.maxY = hi;
+    this.rows = new Array<number[] | undefined>(Math.max(0, hi - lo + 1));
+    for (const [l, t, r, b] of boxes) {
+      const y0 = Math.floor(t - UP), y1 = Math.ceil(b + UP), x0 = l - ACROSS, x1 = r + ACROSS;
+      for (let y = y0; y <= y1; y++) {
+        const idx = y - lo, row = this.rows[idx];
+        if (row) row.push(x0, x1);
+        else this.rows[idx] = [x0, x1];
+      }
+    }
   }
-  row(y: number): readonly number[] | undefined { return this.rows.get(Math.round(y)); }
-  at(x: number, y: number): boolean { const row = this.row(y); if (row) for (let i = 0; i < row.length; i += 2) if (x >= row[i] && x <= row[i + 1]) return true; return false; }
+  row(y: number): readonly number[] | undefined {
+    const ry = Math.round(y);
+    if (ry < this.minY || ry > this.maxY) return undefined;
+    return this.rows[ry - this.minY];
+  }
+  at(x: number, y: number): boolean {
+    const row = this.row(y);
+    if (row) for (let i = 0; i < row.length; i += 2) if (x >= row[i] && x <= row[i + 1]) return true;
+    return false;
+  }
 }
 
 export class Words {
