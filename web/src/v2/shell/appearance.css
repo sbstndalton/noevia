@@ -19,6 +19,17 @@
 .preset-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--sp-3) var(--sp-2) }
 .swatch { display: grid; justify-items: stretch; align-content: start; gap: var(--sp-1); min-width: 0; border-radius: var(--radius-lg); font-size: 0.75rem; line-height: 1rem; text-align: center; color: var(--text-muted) }
 .swatch > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.nx-preset-grid { grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)) }
+.nx-swatch-btn { min-height: var(--tap) }
+.nx-own-pill { display: inline-flex; align-items: center; gap: var(--sp-2); align-self: flex-start; min-height: var(--tap); max-width: 100%; padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-1); border-radius: var(--radius-xl); font-size: 0.9375rem; font-weight: 500; cursor: pointer }
+.nx-own-pill input[type="color"] { flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: var(--radius-lg); background: transparent; cursor: pointer }
+.nx-own-pill input[type="color"]::-webkit-color-swatch-wrapper { padding: 0 }
+.nx-own-pill input[type="color"]::-webkit-color-swatch { border: 0; border-radius: var(--radius-lg) }
+.nx-own-mini.nx-swatch { flex: none; width: 42px; height: 32px; padding: 3px; gap: 2px; border-radius: var(--radius-md); outline: 0 }
+.nx-own-mini.nx-swatch .nx-swatch-logo { top: 3px; left: 3px; width: 6px; height: 6px }
+.nx-own-mini.nx-swatch > b { width: 52%; height: 6px; margin-top: 6px; border-radius: var(--radius-sm) }
+.nx-own-mini.nx-swatch > em { height: 7px; border-radius: var(--radius-sm) }
+.nx-own-mini.nx-swatch > em::after { right: 2px; width: 4px; height: 4px }
 .swatch[aria-pressed="true"] > span { color: var(--text); font-weight: 600 }
 .swatch > i { display: flex; flex-direction: column; gap: 5px; height: 76px; padding: 7px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--bg); outline: 2px solid transparent; outline-offset: 2px; overflow: hidden }
 .swatch[data-shown] > i, .swatch[data-held] > i { outline-color: var(--mini-ring) }

@@ -95,13 +95,14 @@ test('the stylesheet: glass with own colours only when it was worked out, and ne
 
 const world = (hash = '#/settings/appearance') => ({ role: 'admin', hash, handler: () => json({}, 404) });
 async function open(d, appearance = {}, mods = []) {
-  d.w.localStorage.setItem('noevia.v2.theme', JSON.stringify('dark')); d.w.localStorage.setItem('noevia.v2.appearance', JSON.stringify(appearance)); d.w.localStorage.setItem('noevia.v2.mods', JSON.stringify(mods));
+  const next = d.w.document.querySelector('meta[name="noevia-front"]')?.getAttribute('content') === 'next';
+  d.w.localStorage.setItem(next ? 'noevia.v2.themeNext' : 'noevia.v2.theme', JSON.stringify('dark')); d.w.localStorage.setItem(next ? 'noevia.v2.appearanceNext' : 'noevia.v2.appearance', JSON.stringify(appearance)); d.w.localStorage.setItem('noevia.v2.mods', JSON.stringify(mods));
   const { SettingsPage } = await d.ssr('/src/v2/shell/SettingsPage.tsx'); const { useTheme } = await d.ssr('/src/v2/shell/theme.ts'); const { useLayout } = await d.ssr('/src/v2/shell/layout.ts'); const { useMods } = await d.ssr('/src/v2/shell/mods.ts');
   // The next front end's header says what waits: that needs the app's list of tasks around it.
   const { ActiveTasksProvider } = await d.ssr('/src/v2/data/active-tasks.tsx'), Around = d.q('meta[name="noevia-front"]') ? ActiveTasksProvider : d.React.Fragment;
   await d.mount(d.React.createElement(Around, null, d.React.createElement(() => { const modsState = useMods(); return d.React.createElement(SettingsPage, { themeState: useTheme(modsState.activeThemeOverrides), layoutState: useLayout(), modsState, onResetUi() {} }); }))); await d.settle(80);
   const root = d.w.document.documentElement;
-  return { root, value: (g) => d.q(`[data-ap-value="${g}"]`).textContent, look: () => JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance')), openNow: () => d.qa('[data-ap]').filter((s) => !s.querySelector('.ap-panel').hidden).map((s) => s.dataset.ap), strength: () => root.style.getPropertyValue('--glass-strength') };
+  return { root, value: (g) => d.q(`[data-ap-value="${g}"]`).textContent, look: () => JSON.parse(d.w.localStorage.getItem(next ? 'noevia.v2.appearanceNext' : 'noevia.v2.appearance')), openNow: () => d.qa('[data-ap]').filter((s) => !s.querySelector('.ap-panel').hidden).map((s) => s.dataset.ap), strength: () => root.style.getPropertyValue('--glass-strength') };
 }
 const GOOD = { bg: '#202030', surface: '#2a2a3a', text: '#eeeeee', accent: '#aa3344' }; const PALE = { bg: '#002b36', surface: '#073642', text: '#839496', accent: '#b58900' };
 const mod = (name, theme) => ({ id: `m-${name}`, name, version: '1.0.0', enabled: true, theme });
@@ -116,7 +117,7 @@ test('Transparency says what is so: it works with own colours that allow it, and
   });
   await withDom(server, world(), async (d) => {
     const mark = d.w.document.createElement('meta'); mark.setAttribute('name', 'noevia-front'); mark.setAttribute('content', 'next'); d.w.document.head.append(mark);
-    const p = await open(d, { custom: GOOD, trueBlack: false, glass: 'little' });
+    const p = await open(d, { custom: GOOD, trueBlack: false });
     assert.equal(p.value('transparency'), 'Tinted'); assert.equal(p.root.dataset.transparency, 'tinted'); assert.equal(p.root.dataset.ownGlass, 'on');
     await d.click(d.q('[data-transparency-choice="more"]')); assert.equal(p.value('transparency'), 'More'); await d.click(d.q('[data-transparency-choice="tinted"]')); assert.equal(p.value('transparency'), 'Tinted');
   });

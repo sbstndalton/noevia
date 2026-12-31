@@ -1,0 +1,7 @@
+/* The message box on her other pages (HerFoot.tsx). */
+html[data-front="next"] .nx-foot { flex: none }
+html[data-front="next"] .nx-foot-sent:not(:empty) { width: fit-content; margin: 0 auto; border-radius: var(--nx-radius-chip); background: var(--nx-pane); box-shadow: var(--nx-edge) }
+html[data-front="next"] .nx-foot-sent > a { display: flex; align-items: center; min-height: var(--tap); padding: 0 var(--sp-4); color: var(--text) }
+/* Her screen: once he has it, or full, or on a view as low as a phone on its side, all the room is the picture's. */
+html[data-front="next"] :is(.her-screen:is([data-full], [data-typing], [data-has-it="mine"]), .nx-screen-scroll:has(.her-screen:is([data-full], [data-typing], [data-has-it="mine"]))) ~ .nx-foot { display: none }
+@media (max-height: 480px) { html[data-front="next"] :is(.her-screen, .nx-screen-scroll:has(.her-screen)) ~ .nx-foot { display: none } }

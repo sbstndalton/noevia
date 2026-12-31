@@ -123,9 +123,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
     <SurfaceLayout title={t('nextMenu.channels.title')} ownHeading>
       <div className="nx-page" data-next-page="channels">
         <h1 className="nx-title">{t('nextMenu.channels.title')}</h1>
-        <p className="nx-not-yet" data-next-channels-not-yet="">
-          {t('nextMenu.channels.notYet')}
-        </p>
+        <p className="nx-subtitle">{t('nextMenu.channels.subtitle')}</p>
 
         {agentsLoading && (
           <p className="nx-empty" role="status" data-next-channels="loading">
@@ -286,7 +284,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
             )}
 
             {channelState.loaded && !channelState.error && visible.length === 0 && (
-              <p className="nx-empty" data-next-channels="empty">
+              <p className="nx-reply" data-next-channels="empty">
                 {needle ? t('nextMenu.channels.emptyMatch') : t('nextMenu.channels.empty')}
               </p>
             )}

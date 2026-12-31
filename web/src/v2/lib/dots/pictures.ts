@@ -6,8 +6,8 @@ import { litMoon, moonPhase } from './moon';
 export const PICTURE = 1600, HORIZON = 300, FIELD = 500;
 export const COUNT = PICTURE + HORIZON + FIELD; // 2400
 
-/** rest: a sun, nothing is running. look: a lens. read: a book. write: a pencil. weigh: scales. code: lines of code. sleep: a boat. voice: a wave. planet: ringed planet for tasks. */
-export type SceneName = 'rest' | 'look' | 'read' | 'write' | 'weigh' | 'code' | 'sleep' | 'voice' | 'planet';
+/** rest: a sun, nothing is running. look: a lens. read: a book. write: a pencil. weigh: scales. code: lines of code. sleep: a boat on the water. boat: the same one on its own, for what she made. voice: a wave. planet: ringed planet for tasks. */
+export type SceneName = 'rest' | 'look' | 'read' | 'write' | 'weigh' | 'code' | 'boat' | 'sleep' | 'voice' | 'planet';
 type Point = [number, number];
 /** A dot of a picture before it moves. `tag`: the part it belongs to. The page that turns: `s0` across it, `y` down it. The handwriting: `at` along it. */
 interface Place { u: number; v: number; a: number; s: number; tag: number; s0?: number; y?: number; at?: number }
@@ -167,6 +167,9 @@ SCENES.code = ((): Scene => {
   } };
 })();
 
+// What she made: a folded paper boat, standing still. On the water it means she is asleep.
+SCENES.boat = ((): Scene => { const pl = baked('boat'); return { live: false, at(k, _t, o) { const p = pl[k]; o.u = p.u; o.v = p.v; o.a = p.a; o.s = p.s; } }; })();
+
 // Asleep: the paper boat on the water, with its reflection. It lies still: what moves is her work, and asleep she does none.
 SCENES.sleep = ((): Scene => {
   const r = rng(19), pl = baked('sleep', (out, n) => {
@@ -232,7 +235,7 @@ SCENES.planet = ((): Scene => {
 const MOON_PLACES: readonly Dot[] = baked('moon').map((p) => ({ u: p.u, v: p.v, s: p.s, a: p.a }));
 export const MOON_LINE: readonly [number, number, number] = [20, 0.74, 0.6];
 
-const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], sleep: [0, 0.5, 1], voice: [0, 0.5, 1], planet: [4, 0.5, 0.9] };
+const LINE: Record<SceneName, [number, number, number]> = { rest: [10, 0.5, 0.75], look: [12, 0.5, 0.7], read: [12, 0.5, 0.7], write: [12, 0.5, 0.7], weigh: [12, 0.5, 0.7], code: [0, 0.5, 1], boat: [12, 0.5, 0.7], sleep: [0, 0.5, 1], voice: [0, 0.5, 1], planet: [4, 0.5, 0.9] };
 const picture = (name: SceneName): Picture => {
   const { at, live } = SCENES[name];
   return { dots: Array.from({ length: PICTURE }, (_, k) => { const o: Dot = { u: 0, v: 0, s: 1.75, a: 1 }; at(k, 0, o); return o; }), line: LINE[name], ...(name === 'code' ? { letters: true } : {}), ...(name === 'planet' ? { planet: true } : {}), ...(live ? { move: at } : {}) };

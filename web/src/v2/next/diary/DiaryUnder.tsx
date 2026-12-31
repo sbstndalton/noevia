@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import type { DiaryTalk, TalkState } from '../../data/diary-talk';
@@ -9,11 +9,10 @@ import '../../i18n/nextDiary';
 import './diary-next.css';
 
 /** Under the day: its page in the editor, a summary that is missing, and the same day in earlier years, which is only read when he opens it. */
-export function DiaryUnder({ day, today, talk, state, refresh, onPage, onDay }: {
-  day: string; today: string; talk: DiaryTalk; state: TalkState; refresh: number; onPage: (day: string) => void; onDay: (day: string) => void;
+export function DiaryUnder({ day, today, talk, state, refresh, earlier: open, onEarlier: setOpen, onPage, onDay }: {
+  day: string; today: string; talk: DiaryTalk; state: TalkState; refresh: number; /** "On this day" is open. */ earlier: boolean; onEarlier: (open: boolean) => void; onPage: (day: string) => void; onDay: (day: string) => void;
 }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
   const earlier = useRef<HTMLDivElement>(null);
   useEffect(() => { if (open) earlier.current?.scrollIntoView?.({ block: 'nearest' }); }, [open]);
   // The same condition as in the message's own menu (DiaryTalk.tsx, Row).
@@ -26,7 +25,7 @@ export function DiaryUnder({ day, today, talk, state, refresh, onPage, onDay }: 
       <div className="nx-actions">
         {page && <Button className="nx-btn nx-btn-quiet" data-diary-page="" onClick={() => onPage(day)}>{t('diary.talk.editPage')}</Button>}
         {missing && <Button className="nx-btn nx-btn-quiet" data-diary-summary="" disabled={state.answering} onClick={() => talk.retry(missing.id)}>{t('diary.talk.summaryAgain')}</Button>}
-        {day === today && <Button className="nx-btn nx-btn-quiet" data-diary-earlier="" aria-expanded={open} onClick={() => setOpen((v) => !v)}>{t('diary.otd.title')} <ChevronRight className="nd-turn" data-open={open || undefined} /></Button>}
+        {day === today && <Button className="nx-btn nx-btn-quiet" data-diary-earlier="" aria-expanded={open} onClick={() => setOpen(!open)}>{t('diary.otd.title')} <ChevronRight className="nd-turn" data-open={open || undefined} /></Button>}
       </div>
       {open && day === today && <div ref={earlier}><DiaryOnThisDay today={today} refresh={refresh} onOpen={onDay} /></div>}
     </section>
