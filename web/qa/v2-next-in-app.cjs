@@ -111,11 +111,13 @@ async function main() {
   if (process.env.QA_CHROME_PATH) launchOpts.executablePath = process.env.QA_CHROME_PATH;
   const browser = await chromium.launch(launchOpts);
   const errors = [];
+  const httpErrors = [];
 
   try {
     const attach = (page) => {
       page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
       page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
+      page.on('response', (r) => { if (r.status() >= 400) httpErrors.push(`${r.status()} ${new URL(r.url()).pathname}`); });
     };
 
     // --- 1. Phone 390 x 844: everyday (#/chat) ---
@@ -235,6 +237,7 @@ async function main() {
       await ctx.close();
     }
 
+    if (httpErrors.length) console.log(`HTTP>=400: ${JSON.stringify([...new Set(httpErrors)])}`);
     check(errors.length === 0, 'zero console/page errors', errors);
     console.log(`SUMMARY: pass=${passed} fail=${failed}`);
   } finally {
