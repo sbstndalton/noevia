@@ -212,6 +212,14 @@ html[data-front="next"] .nxv-list .nx-chip {
   margin: 8px 0 12px;
 }
 
+.nxt-acts > .nxv-acts-wrap {
+  margin: 0;
+}
+
+.nxt-acts > .nxv-acts-wrap:has(.nxv-note) {
+  flex-basis: 100%;
+}
+
 .nxv-acts {
   display: flex;
   flex-wrap: wrap;

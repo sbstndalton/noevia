@@ -322,6 +322,7 @@ async function run() {
       ],
     });
     const ver = await openTasksPage(browser, stub, { width: 390, height: 844, phone: true, locale: 'en-GB' });
+    const madeBody = 'Cedar box plan: basil and mint in shade, rosemary in full sun.';
     await ver.page.route('**/api/novie-tab/task-version*', async (route) => {
       await route.fulfill({
         status: 200,
@@ -336,8 +337,15 @@ async function run() {
           kept: false,
           gone: false,
           file_count: 1,
-          files: [{ made: 'made-plan-1', name: 'plan.txt', type: 'text/plain', size: 2048 }],
+          files: [{ made: 'made-plan-1', name: 'plan.txt', type: 'text/plain', size: Buffer.byteLength(madeBody) }],
         }),
+      });
+    });
+    await ver.page.route('**/api/novie-tab/made*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/plain; charset=utf-8',
+        body: madeBody,
       });
     });
     await ver.page.evaluate((id) => { window.location.hash = `#/agents/our-tasks/${id}`; }, verTaskId);
@@ -347,6 +355,9 @@ async function run() {
     await ver.page.locator('[data-version-not-kept]').waitFor({ timeout: 10000 });
     const notKeptText = await ver.page.locator('[data-version-not-kept]').innerText();
     check(/Novie keeps this version\. It isn’t saved in this app\./.test(notKeptText) && !/\bdoor\b/i.test(notKeptText), 'real task version: plain copy without door', notKeptText);
+    const openBtn = ver.page.locator('[data-version-file-open="made-plan-1"]');
+    const saveBtn = ver.page.locator('[data-version-file-save="made-plan-1"]');
+    check((await openBtn.count()) === 1 && (await saveBtn.count()) === 1, 'real task version: Open file and Save file buttons shown');
     const fileGap = await ver.page.evaluate(() => {
       const meta = document.querySelector('[data-version-file="made-plan-1"] .nxv-file-meta');
       const acts = document.querySelector('[data-version-file="made-plan-1"] .nxv-file-acts');
@@ -355,11 +366,38 @@ async function run() {
       return { ok: gap >= 0 && gap < 32, gap };
     });
     check(fileGap.ok, 'real task version: no vertical hole between meta and Open file', JSON.stringify(fileGap));
+    const btnHeights = await ver.page.evaluate(() => {
+      const done = document.querySelector('[data-task-done]');
+      const nq = document.querySelector('[data-version-not-quite]');
+      if (!done || !nq) return { ok: false, doneH: -1, nqH: -1 };
+      const doneH = Math.round(done.getBoundingClientRect().height);
+      const nqH = Math.round(nq.getBoundingClientRect().height);
+      return { ok: Math.abs(doneH - nqH) <= 1 && doneH <= 46, doneH, nqH };
+    });
+    check(btnHeights.ok, 'real task version: Done and Not quite same height', JSON.stringify(btnHeights));
     const verOverflow = await ver.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(verOverflow <= 1, 'real task version: no sideways overflow', String(verOverflow));
     await ver.page.locator('[data-version-viewer="1"]').scrollIntoViewIfNeeded();
     await wait(250);
     await ver.page.screenshot({ path: path.join(OUT, 'versions-390-real-task.png'), fullPage: false });
+    // Press Open file once and verify the made viewer opens with the file contents.
+    await openBtn.click();
+    await ver.page.locator('[data-novie-made-open="here"]').waitFor({ timeout: 8000 });
+    const viewerText = await ver.page.locator('[data-novie-made-open="here"]').innerText();
+    check(viewerText.includes(madeBody), 'real task version: Open file opens made viewer with exact text', viewerText.slice(0, 80));
+    await ver.page.keyboard.press('Escape');
+    await ver.page.locator('[data-novie-made-open]').waitFor({ state: 'hidden', timeout: 8000 });
+    // Open the Not quite note box and check Done height + shot.
+    await ver.page.locator('[data-version-not-quite]').click();
+    await ver.page.locator('[data-version-note]').waitFor({ timeout: 8000 });
+    const doneAfterNote = await ver.page.evaluate(() => {
+      const done = document.querySelector('[data-task-done]');
+      return done ? Math.round(done.getBoundingClientRect().height) : -1;
+    });
+    check(doneAfterNote > 0 && doneAfterNote <= 46, 'real task version: Done stays 44px with note open', String(doneAfterNote));
+    await ver.page.locator('[data-version-note]').scrollIntoViewIfNeeded();
+    await wait(200);
+    await ver.page.screenshot({ path: path.join(OUT, 'versions-390-real-task-note.png'), fullPage: false });
     check(ver.errors.length === 0, 'real task version: zero page errors', ver.errors.join('; '));
     await ver.ctx.close();
   } finally {

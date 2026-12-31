@@ -364,7 +364,15 @@ function Inside({ id, her, tab, store, state, versions }: { id: string; her: Nov
           )}
           {asks && <Asked task={it} store={store} lost={state.lost} />}
           {state.versionsOn && (
-            <TaskVersionsSection taskId={id} taskTitle={it.title} state={it.state} store={versions} lost={state.lost} />
+            <TaskVersionsSection
+              taskId={id}
+              taskTitle={it.title}
+              state={it.state}
+              store={versions}
+              lost={state.lost}
+              onOpenFile={(file) => { void tab.made.look(file); }}
+              onSaveFile={(file) => { void tab.made.save(file); }}
+            />
           )}
           {!it.can.retry && it.retryFilesGone && <TaskRetryFilesNote />}
           {!it.can.retry && it.retryWhy === 'not_kept' && <p role="status" className="nxt-later" data-task-retry-not-kept="">{t('nextTasks.retryNotKept')}</p>}
