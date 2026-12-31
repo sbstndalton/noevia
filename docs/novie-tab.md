@@ -14,6 +14,12 @@ was loaded, in view and with the focus, when her door said "not unlocked" and no
 After a No nothing asks by itself for an hour (a note in the browser). Otherwise there is the button.
 `UNLOCK_ASKS` in `web/src/v2/data/novie-tab.ts` turns it off (`press`). "Allow once" always needs a press.
 
+## A question of hers, seen from every page
+
+While she asks and he is on another page (the Diary, Chat, Code, Settings), the line at the top says "Novie asks you something", never what. One press leads to her talk.
+Where that comes from is one place, `web/src/v2/data/novie-mood.ts`: the open talk tells it, and until her talk was open in this window `data/novie-asks.ts` asks `/status` for it (every
+20 seconds, every two minutes while she is locked, and when he comes back to the app). Locked, nothing is said. It ends when she is answered, or with the question's own time.
+
 # The tab as a chat with her
 
 For one account, the Agents tab is a plain chat with Novie. Off by default. With the switch off the
@@ -52,17 +58,107 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
 | `POST /seen` | He has seen what she wrote first, up to this `mark` |
+| `POST /key` | A further device: `can`, `make`, `ask`, `wait`, `drop` on the new one, `begin`, `answer`, `refuse`, `noted` on one that opens her |
+| `POST /password` | Her password: `can`, `open` on a locked page; `set`, `remove` on one a passkey has opened |
+| `POST /sessions` | What is open: `list`, `close`, `close_all`, `seen`, `not_me` |
 
 A field that is not in the format is refused before the door is asked. Refusals carry a code and
 nothing else: `{"event":"error","code":"away","retry_after":null}`. `lost` means that the line broke
 or never came up, `update` that the door speaks a newer version.
 
+## A further device
+
+Her door has its own list of the passkeys that open her. The passkeys he signs in to Noevia with are not on it. A device whose
+passkey isn't there is added by one that opens her already: no password, no code that opens anything by itself, and without such a
+device the only way is her machine.
+
+1. **The new device** is signed in as him and not unlocked. On the lock screen, after unlocking came to nothing, stands "Add this
+   device" below "Use my phone". `make` gives a challenge of this server (once, five minutes, for this session only), the browser makes
+   a passkey, and `ask` brings it back. The server checks it with the code of Noevia's own passkeys (challenge, origin, site, the
+   person was checked) and hands her door the id and the public key that **it** read from the registration. A public key that a page
+   names is refused. The answer holds six digits; no other answer does. The page shows them with the time left, and asks `wait`
+   every two seconds while it is in view.
+2. **A device that opens her** finds the request in `status` (`keys.asking`: what the device calls itself, since when, until when) and
+   shows a card above the talk: which key he is adding, only with that device in his hand, and that unlocking her never asks for a
+   number, so whoever only wants to unlock presses "No, that isn't me". He types the number; the page never has it, so nothing can fill it in. `begin` with the number gives
+   the challenge for one touch with a label of its own (`noevia/agents-door/add-key/v1`), `answer` brings the touch. Her door binds
+   it to this one request and its key, counts wrong numbers (`wrong_number` with `left`) and locks adding after three (`too_many`
+   with `retry_after`). "No, that isn't me" is one press.
+3. The new device hears `added` and unlocks with its own passkey.
+
+The new passkey gets a random `user.id` each time, because an authenticator replaces the one it has for the same `user.id`: his
+sign-in passkey stays. It is not stored here and signs nobody in to Noevia. A passkey made for a request that then came to nothing
+stays in that device's passkey list and opens nothing.
+
+`keys.list` in `status` names everything that opens her: what the device called itself and the day, or neither for a key set by hand
+on her machine. While one isn't `noted`, every device that is unlocked says "A new key was added to her door". The whole list is
+behind "What opens her" in her menu. Keys are removed on her machine, never from here.
+
+An older door has no `keys`, and answers `can` with no: then none of this is offered. The names come from a device that wasn't let in
+yet, so they are one plain line of at most 40 characters, with hidden signs taken out or shown. The log has `key`, one word and the
+milliseconds, and nothing for a `wait` that still waits.
+
+## A password for her page
+
+For a browser without passkeys, or a device whose passkey window comes to nothing. It is one more way to use what a passkey has
+opened: only a page that a passkey has opened can set, change or remove it, and what the password opens lasts 4 hours and may do less.
+Her door keeps it, counts the tries, sets the pauses and decides what a session may do. This app adds no second count.
+
+**On its way.** The password goes from the body of one request (4 KB at most) into one line to her door. On the server it is in no log,
+error, header, address or file; the body, the text and the line that held it are wiped after use. What the network library, `ssh` and the
+browser keep for a moment is out of the app's hands. On the page it is in the box and in one object, in no attribute, storage or address.
+It outlives the turning of a phone and goes when it was used, when he leaves the page, when she locks and at a sign-out. The browser's
+password manager gets a user name of its own, `Novie`, and so is asked to keep an entry beside the one for Noevia. A phone may still offer the
+Noevia one, because the address is the same. Taken, it goes to her door as a wrong try and opens nothing.
+
+**Locked.** The passkey stands first and "Use a password" below it. In a browser that knows no passkeys the password stands first. The
+page can't know whether one is set, because her door tells nobody who isn't in: a wrong password and none at all are the same answer, and
+where to set one is always said. `can` asks only whether her door knows passwords: a list of sessions with an unlock no door gives out is
+`locked` there and `bad_request` with an older one. Then none of this is offered. A pause is counted down from `retry_after`, never
+shorter. Without a time (`too_many` alone) the page says that a passkey opens the way again.
+
+**Setting it.** Twice the same, at least 12 characters, with hints while he types; whether it is good enough, her door says (`weak` with
+`why`). His Noevia password is the one thing her door can't know, so this server compares it (`why` is `noevia` then): only after the door
+has said that the unlock is good and a passkey's, and as often as a sign-in may be tried, five in a quarter of an hour, counted for the
+account. If it can't be compared, nothing is set. Setting and removing close everything the password had opened.
+
+**What is open** stands in "What opens Novie": what opened it, since when, last used when, what the device calls itself and roughly from
+where. The server fills in the place, and only from the marks of the tunnel: over the internet, and the country it names. Without them the page says
+that nobody knows. It never says that somebody is at home, because an address in the home network proves nothing behind a tunnel. Every
+step answers with her door's own list, and the page shows nothing else: a session is closed when that list no longer has it. When no answer
+comes, the list is fetched; when that doesn't come either, the notice and the page say that it didn't get through, and the next look at her asks
+again. "That wasn't me" looks done only when `status` has said that the password is gone. A page opened
+with the password closes only what the password has opened.
+
+**A new device.** `signins` in `status` rises when a device her door doesn't know opens her with the password. Every other open page then
+says so, until he has said "That was me". Her door takes that for every new device there is. So with several there is one answer for all, and the
+list is fetched once more right before it: when somebody stands in it who wasn't shown, the page shows them and says nothing for him. A door whose
+`password` in `status` has `"seen_names": true` is told which ones he means (`sessions`), and each has its own answer. "That wasn't me" ends that session, removes the password and leads to setting a new one. The
+browser's id for this is random, kept in `noevia.v2.novieTab.device`, and opens nothing. It stays there after a sign-out: the next one who opens her
+with the password in that browser is no new device.
+
+One that came and closed again at once doesn't stand in any list, but her door's count has risen and stays. So each browser keeps for how many
+new devices he has answered in it (`noevia.v2.novieTab.signins.`), and what the count says beyond that and beyond the new ones in the list is a
+notice of its own: how many there were, with the way to the list and to removing the password. It never goes by itself, only when he says that
+he has read it, in each of his browsers. The count tells neither when it was nor whether they are open now: a device is new only the first time, so
+one that came back stands in the list like any other. The notice says that it may be closed or open, and no more. A device he closed with
+"That wasn't me" is counted as answered only when `status` has said that the password is gone; after a reload before that it is told again.
+
+**What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and the password itself. The page
+doesn't offer them then, and says why, with the button for the passkey. "Allow once" is one of them too, except while `status` says
+`"once_touch": false`: then a page opened with the password allows as any other does. Whoever adds the Diary to her page asks `password.mayDiary()` and
+shows `NeedsPasskey` with `diary`. When he changes over on the same page, the session before that is closed.
+
+A second step (a code from an app, or a number shown on an open device) is not in the format yet. When a door asks for one (`code_needed`),
+the page says that this version doesn't know it. Its place is the form in `UsePassword`. A notice on his phone isn't there yet either.
+
 ## What she is doing elsewhere
 
 `doing` is asked for every few seconds while her page is in view. `words` are her own, `step` comes from a closed list without
 her Diary, `thread` is the name of his chat with her. The app passes on only what belongs to the kind, whatever the door says:
-place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` and `night`
-nothing. An older door leaves fields out; then the page says less. It draws all of it as plain text.
+place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` the time and
+the step, for `night` nothing. The time for `here` is her first sign in this answer, anew after her sleep, and
+nothing while she hasn't begun. An older door leaves fields out; then the page says less. It draws all of it as plain text.
 
 ## She writes first
 
@@ -70,7 +166,7 @@ She can put a message into the open chat that answers nothing he wrote. In the h
 `status` names the newest one in `began`: its id, its time, a `mark` that says which is newer, and whether he has seen it. Never its
 words. `null` means that there is none; a door that is older, or can't say just now, leaves the field out, and the page keeps what it knew.
 
-The page fetches it with the next look at her (on her own page within seconds; on another page of the app every minute while it is in view, and
+The page fetches it with the next look at her (on her own page within seconds; on another page of the app every 20 seconds while it is in view, and
 at once when he comes back to it) and shows a dot beside it and on her sign in the menus. The dot goes when the message was
 really in view, from its beginning to its end, by the rule of every question (`web/src/v2/components/use-seen.ts`): never on a hidden page,
 never while it is locked, never under a box or a menu. Then `POST /seen` tells her door, which keeps it for all his devices. With several,
@@ -153,12 +249,80 @@ one plain line of at most 40 and 60 characters without invisible signs. A step t
 and the answer goes on. `status` and `history` have no steps, and the log has none. The page does not show
 them yet.
 
+## Files she made
+
+She can give him files with an answer. `reply` and `message` then carry `made`: an id, a name, a type and a size for each, at most ten.
+Under her message stands a card for each one. Nothing is fetched before he presses it, or its Save.
+
+`GET /made?made=<id>` asks her door for one by its id, never by a path. The bytes are counted as they come, and over 5 MB the line is hung up. Nothing of
+a file is written to a disk here, and the log has `made`, one word and the milliseconds. The answer is always something to save: `attachment`,
+`nosniff`, `no-store`, a policy that lets nothing run or load, and a type from a list of our own, told by the bytes themselves: the four kinds of picture,
+PDF, plain text, or just bytes. **A web page or a drawing of hers is plain text there, never `text/html` or `image/svg+xml`.** The name for saving
+comes from the page in a header, because her door gives only the bytes here and an address can end up in a log; folders, line breaks and hidden signs are taken out of it.
+
+| Her door says | The page |
+|---|---|
+| Markdown, text (code too) | The words as they are, with Copy. Of more than 512 KB only the beginning, and it says so |
+| PNG, JPEG, WebP, GIF | Large |
+| Web page | Behind the wall of the previews (`web/src/v2/lib/wall.ts`): no scripts, nothing loaded or sent. Not over 512 KB |
+| SVG | A photograph of it: drawn once onto a canvas by the same file, and shown as a PNG. One that moves stands still. When it can't be drawn it can only be saved. Not over 512 KB |
+| PDF | Save only, and it says so |
+| Anything else | Save only |
+
+The name decides nothing. When her door's word and what the server found in the bytes don't agree, the file can only be saved. `not_found` means that the
+file is gone: her door keeps the newest ones, and an older message goes on naming those it no longer has. An older door has no `made`, and then there are no cards.
+
+## Her tasks
+
+Off by default, and with two switches. `NOEVIA_NOVIE_TASKS=1` lets the server keep them; `NOEVIA_TRY_NEW_ACCOUNTS` names who may see them, and each of
+those switches them on for a device in Settings. Without both the routes answer 404 and nothing is saved. Then "Our tasks" in her menu opens
+`#/agents/our-tasks`: one box, and what became of each. Only that box makes a task. An ordinary message is never looked at for it.
+
+| Route under `/api/novie-tab` | Does |
+|---|---|
+| `GET /tasks` | All open tasks, the last fifty that are done, how many wait for his answer (`needs_you`), and `number`, which `status` says too (`tasks`): the page asks again when it changes |
+| `GET /task?task=` | One, with its whole talk, read from her door each time. `before` for earlier messages |
+| `POST /task` | `act`: `add`, `reply`, `answer`, `retry`, `done`, `stop`; `write` is a number of the page's for this one press |
+| `GET /task-write?write=` | Whether that press has arrived |
+
+- **A talk of its own.** Each task has one at her door, under a random key (`own`) that the server makes and no page gets. A door that doesn't say `own` in
+  `status` has no such talks: then there are no tasks, nothing is sent, and nothing goes into Our talk instead.
+- **Saved, then sent.** The task and the number of its message are written down first. If that fails, nothing is sent (`not_kept`). The same `write` twice is
+  the same press, and her door takes a number once.
+- **It goes on without the page.** From its first byte such a request is carried out by itself (`on_its_own`): his app may be shut at any moment. It is read
+  only when it is his, must arrive within 10 seconds, takes one of 16 places, 64 KB and 50 seconds at most.
+- **Her question.** She gets his words with the task's number and one note (`framed` in `novie_tab/tasks.rs`; he can open it on the page of the task, letter for
+  letter). An answer that ends with exactly this block is a question, anything else is her answer (`read`): a line `TASK-QUESTION: <question>`, then up to
+  eight lines that begin with `- `. Up to three are buttons. With more none is, and her words stand on the page as she wrote them. Not in a quote or in code, and not when that line stands in his own words.
+  **A limit:** what she copies from a page or a file she has opened herself can't be told apart. Then a wrong question stands there, and its buttons can only answer.
+- **An answer is never an "Allow".** A press sends the place of a choice for that one round. A command she wants to run in a task is asked with the card of Our talk
+  (`ApprovalCard`), on the page of that task. `POST /approval` then names the `task`; the server and her door both check that the run is one of that talk.
+- **The state is the server's.** `waiting` (she has it and hasn't begun, with why where her door says it), `working` (from her first sign on), `needs_you` (`question` or `approval`), `ready`, `put_off` (she ended with exactly one final line `TASK-NOT-NOW: <her words>`: no light, not counted in `needs_you`, doesn't block other tasks, words kept in memory only; both a question and `TASK-NOT-NOW:` in one answer is a plain answer), `checking`, `unclear`, `failed`, `stopped`, `done`. Only he makes it
+  `done`. One task is with her at a time; a second is refused (`one_at_a_time`) and stays in the box.
+- **In the file** "put off" is an answer of hers (`ready`) with `put_off` as its reason. No table was changed for it: an older app opens the file as ever and shows such a task as answered, with all its buttons.
+- **When nobody read along.** After a broken line or a restart of the app a task is `checking` until her door has said what became of that message (`answer`).
+  That takes his unlock, which is stored nowhere, so it waits until he opens her page. What her door can't say either is `unclear`, never `ready`, and it is
+  asked again now and then. Nothing is sent to find out.
+- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so, and with that first word the route has answered, in a task and in the talk; what the door says after it is not waited for. A door whose `own_has` names `stop_helpers` is asked with a Stop of a task (`"helpers": true`, with his unlock) what became of her helpers, and the task has it in `helpers` once it is said: `ended`, and `left`, where only 0 says that no helper works any more and null that nobody can say. A command she started is not counted there, and the page says nothing of one. It is kept in memory alone. One that doesn't name it is never asked: it would refuse the Stop. It wins against an answer of his in the same moment. When he had allowed a command in that
+  run, the time of it is kept (`allowed`), and the page says that it may already have run. It ends her turn and no helper she has sent out: while her door says that one is still at it, so does
+  the page (`stopped`, `helpers`); when nobody can say for 30 seconds, nothing is said, and Done takes it away. Whether she has a helper after a Stop
+  of her question is asked only by the app that heard the Stop: after a restart in between nothing is said of it.
+- **`step`** is the kind of the step she is at right now, from the door's fixed list (`searching`, `writing`, …), for a picture. Null when nobody reads along, when she is at none, and for the Diary and a kind without a name. Never a title or a word, and never on the disk.
+
 ## What is kept
 
-Nothing of what is said: no database, chat list, title, search index, notification or export. Every
+Of the talk, nothing. Of a task that he adds: his first words, the state, the runs and the times, in `novie-tasks.db` in the data folder (`0600`, in its backups,
+deleted with the account). Her question with its choices, his later answers and what she said are never in it, whatever her door says of the Diary: it knows what was opened in that talk,
+and not what her own memory brings into it (`VOUCHED`). Her question and her answer are in this process's memory; after a restart they are read from the task's talk at her door with the first look at her. His later answers aren't: then "Try again" is there for the first message of a task only.
+Deleting the account deletes the keys, too; the talks at her door stay with her.
+No unlock, and no word of a task in a log or in the browser's storage. The browser keeps the random number, the kind and the time of a write under way
+(`noevia.v2.novieTasks.`), five for each tab at most and for a day at most, until he has heard what became of it.
+
+Of everything else that is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
-the passkey was read, when unlocking last came to nothing, and his own words that she doesn't have, for this account alone:
+the passkey was read, when unlocking last came to nothing, a random id for this browser and until when the password had opened her (above),
+and his own words that she doesn't have, for this account alone:
 
 - a hint in the middle of an answer (`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It goes as
   soon as she has read it, it has become a message of its own, or it is back in the box;
@@ -184,6 +348,7 @@ if you use one.
 | `NOEVIA_NOVIE_TAB_DOOR` | `<user>@<private address>:<port>`; a name or a public address is refused |
 | `NOEVIA_NOVIE_TAB_KEY_FILE` | The private key in the container, for example `/run/novie-door/key` |
 | `NOEVIA_NOVIE_TAB_HOST_KEY_FILE` | A file with one line: `novie-door ssh-ed25519 <host key>` |
+| `NOEVIA_NOVIE_TASKS` | `1` keeps the tasks he gives her. Unset, empty or `0` is off. Needs `UI_DATA_DIR`. Seen only by accounts in `NOEVIA_TRY_NEW_ACCOUNTS` |
 
 The key belongs to the app's user (`10001`) with mode `0400`; the host key file must not be writable
 by others. Mount both read-only:
@@ -234,4 +399,4 @@ Under the account's Diary lock he can still speak: like her door, the listening 
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser check (`web/qa/v2-novie-tab.cjs`). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.
+browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-add-device.cjs` with two browsers; `v2-novie-password.cjs` with one that knows no passkeys). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

@@ -116,7 +116,7 @@ export function DiaryCalendar({ month, months, today, days, error, retry, change
         <Popover open={picker} onOpenChange={value => { setPicker(value); setYear(Number(month.slice(0, 4))); }}>
           <PopoverTrigger className="journal-heading">{title}<ChevronDown /></PopoverTrigger>
           {/* A phone held sideways has no room above or below the heading for four rows of months; beside it there is the whole height. */}
-          <PopoverContent side={typeof matchMedia === 'function' && matchMedia('(max-height: 30rem)').matches ? 'right' : 'bottom'} className="journal-picker" aria-label={t('diary.month')} collisionPadding={8}>
+          <PopoverContent side={typeof matchMedia === 'function' && matchMedia('(max-height: 480px)').matches ? 'right' : 'bottom'} className="journal-picker" aria-label={t('diary.month')} collisionPadding={8}>
             <div className="journal-toolbar">
               <button type="button" aria-label={String(year - 1)} disabled={year <= 1} onClick={() => setYear(year - 1)}><ChevronLeft /></button>
               <span aria-live="polite">{year}</span>

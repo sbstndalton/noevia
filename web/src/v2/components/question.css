@@ -1,23 +1,45 @@
 /* The question in the place of the message box (Question.tsx). Its colours are in tokens.css. */
-.nv-question { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--sp-3); padding: var(--sp-4) var(--sp-3) var(--sp-3) var(--sp-4); border-radius: var(--radius-xl) }
+.nv-question { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--sp-3); padding: var(--sp-4) var(--sp-3) var(--sp-3) var(--sp-4); border-radius: var(--radius-xl) }
 .question-mark { width: 20px; height: 20px; margin-top: 2px; color: var(--ask) }
-.question-words p { margin: 0; color: var(--text-subtle); font-size: 13px; line-height: 19px; overflow-wrap: anywhere }
-.question-words p:first-child { color: var(--text); font-size: 16px; font-weight: 600; line-height: 24px }
-.question-words p.question-warn { color: var(--text); font-size: 14px }
+.question-words p { margin: 0; color: var(--text-subtle); font-size: 0.8125rem; line-height: 1.1875rem; overflow-wrap: anywhere }
+.question-words p:first-child { color: var(--text); font-size: 1rem; font-weight: 600; line-height: 1.5rem }
+.question-words p.question-warn { color: var(--text); font-size: 0.875rem }
 .nv-question:focus { outline: 0 }
 .nv-question:focus-visible { outline: 2px solid var(--text); outline-offset: -2px }
-.question-more { grid-column: 2; display: flex; align-items: center; gap: var(--sp-2); justify-self: start; min-height: 32px; margin-top: var(--sp-1); color: var(--text); font-size: 14px; text-align: start; text-decoration: underline; text-underline-offset: 3px }
+.question-more { grid-column: 2; display: flex; align-items: center; gap: var(--sp-2); justify-self: start; min-height: 32px; margin-top: var(--sp-1); color: var(--text); font-size: 0.875rem; text-align: start; text-decoration: underline; text-underline-offset: 3px }
 .question-more svg { flex: none; width: 15px; height: 15px }
 .question-more:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: var(--radius-sm) }
 @media (pointer: coarse) { .question-more { min-height: 44px; margin-top: 0 } }
 .question-answers { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; margin: var(--sp-2) 0 0 calc(-1 * var(--sp-2)) }
-.question-answers button { min-height: 44px; padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 15px; font-weight: 500; text-align: start }
-.question-answers button[data-answer="approve"] { min-height: 44px; margin-inline-start: auto; padding: var(--sp-1) var(--sp-4); background: var(--ask); color: var(--ask-fg); font-weight: 600 }
-.question-answers button:disabled { opacity: .55 }
+.question-answers button { min-height: 44px; padding: 0 var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: 0.9375rem; font-weight: 500; text-align: start }
+.question-answers button[data-answer="approve"] { min-height: 44px; padding: var(--sp-1) var(--sp-4); background: var(--ask); color: var(--ask-fg); font-weight: 600 }
+.question-answers > [data-answer-around="approve"] { margin-inline-start: auto }
+/* A press on what is off goes to what lies around it, which says why. */
+.question-answers button:disabled { opacity: .55; pointer-events: none }
+.question-said { grid-column: 2; margin: var(--sp-1) 0 0; color: var(--ask); font-size: 0.875rem }
+/* Empty it is only out of sight: a screen reader hears what comes into a line that it knows. */
+.question-said:empty { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
 .question-answers button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px }
 @media (hover: hover) and (pointer: fine) {
-  .question-answers button { min-height: 40px; font-size: 14px }
+  .question-answers button { min-height: 40px; font-size: 0.875rem }
   .question-answers button[data-answer="approve"] { min-height: 40px }
   .question-answers button:not([data-answer="approve"]):enabled:hover { background: var(--hover); color: var(--text) }
 }
 @media (forced-colors: active) { .question-answers button { border: 1px solid ButtonText } }
+/* Very large letters on a small phone, or larger ones on its side: the question never scrolls, and what it asks about has to be read above it before anything can be allowed. Its words
+   scroll in a box of their own, and its letters grow only so far that every answer is in reach. */
+@media (max-width: 18rem) and (max-height: 34rem), (max-height: 18rem) {
+  .nv-question { padding: var(--sp-3) var(--sp-3) var(--sp-2) }
+  .question-words { max-height: 20dvh; overflow-y: auto; overscroll-behavior: contain }
+  .question-words p { font-size: min(.8125rem, 16px); line-height: 1.4 }
+  .question-words p:first-child { font-size: min(1rem, 20px); line-height: 1.35 }
+  .question-words p.question-warn, .question-more, .question-said { font-size: min(.875rem, 17px); line-height: 1.35 }
+  .question-answers { margin-top: 0 }
+  .question-answers button, .question-answers button[data-answer="approve"] { font-size: min(.9375rem, 18px); line-height: 1.3 }
+}
+/* On its side there is width: the line that leads on stands beside the words. */
+@media (min-width: 480px) and (max-height: 18rem) {
+  .nv-question { grid-template-columns: auto minmax(0, 1fr) auto }
+  .question-more { grid-column: 3; grid-row: 1; align-self: start; margin-top: 0; max-width: 18rem }
+  .question-words:not(:has(+ .question-more)), .question-said { grid-column: 2 / -1 }
+}

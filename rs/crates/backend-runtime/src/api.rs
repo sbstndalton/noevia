@@ -53,7 +53,8 @@ impl Api {
         get: impl Fn(&str) -> Option<String>,
         diary: Option<Arc<crate::diary_http::DiaryHttp>>,
     ) -> Result<Arc<Self>> {
-        let config = server_auth::AuthConfig::from_lookup(&get).map_err(|_| Fault::Invalid)?;
+        let mut config = server_auth::AuthConfig::from_lookup(&get).map_err(|_| Fault::Invalid)?;
+        config.settle_old_cookie_names(&get, data_dir);
         let auth = Arc::new(Authenticator::new(config));
         let ownership = RustAuth::owned();
         let writer = Arc::new(Writer::open(data_dir, ownership).map_err(|_| Fault::Unavailable)?);

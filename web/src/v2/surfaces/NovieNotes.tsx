@@ -14,7 +14,7 @@ import { MarkdownPreview } from '../../shared/markdown-preview';
 import { safeLocal } from '../../shared/safe-storage';
 import { useT, type V2Key } from '../i18n';
 import { formatLongDay, formatUtcDate } from '../i18n/format';
-import { Locked, Unreachable } from './NovieChat';
+import { Locked, Unreachable, WHY as CHAT_WHY } from './NovieChat';
 import '../i18n/common';
 import '../i18n/novie';
 import './novie-notes.css';
@@ -65,27 +65,7 @@ function writeStoredNotesView(view: NotesView) {
   safeLocal.set(NOTES_VIEW_KEY, view);
 }
 
-const WHY = {
-  bad_request: 'novie.why.wrong',
-  door_failed: 'novie.why.wrong',
-  not_found: 'novie.notes.notFound',
-  already_sent: 'novie.why.wrong',
-  too_large: 'novie.why.tooLarge',
-  locked: 'novie.why.locked',
-  touch_refused: 'novie.why.refused',
-  challenge_over: 'novie.why.late',
-  approval_over: 'novie.why.over',
-  too_many: 'novie.why.tooMany',
-  away: 'novie.why.away',
-  lost: 'novie.why.lost',
-  update: 'novie.why.update',
-  cancelled: 'novie.why.cancelled',
-  no_passkey: 'novie.why.noPasskey',
-  not_now: 'novie.why.cancelled',
-  full: 'novie.why.full',
-  not_read: 'novie.why.notRead',
-  no_older: 'novie.why.noOlder',
-} satisfies Record<Code, V2Key>;
+const WHY = { ...CHAT_WHY, not_found: 'novie.notes.notFound' } as const satisfies Record<Code, V2Key>;
 
 type GroupKey = NoteKind | 'none';
 const GROUP_ORDER: readonly GroupKey[] = [...NOTE_KINDS, 'none'];

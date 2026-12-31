@@ -120,5 +120,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     out.push_str("];\n");
     let dest = PathBuf::from(std::env::var("OUT_DIR")?).join("routes_gen.rs");
     std::fs::write(dest, out)?;
+    // The storage helper is this binary run again, under a size ceiling: debug builds pack their relative relocations.
+    if std::env::var("PROFILE")? == "debug" && std::env::var("CARGO_CFG_TARGET_OS")? == "linux" {
+        println!("cargo:rustc-link-arg=-Wl,-z,pack-relative-relocs");
+    }
     Ok(())
 }

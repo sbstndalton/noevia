@@ -375,7 +375,7 @@ async fn browser(
     extra: &[(&str, &str)],
     body: &str,
 ) -> (u16, String) {
-    let cookie = format!("cowork_session=s-{user}; cowork_csrf=c-{user}");
+    let cookie = format!("__Host-noevia_session=s-{user}; __Host-noevia_csrf=c-{user}");
     let csrf = format!("c-{user}");
     let mut headers = vec![
         ("cookie", cookie.as_str()),
@@ -428,7 +428,7 @@ async fn without_a_credential_every_route_is_401_and_nothing_is_forwarded() {
     for (method, path) in EVERY_ROUTE {
         for headers in [
             vec![],
-            vec![("cookie", "cowork_session=forged")],
+            vec![("cookie", "__Host-noevia_session=forged")],
             vec![("authorization", "Bearer nvh_synthetic_app_key")],
             vec![("authorization", "Bearer nva_wrong")],
             // The legacy admin token is not accepted here, nor is an instance's own key.
@@ -687,7 +687,7 @@ async fn the_instance_sees_only_server_derived_identity() {
     assert_eq!(seen.body, r#"{"input":"x"}"#);
 
     // Response headers: nothing of the instance's cookies or keys comes back.
-    let cookie = format!("cowork_session=s-{A}");
+    let cookie = format!("__Host-noevia_session=s-{A}");
     let res = send(
         rig.at,
         "GET",
@@ -709,7 +709,7 @@ async fn the_instance_sees_only_server_derived_identity() {
 #[tokio::test]
 async fn browser_writes_need_csrf_and_this_origin() {
     let rig = rig().await;
-    let cookie = format!("cowork_session=s-{A}; cowork_csrf=c-{A}");
+    let cookie = format!("__Host-noevia_session=s-{A}; __Host-noevia_csrf=c-{A}");
     let csrf = format!("c-{A}");
     let other = format!("c-{B}");
     for headers in [
@@ -795,7 +795,7 @@ async fn a_stream_arrives_as_it_is_made_and_its_run_is_already_owned() {
             .0,
         201
     );
-    let cookie = format!("cowork_session=s-{A}; cowork_csrf=c-{A}");
+    let cookie = format!("__Host-noevia_session=s-{A}; __Host-noevia_csrf=c-{A}");
     let csrf = format!("c-{A}");
     let headers = [
         ("cookie", cookie.as_str()),
@@ -868,7 +868,7 @@ async fn an_answer_cut_behind_a_slow_reader_does_not_look_complete() {
             .0,
         201
     );
-    let cookie = format!("cowork_session=s-{A}; cowork_csrf=c-{A}");
+    let cookie = format!("__Host-noevia_session=s-{A}; __Host-noevia_csrf=c-{A}");
     let csrf = format!("c-{A}");
     let headers = [
         ("cookie", cookie.as_str()),

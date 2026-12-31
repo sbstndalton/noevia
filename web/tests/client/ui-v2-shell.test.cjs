@@ -60,7 +60,19 @@ test('exactly three elevation steps, and blur only in the one glass recipe and o
   const plain = tokens.replace(/\/\*[\s\S]*?\*\//g, '');
   // A rule that only takes the blur away is none.
   const blurring = [...plain.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /backdrop-filter:(?!\s*none)|blur\(/.test(m[2])).map((m) => m[1].trim()); assert.ok(blurring.length >= 6);
-  for (const sel of blurring) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$|^& :is\(\.top, \.tabbar, \.run-foot, [^{]*\)$|^& :is\(\.side-scroll \.side-label, \.side-archive\)$|^& \.nv-float (?::is\(\[data-slot|:has)|^& \.nv-float(?::has|$| \[data-slot="dialog-close-pin"\] > :not\(:hover\))|^:root:root:root:root:root :is\(\.top, /, `${sel} may not blur`); // the recipe, and its little picture in Settings
+  // Tinted glass and the next front end: their recipes are written once on the root, and only panels and menus take them, never a card, a bubble or a button.
+  const TINTED = new Set([':root[data-transparency="tinted"]', ':root[data-transparency="tinted"][data-theme="light"]', '&:root :is(.side, .phone-menu, .slim-menu, .nv-float, .nv-glass)', '.glass-mini[data-t="tinted"] em',
+    'html[data-front="next"]', 'html[data-front="next"][data-theme="light"]', '& :is(.nx-box, .nx-bar)', '& .nx-shot-cap', '& :is(.nx-menu-panel, .nx-tray)',
+    '& .nx-side[data-next-side]',
+    // Floating composer panel the /next model-chat talk runs beneath (same --nx-filter-pane recipe as .nx-box).
+    '& [data-next-chat] .nxr-composer > .composer',
+    // Floating model picker and "+" tool menus in /next Chat (same --nx-filter-top recipe as .nx-menu-panel / .nx-tray).
+    '& :is([data-model-picker], [data-next-plus-pop])',
+    'html[data-front="next"] [data-slot="dialog-content"][data-settings-modal]',
+    'html[data-front="next"] [data-shell="phone"] main:has([data-settings-page])']);
+  // A sign of the next front end's bar is a little soft while it turns: its own picture, not what lies behind it. Those two keyframes and no others.
+  const turning = [...plain.matchAll(/@keyframes ([\w-]+) \{((?:[^{}]*\{[^{}]*\})*)/g)].filter((k) => /blur\(/.test(k[2])).map((k) => k[1]); assert.deepEqual(turning.sort(), ['nx-turn-in', 'nx-turn-out']); for (const at of ['from', 'to']) TINTED.add(at);
+  for (const sel of blurring) if (!TINTED.has(sel)) assert.match(sel, /\.nv-glass$|^\.glass-mini:not\(\[data-t="off"\]\) em$|^& :is\(\.top, \.tabbar, \.run-foot, [^{]*\)$|^& :is\(\.side-scroll \.side-label, \.side-archive\)$|^& \.nv-float (?::is\(\[data-slot|:has)|^& \.nv-float(?::has|$| \[data-slot="dialog-close-pin"\] > :not\(:hover\))|^:root:root:root:root:root :is\(\.top, /, `${sel} may not blur`); // the recipe, and its little picture in Settings
 });
 
 test('lint:v2 passes on the shell', () => {
@@ -144,7 +156,7 @@ test('Theme Studio derives roles from four picked colours and the controls map t
   assert.match(settings, /settings\.ap\.backToTheme/);
   assert.match(settings, /settings\.contrast\.low/);
   const themeTs = fs.readFileSync(path.join(V2, 'shell', 'theme.ts'), 'utf8');
-  assert.match(themeTs, /usePref<Appearance>\('appearance'/, 'appearance persists in localStorage');
+  assert.match(themeTs, /usePref<Appearance \| null>\(next \? NEXT_APPEARANCE_KEY : APPEARANCE_KEY/, 'appearance persists in localStorage');
   assert.match(themeTs, /root\.style\.setProperty\(k, v\)/, 'custom colours apply on :root');
   for (const k of ['bg', 'surface', 'text', 'accent']) assert.match(themeTs, new RegExp(`'--${k}': ${k === 'bg' ? 'oled \\? null : ' : k === 'surface' ? 'oled && !ownCards \\? null : ' : ''}custom\\.${k}`), `--${k} is one of the inline properties`);
 });
@@ -220,7 +232,7 @@ test('layout modules are wired: rail order, switcher placement, suggestions, pil
   const chat = read('surfaces', 'Chat.tsx');
   assert.doesNotMatch(chat, /ModeSegment|segmentInTopbar|layout\.modeSwitch/, 'one mode switch only (the top one): Chat has no second Chat | Agent segment');
   assert.match(chat, /layout\.suggestions === 'show' && <ul aria-label=\{t\('chat\.suggestions'\)\}/);
-  assert.match(read('shell', 'SurfaceLayout.tsx'), /\{isMobile && !calm && <QuickToggles \/>\}/, 'the Engine pill is drawn (not on a code task, whose bar holds Stop alone), the one way into Engine: in the page bar on a phone');
+  assert.match(read('shell', 'SurfaceLayout.tsx'), /\{isMobile && !calm && !one && <QuickToggles \/>\}/, 'the Engine pill is drawn (not on a code task, whose bar holds Stop alone), the one way into Engine: in the page bar on a phone');
   assert.match(read('shell', 'SlimMenu.tsx'), /data-engine-light/, 'on a computer its light is on Settings');
   assert.doesNotMatch(read('shell', 'SurfaceLayout.tsx'), /quickPills/);
   assert.match(read('shell', 'AppShell.tsx'), /layout\.inspector === 'pinned'\) setInspectorOpen\(true\)/);
@@ -318,7 +330,7 @@ test('QA batch: replies render Markdown, the Thinking panel folds, sample-data p
   const read = (...p) => fs.readFileSync(path.join(V2, ...p), 'utf8');
   const chat = read('surfaces', 'Chat.tsx');
   assert.match(chat, /<ReplyProse text=\{m\.content\}/);
-  assert.match(chat, /function ReplyProse[\s\S]{0,400}MarkdownPreview text=\{text\} autolink/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../../src/v2/components/ReplyProse.tsx'), 'utf8'), /function ReplyProse[\s\S]{0,400}MarkdownPreview text=\{text\} autolink/);
   assert.match(chat, /function ThinkingPanel[\s\S]*useEffect\(\(\) => \{ if \(!touched\.current\) setOpen\(noAnswer\)/);
   // Pages that still show sample data carry the Preview note; the rail badge counts real code tasks only.
   for (const f of ['Agents.tsx', 'Projects.tsx']) assert.doesNotMatch(read('surfaces', f), /data\/mock|preview=/, `${f} shows no sample data`);

@@ -4,10 +4,10 @@
 [data-shell="desktop"] .her-screen:not([data-typing]) { --edge-bottom: env(safe-area-inset-bottom, 0px) }
 /* A notice, or the line that something waits, stands above it and has the notch already. On a phone on its side that line stands beside it (components/waiting.css). */
 :where(.nv-toast) ~ .her-screen { --edge-top: 0px }
-@media (min-height: 30.01rem) { :where(.waiting-slot:not([data-little-room] *):has(> .waiting-line)) ~ .her-screen { --edge-top: 0px } }
+@media (min-height: 480.16px) { :where(.waiting-slot:not([data-little-room] *):has(> .waiting-line)) ~ .her-screen { --edge-top: 0px } }
 .her-screen-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--sp-3) }
-.her-screen-head h1 { font-size: 17px; font-weight: 600 }
-.her-screen-line { display: flex; align-items: center; gap: var(--sp-2); min-height: 20px; color: var(--text-muted); font-size: 13px }
+.her-screen-head h1 { font-size: 1.0625rem; font-weight: 600 }
+.her-screen-line { display: flex; align-items: center; gap: var(--sp-2); min-height: 20px; color: var(--text-muted); font-size: 0.8125rem }
 /* Square corners: her panel and her clock sit in them. */
 /* As high as the picture gets at this width, less when the page has less: what comes after it stands right below it. */
 .her-screen-room { flex: 0 1 auto; width: 100%; min-height: 0; aspect-ratio: var(--screen-w) / var(--screen-h); container-type: size }
@@ -27,8 +27,8 @@
 .her-screen-frame[data-near] .her-screen-picture { width: calc(var(--screen-w) * 1px); height: calc(var(--screen-h) * 1px) }
 .her-screen-off { position: absolute; inset: 0; display: grid; place-content: center; gap: var(--sp-1); padding: var(--sp-5); text-align: center }
 .her-screen-off[data-over]:not(:empty) { inset: auto; top: 50%; left: 50%; width: max-content; max-width: 90%; padding: var(--sp-3) var(--sp-4); border-radius: var(--radius-lg); background: var(--surface); transform: translate(-50%, -50%) }
-.her-screen-off span { color: var(--text-muted); font-size: 13px }
-.her-screen-tip { position: absolute; inset-inline: 0; bottom: var(--sp-3); width: fit-content; max-width: 80%; margin-inline: auto; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 13px; opacity: 0; transform: translateY(var(--sp-2)); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); pointer-events: none }
+.her-screen-off span { color: var(--text-muted); font-size: 0.8125rem }
+.her-screen-tip { position: absolute; inset-inline: 0; bottom: var(--sp-3); width: fit-content; max-width: 80%; margin-inline: auto; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: 0.8125rem; opacity: 0; transform: translateY(var(--sp-2)); transition: opacity var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); pointer-events: none }
 .her-screen-tip[data-shown] { opacity: 1; transform: none }
 /* Nearer uses all the room there is, unless the phone's keyboard covers half of it. */
 .her-screen:has([data-near]):not([data-typing]) .her-screen-room { flex: 1 1 0; aspect-ratio: auto }
@@ -43,14 +43,14 @@
 .her-screen-frame[data-mine][data-near] .her-screen-scroll { overflow: hidden }
 .her-screen-frame[data-mine][data-near] .her-screen-picture { width: 100%; height: 100% }
 /* The unseen text field for the phone's keyboard. At the top, so that the page isn't pushed up for it; 16px, so that iOS doesn't zoom. */
-.her-screen-keys { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; pointer-events: none }
+.her-screen-keys { position: absolute; inset: 0 auto auto 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 1rem; resize: none; pointer-events: none }
 .her-screen-act { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-2) }
 .her-screen-go { min-width: 180px }
 .her-screen-touch { display: none }
 .her-screen-touch[aria-pressed="true"] { background: var(--text); color: var(--bg) }
-.her-screen-out { color: var(--text-muted); font-size: 13px }
-.her-screen-before { color: var(--text-muted); font-size: 13px; text-align: center; text-wrap: pretty }
-.her-screen-note { min-height: 20px; color: var(--text-muted); font-size: 13px; text-align: center; text-wrap: pretty }
+.her-screen-out { color: var(--text-muted); font-size: 0.8125rem }
+.her-screen-before { color: var(--text-muted); font-size: 0.8125rem; text-align: center; text-wrap: pretty }
+.her-screen-note { min-height: 20px; color: var(--text-muted); font-size: 0.8125rem; text-align: center; text-wrap: pretty }
 @media (pointer: coarse) { .her-screen-touch { display: inline-flex } .her-screen-out { display: none } }
 /* Two lines are kept free on a phone, so that the picture stays where it is when the words get longer. */
 @media (max-width: 767px) { .her-screen { padding-inline: var(--sp-3) } .her-screen-head { align-items: flex-start } .her-screen-line { align-items: flex-start; min-height: 40px } .her-screen-line > .contents > * { margin-top: 6px } .her-screen-go { flex: 1 1 100% } .her-screen-act > :not(.her-screen-go) { flex: 1 1 0 } }
@@ -64,7 +64,7 @@
   .her-screen-head > .min-w-0 { display: contents }
   .her-screen-line { flex: 1 1 100%; order: 1 }
   .her-screen-act { grid-area: 2 / 2; align-content: start }
-  .her-screen-before { grid-area: 3 / 2; font-size: 12px; text-align: start }
+  .her-screen-before { grid-area: 3 / 2; font-size: 0.75rem; text-align: start }
   /* No room for it beside the buttons he has then, or beside the reason why she has it again; he read it before he started. */
   .her-screen[data-has-it="mine"] .her-screen-before, .her-screen:has(.her-screen-note:not(:empty)) .her-screen-before { display: none }
   .her-screen-note { grid-area: 4 / 2; text-align: start; min-height: 0; overflow-y: auto }
@@ -114,11 +114,11 @@
   .her-screen-line > .contents > * { margin-top: 6px }
   .her-screen-long:has(+ .her-screen-short) { display: none }
   .her-screen-short { display: inline }
-  .her-screen-note { font-size: 12px; line-height: 1.35 }
+  .her-screen-note { font-size: 0.75rem; line-height: 1.35 }
   /* Above the keyboard there is hardly room for three buttons: the words go beside the first one. */
   .her-screen[data-typing] { row-gap: var(--sp-1) }
   .her-screen[data-typing] .her-screen-head { flex-wrap: nowrap; align-items: center }
-  .her-screen[data-typing] .her-screen-line { flex: 1 1 0; min-width: 0; font-size: 12px; line-height: 1.2 }
+  .her-screen[data-typing] .her-screen-line { flex: 1 1 0; min-width: 0; font-size: 0.75rem; line-height: 1.2 }
   .her-screen[data-typing] .her-screen-line > .contents > * { margin-top: 3px }
   .her-screen[data-typing] .her-screen-note:empty { display: none }
 }

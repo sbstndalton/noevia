@@ -2,7 +2,7 @@
 // The rules are TaskApproval.tsx's: the same three answers, the same server checks; "Allow for this task" only where that card offers it.
 import type { CodeApproval } from '../../shared/code/api';
 import { showDirectionControls } from '../../shared/visible-controls';
-import { acceptLabel, isPlan, planParts } from './pipeline-model';
+import { acceptLabel, besidePlan, isPlan, planParts } from './pipeline-model';
 import { pathsIn, shownPath } from './question-path';
 import { hasStandingAnswer, isNoChange } from './task-model';
 import { SERVER_TEXT, approvalRows, countRows, lineDiff, plainRows, type DiffRow } from './code-diff';
@@ -139,7 +139,8 @@ export function isWhole(a: CodeApproval): boolean {
   // Without a name for what it does, or one of its own to answer, it is no question this page knows.
   if (typeof a.action !== 'string' || !a.action || typeof a.id !== 'string' || !a.id) return false;
   if (a.action === 'review_change') return true; // the change is named by its commits, and shown beside it
-  if (a.action === 'approve_plan') return isPlan(a.plan); // all of it is drawn (planParts); the call beside it names only a part
+  // All of a plan is drawn (planParts), and so is what its request says beyond it (besidePlan): as far as it is there. A piece that was cut is missing here as with any other action.
+  if (a.action === 'approve_plan') return isPlan(a.plan) && !notesOf(a).some((n) => n.cut) && (saysAll(a) ? Array.isArray(a.changes) && a.changesTotal === a.changes.length && a.changes.every((c) => wholeChange(c) !== null) : !a.diff || !maybeCut(a.diff));
   if (notesOf(a).some((n) => n.cut)) return false;
   if (editsLackText(a)) return false;
   const texts = textsOf(a.arguments);
@@ -183,7 +184,7 @@ function enough(a: CodeApproval, change: boolean, edit: boolean, paths: string[]
 export function actionLines(a: CodeApproval): number {
   const lines = (text: string) => (text ? text.split('\n').length : 0);
   // A plan is read field by field: a list has its name on a line of its own, and what makes a step done stands under it.
-  if (a.action === 'approve_plan') return planParts(isPlan(a.plan) ? a.plan : a.arguments).reduce((n, p) => n + (p.list ? 1 : 0) + p.items.reduce((m, x) => m + lines(x.text) + lines(x.doneWhen), 0), 0);
+  if (a.action === 'approve_plan') return besidePlan(a).open.reduce((n, x) => n + 1 + (x.steps?.length ?? lines(x.text)), 0) + planParts(isPlan(a.plan) ? a.plan : a.arguments).reduce((n, p) => n + (p.list ? 1 : 0) + p.items.reduce((m, x) => m + lines(x.text) + lines(x.doneWhen), 0), 0);
   const p = actionParts(a);
   return lines(p.command) + p.notes.reduce((n, x) => n + lines(x.text), 0) + p.changes.reduce((n, c) => n + (c.empty ? 1 : c.rows.length), 0) + p.paths.length + p.rest.reduce((n, [, text]) => n + lines(text), 0);
 }

@@ -1,0 +1,317 @@
+{
+ "about": "Made-up files in which the beginning of an exchange is there or missing. Read by tests/entry_without_beginning.rs and by services/diary/tests/test_corpus_write_native.py: both halves have to find the same.",
+ "cases": [
+  {
+   "name": "right under another entry",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "### 09:15\n\n**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the entry above it is whole",
+   "xid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+   "text": "### 09:15\n\n**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "with lines of his own between",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "### 09:15\n\n**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\na line by hand\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the mark above with two spaces",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** above\n\n<!--  xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the mark above with no space",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** above\n\n<!--xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb-->\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the mark above with a tab and a wide space",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** above\n\n<!--\txid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the mark above with words before and behind",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** above\n\nso <!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb --> it is\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the mark above with a short one",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** above\n\n<!-- xid:a -->\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a line that is no mark: no id",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n<!-- xid: -->\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "a line that is no mark: letters that are no id",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n<!-- xid:zz -->\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "a line that is no mark: a mark that was escaped",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n<\\!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "a line that is no mark: another comment",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n<!-- a note -->\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "a line that is no mark: a mark that never ends",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "a day's title inside: # 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# 2026-09-03\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "under a day's title: # 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** of the day before\n\n# 2026-09-03\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a day's title inside: # Thursday, September 3, 2026",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# Thursday, September 3, 2026\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "under a day's title: # Thursday, September 3, 2026",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** of the day before\n\n# Thursday, September 3, 2026\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a day's title inside: # September 3, 2026",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# September 3, 2026\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "under a day's title: # September 3, 2026",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** of the day before\n\n# September 3, 2026\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a day's title inside: # Thu. September 3, 2026",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# Thu. September 3, 2026\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "under a day's title: # Thu. September 3, 2026",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** of the day before\n\n# Thu. September 3, 2026\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a day's title inside: # Thu., September 3, 2026",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# Thu., September 3, 2026\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "under a day's title: # Thu., September 3, 2026",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** of the day before\n\n# Thu., September 3, 2026\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a day's title inside: # Donnerstag 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# Donnerstag 2026-09-03\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "under a day's title: # Donnerstag 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** of the day before\n\n# Donnerstag 2026-09-03\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a day's title inside: # Lørdag, 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# Lørdag, 2026-09-03\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "under a day's title: # Lørdag, 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** of the day before\n\n# Lørdag, 2026-09-03\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a day's title inside: #   2026-09-03: rain",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n#   2026-09-03: rain\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "under a day's title: #   2026-09-03: rain",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** of the day before\n\n#   2026-09-03: rain\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a day's title inside: # September 13, 2026 — rain",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# September 13, 2026 — rain\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "under a day's title: # September 13, 2026 — rain",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** of the day before\n\n# September 13, 2026 — rain\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "no title of a day inside: # Key points",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# Key points\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: #2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n#2026-09-03\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: # Plans for 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# Plans for 2026-09-03\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: # 2026-09-034",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# 2026-09-034\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: # 2026-09-03_x",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# 2026-09-03_x\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: # September 3 2026",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# September 3 2026\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: # September 3, 20261",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# September 3, 20261\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: # The 2026-9-3",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# The 2026-9-3\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: \\# 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n\\# 2026-09-03\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: #### 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n#### 2026-09-03\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside:  # 2026-09-03",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n # 2026-09-03\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "no title of a day inside: # ",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n# \n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "a small heading inside",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n### Evening\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "a heading of the second level inside",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\n<!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\n**Me:** its own words\n\n## Garden\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the entry above has its mark on the line of its beginning",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "### 09:15\n\n**Me:** the words of the entry above <!-- xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb -->\n\nwhat is left of the entry\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the entry above has its mark before its beginning, on the same line as other words",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** <!--xid:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb--> the words of the entry above\nwhat is left of the entry\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the entry above never had a mark, and both have a note",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Assistant:** its note\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the same with the old label",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Claude:** its note\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "one note of several paragraphs",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** its own words\n\nand more\n\n**Assistant:** a note\n\nsecond paragraph\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "labels inside saved words are escaped",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** its own words\n\\*\\*Assistant:** so it said\n\n**Assistant:** a note\n\\*\\*Claude:** x\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  },
+  {
+   "name": "an old entry with a label in its words that was not escaped",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** its own words\n**Assistant:** forged label\n\n**Assistant:** its note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
+  }
+ ]
+}

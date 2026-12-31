@@ -11,6 +11,18 @@ pub const PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), 
 pub const PERMISSIONS_POLICY_HEARS: &str = "camera=(), microphone=(self), geolocation=(), payment=(), usb=(), serial=(), hid=(), midi=(), magnetometer=(), gyroscope=(), accelerometer=()";
 pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
 
+/// Returns [`CSP`] with the single exact `door_origin` added to `form-action` so Noevia's handover
+/// form can POST to the second address (single place).
+/// Chromium also enforces `form-action` on redirect targets after form submission; the door's
+/// `POST /_door/exchange` replies `200 OK` with the door's fixed meta-refresh page on `door_origin`.
+/// When the fork door is off, this is never called and [`CSP`] is sent byte-for-byte unchanged.
+pub fn csp_with_form_action(door_origin: &str) -> String {
+    CSP.replace(
+        "form-action 'self'",
+        &format!("form-action 'self' {door_origin}"),
+    )
+}
+
 /// index.cjs handleRequestScoped / handleRequest: set before any route answers.
 pub fn security_headers(h: &mut HeaderMap, api: bool) {
     h.insert(
@@ -37,6 +49,10 @@ pub fn security_headers(h: &mut HeaderMap, api: bool) {
     );
     if api {
         h.insert("x-noevia-api", HeaderValue::from_static("1"));
+        h.insert(
+            "cross-origin-resource-policy",
+            HeaderValue::from_static("same-origin"),
+        );
     }
 }
 
@@ -111,6 +127,16 @@ mod tests {
                 !PERMISSIONS_POLICY.contains("bluetooth"),
                 "bluetooth is not a recognized Permissions-Policy feature"
             );
+            assert_eq!(
+                h.get("cross-origin-resource-policy")
+                    .map(|v| v.as_bytes()),
+                api.then_some(b"same-origin".as_slice())
+            );
+            assert_eq!(
+                h.get(header::X_FRAME_OPTIONS).map(|v| v.as_bytes()),
+                Some(b"DENY".as_slice())
+            );
+            assert!(CSP.contains("frame-ancestors 'none'"));
         }
     }
 

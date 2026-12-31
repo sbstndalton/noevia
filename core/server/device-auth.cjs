@@ -112,10 +112,12 @@ function bearerToken(req) {
   return match && match[1].startsWith(ACCESS_PREFIX) ? match[1] : '';
 }
 
-function hasSessionCookie(req) {
+function hasSessionCookie(req, allowOld = process.env.NOEVIA_OLD_COOKIE_NAMES !== '0') {
   return String(req.headers?.cookie || '').split(';').some((part) => {
     const name = part.split('=')[0].trim();
-    return name === 'cowork_session' || name === 'cowork_csrf';
+    return name === '__Host-noevia_session'
+      || name === '__Host-noevia_csrf'
+      || (allowOld && (name === 'cowork_session' || name === 'cowork_csrf'));
   });
 }
 
@@ -167,14 +169,14 @@ function ensureDeviceSchema(db) {
 function createRequestAuth({ enabled, deviceAuth, authService }) {
   return {
     authenticate(req) {
-      if (bearerToken(req) && enabled()) return hasSessionCookie(req) ? null : deviceAuth.authenticate(req);
+      if (bearerToken(req) && enabled()) return hasSessionCookie(req, authService.oldCookieNames) ? null : deviceAuth.authenticate(req);
       return authService.authenticate(req);
     },
     /** A relayed service-token turn's identity, or null (see createDeviceAuth.serviceIdentity). */
     serviceIdentity(userId) { return deviceAuth.serviceIdentity(userId); },
     /** A device token is not an ambient credential, so CSRF does not apply; a cookie never rides along. */
     csrfValid(req, authn) {
-      if (authn?.device) return !hasSessionCookie(req);
+      if (authn?.device) return !hasSessionCookie(req, authService.oldCookieNames);
       return authService.csrfValid(req, authn);
     },
     /** True when `authn` is a device token and the route needs a signed-in browser. */
