@@ -214,8 +214,8 @@ SCENES.planet = ((): Scene => {
   const S = beads.length * 2, Q = Math.floor((PICTURE - S) / 6);
   [[0.81, 0.85], [0.89, 1], [1, 0.82]].forEach(([m, a], j) => { for (let i = 0; i < Q; i++) ring.push([((i + (j % 2) / 2) / Q) * TAU, m, a]); });
   const NB = beads.length, NR = ring.length;
-  const sGen = new Int32Array(NB), sU = new Float32Array(NB), sV = new Float32Array(NB), sS = new Float32Array(NB), sA = new Float32Array(NB), sFlag = new Uint8Array(NB);
-  const rGen = new Int32Array(NR), rU = new Float32Array(NR), rV = new Float32Array(NR), rS = new Float32Array(NR), rA = new Float32Array(NR);
+  const sGen = new Int32Array(NB), sU = new Float64Array(NB), sV = new Float64Array(NB), sS = new Float64Array(NB), sA = new Float64Array(NB), sFlag = new Uint8Array(NB);
+  const rGen = new Int32Array(NR), rU = new Float64Array(NR), rV = new Float64Array(NR), rS = new Float64Array(NR), rA = new Float64Array(NR);
   let cacheT = NaN, gen = 0;
   const rc = Math.cos(RING.tilt), rs = Math.sin(RING.tilt);
   return { live: true, at(k, t, o) {

@@ -12,8 +12,8 @@ export { COUNT, MAX_TASKS, SWARM, TAIL, type TaskItem, type TaskState };
 const TAU = Math.PI * 2;
 /** Where the dust begins in every list. Only dust is ever lent. */
 const DUST = PICTURE + HORIZON;
-/** Seconds of sky drift between redraws of the cached dust/horizon layer (dust moves at most 0.85 px/s). */
-const DUST_STEP = 0.6;
+/** Seconds of sky drift between redraws of the cached dust/horizon layer (dust moves at most 0.85 px/s, settles within 0.78s < 1.0s). */
+const DUST_STEP = 1.0;
 /** A light and its tail. */
 export const LIGHT = 9;
 const smooth = (t: number): number => { const z = clamp(t, 0, 1); return z * z * (3 - 2 * z); };
