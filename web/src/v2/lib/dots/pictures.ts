@@ -213,21 +213,44 @@ SCENES.planet = ((): Scene => {
   lat.forEach((f, j) => { const n = Math.max(3, Math.round((560 * Math.abs(Math.cos(f))) / sum)); for (let i = 0; i < n; i++) beads.push([Math.sin(f), Math.cos(f), (i + (j % 2) / 2) / n, BLUSH.includes(j)]); });
   const S = beads.length * 2, Q = Math.floor((PICTURE - S) / 6);
   [[0.81, 0.85], [0.89, 1], [1, 0.82]].forEach(([m, a], j) => { for (let i = 0; i < Q; i++) ring.push([((i + (j % 2) / 2) / Q) * TAU, m, a]); });
+  let prevT = NaN, prevBead = -1, prevU = 0, prevV = 0, prevS = 0, prevA = 0, prevC: 1 | undefined = undefined, prevBlush = false;
+  let prevRingT = NaN, prevRingBead = -1, prevRingU = 0, prevRingV = 0, prevRingS = 0, prevRingA = 0;
+  const rc = Math.cos(RING.tilt), rs = Math.sin(RING.tilt);
   return { live: true, at(k, t, o) {
     o.c = undefined;
     if (k < S) {
-      const q = beads[k >> 1]!, f = (q[2] + t * 0.03) % 1, th = f < 0.9 ? (f / 0.9 - 0.5) * Math.PI : (0.5 + (f - 0.9) / 0.1) * Math.PI, a = q[1] * Math.sin(th), b = q[1] * Math.cos(th);
-      const x = q[0] * P[0] + a * M[0] + b * D[0], y = q[0] * P[1] + a * M[1] + b * D[1], z = q[0] * P[2] + b * D[2]; o.u = x * SAT; o.v = y * SAT;
-      const u = x * ct - y * st, v = x * st + y * ct, w = Math.hypot((u * SAT) / RING.a, (v * SAT) / RING.b);
-      if (z < 0.06 || (v > 0 && w > 0.72 && w < 1.12)) { o.a = 0; o.s = 2.9; return; }
+      const bi = k >> 1;
+      if (t === prevT && bi === prevBead) {
+        o.u = prevU; o.v = prevV;
+        if (prevBlush) { o.s = prevS; if (k & 1) o.c = 1; o.a = prevA * (k & 1 ? 0.7 : 0.45); }
+        else { o.s = prevS; o.a = prevA; o.c = prevC; }
+        return;
+      }
+      const q = beads[bi]!, f = (q[2] + t * 0.03) % 1, th = f < 0.9 ? (f / 0.9 - 0.5) * Math.PI : (0.5 + (f - 0.9) / 0.1) * Math.PI, a = q[1] * Math.sin(th), b = q[1] * Math.cos(th);
+      const x = q[0] * P[0] + a * M[0] + b * D[0], y = q[0] * P[1] + a * M[1] + b * D[1], z = q[0] * P[2] + b * D[2];
+      const ou = x * SAT, ov = y * SAT; o.u = ou; o.v = ov;
+      const u = x * ct - y * st, v = x * st + y * ct, w = Math.hypot(ou / RING.a, ov / RING.b);
+      prevT = t; prevBead = bi; prevU = ou; prevV = ov; prevBlush = false; prevC = undefined;
+      if (z < 0.06 || (v > 0 && w > 0.72 && w < 1.12)) { o.a = prevA = 0; o.s = prevS = 2.9; return; }
       const day = Math.pow(clamp((x * L[0] + y * L[1] + z * L[2]) * 1.3 + 0.12, 0, 1), 0.8), d = -q[0] / LP; let shade = 1;
       if (d > 0) { const rr = Math.hypot(x + d * L[0], y + d * L[1], z + d * L[2]); if (rr > 1.24 && rr < 1.64) shade = 0.5; }
-      const lit = day * shade; if (lit < 0.2) { o.c = 1; o.a = 0.16; o.s = 2.9; return; }
-      const a2 = 0.3 + 0.7 * lit; o.s = 4 + 2.3 * lit * Math.sqrt(z); if (q[3]) { o.s *= 0.88; if (k & 1) o.c = 1; o.a = a2 * (k & 1 ? 0.7 : 0.45); } else o.a = 1 - Math.sqrt(1 - Math.min(0.97, a2)); return;
+      const lit = day * shade; if (lit < 0.2) { o.c = prevC = 1; o.a = prevA = 0.16; o.s = prevS = 2.9; return; }
+      const a2 = 0.3 + 0.7 * lit, sz = 4 + 2.3 * lit * Math.sqrt(z);
+      if (q[3]) { prevBlush = true; prevS = o.s = sz * 0.88; prevA = a2; if (k & 1) o.c = 1; o.a = a2 * (k & 1 ? 0.7 : 0.45); }
+      else { o.s = prevS = sz; o.a = prevA = 1 - Math.sqrt(1 - Math.min(0.97, a2)); }
+      return;
     }
-    const g = ring[Math.min(ring.length - 1, (k - S) >> 1)]!, th = g[0] + t * 0.1, q = ringAt(th, g[1]), sn = Math.sin(th), r = (g[1] * RING.a) / SAT, X = [r * (Math.cos(th) * M[0] + sn * D[0]), r * (Math.cos(th) * M[1] + sn * D[1]), r * sn * D[2]];
-    const l = X[0] * L[0] + X[1] * L[1] + X[2] * L[2], off = Math.hypot(X[0] - l * L[0], X[1] - l * L[1], X[2] - l * L[2]); o.u = q[0]; o.v = q[1]; o.c = 1; o.s = g[2] === 1 ? 4.5 + sn : 3.3 + 0.6 * sn;
-    o.a = sn < 0 && Math.hypot(q[0], q[1]) < SAT + 0.05 ? 0 : g[2] * (l < 0 && off < 1 ? 0.16 : 0.5 + 0.12 * sn);
+    const ri = Math.min(ring.length - 1, (k - S) >> 1);
+    if (t === prevRingT && ri === prevRingBead) {
+      o.u = prevRingU; o.v = prevRingV; o.s = prevRingS; o.a = prevRingA; o.c = 1; return;
+    }
+    const g = ring[ri]!, th = g[0] + t * 0.1, sn = Math.sin(th), cs = Math.cos(th), gm = g[1];
+    const rx = RING.a * gm * cs, ry = RING.b * gm * sn, qu = rx * rc - ry * rs, qv = rx * rs + ry * rc;
+    const r = (gm * RING.a) / SAT, X0 = r * (cs * M[0] + sn * D[0]), X1 = r * (cs * M[1] + sn * D[1]), X2 = r * sn * D[2];
+    const l = X0 * L[0] + X1 * L[1] + X2 * L[2], off = Math.hypot(X0 - l * L[0], X1 - l * L[1], X2 - l * L[2]);
+    prevRingT = t; prevRingBead = ri; prevRingU = o.u = qu; prevRingV = o.v = qv; o.c = 1;
+    prevRingS = o.s = g[2] === 1 ? 4.5 + sn : 3.3 + 0.6 * sn;
+    prevRingA = o.a = sn < 0 && Math.hypot(qu, qv) < SAT + 0.05 ? 0 : g[2] * (l < 0 && off < 1 ? 0.16 : 0.5 + 0.12 * sn);
   } };
 })();
 

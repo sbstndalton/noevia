@@ -12,6 +12,8 @@ export { COUNT, MAX_TASKS, SWARM, TAIL, type TaskItem, type TaskState };
 const TAU = Math.PI * 2;
 /** Where the dust begins in every list. Only dust is ever lent. */
 const DUST = PICTURE + HORIZON;
+/** Seconds of sky drift between redraws of the cached dust/horizon layer (dust moves at most 0.85 px/s). */
+const DUST_STEP = 0.6;
 /** A light and its tail. */
 export const LIGHT = 9;
 const smooth = (t: number): number => { const z = clamp(t, 0, 1); return z * z * (3 - 2 * z); };
@@ -261,7 +263,7 @@ export class NoeviaDots {
       this.ts[i] = clamp(o.s, 0.5, maxSize);
       this.picColour[i] = o.c === 1 ? 1 : 0;
     }
-    const needSky = all || this.dustDirty || Math.abs(this.sky - this.dustSky) >= 0.2;
+    const needSky = all || this.dustDirty || Math.abs(this.sky - this.dustSky) >= DUST_STEP;
     if (needSky) {
       for (let k = 0; k < HORIZON; k++) { const i = PICTURE + k, x = sx + ((k + 0.5) / HORIZON) * sw; this.tx[i] = clamp(x, 3, this.W - 3); this.ty[i] = clamp(this.horizon(x), 3, this.H - 3); this.ta[i] = 0.2 + 0.5 * hill(((k + 0.5) / HORIZON) * 2 - 1); this.ts[i] = 1.4; }
       for (let k = 0; k < FIELD; k++) if (!this.lent[DUST + k]) this.rest(DUST + k, k);
@@ -555,7 +557,8 @@ export class NoeviaDots {
     const eLight = Math.exp(-MOTION.light * dt), eSpeed = Math.exp(-MOTION.speed * dt), eDust = Math.exp(-MOTION.dust * dt);
     const eA = 1 - Math.exp(-7 * dt), eS = 1 - Math.exp(-4 * dt);
     const maxW = this.W - 3, maxH = this.H - 3;
-    for (let i = 0; i < COUNT; i++) {
+    const limit = !F && this.dustShown && !this.dustDirty && this.picture.planet === true && !this.waits && !this.taskList.length && !this.waves.length && !this.going.length && this.hurry <= 0 && this.fade >= 1 && Math.abs(this.sky - this.dustSky) < DUST_STEP ? PICTURE : COUNT;
+    for (let i = 0; i < limit; i++) {
       if (F) {
         const ux = this.x[i] - F.x, uy = this.y[i] - F.y, l = Math.hypot(ux, uy);
         if (l < MOTION.finger) { const f = (1 - l / MOTION.finger) * (0.7 + 0.6 * ((i * 0.618034) % 1)), z = l || 1; this.vx[i] += ((ux / z) * 2600 * f + F.vx * 9 * f) * dt; this.vy[i] += ((uy / z) * 2600 * f + F.vy * 9 * f) * dt; }
@@ -695,6 +698,44 @@ export class NoeviaDots {
     }
     return drawn;
   }
+  private drawDustSprites(pen: CanvasRenderingContext2D, cover: number, hasLens: boolean): number {
+    const sp0 = this.dotSprites[0]!, quiet = this.quietBuf; quiet.length = 0;
+    const d = this.dpr, { words, dust, lensMinX, lensMaxX, lensMinY, lensMaxY } = this;
+    const maxW = this.W - 2, maxH = this.H - 2, frost0 = this.frost[0], st = this.stats;
+    let lastAlpha = -1, drawn = 0;
+    pen.setTransform(1, 0, 0, 1, 0, 0);
+    pen.clearRect(0, 0, this.dustCanvas!.width, this.dustCanvas!.height);
+    for (let i = PICTURE; i < COUNT; i++) {
+      let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i];
+      if (y > cover - 26 && i < DUST) {
+        const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1;
+        y = Math.min(y + smooth(z) * (part - 0.5) * 110, Math.max(y, this.floor - 4));
+        a *= 1 - 0.55 * smooth(z);
+      }
+      x = clamp(x, 2, maxW); y = clamp(y, 2, maxH); a = Math.max(MOTION.dim, Math.min(1, a));
+      const dx = x * d, dy = y * d;
+      const m = hasLens && x > lensMinX && x < lensMaxX && y > lensMinY && y < lensMaxY ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
+      if (m && frost0) {
+        const z = (m.thick ? 20 : 9) * d, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
+        if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
+        pen.drawImage(frost0, dx - z / 2, dy - z / 2, z, z);
+      } else if (words.behind(x, y)) {
+        if (dust === null) continue;
+        quiet.push(dx, dy, Math.min(s, 1.75) * d);
+      } else {
+        const sz = Math.max(1, Math.min(18, Math.round(s * d)));
+        if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
+        pen.drawImage(sp0[sz - 1]!, Math.round(dx - sz / 2), Math.round(dy - sz / 2));
+      }
+      drawn++; if (a < st.faintest) st.faintest = a;
+    }
+    if (quiet.length && dust !== null) {
+      pen.globalAlpha = MOTION.dim; pen.fillStyle = dust; pen.beginPath();
+      for (let i = 0; i < quiet.length; i += 3) { const qz = quiet[i + 2] * 0.89; pen.rect(quiet[i] - qz / 2, quiet[i + 1] - qz / 2, qz, qz); }
+      pen.fill();
+    }
+    return drawn;
+  }
   private draw(): void {
     const d = this.dpr, { pen, stamps, stats: st, words } = this, cover = this.cover ?? Infinity;
     const leaves = this.leavesSet; leaves.clear();
@@ -714,10 +755,8 @@ export class NoeviaDots {
     let drawn = 0;
     if (canSplit && this.dustPen && this.dustCanvas) {
       this.ensureDotSprites();
-      if (this.dustDirty || !this.dustShown || Math.abs(this.sky - this.dustSky) >= 0.2) {
-        this.dustPen.setTransform(d, 0, 0, d, 0, 0);
-        this.dustPen.clearRect(0, 0, this.W, this.H);
-        this.dustCount = this.drawDotSlice(this.dustPen, PICTURE, COUNT, cover, hasLens, false, false, false, false);
+      if (this.dustDirty || !this.dustShown || Math.abs(this.sky - this.dustSky) >= DUST_STEP) {
+        this.dustCount = this.drawDustSprites(this.dustPen, cover, hasLens);
         this.dustSky = this.sky;
         this.dustDirty = false;
         this.dustShown = true;
