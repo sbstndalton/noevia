@@ -53,6 +53,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 
 | Route under `/api/novie-tab` | Does |
 |---|---|
+| `GET /log?before=` | Her live log, 100 lines a page: how many talks with him run now, and for each line when, how it ended and her own words, if she wrote any. No line says how long it took, and what she does by herself comes only when it is over and she wrote words for it. `log` in `status` is another number when what is shown has changed. Nothing here or there tells of her private time: an older door still sends lines about it, a newer one leaves out the lengths beside it, and the answer is the same as without them. The page never says that she is quiet, and shows nothing of the engine: that moves with whatever she does |
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
@@ -145,7 +146,7 @@ one that came back stands in the list like any other. The notice says that it ma
 "That wasn't me" is counted as answered only when `status` has said that the password is gone; after a reload before that it is told again.
 
 **What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and the password itself. The page
-doesn't offer them then, and says why, with the button for the passkey. "Allow once" is one of them too, except while `status` says
+doesn't offer them then, and says why, with the button for the passkey. Her live log is none of them: a password gets all of it, as a passkey does, so the page says nothing about it. "Allow once" is one of them too, except while `status` says
 `"once_touch": false`: then a page opened with the password allows as any other does. Whoever adds the Diary to her page asks `password.mayDiary()` and
 shows `NeedsPasskey` with `diary`. When he changes over on the same page, the session before that is closed.
 

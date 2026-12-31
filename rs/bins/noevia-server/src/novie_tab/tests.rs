@@ -260,6 +260,7 @@ async fn the_examples_of_the_format_are_understood() {
             "picture" => "picture",
             "made" => "made",
             "add_key" => "add_key",
+            "log" => "log",
             "password" => "password",
             "sessions" => "sessions",
             "things" => "things",
