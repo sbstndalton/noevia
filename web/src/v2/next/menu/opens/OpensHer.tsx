@@ -134,7 +134,7 @@ function Page({ tab, open }: { tab: NovieTab; open: boolean }) {
                         <li key={k.ask ?? i} className="nx-row">
                           {k.noted ? <KeyRound aria-hidden className="nx-opens-key" /> : <span className="nx-mark" data-state="needs" aria-hidden />}
                           <span className="nx-row-title">{k.ask ? <Name name={k.name} /> : t('novie.keys.byHand')}</span>
-                          {k.at && <span className="nx-row-meta">{t('novie.keys.since', { day: formatDay(new Date(k.at)) })}</span>}
+                          <span className="nx-row-meta">{k.at ? t('novie.keys.since', { day: formatDay(new Date(k.at)) }) : t('novie.keys.noDay')}</span>
                         </li>
                       ))}
                     </ul>
