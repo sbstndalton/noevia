@@ -30,8 +30,8 @@ export function moonForDay(now: Date = new Date()): Picture {
 
 /** Resolves the picture a page wants to show, keeping the shared last picture on 'last' or unknown state. */
 export function resolveSkyPicture(want: SkyPicture, last: Picture | null, known: boolean, now: Date = new Date()): Picture {
-  if (!known) return last ?? PICTURES.rest;
-  if (want === 'last') return last ?? PICTURES.rest;
+  if (!known) return last ?? PICTURES.planet;
+  if (want === 'last') return last ?? PICTURES.planet;
   if (want === 'moon') return moonForDay(now);
   return PICTURES[want];
 }

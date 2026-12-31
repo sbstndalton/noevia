@@ -99,7 +99,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     if (!it) return;
     const theme = document.documentElement.getAttribute('data-theme');
     const less = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-transparency: reduce)').matches;
-    const peak = concept && theme !== 'light' && !less && glow > 0 ? (glow > 1 ? 0.26 : 0.2) : 0;
+    const peak = concept && theme !== 'light' && !less && glow > 0 ? (glow > 1 ? 0.2 : 0.145) : 0;
     const geo = it.dots.geometry();
     const key = [peak, accentRef.current, geo.W, Math.round(geo.cx), Math.round(geo.cy), Math.round(geo.R)].join();
     if (key === it.glowKey) return;

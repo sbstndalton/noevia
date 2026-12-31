@@ -95,5 +95,5 @@ test('shown.ts switches immediately from quiet planet/rest to a real active step
   assert.match(shown, /const stepArrived = QUIET_PICS\.has\(picture\) && now\.works && !now\.between && !QUIET_PICS\.has\(now\.picture\);/);
   assert.match(shown, /left = stepArrived \? 0 :/);
   const bg = read('components/ui/moving-background.tsx');
-  assert.match(bg, /glow > 1 \? 0\.26 : 0\.2/);
+  assert.match(bg, /glow > 1 \? 0\.2 : 0\.145/);
 });
