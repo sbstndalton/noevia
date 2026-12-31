@@ -12,10 +12,9 @@ pub mod ws_guard;
 mod tests;
 
 pub use handover::{
-    after_passkey_sign_in, after_sessions_ended, after_sign_out, before_sessions_ended,
-    before_sign_out, build_desktop_handoff_html,
-    desktop_handoff_csp, exchange_origin_ok, is_valid_pkce_verifier, parse_desktop_ticket_form,
-    parse_exchange_form, DesktopTicketForm, PendingDesktopTicket,
+    after_sessions_ended, after_sign_out, before_sessions_ended,
+    before_sign_out, exchange_origin_ok, is_valid_pkce_verifier,
+    parse_exchange_form, PendingDesktopTicket,
 };
 pub use headers::{
     apply_plain_security_headers, apply_response_security_headers, classify_upstream_set_cookie,
@@ -28,14 +27,14 @@ pub use settings::{
     generate_signing_key_file, is_home_ip, normalize_host, sign_door_assertion, HostRoute,
     RouteMode, Settings, SignedOutMode, ACCOUNT_ENV, ASSERTION_MAX_BYTES, ASSERTION_PREFIX,
     ASSERTION_TTL_S, AUD_ENV, CLIENT_IP_HEADER_ENV, CONTINUE_HASH_PATH, CSP_FRAMES_ENV,
-    CSP_SCRIPT_HASHES_ENV, CSP_WASM_ENV, CUT_MS_ENV, DESKTOP_CALLBACK_MIN_PORT,
-    DESKTOP_EXCHANGE_PATH, DESKTOP_HANDOFF_SCRIPT, DESKTOP_HANDOFF_SCRIPT_SHA256,
+    CSP_SCRIPT_HASHES_ENV, CSP_WASM_ENV, CUT_MS_ENV,
+    DESKTOP_EXCHANGE_PATH,
     DESKTOP_TICKET_HASH_PREFIX, DESKTOP_TICKET_PATH, DESKTOP_TICKET_PURPOSE, DESKTOP_TICKET_TTL_MS,
     DOOR_AUTH_FIRST_RETRY_MS, DOOR_AUTH_RETRY_MS,
     DOOR_COOKIE, ENABLE_ENV, EXCHANGE_CONTINUE_HTML, EXCHANGE_PAGE_CSP, EXCHANGE_PATH, HOST_ALIAS,
     HOST_ENV, HOST_KEY_FILE_ENV, KEY_FILE_ENV,
-    LOGOUT_PATH, MAIN_ORIGIN_ENV, MAX_DESKTOP_BODY, MAX_PASSKEY_SESSIONS, NONCE_COOKIE,
-    NONCE_COOKIE_MAX_AGE_S, ORIGIN_ENV, PASSKEY_VERIFY_PATH,
+    LOGOUT_PATH, MAIN_ORIGIN_ENV, NONCE_COOKIE,
+    NONCE_COOKIE_MAX_AGE_S, ORIGIN_ENV,
     RATE_EXCHANGE_TOTAL_PER_MIN, RATE_SIGNED_OUT_TOTAL_PER_MIN, RATE_START_TOTAL_PER_MIN,
     RATE_WINDOW_MS, RECHECK_MS_ENV, ROUTE_MODE_ENV, SIGNED_OUT_ENV, SIGNING_KEY_FILE_ENV,
     SESSIONS_END_PREFIX, SIGN_OUT_PATH, SSH_ENV, START_PATH, T3_DOOR_SESSION_PATH, TICKET_PATH, TICKET_TTL_MS,
@@ -121,60 +120,20 @@ impl FailureBackoff {
     fn record_success(&mut self, key: &str) { self.entries.remove(key); }
 }
 
-/// Separate failure backoff for `/_door/desktop/exchange`.
-struct DesktopFailureBackoff {
-    entries: HashMap<String, (u32, i64, i64)>, // (fails, last_fail_ms, blocked_until_ms)
-}
-
-impl DesktopFailureBackoff {
-    fn new() -> Self { Self { entries: HashMap::new() } }
-    fn is_blocked(&mut self, key: &str, now_ms: i64) -> bool {
-        let Some((fails, last_fail, until)) = self.entries.get(key).copied() else { return false; };
-        if until > now_ms { return true; }
-        let ref_ms = until.max(last_fail);
-        if fails == 0 || now_ms.saturating_sub(ref_ms) > BACKOFF_STALE_MS {
-            self.entries.remove(key);
-        }
-        false
-    }
-    fn record_failure(&mut self, key: &str, now_ms: i64) {
-        if !self.entries.contains_key(key) && self.entries.len() >= BACKOFF_MAX_ENTRIES {
-            self.entries.retain(|_, (_, lf, u)| (*u).max(*lf) + BACKOFF_STALE_MS > now_ms);
-            if self.entries.len() >= BACKOFF_MAX_ENTRIES {
-                if let Some(old) = self.entries.iter().min_by_key(|(_, (_, lf, u))| (*u).max(*lf)).map(|(k, _)| k.clone()) {
-                    self.entries.remove(&old);
-                }
-            }
-        }
-        let e = self.entries.entry(key.to_owned()).or_insert((0, now_ms, 0));
-        e.0 = e.0.saturating_add(1);
-        e.1 = now_ms;
-        if e.0 >= BACKOFF_FREE_FAILURES {
-            let exp = (e.0 - BACKOFF_FREE_FAILURES).min(6);
-            e.2 = now_ms.saturating_add(1_000i64.saturating_mul(1i64 << exp));
-        }
-    }
-    fn record_success(&mut self, key: &str) { self.entries.remove(key); }
-}
-
 pub struct State {
     pub tickets: Mutex<HashMap<[u8; 32], handover::PendingTicket>>,
     pub desktop_ticket: Mutex<Option<handover::PendingDesktopTicket>>,
-    pub passkey_sessions: Mutex<HashMap<String, i64>>,
     pub spent_nonces: Mutex<HashMap<[u8; 32], i64>>,
     pub revoked_mains: Mutex<HashMap<String, i64>>,
     pub sessions: Mutex<HashMap<[u8; 32], Arc<session::DoorSession>>>,
     rates: Mutex<server_account::rate::RateLimiter>,
     ticket_total: TotalCounter,
-    desktop_ticket_total: TotalCounter,
     start_total: TotalCounter,
     exchange_total: TotalCounter,
-    desktop_exchange_total: TotalCounter,
     signed_out_total: TotalCounter,
     backoff: Mutex<FailureBackoff>,
     /// Its own table: any stranger path writes here, and must not push out sign-in entries.
     signed_out_backoff: Mutex<FailureBackoff>,
-    desktop_backoff: Mutex<DesktopFailureBackoff>,
     pub http_slots: Arc<Semaphore>,
     pub ws_slots: Arc<Semaphore>,
     down_since_ms: AtomicI64,
@@ -190,20 +149,16 @@ impl State {
         Self {
             tickets: Mutex::new(HashMap::new()),
             desktop_ticket: Mutex::new(None),
-            passkey_sessions: Mutex::new(HashMap::new()),
             spent_nonces: Mutex::new(HashMap::new()),
             revoked_mains: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
             rates: Mutex::new(server_account::rate::RateLimiter::new(identity::now_ms())),
             ticket_total: TotalCounter::new(settings::RATE_TICKET_OWNER_PER_MIN),
-            desktop_ticket_total: TotalCounter::new(settings::RATE_TICKET_OWNER_PER_MIN),
             start_total: TotalCounter::new(RATE_START_TOTAL_PER_MIN),
             exchange_total: TotalCounter::new(RATE_EXCHANGE_TOTAL_PER_MIN),
-            desktop_exchange_total: TotalCounter::new(RATE_EXCHANGE_TOTAL_PER_MIN),
             signed_out_total: TotalCounter::new(RATE_SIGNED_OUT_TOTAL_PER_MIN),
             backoff: Mutex::new(FailureBackoff::new()),
             signed_out_backoff: Mutex::new(FailureBackoff::new()),
-            desktop_backoff: Mutex::new(DesktopFailureBackoff::new()),
             http_slots: Arc::new(Semaphore::new(settings::HTTP_MAX_OPEN)),
             ws_slots: Arc::new(Semaphore::new(settings::WS_MAX_OPEN)),
             down_since_ms: AtomicI64::new(0),
@@ -215,19 +170,14 @@ impl State {
         self.rates.lock().map_or(true, |mut r| r.limited(bucket, limit, RATE_WINDOW_MS, identity::now_ms()))
     }
     pub fn ticket_total_limited(&self) -> bool { self.ticket_total.limited_at(identity::now_ms()) }
-    pub fn desktop_ticket_total_limited(&self) -> bool { self.desktop_ticket_total.limited_at(identity::now_ms()) }
     pub fn start_total_limited(&self) -> bool { self.start_total.limited_at(identity::now_ms()) }
     pub fn exchange_total_limited(&self) -> bool { self.exchange_total.limited_at(identity::now_ms()) }
-    pub fn desktop_exchange_total_limited(&self) -> bool { self.desktop_exchange_total.limited_at(identity::now_ms()) }
     pub fn signed_out_total_limited(&self) -> bool { self.signed_out_total.limited_at(identity::now_ms()) }
     pub fn backoff_blocked(&self, key: &str) -> bool { self.backoff.lock().map_or(true, |mut b| b.is_blocked(key, identity::now_ms())) }
     pub fn record_failure(&self, key: &str) { if let Ok(mut b) = self.backoff.lock() { b.record_failure(key, identity::now_ms()); } }
     pub fn record_success(&self, key: &str) { if let Ok(mut b) = self.backoff.lock() { b.record_success(key); } }
     pub fn signed_out_backoff_blocked(&self, key: &str) -> bool { self.signed_out_backoff.lock().map_or(true, |mut b| b.is_blocked(key, identity::now_ms())) }
     pub fn record_signed_out_failure(&self, key: &str) { if let Ok(mut b) = self.signed_out_backoff.lock() { b.record_failure(key, identity::now_ms()); } }
-    pub fn desktop_backoff_blocked(&self, key: &str) -> bool { self.desktop_backoff.lock().map_or(true, |mut b| b.is_blocked(key, identity::now_ms())) }
-    pub fn record_desktop_failure(&self, key: &str) { if let Ok(mut b) = self.desktop_backoff.lock() { b.record_failure(key, identity::now_ms()); } }
-    pub fn record_desktop_success(&self, key: &str) { if let Ok(mut b) = self.desktop_backoff.lock() { b.record_success(key); } }
     pub fn mark_down(&self) { let _ = self.down_since_ms.compare_exchange(0, identity::now_ms(), Ordering::AcqRel, Ordering::Acquire); }
     pub fn mark_up(&self) { self.down_since_ms.store(0, Ordering::Release); }
     pub fn down_since_rfc3339(&self) -> String {
@@ -242,7 +192,6 @@ impl State {
         self.disabled.store(true, Ordering::Release);
         if let Ok(mut t) = self.tickets.lock() { t.clear(); }
         if let Ok(mut dt) = self.desktop_ticket.lock() { *dt = None; }
-        if let Ok(mut ps) = self.passkey_sessions.lock() { ps.clear(); }
         if let Ok(mut n) = self.spent_nonces.lock() { n.clear(); }
         let victims: Vec<Arc<session::DoorSession>> = self.sessions.lock()
             .map(|mut m| m.drain().map(|(_, s)| s).collect()).unwrap_or_default();
@@ -308,9 +257,9 @@ pub async fn serve_main_host_endpoint(app: &Arc<App>, req: Request<Body>) -> Res
     let norm = identity::whatwg_pathname_of(req.uri());
     if raw == TICKET_PATH && norm.as_deref() == Some(TICKET_PATH) {
         handover::serve_ticket(app, settings, state, req).await
-    } else if raw == DESKTOP_TICKET_PATH && norm.as_deref() == Some(DESKTOP_TICKET_PATH) {
-        handover::serve_desktop_ticket(app, settings, state, req).await
     } else {
+        // A desktop ticket is only ever minted by a sign-in bound to a number the person compares;
+        // never from an existing session alone.
         not_found_response()
     }
 }
@@ -344,7 +293,11 @@ pub async fn serve_door(app: &Arc<App>, conn: serve::Conn, req: Request<Body>) -
     match raw_path.as_str() {
         START_PATH => handover::serve_start(settings, state, &rate_key, req),
         EXCHANGE_PATH => handover::serve_exchange(app, settings, state, &rate_key, req).await,
-        DESKTOP_EXCHANGE_PATH => handover::serve_desktop_exchange(app, settings, state, &rate_key, req).await,
+        DESKTOP_EXCHANGE_PATH => {
+            // Desktop sign-in is disabled until a number-bound flow exists; answer bare 404
+            // even for signed-in door cookies so this path is never proxied upstream.
+            not_found_response()
+        }
         LOGOUT_PATH => handover::serve_logout(settings, state, &req),
         _ => wire::serve_proxied(app, settings, state, &rate_key, req).await,
     }

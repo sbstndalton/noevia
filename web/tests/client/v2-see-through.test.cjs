@@ -83,6 +83,7 @@ test('Off is how the page is drawn; the choice never touches a place, a size, a 
     assert.doesNotMatch(k, /^(?:margin|padding|(?:min-|max-)?(?:width|height|inline-size|block-size)|inset|top|bottom|left|right|border(?!-color)|display|position|font|line-height|transform|gap)/, `${sel} ${k}`);
     if (k === 'box-shadow') {
       if (/data-transparency="tinted"/.test(sel)) assert.match(v, /^(?:var\(--tint-edge\)(?:, var\(--tint-drop\))?|none)$/, `${sel} ${v}`);
+      else if (/html\[data-front="next"\]:not\(\[data-transparency="off"/.test(sel)) assert.match(v, /^var\(--nx-edge\), var\(--nx-drop\)$/, `${sel} ${v}`);
       else assert.match(`${sel.split(' ').pop()} ${v}`, /^\.nv-float inset 0 0 0 1px color-mix\([^;]*\), var\(--shadow-overlay\)$/);
     }
   }

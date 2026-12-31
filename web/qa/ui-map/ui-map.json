@@ -564,8 +564,17 @@
   "next/tasks/Schedules.tsx": {
    "place": "Tasks > On a schedule"
   },
+  "next/tasks/files.tsx": {
+   "place": "Tasks"
+  },
+  "next/tasks/versions.tsx": {
+   "place": "Inside a task"
+  },
   "next/chat/ChatTools.tsx": {
    "place": "Chat > the box"
+  },
+  "next/chat/TaskOfferCard.tsx": {
+   "place": "Chat"
   },
   "next/chat/ChatWaiting.tsx": {
    "place": "Chat > a message that waits"
@@ -587,6 +596,9 @@
   },
   "next/menu/code/index.tsx": {
    "place": "Code"
+  },
+  "next/code/lights-ui.tsx": {
+   "place": "Menu > Search"
   },
   "next/menu/search/index.tsx": {
    "place": "Menu > Search"
@@ -745,6 +757,54 @@
   },
   "next/tasks/NextTasks.tsx#Asked": {
    "place": "Inside a task"
+  },
+  "next/tasks/NextTasks.tsx#data-task-plus": {
+   "place": "Tasks",
+   "name": "Add files or pictures"
+  },
+  "next/tasks/NextTasks.tsx#data-task-speak": {
+   "place": "Tasks",
+   "name": "Talk"
+  },
+  "next/tasks/NextTasks.tsx#data-task-hear-cancel": {
+   "place": "Tasks",
+   "name": "Cancel speaking"
+  },
+  "next/tasks/NextTasks.tsx#data-task-steps-toggle": {
+   "place": "Inside a task",
+   "name": "Show or hide steps"
+  },
+  "next/tasks/NextTasks.tsx#data-line-start": {
+   "place": "Tasks",
+   "name": "Start now"
+  },
+  "next/tasks/NextTasks.tsx#data-line-up": {
+   "place": "Tasks",
+   "name": "Move up"
+  },
+  "next/tasks/NextTasks.tsx#data-line-back": {
+   "place": "Tasks",
+   "name": "Take back"
+  },
+  "next/tasks/files.tsx#data-task-file-remove": {
+   "place": "Tasks",
+   "name": "Take out waiting file"
+  },
+  "next/tasks/files.tsx#data-task-file-retry": {
+   "place": "Tasks",
+   "name": "Try file again"
+  },
+  "next/tasks/versions.tsx#data-version-not-quite": {
+   "place": "Inside a task",
+   "name": "Not quite"
+  },
+  "next/tasks/versions.tsx#data-version-reopen": {
+   "place": "Inside a task",
+   "name": "Open again"
+  },
+  "next/tasks/versions.tsx#data-version-close": {
+   "place": "Inside a task",
+   "name": "Close version"
   },
   "next/Frame.tsx#NextMark": {
    "place": "Header"
@@ -1822,6 +1882,10 @@
   "next/side/SidePlaces.tsx#DiarySideBody#data-next-line": {
    "place": "Side bar > Diary",
    "name": "Today, Calendar, On this day, or Files"
+  },
+  "next/side/SidePlaces.tsx#NovieSideBody#next.menu.newChannel": {
+   "place": "Side bar > Novie > Channels",
+   "name": "New channel (opens the create-channel form)"
   },
   "next/side/SidePlaces.tsx#CodeSideBody#projects.active.codeTask": {
    "place": "Side bar > Code",

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, RotateCcw } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { isNext } from '../front';
-import { DEFAULT_NX_OWN, parseHex, PRESETS, toHex, type Appearance, type Look, type useTheme } from './theme';
+import { DEFAULT_NX_OWN, luminance, parseHex, PRESETS, toHex, type Appearance, type Look, type useTheme } from './theme';
 import type { useColorSource } from './color-source';
 import { formatList } from '../i18n/format';
 import '../i18n/settings';
@@ -77,6 +77,8 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
   const seen = looking ? (looking.modColors ? null : looking) : colors.setting.length ? null : appearance; // with a change's colours on screen, no theme is
   const line = !looking ? t('settings.theme.hint') : looking.custom || looking.modColors ? t('settings.theme.showingBefore') : t('settings.theme.showing', { name: nameOf(looking.preset) });
   const ownValue = appearance.nxOwn && parseHex(appearance.nxOwn) ? appearance.nxOwn : DEFAULT_NX_OWN;
+  const ownLum = luminance(ownValue);
+  const ownTone = ownLum > 0.28 ? 'light' : ownLum < 0.1 ? 'dark' : undefined;
   const ownActive = next && appearance.custom === null && Boolean(appearance.nxOwn);
 
   return (
@@ -158,7 +160,7 @@ export function ThemePicker({ themeState, colors }: { themeState: ReturnType<typ
               value={ownValue}
               onChange={(e) => pickOwn(e.target.value)}
             />
-            <span className="nx-own-mini nx-swatch" data-nx-own="on" style={{ '--nx-own': ownValue } as React.CSSProperties} aria-hidden>
+            <span className="nx-own-mini nx-swatch" data-nx-own="on" data-nx-own-tone={ownTone} style={{ '--nx-own': ownValue } as React.CSSProperties} aria-hidden>
               <span className="nx-swatch-logo" />
               <b />
               <em />

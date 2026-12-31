@@ -13,6 +13,7 @@ import '../../../i18n/next';
 import { NextHead } from '../../Head';
 import { Sky } from '../../Sky';
 import { SkyRoom } from '../../sky-room';
+import { useMenuSky } from '../sky';
 import '../hers.css';
 
 /** Locked, or not asked yet: nobody knows whether there is anything, so nothing is said. */
@@ -46,10 +47,10 @@ export function NextMemoryPercent() {
 
 const PLACE = WORKSPACES.find((w) => w.id === 'novies-place')!;
 export function NextPlace() {
-  const t = useT();
+  const t = useT(), sky = useMenuSky(null);
   return (
     <div className="nxm-ground">
-      <Sky picture="last" />
+      <Sky {...sky} />
       <SkyRoom.Provider value>
         <NextHead title={t('next.menu.place')} heading={false} />
         <div className="nx-scroll nx-place-scroll run-scroll" data-sky-scroll="">

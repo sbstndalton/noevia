@@ -34,6 +34,7 @@ import { TASKS_SUB } from '../../shell/nav-list';
 import { selectSettingsPage, settingsSlug } from '../../shell/settings-nav';
 import { herState } from '../her-state';
 import { onDiaryDay, openDiary } from '../diary/open';
+import { requestNewChannel } from '../menu/channels';
 import { NextIcon, type NextIconName } from '../icons';
 import { MORE_SUB, menuPageOf, type MenuPage } from '../menu/pages';
 import { diaryDatesOnly, groupChatsByDay, matchesQuery, taskCountsOf } from './model';
@@ -44,7 +45,7 @@ export interface SidePlacesProps {
   page: Surface | null;
   sub: readonly string[];
   app: WorkspaceId | null;
-  places: { screen: boolean; place: boolean; projects: boolean; spaces: boolean; assistants: boolean; agents: boolean };
+  places: { screen: boolean; place: boolean; projects: boolean; spaces: boolean; assistants: boolean; agents: boolean; code?: boolean };
   apps: readonly Workspace[];
   query: string;
   onGo?: () => void;
@@ -357,8 +358,19 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
 
       <h2 className="nx-cat">{t('next.menu.channels')}</h2>
       {!locked && <UnlockedChannels open={page === 'agents' && sub[0] === 'channels' ? (sub[1] ?? '').toLowerCase() : null} query={query} onGo={onGo} />}
+      {keep(t('next.menu.allChannels')) && (
+        <Row id="channels" to={more('channels')} lit={at === 'channels'} onGo={onGo}>{t('next.menu.allChannels')}</Row>
+      )}
       {keep(t('next.menu.newChannel')) && (
-        <Row id="channels" to={more('channels')} lit={at === 'channels'} onGo={onGo}>{t('next.menu.newChannel')}</Row>
+        <button
+          type="button"
+          className="nx-line nx-side-line"
+          data-next-line="channels-new"
+          onClick={() => { requestNewChannel(); onGo?.(); }}
+        >
+          <span className="nx-side-lead" aria-hidden="true" />
+          <span className="nx-side-label">{t('next.menu.newChannel')}</span>
+        </button>
       )}
 
       <div className="nx-side-sep" aria-hidden="true" />

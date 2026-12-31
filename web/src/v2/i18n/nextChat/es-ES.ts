@@ -24,4 +24,12 @@ export const ES_ES_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.notYet": "Todavía no",
   "nextChat.findOut": "Averígualo tú",
   "nextChat.acts": "Qué puedes hacer con este mensaje",
+  "nextChat.offer.from": "Noevia · No de Novie",
+  "nextChat.offer.title": "¿Lo convierto en una tarea?",
+  "nextChat.offer.who": "Quién:",
+  "nextChat.offer.get": "Obtienes:",
+  "nextChat.offer.start": "Empezar",
+  "nextChat.offer.justTalking": "Solo hablando",
+  "nextChat.offer.who.novie": "Novie",
+  "nextChat.offer.get.task": "Una respuesta en Tareas",
 };

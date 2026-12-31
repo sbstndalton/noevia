@@ -4,6 +4,7 @@
 //      never flashing a blank black screen or "Loading..." text.
 // Today's app (!next) is untouched.
 import { useEffect, useState, useTransition } from 'react';
+import { movingBackgroundOn } from '../../lib/moving-background';
 
 export type PageLoader = () => Promise<unknown>;
 
@@ -18,7 +19,6 @@ export const NEXT_PAGE_LOADERS: readonly PageLoader[] = [
   () => import('../menu/screen'),
   () => import('../NextGround'),
   () => import('../Cover'),
-  () => import('../SkyBehind'),
   () => import('../../surfaces/NovieComputer'),
   () => import('../../surfaces/Projects'),
   () => import('../../surfaces/Spaces'),
@@ -29,8 +29,12 @@ export const NEXT_PAGE_LOADERS: readonly PageLoader[] = [
   () => import('../../shell/SettingsPage'),
 ];
 
+/** The sky has code of its own. Switched off, nothing of it is fetched; switched on later, the page fetches it then (next/Sky.tsx). */
+const SKY: PageLoader = () => import('../SkyBehind');
+export const loadersNow = (): readonly PageLoader[] => (movingBackgroundOn() ? [...NEXT_PAGE_LOADERS, SKY] : NEXT_PAGE_LOADERS);
+
 /** Fetches every chunk quietly; failures are ignored so opening the page retries normally. */
-export function prefetchNextPages(loaders: readonly PageLoader[] = NEXT_PAGE_LOADERS): void {
+export function prefetchNextPages(loaders: readonly PageLoader[] = loadersNow()): void {
   for (const load of loaders) {
     try {
       void load().catch(() => undefined);

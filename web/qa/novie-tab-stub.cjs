@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
+const STATUS = { bad_request: 400, too_large: 413, bad_type: 415, pdf_not_yet: 415, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
 /** What the stub's account signs in to Noevia with (v2-stub-server.cjs): the front refuses it for Novie. */
 const NOEVIAS = 'qa-v2-password';
 
@@ -81,7 +81,14 @@ module.exports = (on, port, hears = false) => {
   const cardScreen = require('./novie-screen-stub.cjs')('live');
   const sounds = [];
   // His tasks (qa/made-up-tasks.cjs). One whose words hold a `#` goes to the made-up door, in a talk of its own as the front does it; the others wait for what a script says.
-  const { madeUpTasks } = require('./made-up-tasks.cjs'), tasks = madeUpTasks(), cards = new Map();
+  const { madeUpTasks } = require('./made-up-tasks.cjs'), tasks = madeUpTasks({
+    flags: {
+      tell: process.env.QA_NOVIE_TASK_TELL === '1',
+      line: process.env.QA_NOVIE_TASK_LINE === '1',
+      files: process.env.QA_NOVIE_TASK_FILES === '1',
+      versions: process.env.QA_NOVIE_TASK_VERSIONS === '1',
+    },
+  }), cards = new Map();
   const toHer = (t, pass, text) => {
     const own = `made-up-key-of-${t.task}`, mine = t.round;
     ask({ do: 'send', pass, own, message_id: crypto.randomUUID(), text }, (l) => {
@@ -123,7 +130,7 @@ module.exports = (on, port, hears = false) => {
       const mem = s.unlocked && Number.isInteger(memoryPercent) && memoryPercent >= 0 && memoryPercent <= 100 ? { memory_percent: memoryPercent } : {};
       said(200, { ...rest, ...its, ...card, ...mem, ...(s.doing ? { doing: doingTold(s.doing) } : {}) });
     }); return; }
-    if (['GET /tasks', 'GET /task', 'GET /task-write', 'POST /task'].includes(route)) {
+    if (['GET /tasks', 'GET /task', 'GET /task-write', 'GET /task-version', 'POST /task'].includes(route)) {
       if (gone) { refuse({ event: 'error', code: 'lost', retry_after: null }); return; }
       const [now] = await all({ do: 'status', ...(pass ? { pass } : {}) }), old = tasks.all().find((t) => t.task === b?.task), was = old?.round, [status, v] = tasks.handle(...route.split(' '), Object.fromEntries(query), b, now.unlocked === true);
       said(status, v);
@@ -147,6 +154,10 @@ module.exports = (on, port, hears = false) => {
     if (route === 'POST /file') {
       if (!pass) { locked(); return; }
       const f = new URLSearchParams(String(req.headers['x-novie-file'])), bytes = Buffer.concat(req.qaBytes ?? []);
+      if (f.get('for') === 'task') {
+        const bad = tasks.checkUpload(String(req.headers['x-novie-file'] ?? ''));
+        if (bad) { refuse({ event: 'error', code: bad, retry_after: null }); return; }
+      }
       const lines = [];
       await new Promise((r) => {
         const line = door.handle(JSON.stringify({ v: 1, id: crypto.randomUUID(), do: 'file', pass, name: f.get('name'), size: Number(f.get('size')), sha256: f.get('sha256') }), (x) => lines.push(JSON.parse(x)), r);
@@ -319,6 +330,7 @@ module.exports = (on, port, hears = false) => {
           if (screenCard !== true) for (const s of [...cardSockets]) { try { s.write(Buffer.from([0x88, 0x02, 0x03, 0xe8])); s.end(); } catch {} }
         }
         if ('memoryPercent' in (b.set ?? {})) memoryPercent = b.set.memoryPercent;
+        if (b.set?.taskFlags && typeof b.set.taskFlags === 'object') Object.assign(tasks.flags, b.set.taskFlags);
         if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; if ('ear' in b.set) ear = b.set.ear; if ('closed' in b.set) closed = b.set.closed; if ('place' in b.set) place = b.set.place; }
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ sounds, tasks: tasks.all(), acts: tasks.acts, asked: tasks.asked, key: { id: door.key.id, privateKey: door.key.privateKey }, heard: door.heard.map((h) => ({ ...h, pass: h.pass ? 'yes' : undefined, ...(h.password ? { password: 'yes', signs: [...h.password].length } : {}) })), touches: door.touches, history: door.history, dropped: door.dropped, things: [...door.things.values()].map((e) => e.versions[e.versions.length - 1]) }));

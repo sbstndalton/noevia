@@ -2869,11 +2869,11 @@ html[data-front="next"] {
   --nx-c3: color-mix(in srgb, var(--nx-base) 82%, transparent);
   --nx-hi: color-mix(in srgb, #ffffff 30%, transparent);
   --nx-rim: color-mix(in srgb, color-mix(in srgb, var(--accent) 45%, #ffffff) 13%, transparent);
-  --nx-on: color-mix(in srgb, #ffffff 12%, transparent);
-  --nx-on2: color-mix(in srgb, #ffffff 20%, transparent);
-  --nx-on-pane: color-mix(in srgb, #ffffff 4.5%, transparent);
-  --nx-on2-pane: color-mix(in srgb, #ffffff 13%, transparent);
-  --nx-line: color-mix(in srgb, #ffffff 11%, transparent);
+  --nx-on: color-mix(in srgb, color-mix(in srgb, var(--accent) 32%, #ffffff) 12%, transparent);
+  --nx-on2: color-mix(in srgb, color-mix(in srgb, var(--accent) 36%, #ffffff) 19%, transparent);
+  --nx-on-pane: color-mix(in srgb, color-mix(in srgb, var(--accent) 28%, #ffffff) 6%, transparent);
+  --nx-on2-pane: color-mix(in srgb, color-mix(in srgb, var(--accent) 34%, #ffffff) 15%, transparent);
+  --nx-line: color-mix(in srgb, color-mix(in srgb, var(--accent) 28%, var(--border)) 36%, transparent);
   --nx-shade: rgba(0, 0, 0, 0.75);
   --nx-veil: #000000;
   --nx-veil-on: 0.42;
@@ -3210,7 +3210,7 @@ html[data-front="next"] .nx-swatch[data-nx-own="on"] {
   --text: #f7f2f3;
   --text-muted: #cbb8bb;
   --text-subtle: #b19d9f;
-  --accent: color-mix(in srgb, var(--nx-own) 68%, #ffffff);
+  --accent: color-mix(in srgb, var(--nx-own) 62%, #ffffff);
   --accent-fg: #0b0b0b;
   --nx-logo-0: color-mix(in srgb, var(--nx-own) 18%, #ffffff);
   --nx-logo-1: color-mix(in srgb, var(--nx-own) 58%, #ffffff);
@@ -3227,14 +3227,16 @@ html[data-front="next"] .nx-swatch[data-nx-own="on"] {
   --nx-glow-halo: color-mix(in srgb, var(--accent) 16%, transparent);
   --nx-glow-ink: color-mix(in srgb, var(--accent) 32%, transparent);
 }
-html[data-front="next"][data-nx-own="on"][data-nx-own-tone="dark"]:root:root {
+html[data-front="next"][data-nx-own="on"][data-nx-own-tone="dark"]:root:root,
+html[data-front="next"] .nx-swatch[data-nx-own="on"][data-nx-own-tone="dark"] {
   --accent: color-mix(in srgb, var(--nx-own) 48%, #ffffff);
 }
-html[data-front="next"][data-nx-own="on"][data-nx-own-tone="light"]:root:root {
+html[data-front="next"][data-nx-own="on"][data-nx-own-tone="light"]:root:root,
+html[data-front="next"] .nx-swatch[data-nx-own="on"][data-nx-own-tone="light"] {
   --surface: color-mix(in srgb, var(--nx-own) 18%, #000000);
-  --elevated: color-mix(in srgb, var(--nx-own) 24%, #000000);
+  --elevated: color-mix(in srgb, var(--nx-own) 22%, #000000);
   --black-surface: color-mix(in srgb, var(--nx-own) 18%, #000000);
-  --black-elevated: color-mix(in srgb, var(--nx-own) 24%, #000000);
+  --black-elevated: color-mix(in srgb, var(--nx-own) 22%, #000000);
   --bubble: color-mix(in srgb, var(--nx-own) 32%, #000000);
   --nx-me: linear-gradient(160deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent), color-mix(in srgb, var(--nx-bubble) 84%, transparent);
   --accent: color-mix(in srgb, var(--nx-own) 82%, #ffffff);
@@ -3490,6 +3492,37 @@ html[data-front="next"] .nx-own-mini.nx-swatch {
   border-radius: var(--radius-md);
   outline: 0;
 }
+/* Glass & shape mini previews in /next's chooser match the real dot sky + glass recipe on both phone and computer. */
+html[data-front="next"] .ap-three > button > i:is(.glass-mini, .shape-mini) {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--bg);
+  background-image:
+    radial-gradient(28px 22px at 66% 24%, color-mix(in srgb, var(--accent) 26%, transparent), transparent),
+    radial-gradient(circle 1.3px at 22% 18%, color-mix(in srgb, var(--text) 78%, transparent) 98%, transparent),
+    radial-gradient(circle 1.4px at 56% 19%, color-mix(in srgb, var(--accent) 88%, transparent) 98%, transparent),
+    radial-gradient(circle 1.2px at 84% 28%, color-mix(in srgb, var(--accent) 76%, transparent) 98%, transparent);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .ap-three > button > i.shape-mini > b { background: var(--nx-me); box-shadow: var(--nx-edge); }
+html[data-front="next"] .ap-three > button > i.shape-mini > s { border: 0; background: var(--nx-card); box-shadow: var(--nx-edge); }
+html[data-front="next"] .ap-three > button > i.glass-mini > b { background: var(--nx-me); box-shadow: var(--nx-edge); }
+html[data-front="next"] .ap-three > button > i.glass-mini[data-t="tinted"] > em { background: var(--nx-pane); box-shadow: var(--nx-edge); }
+html[data-front="next"] .ap-three > button > i.glass-mini[data-t="little"] > em { background: linear-gradient(180deg, color-mix(in srgb, var(--elevated) 68%, transparent), color-mix(in srgb, var(--surface) 78%, transparent)); box-shadow: var(--nx-edge); }
+html[data-front="next"] .ap-three > button > i.glass-mini[data-t="more"] > em { background: var(--nx-card); box-shadow: var(--nx-edge); }
+html[data-front="next"] .ap-three > button > i.glass-mini[data-t="off"] > em { background: var(--elevated); box-shadow: var(--nx-edge); }
+/* Upgrade flat surface boxes across /next pages (Models, Code, Things, Novie notices, Settings rows) to the active theme's tinted glass. */
+@media not (forced-colors: active) {
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) :is(.nt-told, .nt-heard, .nt-queue li, .nt-made-words, .nt-thing-card:not([data-open]), .nt-thing-unknown, .nt-quote, .mh-hero, .mh-act, [data-settings-section] .bg-surface) {
+    background: var(--nx-card);
+    box-shadow: var(--nx-edge), var(--nx-drop);
+    border-color: transparent;
+  }
+  html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) .code-said > div {
+    background: var(--nx-me);
+    box-shadow: var(--nx-edge), var(--nx-drop);
+  }
+}
 html[data-front="next"][data-theme="light"][data-custom] { --nx-bubble: var(--surface); }
 html[data-front="next"][data-custom][data-own-glass] {
   --nx-c1: color-mix(in srgb, var(--nx-base) var(--glass-strength), transparent);
@@ -3560,6 +3593,12 @@ html[data-front="next"] .nx-row[aria-selected="true"]::before {
   box-shadow: var(--nx-edge);
 }
 html[data-front="next"] .nx-row[aria-selected="true"]:not(:hover)::before { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Search result cards already sit on tinted glass (--nx-card): use the softer --nx-on highlight instead of --nx-on2 so the selected row stays warm and quiet. */
+@media not (forced-colors: active) {
+  html[data-front="next"] #next-search-results .nx-row[aria-selected="true"]::before {
+    background: var(--nx-on);
+  }
+}
 /* A row that was just brought back (Earlier): a light on it that stands a moment and fades within 4 s. Nothing moves; with reduced motion it is there and then gone. */
 html[data-front="next"] .nx-row[data-restored] { position: relative; isolation: isolate; }
 html[data-front="next"] .nx-row[data-restored]::after {
@@ -3627,7 +3666,7 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
     max-height: none !important;
     border-radius: 0 !important;
     border: 0 !important;
-    background: color-mix(in srgb, var(--bg) 56%, transparent) !important;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 42%, transparent), color-mix(in srgb, var(--nx-base) 74%, transparent)) !important;
     -webkit-backdrop-filter: blur(8px) !important;
     backdrop-filter: blur(8px) !important;
     box-shadow: none !important;
@@ -3640,6 +3679,25 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
   html[data-front="next"] [data-settings-modal] > [data-slot="dialog-close"] { display: none !important; }
   html[data-front="next"] [data-settings-modal] [data-settings-engine] { margin-right: 0 !important; }
   html[data-front="next"] [data-settings-modal] [data-lazy-loading] { display: none !important; }
+}
+/* Phone Settings in /next: theme-tinted glass veil over the living sky so headings and search stay crisp, and visually hide the duplicate inner h1 (the top bar already names the page). */
+@media (max-width: 767px) {
+  html[data-front="next"] [data-shell="phone"] main:has(.settings) {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--surface) 64%, transparent), color-mix(in srgb, var(--nx-base) 84%, transparent));
+  }
+  html[data-front="next"] [data-shell="phone"] .sbody-only .sbody-head h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"]) [data-shell="phone"] main:has(.settings) {
+    background: var(--bg);
+  }
 }
 /* Phone Settings full-screen legible frost so the living sky softens behind the Appearance header and fields. */
 html[data-front="next"] [data-shell="phone"] main:has([data-settings-page]) {
@@ -3660,7 +3718,7 @@ html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [dat
   --nx-me: var(--nx-bubble);
   --nx-btn-main: var(--surface);
   --nx-cap-bg: var(--elevated);
-  & :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  & :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap, [data-settings-modal]) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"], [data-action-end], [data-novie-ask], [data-asks]) {
   background: var(--elevated);
@@ -3684,14 +3742,14 @@ html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"]
   }
   html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
-  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap, [data-settings-modal]) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (forced-colors: active) {
   html[data-front="next"] .nx-row[data-restored]::after { background: Canvas; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] .nx-row[aria-selected="true"]::before { background: Canvas; box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
-  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap) {
+  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap, [data-settings-modal]) {
     background-color: Canvas;
     background-image: none;
     -webkit-backdrop-filter: none;
