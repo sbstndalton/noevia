@@ -442,9 +442,9 @@ async function walk(browser, at, phone) {
       await page.waitForTimeout(400);
       await page.screenshot({ path: path.join(OUT, 'chat-new-320-light.png') });
 
-      // 320 px, German (de-DE), 200% root font size, streaming with Steer + Queue + Stop.
+      // 320 x 640, German (de-DE), 200% root font size, streaming with Steer + Queue + Stop and many words (+ attached files).
       const deCtx = await browser.newContext({
-        viewport: { width: 320, height: 700 },
+        viewport: { width: 320, height: 640 },
         isMobile: true,
         hasTouch: true,
         deviceScaleFactor: 2,
@@ -464,6 +464,41 @@ async function walk(browser, at, phone) {
       await dePage.screenshot({ path: path.join(OUT, 'chat-stop-320-de-200.png') });
       const deInfo = await inspect(dePage, true);
       check(!!deInfo.stopInsideBox?.ok, '320px de 200%: Stop stays completely inside box while writing', deInfo.stopInsideBox);
+      // Many words while streaming: box top must stay at or below header.top bottom.
+      await dePage.locator('[data-next-chat] .nxr-main-row textarea').fill('Noch eine sehr lange Frage mit vielen Wörtern. '.repeat(35));
+      await dePage.waitForTimeout(300);
+      await dePage.screenshot({ path: path.join(OUT, 'chat-many-words-320-de-200.png') });
+      const boxVsHeader = await dePage.evaluate(() => {
+        const box = document.querySelector('[data-next-chat] .nxr-composer > .composer')?.getBoundingClientRect();
+        const head = document.querySelector('header.top')?.getBoundingClientRect();
+        return box && head ? { boxTop: Math.round(box.top), boxH: Math.round(box.height), headBottom: Math.round(head.bottom), ok: box.top >= head.bottom - 1 } : null;
+      });
+      check(!!boxVsHeader?.ok, '320x640 de 200%: many words while writing keep box top at or below header.top bottom', boxVsHeader);
+      // Same place with two files attached (best-effort if file input is present).
+      const fileInput = dePage.locator('[data-next-chat] input[type="file"]');
+      if (await fileInput.count()) {
+        await fileInput.first().setInputFiles([
+          { name: 'erste-notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('Test 1') },
+          { name: 'zweite-notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('Test 2') },
+        ]).catch(() => {});
+        await dePage.waitForTimeout(500);
+        await dePage.screenshot({ path: path.join(OUT, 'chat-many-words-files-320-de-200.png') });
+        const withFiles = await dePage.evaluate(() => {
+          const box = document.querySelector('[data-next-chat] .nxr-composer > .composer')?.getBoundingClientRect();
+          const head = document.querySelector('header.top')?.getBoundingClientRect();
+          const stop = document.querySelector('[data-next-chat] .send.stop')?.getBoundingClientRect();
+          const chips = document.querySelectorAll('[data-next-chat] .nxr-composer > .composer > ul > li').length;
+          return box && head ? {
+            chips,
+            boxTop: Math.round(box.top),
+            boxH: Math.round(box.height),
+            headBottom: Math.round(head.bottom),
+            stopOk: !!stop && stop.bottom <= box.bottom + 1 && stop.top >= box.top - 1,
+            ok: box.top >= head.bottom - 1 && !!stop && stop.bottom <= box.bottom + 1 && stop.top >= box.top - 1,
+          } : null;
+        });
+        check(!!withFiles?.ok, '320x640 de 200%: many words with files attached keep box top at or below header.top bottom', withFiles);
+      }
       // Planted fault: pushing Stop outside the box must be caught (disable CSS transition for synchronous read).
       const stopFaultCaught = await dePage.evaluate(() => {
         const stop = document.querySelector('[data-next-chat] .send.stop');
@@ -480,6 +515,149 @@ async function walk(browser, at, phone) {
       });
       check(stopFaultCaught, 'planted fault: Stop-inside-box check catches overflowed Stop button');
       await deCtx.close().catch(() => {});
+
+      // Low windows (keyboard up / phone on its side): Stop must always be pressable without scrolling (27 cases).
+      const LOW_SIZES = [
+        [390, 844, 'en-GB'], [390, 500, 'en-GB'], [320, 330, 'de-DE'],
+        [320, 640, 'de-DE', 200], [320, 400, 'de-DE', 200], [390, 500, 'de-DE', 200],
+        [844, 390, 'en-GB'], [844, 210, 'en-GB'], [667, 200, 'de-DE'],
+      ];
+      const LOW_WORDS = 'One more question about the pots on the balcony, and whether the lemon tree gets enough light there. '.repeat(6);
+      for (const [lw, lh, loc, pct] of LOW_SIZES) {
+        const lTag = `${lw}x${lh} ${loc}${pct ? ` ${pct}%` : ''}`;
+        const lCtx = await browser.newContext({ viewport: { width: lw, height: lh }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', locale: loc });
+        try {
+          await lCtx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+          const lPage = await lCtx.newPage();
+          await lPage.goto(`${base}/next#/chat`);
+          const lWords = lPage.locator('[data-next-chat] .nxr-main-row textarea');
+          await lWords.waitFor({ timeout: 15000 });
+          if (pct) await lPage.evaluate((n) => { document.documentElement.style.fontSize = `${n}%`; }, pct);
+          await lWords.fill('holdstream please');
+          await lPage.locator('[data-next-chat] [data-control="send"]').click();
+          await lPage.locator('[data-next-chat] .send.stop').waitFor({ timeout: 8000 });
+          for (const [caseName, text, files] of [['a few words', 'One more', 0], ['many words', LOW_WORDS, 0], ['many words, two files', LOW_WORDS, 2]]) {
+            await lWords.fill(text);
+            if (files) {
+              await lPage.locator('[data-next-chat] input[type="file"]').first().setInputFiles([
+                { name: 'erste-notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('1') },
+                { name: 'zweite-notiz.txt', mimeType: 'text/plain', buffer: Buffer.from('2') },
+              ]).catch(() => {});
+            }
+            await lPage.waitForTimeout(300);
+            const seen = await lPage.evaluate(() => {
+              const e = document.querySelector('[data-next-chat] .send.stop');
+              const box = document.querySelector('[data-next-chat] .nxr-composer > .composer');
+              const r = e?.getBoundingClientRect();
+              const b = box?.getBoundingClientRect();
+              const press = !!r && [0.2, 0.5, 0.8].every((k) => e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height * k)));
+              return { press, stop: r ? [Math.round(r.top), Math.round(r.bottom)] : null, box: b ? [Math.round(b.top), Math.round(b.bottom)] : null, head: Math.round(document.querySelector('header.top')?.getBoundingClientRect().bottom ?? -1) };
+            });
+            check(seen.press, `low ${lTag}, ${caseName}: Stop pressable without scrolling`, seen);
+          }
+        } finally {
+          await lCtx.close().catch(() => {});
+        }
+      }
+
+      // Regression checks: (a) forced-colors removes background-image, (b) solid/transparency=off keeps opaque var(--elevated), (c) touch offline + Full keeps non-zero height.
+      const regCtx = await browser.newContext({ viewport: { width: 390, height: 500 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', locale: 'en-GB' });
+      try {
+        await regCtx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+        const rPage = await regCtx.newPage();
+        await rPage.goto(`${base}/next#/chat`);
+        const rWords = rPage.locator('[data-next-chat] .nxr-main-row textarea');
+        await rWords.waitFor({ timeout: 15000 });
+        await rWords.fill('holdstream please');
+        await rPage.locator('[data-next-chat] [data-control="send"]').click();
+        await rPage.locator('[data-next-chat] .send.stop').waitFor({ timeout: 8000 });
+        await rPage.waitForTimeout(250);
+        const solidCheck = await rPage.evaluate(() => {
+          const html = document.documentElement;
+          const short = html.hasAttribute('data-short-viewport');
+          const row = document.querySelector('[data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row');
+          const end = document.querySelector('[data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end');
+          const probe = document.createElement('div');
+          probe.style.backgroundColor = 'var(--elevated)';
+          document.body.appendChild(probe);
+          const elevated = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          const isOpaque = (c) => {
+            const m = (c || '').match(/rgba?\([\d.]+[,\s]+[\d.]+[,\s]+[\d.]+(?:[,/\s]+([\d.]+))?\)/);
+            return !!m && (m[1] === undefined || Number(m[1]) >= 0.99);
+          };
+          const out = { short, elevated, modes: {} };
+          for (const [attr, val] of [['data-glass', 'solid'], ['data-transparency', 'off']]) {
+            const prev = html.getAttribute(attr);
+            html.setAttribute(attr, val);
+            const rcs = row ? getComputedStyle(row) : null;
+            const ecs = end ? getComputedStyle(end) : null;
+            out.modes[`${attr}=${val}`] = {
+              rowBg: rcs?.backgroundColor,
+              rowImg: rcs?.backgroundImage,
+              endBg: ecs?.backgroundColor,
+              endImg: ecs?.backgroundImage,
+              ok: !!rcs && !!ecs
+                && rcs.backgroundColor === elevated && isOpaque(rcs.backgroundColor) && rcs.backgroundImage === 'none'
+                && ecs.backgroundColor === elevated && isOpaque(ecs.backgroundColor) && ecs.backgroundImage === 'none',
+            };
+            if (prev === null) html.removeAttribute(attr);
+            else html.setAttribute(attr, prev);
+          }
+          return out;
+        });
+        check(solidCheck.short, 'regression: 390x500 sets data-short-viewport', solidCheck);
+        for (const [mode, res] of Object.entries(solidCheck.modes)) {
+          check(res.ok, `regression: ${mode} keeps sticky .nxr-main-row/.nxr-end opaque var(--elevated)`, { elevated: solidCheck.elevated, ...res });
+        }
+
+        await rPage.emulateMedia({ forcedColors: 'active' });
+        await rPage.waitForTimeout(150);
+        const forcedCheck = await rPage.evaluate(() => {
+          const row = document.querySelector('[data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row');
+          const end = document.querySelector('[data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end');
+          const rcs = row ? getComputedStyle(row) : null;
+          const ecs = end ? getComputedStyle(end) : null;
+          return {
+            rowBg: rcs?.backgroundColor,
+            rowImg: rcs?.backgroundImage,
+            endBg: ecs?.backgroundColor,
+            endImg: ecs?.backgroundImage,
+            ok: !!rcs && !!ecs && rcs.backgroundImage === 'none' && ecs.backgroundImage === 'none',
+          };
+        });
+        check(forcedCheck.ok, 'regression: forced-colors removes background-image on sticky .nxr-main-row/.nxr-end', forcedCheck);
+        await rPage.emulateMedia({ forcedColors: 'none' });
+        await rPage.close().catch(() => {});
+
+        const scrPort = takePort();
+        const scr = await startStub(scrPort, { QA_NOVIE_TAB: '0', QA_NOVIE_SCREEN: '4004', QA_AGENT_STATES: '1' });
+        try {
+          await regCtx.request.post(`${scr.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+          const herPage = await regCtx.newPage();
+          await herPage.setViewportSize({ width: 390, height: 844 });
+          await herPage.goto(`${scr.base}/next#/workspace/novie-computer`);
+          await herPage.locator('.her-screen[data-novie-computer="off"]').waitFor({ timeout: 15000 });
+          await herPage.waitForTimeout(200);
+          const beforeFull = await herPage.evaluate(() => {
+            const s = document.querySelector('.her-screen');
+            return { touch: !!s?.hasAttribute('data-touch'), framed: !!s?.hasAttribute('data-framed') };
+          });
+          await herPage.locator('.her-screen-zoom').click();
+          await herPage.locator('.her-screen[data-full]').waitFor({ timeout: 5000 });
+          await herPage.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+          const fullFrame = await herPage.evaluate(() => {
+            const f = document.querySelector('.her-screen-frame');
+            const r = f?.getBoundingClientRect();
+            return r ? { w: Math.round(r.width), h: Math.round(r.height), style: f.getAttribute('style') || '', ok: r.width > 100 && r.height > 100 } : null;
+          });
+          check(beforeFull.touch && beforeFull.framed && !!fullFrame?.ok, 'regression: touch offline Her screen + Full keeps non-zero frame height', { beforeFull, fullFrame });
+        } finally {
+          scr.child.kill();
+        }
+      } finally {
+        await regCtx.close().catch(() => {});
+      }
     }
   } catch (e) {
     check(false, `${at}: stopped: ${String(e.message).split('\n')[0]}`);
