@@ -1,0 +1,148 @@
+/* Extracted --nx-* design tokens for @noevia/look (radii, durations, easings, stage sizes, logo, glass, glow).
+ * App-specific theme presets, legacy overrides, and --tint-* aliases stay in each host app. */
+:root {
+  --nx-dur-page: 200ms;
+  --nx-dur-slide: 380ms;
+  --nx-dur-veil: 260ms;
+  --nx-dur-turn: 300ms;
+  --nx-dur-turned: 180ms;
+  --nx-ease-slide: cubic-bezier(0.16, 1, 0.3, 1);
+  --nx-foot: 150px;
+  --nx-font-ui: Onest, "Onest Stand-in", system-ui, sans-serif;
+  --nx-font-display: Kodchasan, "Kodchasan Stand-in", Onest, system-ui, sans-serif;
+  --nx-font-mono: ui-monospace, Menlo, monospace;
+  --nx-radius-card: 20px;
+  --nx-radius-code: 16px;
+  --nx-radius-chip: 14px;
+  --nx-radius-seg: 11px;
+  --nx-radius-bubble: 20px 20px 6px 20px;
+  --nx-radius-pane: 24px;
+  --nx-radius-box-chip: 17px;
+  --nx-radius-bar-item: 20px;
+  --nx-radius-top: 26px;
+  --nx-radius-shot: 20px;
+  --nx-radius-art: 18px;
+  --nx-radius-mark: 2px;
+  --nx-radius-badge: 9px;
+  --nx-radius-icon: 10px;
+  --nx-dur-in: 200ms;
+  --nx-ease-in: cubic-bezier(0.2, 0, 0, 1);
+  --nx-dur-chip: 120ms;
+  --nx-dur-ask: 500ms;
+  --nx-dur-pool: 1500ms;
+  --nx-ease-pool: cubic-bezier(0.2, 0, 0.3, 1);
+  --nx-dur-menu: 380ms;
+  --nx-ease-menu: cubic-bezier(0.16, 1, 0.3, 1);
+  --nx-ease-veil: ease-out;
+  --nx-dur-fade: 200ms;
+  --nx-dur-back: 250ms;
+  --nx-dur-idea: 340ms;
+  --nx-dur-lit: 300ms;
+  --nx-sky: clamp(190px, 39dvh, 400px);
+  --nx-start: clamp(140px, 28.5dvh, 300px);
+  --nx-stage-min: clamp(120px, 25dvh, 250px);
+  --nx-stage-task: clamp(104px, 20dvh, 220px);
+  --nx-stage-desk: clamp(96px, 17dvh, 190px);
+  --nx-shot-h: clamp(118px, 19dvh, 210px);
+  --nx-mask-top: 34px;
+  --nx-foot2: 72px;
+  --nx-logo-0: #fdf3f1;
+  --nx-logo-1: #f2b9c1;
+  --nx-logo-2: #c9697f;
+  --nx-logo-3: #8a3a4e;
+  --nx-own: #2f7d5b;
+  --nx-base: color-mix(in srgb, var(--surface) 46%, #000000);
+  --nx-bubble: var(--bubble);
+  --nx-c1: color-mix(in srgb, var(--nx-base) 48%, transparent);
+  --nx-c2: color-mix(in srgb, var(--nx-base) 68%, transparent);
+  --nx-c3: color-mix(in srgb, var(--nx-base) 82%, transparent);
+  --nx-hi: color-mix(in srgb, #ffffff 30%, transparent);
+  --nx-rim: color-mix(in srgb, color-mix(in srgb, var(--accent) 45%, #ffffff) 13%, transparent);
+  --nx-on: color-mix(in srgb, color-mix(in srgb, var(--accent) 32%, #ffffff) 12%, transparent);
+  --nx-on2: color-mix(in srgb, color-mix(in srgb, var(--accent) 36%, #ffffff) 19%, transparent);
+  --nx-on-pane: color-mix(in srgb, color-mix(in srgb, var(--accent) 28%, #ffffff) 6%, transparent);
+  --nx-on2-pane: color-mix(in srgb, color-mix(in srgb, var(--accent) 34%, #ffffff) 15%, transparent);
+  --nx-line: color-mix(in srgb, color-mix(in srgb, var(--accent) 28%, var(--border)) 36%, transparent);
+  --nx-shade: rgba(0, 0, 0, 0.75);
+  --nx-veil: #000000;
+  --nx-veil-on: 0.42;
+  --nx-edge: inset 0 1px 0 var(--nx-hi), inset 0 0 0 1px var(--nx-rim);
+  --nx-drop: 0 0 var(--nx-glow-r1, 0px) var(--nx-glow-halo, #0000), 0 16px 30px -18px #000000;
+  --nx-drop-menu: 0 30px 80px -10px var(--nx-shade);
+  --nx-drop-tray: 0 -10px 60px -10px var(--nx-shade);
+  --nx-focus-ring: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
+  --nx-glow: 20%;
+  --nx-go: color-mix(in srgb, var(--accent) 46%, #000000);
+  --nx-card: linear-gradient(180deg, color-mix(in srgb, var(--nx-bubble) 26%, transparent), color-mix(in srgb, var(--surface) 34%, transparent)), linear-gradient(var(--nx-c1), var(--nx-c1));
+  --nx-pane: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 45%, var(--elevated)) 44%, transparent), color-mix(in srgb, var(--elevated) 52%, transparent)), linear-gradient(var(--nx-c2), var(--nx-c2));
+  --nx-top: linear-gradient(180deg, color-mix(in srgb, color-mix(in srgb, var(--nx-bubble) 50%, var(--elevated)) 56%, transparent), color-mix(in srgb, var(--elevated) 66%, transparent)), linear-gradient(var(--nx-c3), var(--nx-c3));
+  --nx-me: linear-gradient(160deg, color-mix(in srgb, var(--accent) 15%, transparent), transparent), color-mix(in srgb, var(--nx-bubble) 84%, transparent);
+  --nx-btn-main: linear-gradient(180deg, color-mix(in srgb, var(--nx-go) 62%, transparent), color-mix(in srgb, var(--nx-go) 46%, transparent));
+  --nx-placeholder: color-mix(in srgb, var(--text) 90%, var(--text-muted));
+  --nx-group-meta: color-mix(in srgb, var(--text) 55%, var(--text-muted));
+  --nx-menu-muted: color-mix(in srgb, var(--text) 86%, transparent);
+  --nx-ask-muted: color-mix(in srgb, var(--text) 90%, transparent);
+  --nx-cap-bg: color-mix(in srgb, var(--elevated) 75%, transparent);
+  --nx-cap-fg: #ffffff;
+  --nx-cap-muted: #ece2e6;
+  --nx-cap-edge: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --nx-glow-halo: color-mix(in srgb, var(--accent) 15%, transparent);
+  --nx-glow-ink: color-mix(in srgb, var(--accent) 30%, transparent);
+  --nx-glow-r1: 44px;
+  --nx-glow-r2: 22px;
+  --nx-text-glow: 0 0 var(--nx-glow-r2) var(--nx-glow-ink);
+  --nx-text-halo: 0 0 10px var(--bg), 0 0 4px var(--bg);
+  --nx-btn-glow: 0 0 var(--nx-glow-r2) var(--nx-glow-halo);
+  --nx-mark-glow-needs: 0 0 12px 1px color-mix(in srgb, var(--warning) 60%, transparent);
+  --nx-mark-glow-ready: 0 0 12px 1px color-mix(in srgb, var(--success) 60%, transparent);
+  --nx-badge-glow: 0 0 14px color-mix(in srgb, var(--warning) 55%, transparent);
+  --nx-filter-pane: blur(9px) saturate(2.4) brightness(2);
+  --nx-filter-top: blur(26px) saturate(2.2) brightness(1.4);
+  --nx-filter-cap: blur(13px) saturate(2) brightness(0.45);
+}
+
+@media (min-width: 900px) {
+  :root {
+    --nx-sky: clamp(240px, 48dvh, 520px);
+    --nx-start: clamp(190px, 35dvh, 380px);
+  }
+}
+
+@media (max-height: 620px) {
+  :root {
+    --nx-sky: 170px;
+    --nx-start: 118px;
+  }
+}
+
+/* True OLED black ground (dark mode only, opt-in via [data-oled]). */
+:root[data-theme="dark"][data-oled] {
+  --bg: #000000;
+  --surface: var(--black-surface);
+  --elevated: var(--black-elevated);
+  --menu: #000000;
+  --menu-slim: #000000;
+}
+
+:root[data-theme="dark"][data-oled][data-custom] {
+  --surface: color-mix(in oklab, #000000 80%, var(--text));
+  --elevated: color-mix(in oklab, #000000 74%, var(--text));
+  --border: color-mix(in oklab, #000000 78%, var(--text));
+}
+
+/* Respect reduced transparency cleanly without forcing blur on opaque fallback modes. */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --nx-card: var(--surface);
+    --nx-pane: var(--elevated);
+    --nx-top: var(--elevated);
+    --nx-me: var(--nx-bubble);
+    --nx-btn-main: var(--surface);
+    --nx-cap-bg: var(--elevated);
+    --nx-text-glow: none;
+    --nx-btn-glow: none;
+    --nx-mark-glow-needs: none;
+    --nx-mark-glow-ready: none;
+    --nx-badge-glow: none;
+  }
+}

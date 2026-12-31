@@ -1465,7 +1465,7 @@ async fn acquire_http_slot_allow_queue_full_timeout_cancel_and_panic_release() {
 
     // 4. Dropping a queued future mid-wait releases its admission permit immediately.
     let st_w = Arc::clone(&st);
-    let waiter = tokio::spawn(async move {
+    let waiter = crate::egress::spawn_in_context(async move {
         let _ = acquire_http_slot(&st_w, Duration::from_secs(30)).await;
     });
     tokio::time::sleep(Duration::from_millis(30)).await;
