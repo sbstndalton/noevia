@@ -33,6 +33,9 @@
   "surfaces/NovieWords.tsx": {
    "place": "Chat"
   },
+  "surfaces/NovieCards.tsx": {
+   "place": "Chat"
+  },
   "surfaces/NoviePictures.tsx": {
    "place": "Chat"
   },
@@ -561,8 +564,17 @@
   "next/tasks/Schedules.tsx": {
    "place": "Tasks > On a schedule"
   },
+  "next/tasks/files.tsx": {
+   "place": "Tasks"
+  },
+  "next/tasks/versions.tsx": {
+   "place": "Inside a task"
+  },
   "next/chat/ChatTools.tsx": {
    "place": "Chat > the box"
+  },
+  "next/chat/TaskOfferCard.tsx": {
+   "place": "Chat"
   },
   "next/chat/ChatWaiting.tsx": {
    "place": "Chat > a message that waits"
@@ -584,6 +596,9 @@
   },
   "next/menu/code/index.tsx": {
    "place": "Code"
+  },
+  "next/code/lights-ui.tsx": {
+   "place": "Menu > Search"
   },
   "next/menu/search/index.tsx": {
    "place": "Menu > Search"
@@ -617,6 +632,15 @@
   },
   "next/tasks/Chip.tsx": {
    "place": "Tasks"
+  },
+  "next/diary/DiaryBox.tsx": {
+   "place": "Diary > the box"
+  },
+  "next/chat/HerFoot.tsx": {
+   "place": "Her screen, What she made > at the message box: the way to the talk"
+  },
+  "next/menu/made/AllSheMade.tsx": {
+   "place": "Menu > What she made > all her files"
   },
   "next/WaitingChip.tsx": {
    "place": "Header, at its end"
@@ -733,6 +757,54 @@
   },
   "next/tasks/NextTasks.tsx#Asked": {
    "place": "Inside a task"
+  },
+  "next/tasks/NextTasks.tsx#data-task-plus": {
+   "place": "Tasks",
+   "name": "Add files or pictures"
+  },
+  "next/tasks/NextTasks.tsx#data-task-speak": {
+   "place": "Tasks",
+   "name": "Talk"
+  },
+  "next/tasks/NextTasks.tsx#data-task-hear-cancel": {
+   "place": "Tasks",
+   "name": "Cancel speaking"
+  },
+  "next/tasks/NextTasks.tsx#data-task-steps-toggle": {
+   "place": "Inside a task",
+   "name": "Show or hide steps"
+  },
+  "next/tasks/NextTasks.tsx#data-line-start": {
+   "place": "Tasks",
+   "name": "Start now"
+  },
+  "next/tasks/NextTasks.tsx#data-line-up": {
+   "place": "Tasks",
+   "name": "Move up"
+  },
+  "next/tasks/NextTasks.tsx#data-line-back": {
+   "place": "Tasks",
+   "name": "Take back"
+  },
+  "next/tasks/files.tsx#data-task-file-remove": {
+   "place": "Tasks",
+   "name": "Take out waiting file"
+  },
+  "next/tasks/files.tsx#data-task-file-retry": {
+   "place": "Tasks",
+   "name": "Try file again"
+  },
+  "next/tasks/versions.tsx#data-version-not-quite": {
+   "place": "Inside a task",
+   "name": "Not quite"
+  },
+  "next/tasks/versions.tsx#data-version-reopen": {
+   "place": "Inside a task",
+   "name": "Open again"
+  },
+  "next/tasks/versions.tsx#data-version-close": {
+   "place": "Inside a task",
+   "name": "Close version"
   },
   "next/Frame.tsx#NextMark": {
    "place": "Header"
@@ -1770,6 +1842,82 @@
   "surfaces/space-parts.tsx#NameDialog#Input": {
    "place": "Menu > Workspace > Spaces",
    "name": "Name of the Space"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#shell.menu.close": {
+   "place": "Side bar (phone sheet)",
+   "name": "Close menu (logo)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#shell.menu.close~2": {
+   "place": "Side bar (phone sheet)",
+   "name": "Close menu (button)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#input": {
+   "place": "Side bar > Search",
+   "name": "Filter inside the current place (Find a day in Diary)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-next-place": {
+   "place": "Side bar (computer)",
+   "name": "Switch place (Diary, Chat, Novie, Tasks, Code)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#next.side.searchAll": {
+   "place": "Side bar > Foot",
+   "name": "Search everything"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#common.settings": {
+   "place": "Side bar > Foot",
+   "name": "Settings"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-next-line": {
+   "place": "Side bar > Foot",
+   "name": "Account (opens Settings > Account)"
+  },
+  "next/side/SidePlaces.tsx#Row#data-next-line": {
+   "place": "Side bar",
+   "name": "One place link row (Chat, Novie, Tasks, Code)"
+  },
+  "next/side/SidePlaces.tsx#DiaryRecentDays#data-next-line": {
+   "place": "Side bar > Diary",
+   "name": "Open one recent day (ISO date only, unlocked only)"
+  },
+  "next/side/SidePlaces.tsx#DiarySideBody#data-next-line": {
+   "place": "Side bar > Diary",
+   "name": "Today, Calendar, On this day, or Files"
+  },
+  "next/side/SidePlaces.tsx#NovieSideBody#next.menu.newChannel": {
+   "place": "Side bar > Novie > Channels",
+   "name": "New channel (opens the create-channel form)"
+  },
+  "next/side/SidePlaces.tsx#CodeSideBody#projects.active.codeTask": {
+   "place": "Side bar > Code",
+   "name": "Open one active Code thread"
+  },
+  "next/side/SidePlaces.tsx#CodeSideBody#projects.active.codeTask~2": {
+   "place": "Side bar > Code",
+   "name": "Open one earlier Code thread"
+  },
+  "next/side/SidePlaces.tsx#SettingsSideBody#common.back": {
+   "place": "Side bar > Settings",
+   "name": "Back to the previous place"
+  },
+  "next/side/SidePlaces.tsx#SettingsSideBody#data-next-line": {
+   "place": "Side bar > Settings",
+   "name": "Open one Settings section"
+  },
+  "next/side/SidePlaces.tsx#SettingsSideBody#next.menu.today": {
+   "place": "Side bar > Settings",
+   "name": "Today’s Noevia"
+  },
+  "next/rooms/ChatTalk.tsx#ActiveTalk#novie.hear.reloadNow": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Reload now (voice dictation after update)"
+  },
+  "next/rooms/ChatTalk.tsx#ActiveTalk#common.cancel": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Cancel voice dictation"
+  },
+  "next/rooms/ChatTalk.tsx#ActiveTalk#nextChat.talkEnd": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Talk / Done talking (voice dictation button)"
   }
  },
  "removed": {}

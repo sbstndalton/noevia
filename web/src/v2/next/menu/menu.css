@@ -8,6 +8,7 @@ html[data-front="next"] [data-chat-row][data-restored] .nx-row { border-radius: 
 html[data-front="next"] .nxm-ground { position: relative; isolation: isolate; display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 /* Where the picture has its room, the words begin at --start, and the page adds nothing to it. */
 html[data-front="next"] .nxm-ground[data-sky-on] .nx-page { padding-top: 0; }
+html[data-front="next"] .nx-page > .nx-subtitle { text-shadow: var(--nx-text-halo); }
 /* What scrolls on a page with the message box under it. */
 html[data-front="next"] .nx-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 /* A row with a button beside it is wrapped: the last one still has no line under it. */
@@ -19,7 +20,7 @@ html[data-front="next"] .nx-under { flex: none; max-height: 34dvh; overflow: aut
 html[data-front="next"] .nxm-find {
   display: flex;
   gap: var(--sp-2);
-  margin: var(--sp-2) 0;
+  margin: 0 0 8px;
 }
 html[data-front="next"] .nxm-find-input {
   flex: 1;
@@ -43,6 +44,7 @@ html[data-front="next"] .nxm-row-wrap {
 }
 html[data-front="next"] .nx-group > .nxm-row-wrap:last-child { border-bottom-color: transparent; }
 html[data-front="next"] .nxm-row-wrap > .nx-row { border-bottom-color: transparent; }
+html[data-front="next"] .nxm-channel-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-front="next"] .nxm-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
@@ -56,10 +58,156 @@ html[data-front="next"] .nxm-pic {
   text-align: start;
 }
 html[data-front="next"] .nxm-pic .nx-actions { margin: auto 0 0; padding-top: var(--sp-1); }
-/* Everything she gave him: the cards of the talk, on the glass of this page. */
-html[data-front="next"] .nxm-made { max-width: none; margin: 0 0 14px; outline: none; }
-html[data-front="next"] .nxm-made > li { border: 0; border-radius: var(--nx-radius-code); background: var(--nx-card); box-shadow: var(--nx-edge); }
-html[data-front="next"] .nxm-where { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--sp-3); }
+/* Empty "What she made" stands plainly on the page, matching the concept's .her instead of a card. */
+html[data-front="next"] [data-next-page="made"] [data-next-made-nothing] {
+  margin: 0 0 14px;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--text);
+  font-size: 1rem;
+  text-shadow: var(--nx-text-glow);
+}
+/* Everything she gave him: concept's drawn-sheet tiles, two by two on a phone. Size, date and download live inside the opened file. */
+html[data-front="next"] .nxm-made {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 16px 12px;
+  max-width: none;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+  outline: none;
+}
+html[data-front="next"] .nxm-made > li { min-width: 0; }
+html[data-front="next"] .nxm-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+html[data-front="next"] .nxm-tile[aria-disabled="true"] { cursor: default; opacity: 0.65; }
+html[data-front="next"] .nxm-tile > b {
+  display: block;
+  margin-top: 7px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-front="next"] :is(.nxm-tile > small, .nxm-tile-status) {
+  display: block;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+html[data-front="next"] .nxm-art {
+  display: block;
+  width: 100%;
+  aspect-ratio: 150 / 96;
+  border-radius: var(--nx-radius-art);
+  overflow: hidden;
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+}
+html[data-front="next"] .nxm-art-small { object-fit: cover; }
+html[data-front="next"] .nxm-art-unknown {
+  display: grid;
+  place-items: center;
+  color: var(--text-muted);
+}
+html[data-front="next"] .nxm-art-bg { fill: color-mix(in srgb, var(--surface) 70%, var(--bg)); }
+html[data-front="next"] .nxm-art-card { fill: color-mix(in srgb, var(--bg) 72%, var(--surface)); }
+html[data-front="next"] .nxm-art-accent { fill: var(--bubble); }
+html[data-front="next"] .nxm-art-lines { stroke: color-mix(in srgb, var(--text-muted) 65%, transparent); }
+html[data-front="next"] .nxm-art-page-lines { stroke: var(--text-muted); }
+html[data-front="next"] .nxm-where { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--sp-2); margin-top: 2px; }
 html[data-front="next"] .nxm-where > a { display: inline-flex; align-items: center; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 @media (pointer: coarse) { html[data-front="next"] .nxm-where > a { min-height: 44px; } }
-@media (min-width: 900px) { html[data-front="next"] .nxm-made { grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); } }
+
+/* Projects, Spaces and Assistants inside the next sky ground: same starting height, title, glass cards, tabs and one main New button. */
+html[data-front="next"] .nxm-ground[data-sky-on] [data-column="page"] { padding-top: 0; }
+html[data-front="next"] .nxm-ground [data-column="page"] h1 {
+  margin: 0;
+  font-family: var(--nx-font-display);
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+@media (max-height: 620px) {
+  html[data-front="next"] .nxm-ground [data-column="page"] h1 { font-size: 1.625rem; }
+}
+html[data-front="next"] .nxm-ground :is([data-projects-new], [data-spaces-new], [data-assistants-new]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: var(--tap);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-list"] {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-trigger"] {
+  min-height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--text-muted);
+  font-weight: 500;
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-trigger"][aria-selected="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-trigger"][aria-selected="true"]::after { content: none; }
+@media (pointer: coarse) {
+  html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-trigger"] { min-height: var(--tap); }
+}
+html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot="card"]) {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+}
+/* On narrow phones with large letters, long German titles and buttons wrap inside the column instead of overflowing sideways. */
+@media (max-width: 480px) {
+  html[data-front="next"] :is([data-next-page="made"], [data-next-page="channels"], [data-next-page="earlier"], .nx-place-head) > .nx-title {
+    font-size: min(2rem, 36px);
+    overflow-wrap: break-word;
+  }
+  html[data-front="next"] :is([data-next-page="made"], [data-next-page="channels"], [data-next-page="earlier"]) :is(.nx-btn, .nx-chip) {
+    max-width: 100%;
+    height: auto;
+    padding-block: 8px;
+    white-space: normal;
+    text-align: start;
+  }
+}

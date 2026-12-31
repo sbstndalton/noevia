@@ -35,26 +35,6 @@ pub fn gate_main_session(app: &Arc<App>, creds: &Creds, path: &str) -> Result<Id
     app.identity.gate_current_blocking(creds, path).map_err(|_| ())
 }
 
-/// Extracts `sessions.id_hash` from a newly-issued Noevia `Set-Cookie` list (passkey sign-in).
-pub fn extract_issued_session_id_hash(set_cookies: &[String]) -> Option<String> {
-    let mut fallback: Option<Zeroizing<String>> = None;
-    for line in set_cookies {
-        let pair = line.split(';').next()?.trim();
-        let Some((k, v)) = pair.split_once('=') else { continue; };
-        let name = k.trim();
-        let val = v.trim();
-        if val.is_empty() { continue; }
-        if name == "__Host-noevia_session" {
-            let z = Zeroizing::new(val.to_owned());
-            return Some(server_auth::js::digest(z.as_str()));
-        }
-        if name == "cowork_session" && fallback.is_none() {
-            fallback = Some(Zeroizing::new(val.to_owned()));
-        }
-    }
-    fallback.map(|z| server_auth::js::digest(z.as_str()))
-}
-
 /// The id hashes of every sign-in `account` has now.
 pub fn account_session_ids(app: &App, account: &str) -> Result<Vec<String>, ()> {
     let store = app.identity.store_blocking().map_err(|_| ())?;

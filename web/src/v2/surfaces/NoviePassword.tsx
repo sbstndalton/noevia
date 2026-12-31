@@ -316,7 +316,7 @@ export function HerPassword({ tab }: { tab: NovieTab }) {
   return <><Setting tab={tab} state={state} /><Open password={password} state={state} /></>;
 }
 
-function Setting({ tab, state }: { tab: NovieTab; state: PasswordState }) {
+export function Setting({ tab, state }: { tab: NovieTab; state: PasswordState }) {
   const t = useT();
   const { password } = tab, { set, with: how, form, said, busy, why, ends } = state, title = useId();
   const [asks, setAsks] = useState(false), left = useSeconds(ends);
@@ -387,7 +387,7 @@ function NewPassword({ password, state, left }: { password: NoviePassword; state
   );
 }
 
-function Open({ password, state }: { password: NoviePassword; state: PasswordState }) {
+export function Open({ password, state }: { password: NoviePassword; state: PasswordState }) {
   const t = useT();
   const { list, listWhy, closing, with: how, droppedInAll } = state, title = useId();
   const others = list?.filter((s) => !s.here && mayClose(state, s)) ?? [], only = !!list && list.some((s) => !mayClose(state, s));

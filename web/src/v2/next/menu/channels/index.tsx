@@ -36,6 +36,16 @@ import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../menu.css';
 
+/** First non-empty trimmed line of a channel's specialty, or empty string when none is written. */
+export function firstSpecialtyLine(prompt: string | undefined): string {
+  if (!prompt) return '';
+  for (const line of prompt.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) return trimmed;
+  }
+  return '';
+}
+
 /** Above one channel, which is today's page. */
 export function NextChannelNote() {
   const t = useT();
@@ -45,6 +55,15 @@ export function NextChannelNote() {
       <a className="nx-chip nx-chip-quiet" href="#/agents/more/channels">{t('nextMenu.channels.backToChannels')}</a>
     </div>
   );
+}
+
+const NEW_CHANNEL_EVENT = 'noevia:channels-new';
+let newChannelAsked = false;
+/** Open the channels page directly with the create-channel form open. */
+export function requestNewChannel(): void {
+  newChannelAsked = true;
+  goPath('agents', 'more', 'channels');
+  window.dispatchEvent(new CustomEvent(NEW_CHANNEL_EVENT));
 }
 
 export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
@@ -57,6 +76,18 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
   const backend = useAgentsBackend(null);
 
   const [adding, setAdding] = useState(false);
+
+  useEffect(() => {
+    const take = () => {
+      if (!newChannelAsked) return;
+      newChannelAsked = false;
+      setAdding(true);
+      setFormError(null);
+    };
+    take();
+    window.addEventListener(NEW_CHANNEL_EVENT, take);
+    return () => window.removeEventListener(NEW_CHANNEL_EVENT, take);
+  }, []);
   const [nameDraft, setNameDraft] = useState('');
   const [personaDraft, setPersonaDraft] = useState('');
   const [formBusy, setFormBusy] = useState(false);
@@ -123,6 +154,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
     <SurfaceLayout title={t('nextMenu.channels.title')} ownHeading>
       <div className="nx-page" data-next-page="channels">
         <h1 className="nx-title">{t('nextMenu.channels.title')}</h1>
+        <p className="nx-subtitle">{t('nextMenu.channels.subtitle')}</p>
 
         {agentsLoading && (
           <p className="nx-empty" role="status" data-next-channels="loading">
@@ -283,7 +315,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
             )}
 
             {channelState.loaded && !channelState.error && visible.length === 0 && (
-              <p className="nx-empty" data-next-channels="empty">
+              <p className="nx-reply" data-next-channels="empty">
                 {needle ? t('nextMenu.channels.emptyMatch') : t('nextMenu.channels.empty')}
               </p>
             )}
@@ -292,6 +324,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
               <div className="nx-group" data-next-channels-list="">
                 {visible.map((ch) => {
                   const mark = channelStateMark(ch.name);
+                  const note = firstSpecialtyLine(ch.personaPrompt);
                   return (
                     <div key={ch.id} data-next-channel-row={ch.name} className="nxm-row-wrap">
                       <a
@@ -308,8 +341,8 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
                           <Hash className="size-3.5 shrink-0 opacity-70" aria-hidden />
                           <span className="truncate">{ch.name}</span>
                         </b>
-                        {ch.personaPrompt && (
-                          <small className="nx-row-meta">{ch.personaPrompt}</small>
+                        {note && (
+                          <small className="nx-row-meta nxm-channel-note">{note}</small>
                         )}
                       </a>
                       <DropdownMenu>

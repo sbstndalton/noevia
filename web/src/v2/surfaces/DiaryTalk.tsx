@@ -3,6 +3,7 @@ import { ArrowDown, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight,
 import { Button } from '../components/ui/button';
 import { Composer } from '../components/Composer';
 import { DiaryBox } from '../next/diary/DiaryBox';
+import { tellDiaryDay } from '../next/diary/open';
 import { ReplyProse } from '../components/ReplyProse';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { ScrollArea } from '../components/ui/scroll-area';
@@ -123,6 +124,9 @@ export function DiaryTalk({ userId, day, today, evening, offers, top, under, onD
     window.addEventListener('beforeunload', warn);
     return () => { window.removeEventListener('beforeunload', warn); };
   }, [typed]);
+  // For the list of days in the new front's side bar: only that this day has something now, or nothing any more.
+  const has = state.turns.some((x) => x.wordsState === 'saved');
+  useEffect(() => { if (state.ready && !state.readFailed) tellDiaryDay(day, has); }, [day, has, state.ready, state.readFailed]);
   const toBox = (words: string) => { draft.setText(draft.text.trim() ? `${draft.text}\n\n${words}` : words); setGoOn(day); box.current?.focus(); };
   const newest = state.turns[state.turns.length - 1];
   const said = newest && state.fresh.has(newest.id) ? (newest.answerState === 'complete' ? t('diary.talk.sr.answered') : newest.wordsState === 'saved' && newest.answerState === 'running' ? t('diary.talk.saved') : '') : '';

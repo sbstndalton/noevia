@@ -1,0 +1,121 @@
+/* Inline cards in Novie's own answers (surfaces/NovieCards.tsx). Today's talk uses --surface; /next uses the concept's glass (--nx-card).
+   Charts use var(--accent). One quiet entrance animation, disabled under reduced motion. Token colours only. */
+
+@keyframes nt-card-in {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+.nt-card {
+  min-width: 0;
+  max-width: 100%;
+  margin-block: var(--sp-2);
+}
+
+.nt-card [data-genui] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.nt-card [data-genui] > div {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.nt-card-drawing {
+  margin-block: var(--sp-2);
+  color: var(--text-muted);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+
+.nt-card-plain {
+  min-width: 0;
+  max-width: 100%;
+  margin-block: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.nt-card-local {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+/* Keep SVG charts and diagrams strictly inside the card width at 320 px / 200 % text size. */
+.nt-card svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.nt-card svg[data-chart-wide] {
+  max-width: none;
+}
+
+.nt-card [role="group"],
+.nt-card [role="region"] {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.nt-card figure {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduce"]) .nt-card {
+    animation: nt-card-in var(--nx-dur-page, 220ms) var(--ease-standard, ease-out) both;
+  }
+}
+
+/* /next concept glass cards: tinted ground, inner edge + drop shadow, never blurred. */
+html[data-front="next"] .nt-card [data-genui] > div {
+  padding: 14px;
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  text-shadow: none;
+}
+
+html[data-front="next"] .nt-card-plain {
+  padding: 14px;
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  text-shadow: none;
+}
+
+html[data-front="next"] .nt-card-drawing {
+  text-shadow: var(--nx-text-glow);
+}
+
+html[data-front="next"] .nt-card-local {
+  padding-inline: 4px;
+  text-shadow: none;
+}
+
+/* Force text wrapping nicely at narrow phones with 200 % text size. */
+html[data-front="next"] .nt-card :is(p, span, legend, h3, figcaption, th, td, dt, dd, li, button) {
+  overflow-wrap: anywhere;
+}
+
+html[data-front="next"] .nt-card button {
+  min-height: var(--tap);
+  max-width: 100%;
+  white-space: normal;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nt-card { animation: none; }
+}
+html[data-motion="reduce"] .nt-card { animation: none; }

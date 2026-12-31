@@ -20,9 +20,9 @@ function topChromeBottom(): number {
 }
 
 /** `children` gets whether this is a phone, and how to close the menu. */
-export function ModelMenu({ label, name, tag, level, title, hint, className, children }: {
+export function ModelMenu({ label, name, tag, level, title, hint, className, children, headerLine = false }: {
   label: string; name: string; tag?: string; level?: string; title: string; hint: string;
-  className?: string; children: (isMobile: boolean, done: () => void) => ReactNode;
+  className?: string; headerLine?: boolean; children: (isMobile: boolean, done: () => void) => ReactNode;
 }) {
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
@@ -48,7 +48,7 @@ export function ModelMenu({ label, name, tag, level, title, hint, className, chi
       type="button"
       aria-label={label}
       onMouseDown={(e) => e.preventDefault()}
-      className={cn('chip-btn min-w-0 max-w-36 @lg:max-w-48', className)}
+      className={cn(headerLine ? 'nx-chat-model-btn' : 'chip-btn min-w-0 max-w-36 @lg:max-w-48', className)}
     >
       <span className="truncate">{name}</span>
       {tag && <span className="shrink-0 rounded-sm bg-hover px-1 text-xs text-fg-muted">{tag}</span>}
@@ -85,7 +85,7 @@ export function ModelMenu({ label, name, tag, level, title, hint, className, chi
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverAnchor virtualRef={anchorRef} />
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent side={preferredSide} align="end" sideOffset={8} collisionPadding={{ top: topClearance, bottom: 12, left: 12, right: 12 }} data-model-picker="desktop" className="model-picker-pop">
+      <PopoverContent side={preferredSide} align={headerLine ? 'start' : 'end'} sideOffset={8} collisionPadding={{ top: topClearance, bottom: 12, left: 12, right: 12 }} data-model-picker="desktop" className="model-picker-pop">
         {list}
       </PopoverContent>
     </Popover>

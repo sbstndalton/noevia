@@ -65,18 +65,20 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
     await app({ phone }, async (d) => {
       await d.waitFor(() => d.q('[data-next-her]'), { what: 'what she is doing' });
       assert.equal(d.qa('[data-nav="next"]').length, 1);
-      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'made', 'agent', 'tasks', 'screen'] : ['diary', 'classic', 'code', 'made', 'agent', 'tasks', 'screen']);
+      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'made', 'agent', 'tasks', 'screen'] : ['diary', 'classic', 'agent', 'tasks', 'code']);
       assert.equal(d.qa('.tabbar, [data-slim-menu], .second-menu, .phone-menu, [data-one-side], [data-one-bar], [data-one-settings]').length, 0);
       assert.equal(d.qa('.top .nx-name').length, 1, 'the page says its name');
       assert.equal(d.qa('[data-next-her]').length, 1, 'and what she is doing');
       assert.equal(d.qa('[data-menu-button]').length, phone ? 1 : 0, 'the logo opens her menu where there is a drawer');
       if (phone) await d.click(d.q('[data-menu-button]'));
       const lines = names(d, phone ? '[data-next-menu]' : '[data-next-side]', 'line').filter((x) => !/^(channel|talk):/.test(x));
-      assert.deepEqual(lines.slice(0, 1), ['search']);
-      const order = ['search', 'screen', 'made', 'place', 'channels', 'earlier', 'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today'];
-      assert.deepEqual(lines, order.filter((x) => lines.includes(x)), 'the owner\'s order');
-      for (const must of ['channels', 'earlier', ...(phone ? ['screen', 'made', 'model'] : []), 'opens', 'models', 'settings', 'today']) assert.ok(lines.includes(must), must);
+      assert.deepEqual(lines.slice(0, 1), ['our-talk'], 'Novie place starts with Our talk');
+      for (const must of ['our-talk', 'earlier', 'channels', 'made', 'screen', 'opens', 'search', 'settings', 'account']) assert.ok(lines.includes(must), must);
+      assert.ok(d.q(`${phone ? '[data-next-menu]' : '[data-next-side]'} [data-next-menu-foot] b`), 'her state stands at the foot of the menu');
       assert.equal(d.qa('[data-agent-stop]').length, 0, 'nothing runs, nothing to stop');
+      assert.ok(d.q('[data-next-side], [data-next-menu]'), 'side bar or phone sheet is present');
+      await moves(d, '#/settings', () => { d.w.location.hash = '#/settings'; });
+      await d.waitFor(() => d.q('[data-next-line="today"]'), { what: "Today's Noevia inside Settings" });
       assert.equal(d.q('[data-next-line="today"]').getAttribute('href'), '/');
     });
   }
@@ -98,9 +100,9 @@ test('the drawer: a line leads to its page and closes it, Escape closes it, and 
     await d.click(d.q('[data-menu-button]')); await d.waitFor(isOpen, { what: 'the drawer again' });
     await d.click(d.q('[data-next-line="made"]')); await quiet(d);
     if (!d.w.location.hash.includes('made')) await moves(d, '#/agents/more/made', () => { d.w.location.hash = '#/agents/more/made'; });
-    await d.waitFor(() => !isOpen() && d.q('.nx-word')?.textContent === 'What she made', { what: 'that page, and the drawer closed' });
+    await d.waitFor(() => !isOpen() && d.q('.nx-word')?.textContent === 'Novie' && d.q('h1.nx-title')?.textContent === 'What she made', { what: 'that page, and the drawer closed' });
     assert.equal(isOpen(), false);
-    assert.equal(d.q('.nx-word').textContent, 'What she made');
+    assert.equal(d.q('.nx-word').textContent, 'Novie');
   });
 });
 

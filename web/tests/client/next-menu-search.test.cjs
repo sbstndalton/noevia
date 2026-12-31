@@ -42,18 +42,22 @@ test('search page: Diary-only word finds nothing and asks no diary URL; Diary as
     await mountSearch(d);
     await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
     assert.equal(d.q('[data-next-search-input]').getAttribute('placeholder'), 'Search Noevia');
-    assert.match(d.q('[data-next-search-never-diary]').textContent, /Never the Diary\./);
+    assert.equal(d.q('h1.nx-title')?.textContent, 'Search');
+    assert.ok(d.q('[data-next-search-never-diary]').classList.contains('nx-subtitle'));
+    assert.match(d.q('[data-next-search-never-diary]').textContent, /^Chats, projects, files, places and settings\. Never the Diary\.$/);
     assert.equal(d.q('[data-next-search-not-yet]'), null);
     assert.equal(d.q('#next-search-results'), null);
 
     await d.setValue(d.q('[data-next-search-input]'), 'chat');
     await d.waitFor(() => d.q('[data-next-search-hit="new-chat"]'), { what: 'new chat hit' });
+    assert.ok(d.q('#next-search-results .nx-heading'), 'group heading uses nx-heading');
     assert.equal(d.q('[data-next-search-hit="new-chat"] .nx-mark').getAttribute('data-state'), null);
     assert.equal(d.q('[data-state="working"]'), null);
     assert.equal(d.q('[data-next-search-hit="place:chat"]').textContent.includes('Chat with a model'), true);
 
     await d.setValue(d.q('[data-next-search-input]'), 'secret-diary-only-token');
     await d.waitFor(() => d.q('[data-next-search-empty]'), { what: 'empty search result' });
+    assert.ok(d.q('[data-next-search-empty]').classList.contains('nx-reply'), 'no-match uses plain nx-reply without a card');
     assert.match(d.q('[data-next-search-empty]').textContent, /Nothing with that word\./);
 
     await d.setValue(d.q('[data-next-search-input]'), 'diary');
@@ -223,10 +227,43 @@ test('search page: supplied Novie tasks use /agents/our-tasks/<id>', async () =>
   await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
     await mountSearch(d, { tasks });
     await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
+    assert.match(d.q('[data-next-search-never-diary]').textContent, /^Tasks, chats, projects, files, places and settings\. Never the Diary\.$/);
     assert.equal(d.q('[data-next-search-not-yet]'), null);
     await d.setValue(d.q('[data-next-search-input]'), 'balcony');
     await d.waitFor(() => d.q(`[data-next-search-hit="task:${taskId}"]`), { what: 'task hit' });
     assert.equal(d.q(`[data-next-search-hit="task:${taskId}"]`).getAttribute('href'), `#/agents/our-tasks/${taskId}`);
+  });
+});
+
+test('search page: supplied made files appear under What she made and nothing shows when locked (null)', async () => {
+  const handler = (rel) => {
+    if (rel === '/api/workspace') return { projects: [], freeChats: [] };
+    if (rel === '/api/features') return { flags: {}, features: [] };
+    if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
+    if (rel.startsWith('/api/workspace/search')) return { files: [], truncated: false };
+    return undefined;
+  };
+  const taskId = '22222222-2222-4222-8222-222222222222';
+  const made = [
+    { made: { made: 'm-talk', name: 'planting-plan.md', type: 'text/markdown', size: 120 }, task: null },
+    { made: { made: 'm-task', name: 'seed-chart.png', type: 'image/png', size: 4200 }, task: taskId },
+  ];
+  await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
+    await mountSearch(d, { made });
+    await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
+    await d.setValue(d.q('[data-next-search-input]'), 'planting');
+    await d.waitFor(() => d.q('[data-next-search-hit="made:m-talk"]'), { what: 'talk made hit' });
+    assert.equal(d.q('[data-next-search-hit="made:m-talk"]').getAttribute('href'), '#/agents/more/made');
+    await d.setValue(d.q('[data-next-search-input]'), 'seed-chart');
+    await d.waitFor(() => d.q('[data-next-search-hit="made:m-task"]'), { what: 'task made hit' });
+    assert.equal(d.q('[data-next-search-hit="made:m-task"]').getAttribute('href'), `#/agents/our-tasks/${taskId}`);
+  });
+  await withDom(server, { role: 'admin', hash: '#/agents/more/search', handler }, async (d) => {
+    await mountSearch(d, { tasks: null, made: null });
+    await d.waitFor(() => d.q('[data-next-search-input]'), { what: 'search input' });
+    await d.setValue(d.q('[data-next-search-input]'), 'planting');
+    await d.waitFor(() => d.q('[data-next-search-empty]'), { what: 'locked empty result' });
+    assert.equal(d.q('[data-next-search-hit="made:m-talk"]'), null);
   });
 });
 

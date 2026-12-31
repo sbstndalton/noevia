@@ -9,6 +9,9 @@ import { collectGlass } from '../lib/dots/glass';
 import { useTaskLights } from '../lib/dots/task-lights';
 import { measure, Words } from '../lib/dots/words';
 import { listenFinger } from '../lib/dots/finger';
+import { useShown } from '../lib/dots/shown';
+import { behindTask } from '../lib/dots/steps';
+import { useSkyWithCodeLights } from './code/lights-ui';
 import type { SkyPicture, SkyProps } from './Sky';
 
 const EMPTY_TASKS: readonly TaskItem[] = [];
@@ -27,8 +30,8 @@ export function moonForDay(now: Date = new Date()): Picture {
 
 /** Resolves the picture a page wants to show, keeping the shared last picture on 'last' or unknown state. */
 export function resolveSkyPicture(want: SkyPicture, last: Picture | null, known: boolean, now: Date = new Date()): Picture {
-  if (!known) return last ?? PICTURES.rest;
-  if (want === 'last') return last ?? PICTURES.rest;
+  if (!known) return last ?? PICTURES.planet;
+  if (want === 'last') return last ?? PICTURES.planet;
   if (want === 'moon') return moonForDay(now);
   return PICTURES[want];
 }
@@ -49,6 +52,8 @@ export function skyParts(el: HTMLElement): { scroll: HTMLElement | null; stage: 
 }
 
 export interface SkyWatchDeps {
+  /** Where glass can stand that isn't in the page. */
+  root?: HTMLElement;
   words: Words;
   measureWords: (words: Words, el: HTMLElement, sc: HTMLElement, x: number, y: number) => boolean;
   ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null;
@@ -116,6 +121,9 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   const both = () => { syncTargets(); deps.place(); again(); };
 
   const changes = new MutationObserver(again);
+  // The phone's sheet and the side bar stand beside the page, not in it.
+  const outside = deps.root && deps.root !== el ? new MutationObserver(glassSoon) : null;
+  outside?.observe(deps.root!, { subtree: true, attributes: true, attributeFilter: ['data-sky-glass', 'data-sky-sheet'] });
   changes.observe(el, {
     subtree: true,
     childList: true,
@@ -141,6 +149,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   return () => {
     sizes.disconnect();
     changes.disconnect();
+    outside?.disconnect();
     if (asked) cancelAnimationFrame(asked);
     if (glassAsked) cancelAnimationFrame(glassAsked);
     el.removeEventListener('scroll', scrolls, { capture: true });
@@ -148,7 +157,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   };
 }
 
-export default function SkyBehind({ picture, works = false, calm = false, tasks, done, known = true, asks = false }: SkyProps) {
+export default function SkyBehind({ picture: rawPicture, works: rawWorks = false, calm = false, task, tasks, done, known = true, asks = false }: SkyProps) {
   const it = useRef<MovingBackgroundRef>(null);
   const talk = useRef<HTMLElement | null>(null);
   const asksRef = useRef(asks);
@@ -159,14 +168,19 @@ export default function SkyBehind({ picture, works = false, calm = false, tasks,
   const storeLights = useTaskLights();
   asksRef.current = asks;
 
+  const taskNow = useShown(behindTask(task ?? null, rawWorks));
+  const picture = task !== undefined ? taskNow.picture : rawPicture;
+  const works = task !== undefined ? taskNow.works : rawWorks;
+
   const isDiary = picture === 'moon';
-  const effectiveTasks = tasks !== undefined ? tasks : storeLights.tasks;
-  const effectiveKnown = tasks !== undefined ? known : known && storeLights.known;
+  const baseTasks = tasks !== undefined ? tasks : storeLights.tasks;
+  const baseKnown = tasks !== undefined ? known : known && storeLights.known;
+  const { tasks: effectiveTasks, known: effectiveKnown } = useSkyWithCodeLights(picture, baseTasks, baseKnown, tasks === undefined && known);
   const shownPic = resolveSkyPicture(picture, lastPicture(), known);
   const shownTasks = resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
-  const shownWorks = known && !isDiary && picture !== 'last' && works;
+  const shownWorks = known && !isDiary && picture !== 'last' && works && !asks;
   const quiet = isDiary || wasDiary.current || (!wasKnown.current && effectiveKnown);
-  const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? EMPTY_DONE;
+  const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? (tasks === undefined ? storeLights.done : EMPTY_DONE);
 
   useEffect(() => {
     wasDiary.current = isDiary;
@@ -188,10 +202,10 @@ export default function SkyBehind({ picture, works = false, calm = false, tasks,
     g.el.style.setProperty('--sky-h', `${startH}px`);
     const above = stageEl && scroll ? stageEl.getBoundingClientRect().top + scroll.scrollTop - scroll.getBoundingClientRect().top : 0;
     g.el.style.setProperty('--sky-above', `${Math.max(0, Math.round(above))}px`);
-    const col = scroll?.getBoundingClientRect() ?? stageEl?.getBoundingClientRect();
-    const sx = col ? col.left - g.x : 0;
-    const sw = col ? col.width : g.width;
-    const edge = scroll ? scroll.getBoundingClientRect().top - g.y : 0;
+    const col = scroll?.getBoundingClientRect() ?? stageEl?.getBoundingClientRect() ?? g.el.getBoundingClientRect();
+    const sx = col.left - g.x;
+    const sw = col.width;
+    const edge = scroll ? scroll.getBoundingClientRect().top - g.y : Math.max(0, col.top - g.y);
     const floor = g.whole ? g.height : floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
     const free = Math.max(0, floor - edge);
     if (stageEl?.hasAttribute('data-sky-cover')) {
@@ -218,6 +232,7 @@ export default function SkyBehind({ picture, works = false, calm = false, tasks,
     if (!g || typeof ResizeObserver === 'undefined') return undefined;
     const { el } = g;
     const unwatch = watchSky(el, {
+      root: g.root,
       words,
       measureWords: (w, page, sc, ox, oy) => measure(w, page, sc, ox, oy, g.root),
       ground: () => it.current?.ground() ?? null,
@@ -259,7 +274,7 @@ export default function SkyBehind({ picture, works = false, calm = false, tasks,
       words={words}
       tasks={shownTasks}
       done={shownDone}
-      still={!known}
+      still={!known || asks}
       quietTasks={quiet}
       concept
       glow={1}

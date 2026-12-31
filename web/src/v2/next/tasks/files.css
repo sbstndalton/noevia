@@ -1,0 +1,177 @@
+/* Files and voice in the Tasks box (row 10), matched to novie-v62/index.html lines 217 & 281-285.
+ * Uses only existing tokens from look.css / tokens.css. Zero outlines, calm, 44px touch targets, readable at 200%. */
+
+.nxtf-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 6px 2px;
+}
+.nxtf-files:empty { display: none; }
+
+.nxtf-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  max-width: 100%;
+  padding: 4px 8px 4px 12px;
+  font-size: 0.875rem;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  color: var(--text);
+  box-shadow: var(--nx-edge);
+}
+.nxtf-file[data-state="error"] {
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+.nxtf-file-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.nxtf-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(14rem, 52vw);
+}
+.nxtf-file-note {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.nxtf-file[data-state="error"] .nxtf-file-note {
+  color: var(--text);
+}
+.nxtf-file-prog {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
+  accent-color: var(--accent);
+}
+.nxtf-file-act {
+  display: inline-grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.nxtf-file-act:hover { background: var(--nx-on2); }
+.nxtf-file-act:focus-visible { outline: none; box-shadow: var(--nx-focus-ring); }
+
+.nxtf-plus {
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  font-size: 1.5rem;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.nxtf-note {
+  margin: 0 0 4px;
+  padding: 0 6px;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.nxtf-note:empty { display: none; }
+
+.nxtf-hear {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 40px;
+  padding: 2px 6px 4px;
+  font-size: 0.875rem;
+  color: var(--text);
+}
+.nxtf-hear-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+}
+.nxtf-hear-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--danger);
+  animation: nxtf-breathe var(--nx-dur-pool) ease-in-out infinite alternate;
+}
+.nxtf-hear-time {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+.nxtf-hear-cancel {
+  margin-inline-start: auto;
+  min-height: 44px;
+}
+
+.nxtf-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+}
+.nxtf-voice {
+  min-height: 44px;
+}
+.nxtf-voice[aria-pressed="true"] {
+  background: var(--nx-on2);
+}
+
+.nxtf-talk-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.nxtf-talk-file {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  font-size: 0.875rem;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+@keyframes nxtf-breathe {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nxtf-hear-dot { animation: none; opacity: 1; }
+}
+
+@media (pointer: coarse) {
+  .nxtf-file { min-height: 44px; }
+  .nxtf-file-act { min-width: 44px; min-height: 44px; }
+}
+
+@media (max-width: 359px) {
+  .nxtf-acts { gap: 4px; }
+  .nxtf-file-name { max-width: 42vw; }
+}

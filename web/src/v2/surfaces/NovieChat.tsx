@@ -24,11 +24,12 @@ import { hourOf, questionOf, tooLongForNow, useNovieTab, type Card, type Code, t
 import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
-import { MarkdownPreview } from '../../shared/markdown-preview';
+import { NovieRichText } from './NovieCards';
 import { Message, OwnRow, QuoteButton, quoteIntoBox } from './NovieWords';
 import { front } from '../front';
 import { ChatBoxEnd, ChatTools, StopSign, notNow, stopOf, type Stops, type When } from '../next/chat/ChatTools';
 import { ChatWaiting } from '../next/chat/ChatWaiting';
+import { TaskOfferCard } from '../next/chat/TaskOfferCard';
 import { Locked as NextLocked } from '../next/chat/Locked';
 import { MessageActs } from '../next/chat/MessageActs';
 import { OpensHerWanted } from '../next/chat/OpensHerWanted';
@@ -511,8 +512,8 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
             <article aria-label="Novie" className="nt-her" data-novie-live="" data-line="live" aria-busy="true">
-              {live.aside && <p className="nt-aside">{live.aside}</p>}
-              {live.text && <div dir="auto" data-novie-words="" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
+              {live.aside && <div className="nt-aside"><NovieRichText text={live.aside} at={new Date(tab.clock()).toISOString()} /></div>}
+              {live.text && <div dir="auto" data-novie-words="" className="break-words text-prose text-fg nv-streaming-prose"><NovieRichText text={live.text} streaming /></div>}
               <Doing state={state} tab={tab} />
             </article>
           )}
@@ -523,6 +524,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
             </Fragment>
           ))}
           {next && <ChatWaiting state={state} tab={tab} />}
+          {next && !covered && <TaskOfferCard state={state} tab={tab} />}
           <DoingSaid state={state} tab={tab} />
           <p role="status" className="sr-only" data-novie-wrote-said="">{unread.length > 0 && t('novie.began.said')}</p>
           {awayAt && <p className="nt-away" data-novie-away="">{t('novie.awayKept', { time: awayAt })}</p>}
@@ -762,7 +764,7 @@ function Went({ files, previews, line }: { files: string[]; previews: string[]; 
 const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, things: thingsStore, side, tapped }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; made: NovieMadeStore; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
-  const words = line.text && <div dir="auto" data-novie-words={line.who === 'novie' ? '' : undefined} className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
+  const words = line.text && <div dir="auto" data-novie-words={line.who === 'novie' ? '' : undefined} className="break-words text-prose text-fg">{line.who === 'novie' ? <NovieRichText text={line.text} at={line.at} cut={line.cut} codeTools={previewTool} /> : null}</div>;
   const went = line.who === 'him' && <Went files={line.files ?? []} previews={line.previews ?? []} line={line.text || line.shown?.length ? undefined : line.id} />;
   const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
   const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />, made = line.who === 'novie' && line.made && <NovieMadeCards made={line.made} store={madeStore} />;

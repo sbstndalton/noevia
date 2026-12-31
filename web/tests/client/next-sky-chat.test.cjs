@@ -22,7 +22,7 @@ test.after(async () => { await server.close(); for (const [k, d] of Object.entri
 const LIVE = { run: 'r1', text: '', aside: '', steps: [], left: 1, since: 1, woke: null, quiet: 1, asleepUntil: null, began: true, stopping: false, attached: true, lost: false };
 const is = (s, now) => steps.pictureOf({ at: 'open', mood: 'awake', live: null, card: null, doing: null, ...s }, { doing: null, away: null, sure: true, ...now });
 const at = (kind) => ({ ...LIVE, steps: [{ id: 's', kind, since: 1 }] });
-const ANSWERS = { picture: 'weigh', works: true, between: true }, REST = { picture: 'rest', works: false };
+const ANSWERS = { picture: 'weigh', works: true, between: true }, REST = { picture: 'rest', works: false }, QUIET = { picture: 'planet', works: true }, STILL_PLANET = { picture: 'planet', works: false };
 
 test('she answers and no step is open: the scales; a step in his Diary, or one without a word, is the same to the last detail', () => {
   face = 'next';
@@ -34,16 +34,17 @@ test('she answers and no step is open: the scales; a step in his Diary, or one w
 });
 test('her quiet, her private time and her night are as before, and so is what comes before and after an answer', () => {
   face = 'next';
-  assert.deepEqual(is({}), REST); assert.deepEqual(is({}, { doing: { kind: 'own', step: null } }), REST, 'her private time looks like any quiet moment');
-  assert.deepEqual(is({ mood: 'asleep' }), { picture: 'sleep', works: false });
-  for (const live of [{ ...LIVE, stopping: true }, { ...LIVE, run: null }, { ...LIVE, began: false }]) assert.deepEqual(is({ live }), REST);
-  assert.deepEqual(is({ live: LIVE, card: { request: 'a' } }), REST, 'her question'); assert.equal(is({ live: { ...LIVE, lost: true } }), null, 'nobody can tell');
+  assert.deepEqual(is({}), QUIET); assert.deepEqual(is({}, { doing: { kind: 'own', step: null } }), QUIET, 'her private time shows the living Saturn on /next');
+  assert.deepEqual(is({ mood: 'asleep' }), { picture: 'sleep', works: true, between: true });
+  assert.deepEqual(is({ live: { ...LIVE, stopping: true } }), STILL_PLANET, 'stopping: standing Saturn');
+  for (const live of [{ ...LIVE, run: null }, { ...LIVE, began: false }]) assert.deepEqual(is({ live }), QUIET, 'sending / handed over: Saturn stays alive');
+  assert.deepEqual(is({ live: LIVE, card: { request: 'a' } }), STILL_PLANET, 'her question: standing Saturn'); assert.equal(is({ live: { ...LIVE, lost: true } }), null, 'nobody can tell');
 });
 test('today\'s face knows nothing of it', () => { face = 'today'; for (const live of [LIVE, at('diary')]) assert.deepEqual(is({ live }), REST); face = 'next'; });
 test('the last picture goes on for 0.6 s, and only the scales that stand for an answer are calm', () => {
   const page = ['lib/dots/shown.ts', 'surfaces/NovieDots.tsx'].map((f) => fs.readFileSync(path.join(__dirname, '../../src/v2', f), 'utf8')).join('');
   assert.match(page, /BETWEEN_MS = 600;/); assert.match(page, /Math\.max\(now\.between \? BETWEEN_MS : 0, SHOWN_MS - /);
-  assert.match(page, /now\.between && now\.picture === picture \? \{ between: true as const \} : \{\}/); assert.match(page, /calm=\{!!shown\.between\}/);
+  assert.match(page, /now\.between && now\.picture === picture \? \{ between: true as const \} : \{\}/); assert.match(page, /calm=\{drawn \? false : !!shown\.between\}/);
 });
 test('calm scales: a third of the pace, drawn as seldom as the sky, and still for good on a device too slow for that', () => {
   const begin = () => {
@@ -65,10 +66,10 @@ test('she works at a task of his while he is in the talk: the planet, turning; n
   assert.deepEqual(is({}, { doing: elsewhere, tasks: lights(true, 'needs', 'working') }), PLANET); assert.deepEqual(is({}, { tasks: lights(true, 'working') }), PLANET);
   assert.deepEqual(is({}, { doing: { kind: 'elsewhere', step: 'reading' }, tasks: lights(true, 'working') }), { picture: 'read', works: true }, 'a step that is known comes first');
   // Nothing of his is being worked at: her private time, and all that only waits, is the sun as before.
-  for (const tasks of [undefined, lights(true), lights(true, 'needs', 'ready'), lights(false)]) { assert.deepEqual(is({}, { tasks }), REST); assert.deepEqual(is({}, { doing: { kind: 'own', step: null }, tasks }), REST); }
+  for (const tasks of [undefined, lights(true), lights(true, 'needs', 'ready'), lights(false)]) { assert.deepEqual(is({}, { tasks }), QUIET); assert.deepEqual(is({}, { doing: { kind: 'own', step: null }, tasks }), QUIET); }
   assert.equal(is({}, { tasks: lights(false, 'working') }), null, 'nobody can tell now: the last picture, still');
-  assert.deepEqual(is({ live: LIVE }, { tasks: lights(true, 'working') }), ANSWERS, 'what she does here comes first'); assert.deepEqual(is({ card: { request: 'a' } }, { tasks: lights(true, 'working') }), REST, 'her question, still');
-  assert.deepEqual(is({ mood: 'asleep' }, { tasks: lights(true, 'working') }), { picture: 'sleep', works: false }); assert.equal(is({ mood: 'away' }, { tasks: lights(true, 'working') }), null);
+  assert.deepEqual(is({ live: LIVE }, { tasks: lights(true, 'working') }), ANSWERS, 'what she does here comes first'); assert.deepEqual(is({ card: { request: 'a' } }, { tasks: lights(true, 'working') }), STILL_PLANET, 'her question: standing Saturn');
+  assert.deepEqual(is({ mood: 'asleep' }, { tasks: lights(true, 'working') }), { picture: 'sleep', works: true, between: true }); assert.equal(is({ mood: 'away' }, { tasks: lights(true, 'working') }), null);
   face = 'today'; assert.deepEqual(is({}, { tasks: lights(true, 'working') }), REST, 'today\'s face stays as it is'); face = 'next';
   assert.match(fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8'), /sure: tab\.sure\(\), tasks: lights \}\)/);
 });

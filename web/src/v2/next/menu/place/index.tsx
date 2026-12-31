@@ -10,6 +10,9 @@ import { WorkspaceFrame } from '../../../shell/WorkspaceBar';
 import { NovieThingsRailRows } from '../../../surfaces/NovieThings';
 import '../../../i18n/next';
 import { NextHead } from '../../Head';
+import { Sky } from '../../Sky';
+import { SkyRoom } from '../../sky-room';
+import { useMenuSky } from '../sky';
 import '../hers.css';
 
 /** Locked, or not asked yet: nobody knows whether there is anything, so nothing is said. */
@@ -26,6 +29,22 @@ export function NextThings() {
 
 const PLACE = WORKSPACES.find((w) => w.id === 'novies-place')!;
 export function NextPlace() {
-  const t = useT();
-  return <><NextHead title={t('next.menu.place')} /><WorkspaceFrame workspace={PLACE} framed /><NextThings /></>;
+  const t = useT(), sky = useMenuSky(null);
+  return (
+    <div className="nxm-ground">
+      <Sky {...sky} />
+      <SkyRoom.Provider value>
+        <NextHead title={t('next.menu.place')} heading={false} />
+        <div className="nx-scroll nx-place-scroll run-scroll" data-sky-scroll="">
+          <div data-sky-stage="" aria-hidden="true" />
+          <div className="nx-page nx-place-head">
+            <h1 className="nx-title">{t('next.menu.place')}</h1>
+            <p className="nx-subtitle">{t('nextMenu.place.subtitle')}</p>
+          </div>
+          <WorkspaceFrame workspace={PLACE} framed />
+          <NextThings />
+        </div>
+      </SkyRoom.Provider>
+    </div>
+  );
 }

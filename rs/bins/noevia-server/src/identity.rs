@@ -836,6 +836,8 @@ mod api_origin_policy_tests {
             "/api/chat-framing/preferences",
             "/api/memory/settings",
             "/api/chat-framing/suggest",
+            "/api/chat/task-offer",
+            "/api/draw/blocks",
             "/api/admin/framing-settings",
             "/api/chat-vault-mirror/preferences",
             "/api/chats/{chatId}/context",

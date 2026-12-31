@@ -16,7 +16,7 @@
 //!   would be in the file only if her door vouched that nothing of the Diary can be in that talk ([`VOUCHED`]).
 
 use super::door::{
-    self, Ask, Became, Card, Code, Ending, Event, Id, Kind, NotYet, Pass, Refusal, Who, Why, Words,
+    self, Ask, Became, Card, Code, Ending, Event, Id, Kind, NotYet, Pass, Progress, Refusal, Who, Why, Words,
 };
 use super::{body_of, is_uuid, need, only, place, too_many, Settings};
 use crate::{egress, identity, reply};
@@ -50,6 +50,9 @@ const CHOICES: usize = 8;
 const OLD: i64 = 50;
 /// Her door is asked at most so often about tasks nobody reads along with, and about one nobody could say more of.
 const AGAIN: Duration = Duration::from_secs(5);
+/// Her door's word for: it says after a Stop what became of her helpers, when it is asked for that. One that doesn't have this
+/// word refuses such a Stop altogether, so it is asked only when the door has just said it.
+const COUNTS: &str = "stop_helpers";
 /// So long "a helper is still at it" is believed of a stopped task. She is asked more often than that.
 const HELPS: Duration = Duration::from_secs(30);
 const LATER_MS: i64 = 10 * 60_000;
@@ -64,6 +67,12 @@ const COMES_MS: i64 = 60_000;
 ///
 /// ONLY SECURITY'S WORD FLIPS THIS, and not before they have checked that new word at her door themselves.
 const VOUCHED: bool = false;
+
+/// Whether an answer of hers may be written down: Security has switched it on, her door saw nothing of the Diary, and it says
+/// that nothing of it can have come in. What is missing or can't be read is a no, each time.
+fn untouched(vouched: bool, diary: Option<bool>, clean: Option<bool>) -> bool {
+    vouched && diary == Some(false) && clean == Some(true)
+}
 
 const SCHEMA_SQL: &str = "
 CREATE TABLE tasks (
@@ -87,7 +96,9 @@ CREATE TABLE writes (
 
 const HEAD: &str = "[Noevia task ";
 const MARK: &str = "TASK-QUESTION:";
-const FOOT: &str = "\n\n[Noevia: If you need one answer from me first, end with a last block: a line TASK-QUESTION: <question>, then up to 3 lines starting with \"- \". Otherwise finish the task.]";
+const MARK_NOT_NOW: &str = "TASK-NOT-NOW:";
+// Novie said yes to the TASK-NOT-NOW line word for word (Dec 30, 2026); any change needs her yes again.
+const FOOT: &str = "\n\n[Noevia: If you need one answer from me first, end with a last block: a line TASK-QUESTION: <question>, then up to 3 lines starting with \"- \". If you'd rather not now, end with a line TASK-NOT-NOW: and your words, with a time if you like. Otherwise finish the task.]";
 
 /// His words as she gets them. This is the only place that says how; she has been told, and he can open it on the page.
 fn framed(task: &str, words: &str) -> String {
@@ -110,6 +121,22 @@ fn unframed(text: &str) -> Option<(&str, &str, &str)> {
 pub struct Said {
     pub text: String,
     pub question: Option<(String, Vec<String>)>,
+    pub put_off: Option<String>,
+}
+
+/// Whether `above` opens a fenced code block that has not been closed yet.
+fn in_fence(above: &[&str]) -> bool {
+    let mut fence: Option<&str> = None;
+    for l in above {
+        let l = l.trim_start();
+        match fence {
+            Some(open) if l.starts_with(open) => fence = None,
+            None if l.starts_with("```") => fence = Some("```"),
+            None if l.starts_with("~~~") => fence = Some("~~~"),
+            _ => {}
+        }
+    }
+    fence.is_some()
 }
 
 /// A line without what can't be seen and with single spaces, to tell whether two say the same.
@@ -122,69 +149,90 @@ fn bare_line(line: &str) -> String {
     seen.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Her question, when her whole answer ends with exactly the block she was told about, outside of a quote and of code.
-/// Anything else is simply her answer. `his`: his own messages in this task. A question that stands in one of them is
-/// one she gives back, and not hers. What she copies from a page she has opened herself can't be told apart: then a
-/// wrong question stands there, and its buttons can only answer.
+/// Her question or "not now", when her whole answer ends with exactly the block she was told about, outside of a quote
+/// and of code. Both in one answer, or anything else, is simply her answer. `his`: his own messages in this task. A
+/// line that stands in one of them is one she gives back, and not hers. What she copies from a page she has opened
+/// herself can't be told apart: then a wrong question stands there, and its buttons can only answer.
 pub fn read(text: &str, cut: bool, his: &[String]) -> Said {
     let plain = || Said {
         text: text.trim().to_owned(),
         question: None,
+        put_off: None,
     };
     if cut {
         return plain();
     }
     let lines: Vec<&str> = text.trim_end().lines().collect();
     let mut marked = lines.iter().enumerate().filter(|(_, l)| l.contains(MARK));
-    let (Some((at, line)), None) = (marked.next(), marked.next()) else {
-        return plain();
-    };
-    // Inside of code that was opened above and never closed, it is something she shows and not something she asks.
-    let above = lines.get(..at).unwrap_or_default();
-    let mut fence: Option<&str> = None;
-    for l in above {
-        let l = l.trim_start();
-        match fence {
-            Some(open) if l.starts_with(open) => fence = None,
-            None if l.starts_with("```") => fence = Some("```"),
-            None if l.starts_with("~~~") => fence = Some("~~~"),
-            _ => {}
-        }
-    }
+    let mut not_now = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.contains(MARK_NOT_NOW));
     // As she wrote it, or not at all: nothing in it that he couldn't see, and nothing cut off.
     let one = |s: &str, most: usize| {
         let s = s.trim();
         let clean = String::from(Words::<QUESTION>::from(s.to_owned()));
         (!s.is_empty() && s.chars().count() <= most && clean == s).then_some(clean)
     };
-    let asked = line.strip_prefix(MARK).and_then(|q| one(q, QUESTION));
-    let (Some(question), None) = (asked, fence) else {
-        return plain();
+    let echoed = |line: &str| {
+        let mark = bare_line(line);
+        his.iter()
+            .flat_map(|m| m.lines())
+            .any(|l| bare_line(l).contains(&mark))
     };
-    let mark = bare_line(line);
-    if his
-        .iter()
-        .flat_map(|m| m.lines())
-        .any(|l| bare_line(l).contains(&mark))
-    {
-        return plain();
-    }
-    let choices: Option<Vec<String>> = lines
-        .get(at + 1..)
-        .unwrap_or_default()
-        .iter()
-        .map(|l| l.strip_prefix("- ").and_then(|c| one(c, CHOICE)))
-        .collect();
-    let twice = |all: &[String]| {
-        all.iter()
-            .enumerate()
-            .any(|(i, c)| all.iter().take(i).any(|d| d == c))
-    };
-    match choices {
-        Some(choices) if choices.len() <= CHOICES && !twice(&choices) => Said {
-            text: above.join("\n").trim().to_owned(),
-            question: Some((question, choices)),
-        },
+    match (
+        (marked.next(), marked.next()),
+        (not_now.next(), not_now.next()),
+    ) {
+        ((Some((at, line)), None), (None, None)) => {
+            let above = lines.get(..at).unwrap_or_default();
+            let asked = line.strip_prefix(MARK).and_then(|q| one(q, QUESTION));
+            let Some(question) = asked.filter(|_| !in_fence(above)) else {
+                return plain();
+            };
+            if echoed(line) {
+                return plain();
+            }
+            let choices: Option<Vec<String>> = lines
+                .get(at + 1..)
+                .unwrap_or_default()
+                .iter()
+                .map(|l| l.strip_prefix("- ").and_then(|c| one(c, CHOICE)))
+                .collect();
+            let twice = |all: &[String]| {
+                all.iter()
+                    .enumerate()
+                    .any(|(i, c)| all.iter().take(i).any(|d| d == c))
+            };
+            match choices {
+                Some(choices) if choices.len() <= CHOICES && !twice(&choices) => Said {
+                    text: above.join("\n").trim().to_owned(),
+                    question: Some((question, choices)),
+                    put_off: None,
+                },
+                _ => plain(),
+            }
+        }
+        ((None, None), (Some((at, line)), None)) => {
+            let above = lines.get(..at).unwrap_or_default();
+            if at != lines.len().saturating_sub(1) || in_fence(above) {
+                return plain();
+            }
+            let Some(words) = line
+                .strip_prefix(MARK_NOT_NOW)
+                .and_then(|w| one(w, QUESTION))
+            else {
+                return plain();
+            };
+            if echoed(line) {
+                return plain();
+            }
+            Said {
+                text: above.join("\n").trim().to_owned(),
+                question: None,
+                put_off: Some(words),
+            }
+        }
         _ => plain(),
     }
 }
@@ -219,6 +267,17 @@ struct Live {
     helps: Option<Instant>,
     /// Stopped while she waited for an answer of his: whether a helper is still at it hasn't been asked yet.
     asks_helps: bool,
+    /// What his Stop did to her helpers, as her door said it, and at which message of his that was.
+    count: Option<(i64, Count)>,
+    /// What kind of step she is at, and in which message's answer: for a picture, never her words. It is gone with the step.
+    step: Option<(i64, Id, Kind)>,
+}
+
+/// How many helpers a Stop ended, and how many still work for that task. `None`: nobody can say, and that is never "none".
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Count {
+    ended: Option<u32>,
+    left: Option<u32>,
 }
 
 /// The tasks, and what only this process knows about them.
@@ -266,14 +325,27 @@ struct Task {
 const TASK: &str = "SELECT t.id,t.own,t.request,t.state,t.why,t.question,t.choices,t.result,t.cut,t.touched,t.stopping,t.since,t.updated_at,u.n,u.message_id,u.run,u.words,u.at,u.allowed \
  FROM tasks t JOIN turns u ON u.task_id=t.id AND u.n=(SELECT max(n) FROM turns WHERE task_id=t.id) WHERE t.user_id=?1";
 
+/// How "put off by her" stands in the file: as an answer of hers, and why. So the table is the one it has always been, and an
+/// older app takes it for just that, an answer, with all its buttons.
+const PUT_OFF: (&str, &str) = ("ready", "put_off");
+
+/// What a task is called in here, from the two words in the file.
+fn stands(state: String, why: Option<String>) -> (String, Option<String>) {
+    if (state.as_str(), why.as_deref()) == (PUT_OFF.0, Some(PUT_OFF.1)) {
+        return ("put_off".to_owned(), None);
+    }
+    (state, why)
+}
+
 fn task(r: &Row<'_>) -> rusqlite::Result<Task> {
+    let (state, why) = stands(r.get(3)?, r.get(4)?);
     let choices: Option<String> = r.get(6)?;
     Ok(Task {
         id: r.get(0)?,
         own: r.get(1)?,
         request: r.get(2)?,
-        state: r.get(3)?,
-        why: r.get(4)?,
+        state,
+        why,
         question: r.get(5)?,
         choices: choices
             .and_then(|c| serde_json::from_str(&c).ok())
@@ -424,6 +496,46 @@ impl Tasks {
         f(held(&self.live).entry(id.to_owned()).or_default())
     }
 
+    /// One step at a time: the newest that has begun, until that one is over.
+    fn at_step(&self, id: &str, n: i64, step: Id, kind: Kind, state: &Progress) {
+        let over = matches!(state, Progress::Done | Progress::Failed);
+        let news = self.live(id, |l| {
+            let was = l.step.take().filter(|(at, ..)| *at == n);
+            let before = was.as_ref().map(|(_, _, kind)| *kind);
+            l.step = match was {
+                // Another one is over, and she is still at this.
+                Some(was) if over && was.1 != step => Some(was),
+                _ => (!over).then_some((n, step, kind)),
+            };
+            before != l.step.as_ref().map(|(_, _, kind)| *kind)
+        });
+        if news {
+            self.changed();
+        }
+    }
+
+    /// What a Stop did to her helpers. Late it comes in any case, and it is about that message of his alone: when he has
+    /// gone on since, it changes nothing. His next message is written under the same lock, so it can't come in between.
+    async fn counted(self: &Arc<Self>, id: &str, n: i64, count: Count) {
+        let (it, id) = (Arc::clone(self), id.to_owned());
+        let still = self.with(move |c| {
+            let last = "SELECT max(n) FROM turns WHERE task_id=?1";
+            let last: Option<i64> = c.query_row(last, [&id], |r| r.get(0))?;
+            if last == Some(n) {
+                it.live(&id, |l| {
+                    l.count = Some((n, count));
+                    // One that still works is asked about with every look, as any other. None does: then nobody asks any more.
+                    l.asks_helps = count.left != Some(0);
+                    l.helps = count.left.filter(|left| *left > 0).map(|_| Instant::now());
+                });
+            }
+            Ok(last == Some(n))
+        });
+        if matches!(still.await, Ok(true)) {
+            self.changed();
+        }
+    }
+
     /// A helper nobody has heard of for [`HELPS`] isn't at it any more, for all anybody knows. The page hears of that by
     /// the number: it wouldn't ask again by itself.
     fn helps_no_more(&self) {
@@ -442,9 +554,13 @@ impl Tasks {
     /// changes nothing. Touched once, nothing of hers and no answer of his stays in the file.
     async fn put(self: &Arc<Self>, id: &str, n: i64, now: Now<'_>) -> Result<(), Unkept> {
         let which = id.to_owned();
+        let (state, why) = match now.state {
+            "put_off" => (PUT_OFF.0, Some(PUT_OFF.1)),
+            state => (state, now.why),
+        };
         let (state, why, cut, touched) = (
-            now.state.to_owned(),
-            now.why.map(str::to_owned),
+            state.to_owned(),
+            why.map(str::to_owned),
             now.cut,
             now.touched,
         );
@@ -566,19 +682,22 @@ impl Tasks {
 
     /// She has said something in this task that he should see, and this process doesn't know it.
     fn lacks(&self, t: &Task) -> bool {
-        let shown = t.asks() || t.state == "ready" && t.why.as_deref() != Some("no_words");
+        let shown = t.asks()
+            || (t.state == "ready" && t.why.as_deref() != Some("no_words"))
+            || t.state == "put_off";
         let known = |l: &mut Live| {
             l.looked == Some(t.n) || l.said.as_ref().is_some_and(|(n, ..)| *n == t.n)
         };
         shown && t.touched && !self.live(&t.id, known)
     }
 
-    async fn stops(self: &Arc<Self>, id: &str, how: i64) -> Result<(), Unkept> {
+    /// It is about the message `n`. If he has gone on since, it says nothing of what is at it now.
+    async fn stops(self: &Arc<Self>, id: &str, n: i64, how: i64) -> Result<(), Unkept> {
         let id = id.to_owned();
         let done = self
             .with(move |c| {
-                c.execute("UPDATE tasks SET stopping=?2 WHERE id=?1", params![id, how])
-                    .map(|_| ())
+                let one = "UPDATE tasks SET stopping=?2 WHERE id=?1 AND ?3=(SELECT max(n) FROM turns WHERE task_id=?1)";
+                c.execute(one, params![id, how, n]).map(|_| ())
             })
             .await;
         self.changed();
@@ -817,15 +936,16 @@ impl Act {
 
 /// Whether this unlock opens her now, and whether her door has talks for tasks. Asked each time: an unlock that has run
 /// out or was taken back shows nothing, and out of reach nobody can say.
-async fn let_in(settings: &Settings, pass: &Pass) -> Result<(), Refusal> {
+async fn let_in(settings: &Settings, pass: &Pass) -> Result<bool, Refusal> {
     let _place = place(&settings.shorts).await?;
     let ask = Ask::new("status", json!({"pass": pass.secret()}));
     match only(door::once(settings, ask).await?)? {
         Event::State {
             unlocked: true,
             own: Some(true),
+            own_has,
             ..
-        } => Ok(()),
+        } => Ok(own_has.is_some_and(|all| all.iter().any(|one| one == COUNTS))),
         // The page knows this word as "her side has no tasks".
         Event::State { unlocked: true, .. } => Err(super::bad_request()),
         Event::State { .. } => Err(Refusal::code(Code::Locked)),
@@ -902,7 +1022,7 @@ pub async fn arrived(
 
 /// One task as the page gets it. Her key for its talk is never in it.
 fn told(tasks: &Tasks, t: &Task) -> Value {
-    let (mut question, mut choices) = (t.question.clone(), t.choices.clone());
+    let (mut question, mut choices, mut put_off) = (t.question.clone(), t.choices.clone(), None);
     let (mut result, mut cut, mut again) = (t.result.clone(), t.cut, false);
     tasks.live(&t.id, |l| {
         again = t.n == 1 || t.words.is_some() || l.words.contains_key(&t.n);
@@ -912,15 +1032,32 @@ fn told(tasks: &Tasks, t: &Task) -> Value {
         if let Some((q, all)) = s.question.clone().filter(|_| t.asks()) {
             (question, choices) = (Some(q), all);
         }
+        if t.state == "put_off" {
+            put_off = s.put_off.clone();
+        }
         result = Some(s.text.chars().take(RESULT).collect()).filter(|r: &String| !r.is_empty());
         cut = *c || s.text.chars().count() > RESULT;
     });
     // A Stop ends her turn, and no helper she has sent out. Whether one is still at it is said only while it is known.
     let helps = tasks.live(&t.id, |l| l.helps.is_some_and(|at| at.elapsed() < HELPS));
-    let why = t.why.as_ref().filter(|_| !t.stopped_helped() || helps);
-    let over = matches!(t.state.as_str(), "ready" | "failed" | "stopped" | "unclear");
-    json!({"task": t.id, "title": t.request, "state": t.state, "why": why, "round": t.n, "question": question, "choices": choices, "result": result, "cut": cut,
-        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed,
+    let count = tasks.live(&t.id, |l| l.count).filter(|(n, _)| *n == t.n && t.state == "stopped");
+    let count = count.map(|(_, c)| Count { left: c.left.filter(|left| *left == 0 || helps), ..c });
+    let none = count.is_some_and(|c| c.left == Some(0));
+    let why = t.why.as_ref().filter(|_| !t.stopped_helped() || helps && !none);
+    let helpers = count.map(|c| json!({"ended": c.ended, "left": c.left}));
+    // Only while somebody reads along and she works. Of the Diary not even that much, and of a kind without a name nothing.
+    let step = tasks.live(&t.id, |l| {
+        let at = l.step.as_ref().filter(|(n, ..)| l.followed && *n == t.n);
+        at.map(|(_, _, kind)| *kind)
+    });
+    let shown = t.state == "working" && !t.only_helpers();
+    let step = step.filter(|kind| shown && !matches!(kind, Kind::Diary | Kind::Tool));
+    let over = matches!(
+        t.state.as_str(),
+        "ready" | "put_off" | "failed" | "stopped" | "unclear"
+    );
+    json!({"task": t.id, "title": t.request, "state": t.state, "why": why, "round": t.n, "question": question, "choices": choices, "put_off": put_off, "result": result, "cut": cut,
+        "kept": !t.touched, "stopping": t.stopping > 0 && t.with_her() && !t.only_helpers(), "since": t.since, "updated": t.updated_at, "allowed": t.allowed, "helpers": helpers, "step": step,
         "can": {"reply": over, "stop": (t.with_her() && !t.only_helpers()) || t.asks(), "retry": again && over && t.state != "ready", "done": over}})
 }
 
@@ -985,11 +1122,12 @@ pub async fn act(
     }
     // Stop needs no unlock, so that it never fails because the hours are over. Then the page hears only that it stops.
     if let Act::Stop { write, task } = act {
-        let open = match &pass {
-            Some(pass) => let_in(settings, pass).await.is_ok(),
-            None => false,
+        let has = match &pass {
+            Some(pass) => let_in(settings, pass).await.ok(),
+            None => None,
         };
-        stop(settings, tasks, pass.as_ref(), &write, &task).await?;
+        let (open, counts) = (has.is_some(), has == Some(true));
+        stop(settings, tasks, pass.as_ref(), counts, &write, &task).await?;
         let t = tasks
             .one(&settings.account, &task)
             .await?
@@ -1056,7 +1194,10 @@ pub async fn act(
         }
         Act::Retry { write, task } => {
             let t = tasks.one(&user, &task).await?.ok_or(Not::Gone)?;
-            if !matches!(t.state.as_str(), "failed" | "stopped" | "unclear") {
+            if !matches!(
+                t.state.as_str(),
+                "failed" | "stopped" | "unclear" | "put_off"
+            ) {
                 return Err(Not::MovedOn);
             }
             let first = (t.n == 1).then(|| t.request.clone());
@@ -1077,7 +1218,7 @@ pub async fn act(
                 .with(move |c| {
                     let (tx, now) = (c.transaction()?, identity::now_ms());
                     tx.execute("INSERT INTO writes(id,task_id,at) VALUES(?1,?2,?3)", params![write, id, now])?;
-                    tx.execute("UPDATE tasks SET state='done',why=CASE WHEN why='helpers' THEN NULL ELSE why END,since=?2,updated_at=?2 WHERE id=?1 AND state<>'done'", params![id, now])?;
+                    tx.execute("UPDATE tasks SET state='done',why=CASE WHEN why IN ('helpers','put_off') THEN NULL ELSE why END,since=?2,updated_at=?2 WHERE id=?1 AND state<>'done'", params![id, now])?;
                     tx.commit()
                 })
                 .await?;
@@ -1136,7 +1277,7 @@ async fn begin(
         .await?;
     // Only now: when it couldn't be saved, her question is still there.
     tasks.live(id, |l| {
-        (l.said, l.card) = (None, None);
+        (l.said, l.card, l.step) = (None, None, None);
         if n > 1 {
             l.words.insert(n, words.clone());
         }
@@ -1159,9 +1300,11 @@ async fn stop(
     settings: &Settings,
     tasks: &Arc<Tasks>,
     pass: Option<&Pass>,
+    counts: bool,
     write: &str,
     id: &str,
 ) -> Result<(), Not> {
+    let asks = pass.filter(|_| counts);
     // An answer of his in the same moment is either there before this looks, and then its run is stopped, or it comes after
     // it and finds her question gone. Nothing is asked of her door while this is held.
     let one = tasks.begins.lock().await;
@@ -1188,15 +1331,15 @@ async fn stop(
     }
     let followed = tasks.live(&t.id, |l| l.followed);
     match t.run.clone().and_then(|r| Id::try_from(r).ok()) {
-        Some(run) => stop_run(settings, tasks, &t.id, &t.own, &run).await?,
+        Some(run) => stop_run(settings, tasks, &t.id, t.n, &t.own, &run, asks).await?,
         // She hasn't said yet that she has it. Whoever reads her answer stops it with her first word.
         None if followed => {
-            tasks.stops(&t.id, 1).await?;
+            tasks.stops(&t.id, t.n, 1).await?;
             // Or she has said it in this very moment, and whoever reads had looked just before.
             let now = tasks.one(&settings.account, id).await?;
             let run = now.filter(|now| now.n == t.n && now.with_her()).and_then(|now| now.run);
             if let Some(run) = run.and_then(|r| Id::try_from(r).ok()) {
-                stop_run(settings, tasks, &t.id, &t.own, &run).await?;
+                stop_run(settings, tasks, &t.id, t.n, &t.own, &run, asks).await?;
             }
         }
         // Nobody read along when she took it, as after a restart: her door knows the run and is asked for it now, not later
@@ -1210,32 +1353,68 @@ async fn stop(
             let now = now.filter(|now| now.n == t.n && now.with_her() && !now.only_helpers());
             let run = now.ok_or(Not::MovedOn)?.run;
             let run = run.and_then(|r| Id::try_from(r).ok()).ok_or(Refusal::Lost)?;
-            stop_run(settings, tasks, &t.id, &t.own, &run).await?;
+            stop_run(settings, tasks, &t.id, t.n, &t.own, &run, asks).await?;
         }
     }
     Ok(marked.await?)
 }
 
+/// `asks`: her door can say what became of her helpers, and this is his unlock. It says so seconds after it has taken the Stop,
+/// and he doesn't wait for that.
 async fn stop_run(
     settings: &Settings,
     tasks: &Arc<Tasks>,
     id: &str,
+    n: i64,
     own: &str,
     run: &Id,
+    asks: Option<&Pass>,
 ) -> Result<(), Refusal> {
     let _place = place(&settings.urgent).await?;
-    let ask = Ask::new("stop", json!({"own": own, "run": run}));
-    match door::first(settings, ask).await {
-        Ok(Event::Stopping { .. }) => tasks.stops(id, 2).await.map_err(|_| Refusal::Lost),
+    // Whoever listens on has a place of its own. Without one it is a Stop like any other.
+    let listens = asks.and_then(|pass| Some((pass, Arc::clone(&settings.shorts).try_acquire_owned().ok()?)));
+    let plain = json!({"own": own, "run": run});
+    let mut said = match &listens {
+        Some((pass, _)) => {
+            let fields = json!({"own": own, "run": run, "pass": pass.secret(), "helpers": true});
+            door::first_of(settings, Ask::new("stop", fields)).await
+        }
+        None => door::first_of(settings, Ask::new("stop", plain.clone())).await,
+    };
+    let refused = matches!(&said, Err(Refusal::Door { code: Code::BadRequest, .. }));
+    let counted = listens.is_some() && !refused;
+    if listens.is_some() && refused {
+        // It doesn't know the question after all, and has stopped nothing: the Stop goes out without it.
+        said = door::first_of(settings, Ask::new("stop", plain)).await;
+    }
+    match said {
+        Ok((Event::Stopping { .. }, rest)) => {
+            if let Some((_, place)) = listens.filter(|_| counted) {
+                let (tasks, id) = (Arc::clone(tasks), id.to_owned());
+                egress::spawn_in_context(async move {
+                    let _place = place;
+                    tasks.counted(&id, n, count_of(rest).await).await;
+                });
+            }
+            tasks.stops(id, n, 2).await.map_err(|_| Refusal::Lost)
+        }
         // It was over already: how it ended is what whoever reads along writes down, or what is asked for next.
         Err(Refusal::Door {
             code: Code::NotFound,
             ..
-        }) => tasks.stops(id, 0).await.map_err(|_| Refusal::Lost),
+        }) => tasks.stops(id, n, 0).await.map_err(|_| Refusal::Lost),
         other => {
-            let _ = tasks.stops(id, 0).await;
+            let _ = tasks.stops(id, n, 0).await;
             Err(other.err().unwrap_or(Refusal::Odd))
         }
+    }
+}
+
+/// The one line after `stopping`. Without it, or when it can't be read, nobody can say.
+async fn count_of(mut rest: door::Answer) -> Count {
+    match rest.next(door::SHORT).await {
+        Ok(Event::Helpers { ended, left }) => Count { ended, left },
+        _ => Count::default(),
     }
 }
 
@@ -1259,7 +1438,22 @@ impl Followed {
 
 impl Drop for Followed {
     fn drop(&mut self) {
-        self.tasks.live(&self.id, |l| l.followed = false);
+        self.tasks.live(&self.id, |l| (l.followed, l.step) = (false, None));
+    }
+}
+
+/// Like [`read`]. `stays`: this answer puts nothing off (a command was still open when it came, or she had reached her step
+/// limit). Then her `TASK-NOT-NOW:` line is a part of what she said, and nothing of it is left out.
+fn reply_said(text: &str, cut: bool, his: &[String], stays: bool) -> Said {
+    let said = read(text, cut, his);
+    if stays && said.put_off.is_some() {
+        Said {
+            text: text.trim().to_owned(),
+            question: None,
+            put_off: None,
+        }
+    } else {
+        said
     }
 }
 
@@ -1314,7 +1508,7 @@ async fn follow(
                 // He pressed Stop before she had said that she has it.
                 let asked = tasks.one(&settings.account, id).await;
                 if matches!(asked, Ok(Some(t)) if t.stopping == 1 && t.n == n) {
-                    let _ = stop_run(settings, tasks, id, own, &run).await;
+                    let _ = stop_run(settings, tasks, id, n, own, &run, None).await;
                 }
                 bare("waiting", None)
             }
@@ -1332,7 +1526,10 @@ async fn follow(
                 tasks.live(id, |l| l.card = None);
                 bare("working", None)
             }
-            Event::Step { kind, .. } => {
+            Event::Step {
+                step, kind, state, ..
+            } => {
+                tasks.at_step(id, n, step, kind, &state);
                 let first = matches!(kind, Kind::Diary) && !diary;
                 diary |= first;
                 let woke = std::mem::take(&mut asleep);
@@ -1357,11 +1554,13 @@ async fn follow(
                 code,
                 helpers,
                 diary: said,
+                clean,
                 ..
             } => {
-                tasks.live(id, |l| l.card = None);
-                diary |= said != Some(false);
-                let said = read(&text, cut, &tasks.his(id).await);
+                let open_card = tasks.live(id, |l| l.card.take().is_some());
+                diary |= !untouched(VOUCHED, said, clean);
+                let stays = open_card || code == Some(Why::Limit);
+                let said = reply_said(&text, cut, &tasks.his(id).await, stays);
                 let now = helped(helpers, ended(&result, code, said, cut, diary));
                 if now.state == "stopped" && now.why.is_some() {
                     tasks.live(id, |l| l.helps = Some(Instant::now()));
@@ -1420,11 +1619,13 @@ fn ended(result: &Ending, code: Option<Why>, said: Said, cut: bool, touched: boo
         (Ending::Completed, _) if said.question.is_some() => {
             with("needs_you", Some("question"), said)
         }
+        (Ending::Completed, _) if said.put_off.is_some() => with("put_off", None, said),
         (Ending::Completed, _) => with("ready", None, said),
         (Ending::Stopped, _) => bare("stopped", None),
         (Ending::Failed, Some(Why::Limit)) => {
             let said = Said {
                 question: None,
+                put_off: None,
                 ..said
             };
             with("ready", Some("limit"), said)
@@ -1448,7 +1649,7 @@ fn helped(helpers: Option<u32>, now: Now<'static>) -> Now<'static> {
             ..now
         };
     }
-    if helpers.is_some_and(|n| n > 0) && now.state == "ready" {
+    if helpers.is_some_and(|n| n > 0) && matches!(now.state, "ready" | "put_off") {
         Now {
             touched: now.touched,
             ..bare("working", Some("helpers"))
@@ -1544,6 +1745,10 @@ async fn still_helped(
     let there = now.why.map(|_| Instant::now());
     let fresh = tasks.live(&t.id, |l| {
         l.asks_helps = false;
+        // How many it are now. When her door names none any more, that isn't the word that none is: nobody can say.
+        if let Some((_, c)) = l.count.as_mut().filter(|(n, c)| *n == t.n && c.left != Some(0)) {
+            c.left = helpers.filter(|left| *left > 0);
+        }
         let was = std::mem::replace(&mut l.helps, there);
         was.is_some_and(|at| at.elapsed() < HELPS)
     });
@@ -1567,7 +1772,9 @@ async fn remember(
         Err(Refusal::Odd) => (None, Vec::new()),
         read => read?,
     };
-    let said = hers.map(|(text, cut)| (read(&text, cut, &his), cut));
+    // What isn't put off keeps that line of hers as a part of the answer, also when it is read again.
+    let stays = t.state != "put_off";
+    let said = hers.map(|(text, cut)| (reply_said(&text, cut, &his, stays), cut));
     tasks.live(&t.id, |l| {
         l.looked = Some(t.n);
         // What was heard since is newer.
@@ -1607,6 +1814,7 @@ async fn settle(
             message,
             helpers,
             diary: _,
+            clean: _,
         }) => (state, run, why, code, message, helpers),
         // Her door remembers a number for days: one it doesn't know so soon never got there. Later nobody can say.
         Err(Refusal::Door {
@@ -1672,7 +1880,7 @@ async fn settle(
                 Became::Answered => (Ending::Completed, None),
                 _ => (Ending::Failed, code),
             };
-            let said = read(&text, cut, &his);
+            let said = reply_said(&text, cut, &his, code == Some(Why::Limit));
             helped(helpers, ended(&how, code, said, cut, touched))
         }
         // After these she may still finish: then it becomes an answer by itself.

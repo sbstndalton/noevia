@@ -5,6 +5,7 @@ import { SurfaceLayout } from '../../../shell/SurfaceLayout';
 import { useT } from '../../../i18n';
 import '../../../i18n/nextMenu';
 import { useDoorState } from './door-state';
+import './code.css';
 
 /** Its address is #/agents/more/code. Today's Code stays at #/code, with every address into it. */
 export function NextCodePage() {
@@ -27,7 +28,7 @@ export function NextCodePage() {
         <h1 className="nx-title">{t('nextMenu.code.title')}</h1>
         <p className="nx-subtitle">{t('nextMenu.code.subtitle')}</p>
 
-        <div className="nx-group">
+        <div data-sky-glass="" className="nx-group">
           {door.status === 'on' && (
             <a className="nx-row" href={door.href} data-next-code-door="on">
               <span className="nx-mark" aria-hidden />
@@ -45,18 +46,22 @@ export function NextCodePage() {
           )}
 
           {door.status === 'off' && (
-            <div className="nx-not-yet" data-next-code-door="off">
-              <p className="nx-row-title m-0">{t('nextMenu.code.doorTitle')}</p>
-              <p className="nx-row-meta m-0">{t('nextMenu.code.doorOff')}</p>
+            <div className="nx-row nx-not-yet" data-next-code-door="off">
+              <span className="nx-mark" aria-hidden />
+              <b className="nx-row-title">{t('nextMenu.code.doorTitle')}</b>
+              <small className="nx-row-meta">{t('nextMenu.code.doorOff')}</small>
             </div>
           )}
 
           {door.status === 'error' && (
             <div className="nx-unknown" role="alert" data-next-code-door="error">
-              <p className="nx-row-title m-0">{t('nextMenu.code.doorTitle')}</p>
-              <p className="nx-row-meta m-0">{t('nextMenu.code.unknown')}</p>
-              <div className="nx-actions">
-                <button type="button" className="nx-btn" data-next-code-retry="" onClick={retryDoor}>
+              <div className="nx-row">
+                <span className="nx-mark" aria-hidden />
+                <b className="nx-row-title">{t('nextMenu.code.doorTitle')}</b>
+                <small className="nx-row-meta">{t('nextMenu.code.unknown')}</small>
+              </div>
+              <div className="nx-row-acts">
+                <button type="button" className="nx-chip" data-next-code-retry="" onClick={retryDoor}>
                   {t('nextMenu.code.retry')}
                 </button>
               </div>
