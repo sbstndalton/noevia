@@ -846,6 +846,10 @@ fn the_bind_address_must_be_one_of_this_machine_s_own() {
     );
     assert_eq!(bind::SERVER_LIMITS.max_connections, 32);
     assert_eq!(bind::SERVER_LIMITS.headers_timeout, Duration::from_secs(10));
+    assert_eq!(
+        bind::SERVER_LIMITS.client_send_timeout,
+        Duration::from_secs(15)
+    );
 }
 
 // ── listener.rs: the server and its #1876 limits ─────────────────────────────────────────────
@@ -1578,4 +1582,348 @@ async fn each_refused_or_failed_request_is_one_line_without_words_of_the_prompt_
     );
     let all = got.join("\n");
     assert!(!all.contains("private") && !all.contains(&lease.token) && !all.contains(ENGINE_KEY));
+}
+
+/// Connect to `addr` with a small TCP receive buffer so a stalled reader reliably triggers socket
+/// backpressure on loopback as well as filling `listener::CLIENT_FRAMES`.
+async fn small_buf_connect(addr: std::net::SocketAddr) -> TcpStream {
+    let sock = tokio::net::TcpSocket::new_v4().unwrap();
+    let _ = sock.set_recv_buffer_size(4096);
+    sock.connect(addr).await.unwrap()
+}
+
+fn chat_http_request(token: &str, body: &str) -> String {
+    format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn decode_http_chunked_body(raw: &[u8]) -> (String, String, bool) {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("missing HTTP header terminator");
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let mut rest = &raw[split + 4..];
+    let mut out = Vec::new();
+    let mut clean_eof = false;
+    while let Some(at) = rest.windows(2).position(|w| w == b"\r\n") {
+        let len_str = String::from_utf8_lossy(&rest[..at]);
+        let size = usize::from_str_radix(len_str.trim(), 16).unwrap_or(0);
+        rest = &rest[at + 2..];
+        if size == 0 {
+            if rest.starts_with(b"\r\n") {
+                clean_eof = true;
+            }
+            break;
+        }
+        assert!(rest.len() >= size + 2, "truncated chunk of {size} bytes");
+        out.extend_from_slice(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
+    (head, String::from_utf8_lossy(&out).to_string(), clean_eof)
+}
+
+/// L38: a stalled Code relay reader detaches within `client_send_timeout`, frees its machine
+/// turn, concurrency slot, upstream stream, and connection slot, never emits a clean final chunk,
+/// and never blocks or reorders a sibling stream on the same lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_reader_detaches_within_bound_frees_slot_and_preserves_sibling_order() {
+    let r = rig_with(|o| o.max_concurrent = 2, Fake::default());
+    let logs = Arc::clone(&r.logs);
+    let limits = bind::Limits {
+        max_connections: 2,
+        client_send_timeout: Duration::from_millis(300),
+        ..bind::SERVER_LIMITS
+    };
+    let (addr, relay, fake) = listening(r, limits).await;
+    let lease = relay.open("slow-reader-1", None, None).await.unwrap();
+
+    // 1. Open a stalled reader that sends a request and never calls `read()`.
+    let mut stalled = small_buf_connect(addr).await;
+    stalled
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if fake.turns.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fake.turns.load(Ordering::SeqCst), 1);
+    assert_eq!(fake.released.load(Ordering::SeqCst), 0);
+
+    // Push enough 16 KiB chunks to fill both TCP buffers and the CLIENT_FRAMES queue.
+    let stalled_tx = fake.senders.lock().unwrap()[0].clone();
+    let stalled_dropped = Arc::clone(&fake.dropped.lock().unwrap()[0]);
+    let pad = "s".repeat(16 * 1024);
+    for i in 0..512 {
+        let _ = stalled_tx.send(Ok(format!("data: {{\"seq\":{i},\"pad\":\"{pad}\"}}\n\n")
+            .into_bytes()));
+    }
+
+    // 2. While the stalled reader is pinned, a sibling stream on slot 2 completes in strict order.
+    let mut sibling = TcpStream::connect(addr).await.unwrap();
+    sibling
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if fake.senders.lock().unwrap().len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let sibling_tx = fake.senders.lock().unwrap().pop().unwrap();
+    for seq in 0..64u32 {
+        sibling_tx
+            .send(Ok(format!("seq={seq:03}\n").into_bytes()))
+            .unwrap();
+    }
+    drop(sibling_tx);
+    let mut sib_raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), sibling.read_to_end(&mut sib_raw))
+        .await
+        .expect("sibling stream must not be blocked by stalled reader")
+        .unwrap();
+    let (head, body, clean_eof) = decode_http_chunked_body(&sib_raw);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(clean_eof, "sibling stream must end with clean final chunk");
+    let seqs: Vec<u32> = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("seq=").and_then(|n| n.parse::<u32>().ok()))
+        .collect();
+    assert_eq!(seqs, (0..64u32).collect::<Vec<_>>());
+
+    // 3. Wait for the stalled reader to detach within `client_send_timeout` + slack.
+    let detached = tokio::time::timeout(Duration::from_secs(3), async {
+        while !(fake.released.load(Ordering::SeqCst) >= 2
+            && stalled_dropped.load(Ordering::SeqCst))
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        detached.is_ok(),
+        "stalled reader must detach and free slot+upstream promptly (released={}, dropped={})",
+        fake.released.load(Ordering::SeqCst),
+        stalled_dropped.load(Ordering::SeqCst)
+    );
+    drop(stalled_tx);
+
+    // 4. Stalled client socket must close without a clean final chunk terminator.
+    let mut stalled_buf = Vec::new();
+    let closed =
+        tokio::time::timeout(Duration::from_secs(2), stalled.read_to_end(&mut stalled_buf)).await;
+    assert!(closed.is_ok(), "stalled client socket was not closed");
+    assert!(
+        !stalled_buf.windows(5).any(|w| w == b"0\r\n\r\n"),
+        "stalled detach must never look like a complete response"
+    );
+
+    // 5. Both concurrency and connection slots are free: two new parallel streams succeed.
+    let mut after = TcpStream::connect(addr).await.unwrap();
+    after
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if fake.turns.load(Ordering::SeqCst) >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fake.turns.load(Ordering::SeqCst), 3);
+    fake.senders.lock().unwrap().clear();
+    let mut after_raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), after.read_to_end(&mut after_raw))
+        .await
+        .unwrap()
+        .unwrap();
+    let (head, _, clean_eof) = decode_http_chunked_body(&after_raw);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(clean_eof);
+
+    let recorded: Vec<String> = logs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::stringify(e).unwrap())
+        .collect();
+    assert!(
+        recorded.iter().any(|l| l.contains(r#""event":"relay.failed""#)
+            && l.contains(r#""taskId":"slow-reader-1""#)
+            && l.contains(r#""code":"slowReader""#)),
+        "expected relay.failed slowReader log: {recorded:?}"
+    );
+    assert!(recorded.iter().all(|l| !l.contains(&lease.token)));
+    lease.close();
+}
+
+/// L38: even with fewer than `CLIENT_FRAMES` chunks (so the channel is not full), a stalled
+/// reader whose TCP write stalls still detaches via `TimedWriteStream` and frees its slot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_reader_with_few_large_chunks_detaches_via_write_timeout() {
+    let r = rig_with(|o| o.max_concurrent = 1, Fake::default());
+    let logs = Arc::clone(&r.logs);
+    let limits = bind::Limits {
+        max_connections: 1,
+        client_send_timeout: Duration::from_millis(250),
+        ..bind::SERVER_LIMITS
+    };
+    let (addr, relay, fake) = listening(r, limits).await;
+    let lease = relay.open("slow-large-1", None, None).await.unwrap();
+
+    let mut stalled = small_buf_connect(addr).await;
+    stalled
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if fake.turns.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let tx = fake.senders.lock().unwrap()[0].clone();
+    let dropped = Arc::clone(&fake.dropped.lock().unwrap()[0]);
+    // 6 chunks (< CLIENT_FRAMES = 16) of 1 MiB each: fills TCP send buffer without filling mpsc.
+    let big = vec![b'B'; 1024 * 1024];
+    for _ in 0..6 {
+        let _ = tx.send(Ok(big.clone()));
+    }
+
+    let detached = tokio::time::timeout(Duration::from_secs(3), async {
+        while !(fake.released.load(Ordering::SeqCst) == 1 && dropped.load(Ordering::SeqCst)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        detached.is_ok(),
+        "few-large-chunks stalled reader must detach via write timeout"
+    );
+    drop(tx);
+
+    let mut stalled_buf = Vec::new();
+    let closed =
+        tokio::time::timeout(Duration::from_secs(2), stalled.read_to_end(&mut stalled_buf)).await;
+    assert!(closed.is_ok());
+    assert!(!stalled_buf.windows(5).any(|w| w == b"0\r\n\r\n"));
+
+    let recorded: Vec<String> = logs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::stringify(e).unwrap())
+        .collect();
+    assert!(
+        recorded.iter().any(|l| l.contains(r#""event":"relay.failed""#)
+            && l.contains(r#""taskId":"slow-large-1""#)
+            && l.contains(r#""code":"slowReader""#)),
+        "expected slowReader log: {recorded:?}"
+    );
+    lease.close();
+}
+
+/// L38: neither a slow-but-reading client (progressing faster than `client_send_timeout`) nor a
+/// slow upstream model (pausing longer than `client_send_timeout` between tokens) is dropped, and
+/// both preserve strict FIFO output order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_but_reading_client_and_slow_upstream_are_not_dropped() {
+    let r = rig();
+    let logs = Arc::clone(&r.logs);
+    let limits = bind::Limits {
+        client_send_timeout: Duration::from_millis(350),
+        ..bind::SERVER_LIMITS
+    };
+    let (addr, relay, fake) = listening(r, limits).await;
+    let lease = relay.open("slow-ok-1", None, None).await.unwrap();
+
+    // (a) Slow-but-reading client across > CLIENT_FRAMES chunks.
+    let mut reader = small_buf_connect(addr).await;
+    reader
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if fake.turns.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let tx = fake.senders.lock().unwrap().pop().unwrap();
+    let pad = "r".repeat(16 * 1024);
+    for seq in 0..24u32 {
+        tx.send(Ok(format!("seq={seq:03}|{pad}\n").into_bytes()))
+            .unwrap();
+    }
+    drop(tx);
+    let mut raw_a = Vec::new();
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let n = tokio::time::timeout(Duration::from_secs(3), reader.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        if n == 0 {
+            break;
+        }
+        raw_a.extend_from_slice(&buf[..n]);
+    }
+    let (head, body, clean_eof) = decode_http_chunked_body(&raw_a);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(clean_eof, "slow-but-reading client must receive clean EOF");
+    let seqs: Vec<u32> = body
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("seq=")
+                .and_then(|rest| rest.split('|').next())
+                .and_then(|n| n.parse::<u32>().ok())
+        })
+        .collect();
+    assert_eq!(seqs, (0..24u32).collect::<Vec<_>>());
+
+    // (b) Slow upstream (model thinking 550 ms > 350 ms client_send_timeout) while client reads.
+    let mut reader_b = TcpStream::connect(addr).await.unwrap();
+    reader_b
+        .write_all(chat_http_request(&lease.token, r#"{"stream":true}"#).as_bytes())
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if fake.turns.load(Ordering::SeqCst) == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let tx_b = fake.senders.lock().unwrap().pop().unwrap();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        let _ = tx_b.send(Ok(b"after-think\n".to_vec()));
+    });
+    let mut raw_b = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), reader_b.read_to_end(&mut raw_b))
+        .await
+        .unwrap()
+        .unwrap();
+    let (head_b, body_b, clean_eof_b) = decode_http_chunked_body(&raw_b);
+    assert!(head_b.starts_with("HTTP/1.1 200"), "{head_b}");
+    assert!(clean_eof_b, "slow upstream must not trigger slowReader");
+    assert!(body_b.contains("after-think"), "{body_b}");
+
+    let recorded: Vec<String> = logs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| wtf16::stringify(e).unwrap())
+        .collect();
+    assert!(
+        recorded.iter().all(|l| !l.contains("slowReader")),
+        "neither healthy reader should log slowReader: {recorded:?}"
+    );
+    lease.close();
 }

@@ -1,14 +1,16 @@
 //! `startEngineRelayFromEnv`'s server (#1876): HTTP/1.1 on one address, the relay's handler behind
 //! it, and the limits that keep slow or token-less connections from pinning it: the request head
 //! within `headers_timeout`, the whole request body within `request_timeout`, at most
-//! `max_connections` open (a connection over the limit is closed at once). Every JSON answer carries
-//! `Content-Length` and `Cache-Control: no-store`; a relayed answer streams with the machine's
-//! status and content type. A [`Reply::Cut`] (the lease closed) drops the connection without an
-//! answer, and so does a cut in the middle of a relayed answer.
+//! `max_connections` open (a connection over the limit is closed at once), and a stalled response
+//! reader detached after `client_send_timeout` so it cannot pin the relay slot, native machine
+//! turn, or upstream engine. Every JSON answer carries `Content-Length` and
+//! `Cache-Control: no-store`; a relayed answer streams with the machine's status and content type.
+//! A [`Reply::Cut`] (the lease closed) drops the connection without an answer, and so does a cut
+//! or slow-reader detach in the middle of a relayed answer.
 use crate::bind::Limits;
-use crate::{BodyFail, BodySource, Chunk, Machines, Relay, Reply, Request};
+use crate::{BodyFail, BodySource, Chunk, Machines, Relay, Relayed, Reply, Request};
 use bytes::Bytes;
-use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full, StreamBody};
+use http_body_util::{combinators::UnsyncBoxBody, BodyExt, Full};
 use hyper::body::{Frame, Incoming};
 use hyper::header::{HeaderValue, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use hyper::server::conn::http1;
@@ -16,15 +18,27 @@ use hyper::service::service_fn;
 use hyper::{Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, Semaphore};
+use tokio_util::sync::CancellationToken;
+
+/// Frames buffered for a client that is still reading but temporarily slow (matches chat's
+/// `chat_detach::CLIENT_FRAMES`).
+pub const CLIENT_FRAMES: usize = 16;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Body = UnsyncBoxBody<Bytes, Error>;
+type FrameItem = Result<Frame<Bytes>, Error>;
 
-/// The lease closed while the request was in flight: the connection goes, with no answer.
+/// The lease closed (or the client stalled) while the request was in flight: the connection goes,
+/// with no answer or clean final chunk.
 #[derive(Debug)]
 struct Cut;
 
@@ -35,6 +49,207 @@ impl std::fmt::Display for Cut {
 }
 
 impl std::error::Error for Cut {}
+
+/// Wraps a client `TcpStream` with a per-write progress bound: if `poll_write` / `poll_write_vectored`
+/// / `poll_flush` / `poll_shutdown` stays `Pending` without making forward progress for `timeout`,
+/// it fails the socket with `TimedOut` so hyper tears down the wedged connection and releases its
+/// response body and connection slot. Any write progress clears the timer; idle reads (including
+/// slow upstream generation) are untouched.
+struct TimedWriteStream {
+    inner: TcpStream,
+    timeout: Duration,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+    timed_out: Arc<AtomicBool>,
+}
+
+impl TimedWriteStream {
+    fn new(inner: TcpStream, timeout: Duration, timed_out: Arc<AtomicBool>) -> Self {
+        Self {
+            inner,
+            timeout,
+            deadline: None,
+            timed_out,
+        }
+    }
+
+    fn poll_bounded<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        res: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        match res {
+            Poll::Ready(out) => {
+                self.deadline = None;
+                Poll::Ready(out)
+            }
+            Poll::Pending => {
+                let deadline = self
+                    .deadline
+                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(self.timeout)));
+                if deadline.as_mut().poll(cx).is_ready() {
+                    self.deadline = None;
+                    self.timed_out.store(true, Ordering::Release);
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "stalled client write",
+                    )));
+                }
+                Poll::Pending
+            }
+        }
+    }
+}
+
+impl AsyncRead for TimedWriteStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for TimedWriteStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let res = Pin::new(&mut this.inner).poll_write(cx, buf);
+        this.poll_bounded(cx, res)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let res = Pin::new(&mut this.inner).poll_write_vectored(cx, bufs);
+        this.poll_bounded(cx, res)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let res = Pin::new(&mut this.inner).poll_flush(cx);
+        this.poll_bounded(cx, res)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let res = Pin::new(&mut this.inner).poll_shutdown(cx);
+        this.poll_bounded(cx, res)
+    }
+}
+
+/// The client's side of a pumped relay stream: preserves exact FIFO chunk order and fails closed
+/// without a clean EOF if the pump cuts the stream.
+struct ClientBody {
+    rx: mpsc::Receiver<FrameItem>,
+    cut: CancellationToken,
+}
+
+impl hyper::body::Body for ClientBody {
+    type Data = Bytes;
+    type Error = Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<FrameItem>> {
+        if self.cut.is_cancelled() {
+            return Poll::Ready(Some(Err(Box::new(Cut) as Error)));
+        }
+        self.rx.poll_recv(cx)
+    }
+}
+
+/// Pump chunks from `relayed` into the client's bounded `mpsc` queue in strict FIFO order.
+/// Detaches a stalled reader after `send_timeout` once the buffer fills (matching `chat_detach`),
+/// immediately dropping `relayed` (freeing the upstream stream, concurrency slot, and machine
+/// turn) and cancelling `conn_cut` so hyper closes the socket without a clean final chunk.
+async fn pump<M: Machines>(
+    mut relayed: Relayed<M::Upstream>,
+    tx: mpsc::Sender<FrameItem>,
+    send_timeout: Duration,
+    conn_cut: CancellationToken,
+    write_timed_out: Arc<AtomicBool>,
+) {
+    let cancel = relayed.cancel_token();
+    let deadline_at = relayed.deadline();
+    let mut cut = false;
+    loop {
+        let chunk = tokio::select! {
+            biased;
+            () = tx.closed() => {
+                if write_timed_out.load(Ordering::Acquire) {
+                    relayed.note_failed("slowReader");
+                }
+                break;
+            }
+            chunk = relayed.next() => chunk,
+        };
+        match chunk {
+            Chunk::Data(d) => {
+                let frame = Ok(Frame::data(Bytes::from(d)));
+                match tx.try_send(frame) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        if write_timed_out.load(Ordering::Acquire) {
+                            relayed.note_failed("slowReader");
+                        }
+                        break;
+                    }
+                    Err(mpsc::error::TrySendError::Full(frame)) => {
+                        let send = tx.send(frame);
+                        tokio::pin!(send);
+                        let stall = tokio::time::sleep(send_timeout);
+                        tokio::pin!(stall);
+                        let deadline = tokio::time::sleep_until(deadline_at);
+                        tokio::pin!(deadline);
+                        tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => {
+                                cut = true;
+                                break;
+                            }
+                            sent = &mut send => {
+                                if sent.is_err() {
+                                    if write_timed_out.load(Ordering::Acquire) {
+                                        relayed.note_failed("slowReader");
+                                    }
+                                    break;
+                                }
+                            }
+                            () = &mut stall => {
+                                relayed.note_failed("slowReader");
+                                cut = true;
+                                break;
+                            }
+                            () = &mut deadline => {
+                                relayed.note_failed("answerCut");
+                                cut = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            Chunk::End => break,
+            Chunk::Cut => {
+                cut = true;
+                break;
+            }
+        }
+    }
+    drop(relayed);
+    if cut {
+        conn_cut.cancel();
+    }
+}
 
 /// The request body as hyper gives it, read whole within the request's time.
 struct ReqBody {
@@ -88,6 +303,8 @@ async fn answer<M: Machines>(
     relay: &Relay<M>,
     req: hyper::Request<Incoming>,
     limits: Limits,
+    conn_cut: CancellationToken,
+    write_timed_out: Arc<AtomicBool>,
 ) -> Result<Response<Body>, Cut> {
     let (parts, body) = req.into_parts();
     let request = Request {
@@ -110,15 +327,15 @@ async fn answer<M: Machines>(
             let status = StatusCode::from_u16(relayed.status()).unwrap_or(StatusCode::BAD_GATEWAY);
             let ctype = HeaderValue::from_str(relayed.content_type())
                 .unwrap_or_else(|_| HeaderValue::from_static("application/json"));
-            let frames = futures_util::stream::unfold(Some(relayed), |state| async move {
-                let mut relayed = state?;
-                match relayed.next().await {
-                    Chunk::Data(d) => Some((Ok(Frame::data(Bytes::from(d))), Some(relayed))),
-                    Chunk::End => None,
-                    Chunk::Cut => Some((Err(Box::new(Cut) as Error), None)),
-                }
-            });
-            let mut res = Response::new(BodyExt::boxed_unsync(StreamBody::new(frames)));
+            let (tx, rx) = mpsc::channel(CLIENT_FRAMES);
+            tokio::spawn(pump::<M>(
+                relayed,
+                tx,
+                limits.client_send_timeout,
+                conn_cut.clone(),
+                write_timed_out,
+            ));
+            let mut res = Response::new(BodyExt::boxed_unsync(ClientBody { rx, cut: conn_cut }));
             *res.status_mut() = status;
             res.headers_mut().insert(CONTENT_TYPE, ctype);
             res.headers_mut()
@@ -154,16 +371,33 @@ pub async fn serve<M: Machines>(
         let relay = Arc::clone(&relay);
         tokio::spawn(async move {
             let _slot = slot;
-            let service = service_fn(move |req| {
-                let relay = Arc::clone(&relay);
-                async move { answer(&relay, req, limits).await }
+            let conn_cut = CancellationToken::new();
+            let write_timed_out = Arc::new(AtomicBool::new(false));
+            let service = service_fn({
+                let conn_cut = conn_cut.clone();
+                let write_timed_out = Arc::clone(&write_timed_out);
+                move |req| {
+                    let relay = Arc::clone(&relay);
+                    let conn_cut = conn_cut.clone();
+                    let write_timed_out = Arc::clone(&write_timed_out);
+                    async move { answer(&relay, req, limits, conn_cut, write_timed_out).await }
+                }
             });
-            let _ = http1::Builder::new()
+            let io = TokioIo::new(TimedWriteStream::new(
+                stream,
+                limits.client_send_timeout,
+                write_timed_out,
+            ));
+            let conn = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(limits.headers_timeout)
                 .keep_alive(true)
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
+                .serve_connection(io, service);
+            tokio::select! {
+                biased;
+                () = conn_cut.cancelled() => {}
+                _ = conn => {}
+            }
         });
     }
 }
