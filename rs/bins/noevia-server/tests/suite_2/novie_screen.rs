@@ -305,7 +305,7 @@ async fn door_closed_missing_late_or_unreachable_matches_silent_on_both_lines() 
     let data = tempfile::tempdir().unwrap();
     accounts(data.path());
     let her = computer().await;
-    let hand = hand().await;
+    let hand = made_up_hand(KEY).await;
     let (state_file, path) = write_door(
         data.path(),
         serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": false}}),
@@ -316,7 +316,7 @@ async fn door_closed_missing_late_or_unreachable_matches_silent_on_both_lines() 
         data.path(),
         Some(her.at),
         &pin(),
-        Some(hand.at.port()),
+        Some(hand.port),
         &[
             ("PATH", &path),
             ("NOEVIA_NOVIE_TAB", "1"),
@@ -409,7 +409,7 @@ async fn door_closed_missing_late_or_unreachable_matches_silent_on_both_lines() 
         data.path(),
         Some(her.at),
         &pin(),
-        Some(hand.at.port()),
+        Some(hand.port),
         &[("NOEVIA_NOVIE_TAB", "0")],
     )
     .await;

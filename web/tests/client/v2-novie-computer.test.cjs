@@ -89,10 +89,10 @@ test('a computer that does not answer says so, since when, and the page comes ba
     await d.act(() => views[1].line.say(2));
     assert.equal(d.q('[role=status]').textContent, "Live. You're watching.");
     assert.equal(d.q('.her-screen-off'), null);
-    // The hour is over: at once, without calling it a failure.
+    // Every close (including 4005) uses the same backoff and shows the same off state.
     await d.act(() => views[1].line.shut(4005));
+    assert.equal(d.q('.her-screen-off b').textContent, 'The connection was lost');
     await until(d, views, 3);
-    assert.equal(d.q('[role=status]').textContent, 'Connecting to her computer…');
     // And a line that says so again and again is not asked in a hurry.
     await d.act(() => views[2].line.shut(4005));
     assert.equal(d.q('.her-screen-off b').textContent, 'The connection was lost');
