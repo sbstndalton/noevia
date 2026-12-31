@@ -33,6 +33,7 @@ import {
   keptTurnOf,
   patchChatStreamReply,
   releaseChatViewer,
+  replaceChatStreamMessages,
   retainChatViewer,
   takeSavedCopy,
   saveShown,
