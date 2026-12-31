@@ -186,8 +186,7 @@ test('shouldPollWhileHidden keeps the Tasks count fresh once a minute only insid
     write: false,
   });
   const mod = { exports: {} };
-  const fakeRequire = (id) => (id === 'react' ? { useEffect() {} } : require(id));
-  new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(fakeRequire, mod, mod.exports);
+  new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(require, mod, mod.exports);
   const { shouldPollWhileHidden, ASKS_MS } = mod.exports;
 
   assert.equal(shouldPollWhileHidden('hidden', 'strip'), true);
