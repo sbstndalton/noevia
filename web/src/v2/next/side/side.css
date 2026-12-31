@@ -395,9 +395,11 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   border: 0;
 }
 .nx-side-stop-line .nav-i {
+  align-items: center;
   justify-content: flex-start;
   gap: 10px;
   width: 100%;
+  height: auto;
   min-height: 40px;
   padding: 6px 10px;
   border-radius: var(--nx-radius-chip);
@@ -406,7 +408,22 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   color: var(--danger);
   font-size: 0.9375rem;
   font-weight: 500;
+  line-height: 1.25;
   text-align: start;
+  white-space: normal;
+}
+/* Beat tokens.css `.nav-i > span:not(.badge):not(.avatar)` nowrap/ellipsis so long labels wrap instead of cutting. */
+.nx-side-shell .nx-side-stop-line .nav-i > span:not(.badge):not(.avatar) {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+  line-height: 1.25;
+}
+[data-shell="phone"] .nx-side-stop-line .nav-i {
+  min-height: 48px;
 }
 .nx-side-stop-line .nav-i > .i {
   width: 18px;
