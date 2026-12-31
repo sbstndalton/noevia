@@ -33,10 +33,13 @@ import '../../../i18n/next';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import { CodeThreadsSearchGroup, useCodeSearchStatus } from '../../code/lights-ui';
+import { consumeSearchFocus, hasSearchFocusRequest } from './focus';
 import '../menu.css';
 import './search.css';
 
+const DEFAULT_PLACES: Place[] = ['agents', 'chat', 'diary', 'projects', 'assistants', 'engine'];
 const QUICK_PLACES: Place[] = ['agents', 'chat', 'diary', 'projects', 'assistants', 'engine', 'spaces'];
+const MAX_RECENT = 8;
 const MAX_CHATS = 12;
 const MAX_PROJECTS = 6;
 const MAX_ARCHIVED = 6;
@@ -81,15 +84,37 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
-  // Focus the field on Ctrl/Cmd+K while on this page (no stopPropagation: AppShell's CommandPalette is handled by f7a69c99).
+  // Focus the field on Ctrl/Cmd+K while on this page, or when arriving from Cmd/Ctrl+K (even after lazy load or while still fetching).
   useEffect(() => {
+    let timer: number | undefined;
+    const tryFocus = () => {
+      if (!hasSearchFocusRequest()) return;
+      if (document.querySelector('[data-settings-modal]')) {
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          timer = undefined;
+          if (!document.querySelector('[data-settings-modal]') && inputRef.current && consumeSearchFocus()) {
+            inputRef.current.focus();
+          }
+        }, 0);
+        return;
+      }
+      if (inputRef.current && consumeSearchFocus()) inputRef.current.focus();
+    };
+    tryFocus();
+    const onHash = () => tryFocus();
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
       e.preventDefault();
       inputRef.current?.focus();
     };
+    window.addEventListener('hashchange', onHash);
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   const { q, cut } = searchQuery(query);
@@ -171,6 +196,15 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
       href: '#/chat',
       run: () => go('chat'),
     };
+    const newTaskHits: Hit[] = !novie && surfaceVisible('agents', facts)
+      ? [{
+        key: 'new-task',
+        label: t('rail.agent.newTask'),
+        kindLabel: t('nextMenu.search.kindPlace'),
+        href: '#/agents',
+        run: () => go('agents'),
+      }]
+      : [];
     const settingsRootHit: Hit = {
       key: 'settings',
       label: t('common.settings'),
@@ -197,7 +231,28 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
       out.push({ id: kind, label, items: [...items.slice(0, shown), ...moreRow] });
     };
 
-    if (!q) return [[], false];
+    if (!q) {
+      const jump: Hit[] = [
+        newChatHit,
+        ...newTaskHits,
+        // Places may include "Diary" as a destination, never any Diary content.
+        ...DEFAULT_PLACES.filter((id) => surfaceVisible(id, facts)).map((id): Hit => ({
+          key: `place:${id}`,
+          label: names.place(id),
+          kindLabel: t('nextMenu.search.kindPlace'),
+          href: `#/${id}`,
+          run: () => go(id),
+        })),
+        settingsRootHit,
+      ];
+      out.push({ id: 'goto', label: t('rail.goTo'), items: jump });
+      const recent = [...liveChats]
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        .slice(0, MAX_RECENT)
+        .map(chatHit);
+      if (recent.length) out.push({ id: 'recent', label: t('rail.recent'), items: recent });
+      return [out, false];
+    }
 
     const has = (s: string | undefined) => searchText(s || '').includes(textQuery);
     const chatMatches = (c: (typeof chats)[number]) =>
@@ -234,7 +289,7 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
       add('projects', t('nextMenu.search.groupProjects'), projects.filter((p) => !p.archived && has(p.name)).map((p) => projectHit(p)), MAX_PROJECTS, (n) => t.plural('rail.moreProjects', n));
 
       // Places may include "Diary" as a destination, never any Diary content.
-      const actions = textQuery.length >= 2 ? [newChatHit, settingsRootHit].filter((i) => i.label.toLowerCase().includes(textQuery)) : [];
+      const actions = textQuery.length >= 2 ? [newChatHit, ...newTaskHits, settingsRootHit].filter((i) => i.label.toLowerCase().includes(textQuery)) : [];
       const dest = destinationHits(textQuery, places, settingsPages, names).map((d): Hit =>
         d.kind === 'place'
           ? { key: `place:${d.id}`, label: d.label, kindLabel: t('nextMenu.search.kindPlace'), href: `#/${d.id}`, run: () => go(d.id) }
@@ -279,9 +334,9 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
   const flat = groups.flatMap((g) => g.items);
   const safeActive = Math.min(active, Math.max(0, flat.length - 1));
   useEffect(() => {
-    if (!q || !flat.length) return;
+    if (!moved || !flat.length) return;
     listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
-  }, [q, safeActive, flat.length]);
+  }, [moved, safeActive, flat.length]);
 
   const failures = [
     workspaceError,
@@ -319,16 +374,16 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
             className="nx-box-input nxm-find-input"
             data-next-search-input=""
             role="combobox"
-            aria-expanded={!!q && flat.length > 0}
+            aria-expanded={flat.length > 0}
             aria-controls="next-search-results"
-            aria-activedescendant={q && flat.length ? `next-search-opt-${safeActive}` : undefined}
+            aria-activedescendant={flat.length ? `next-search-opt-${safeActive}` : undefined}
             aria-label={t('nextMenu.search.label')}
             placeholder={t('nextMenu.search.placeholder')}
             value={query}
             onChange={(e) => { setQuery(e.target.value); setActive(0); setMoved(false); }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (!q || !flat.length) return;
+              if (!flat.length) return;
               if (e.key === 'ArrowDown') { e.preventDefault(); setMoved(true); setActive((safeActive + 1) % flat.length); }
               else if (e.key === 'ArrowUp') { e.preventDefault(); setMoved(true); setActive((safeActive - 1 + flat.length) % flat.length); }
               else if (e.key === 'Enter') { e.preventDefault(); choose(flat[safeActive]); }
@@ -348,7 +403,7 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
           </div>
         )}
 
-        {pending && <p className="nx-empty" role="status" data-next-search-pending="">{t('nextMenu.search.searching')}</p>}
+        {pending && !!q && <p className="nx-empty" role="status" data-next-search-pending="">{t('nextMenu.search.searching')}</p>}
 
         {!pending && q && flat.length === 0 && codeStatus.count === 0 && failures.length === 0 && !codeStatus.error && (
           <p className="nx-reply" role="status" data-next-search-empty="">
@@ -364,7 +419,7 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
           <p className="nx-empty" role="status" data-next-search-archived-skipped="">{t('rail.archivedFilesSkipped')}</p>
         )}
 
-        {q && (
+        {groups.length > 0 && (
           <div id="next-search-results" ref={listRef} role="listbox" aria-label={t('nextMenu.search.title')} data-moved={moved ? '' : undefined}>
           {groups.map((g) => (
             <div key={g.id} role="group" aria-label={g.label}>
@@ -425,6 +480,8 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
           ))}
           </div>
         )}
+
+        {pending && !q && <p className="nx-empty" role="status" data-next-search-pending="">{t('nextMenu.search.searching')}</p>}
 
         {!tagQuery && textQuery && <CodeThreadsSearchGroup query={textQuery} />}
 
