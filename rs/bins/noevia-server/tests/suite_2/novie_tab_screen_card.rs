@@ -428,19 +428,19 @@ async fn card_wrong_task_refused_and_lock_cuts_immediately() {
     let conn = Connection::open(&db_path).unwrap();
     conn.execute_batch(
         "PRAGMA user_version = 1;
-CREATE TABLE tasks (
+CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY, user_id TEXT NOT NULL, own TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('waiting','working','needs_you','ready','checking','unclear','failed','stopped','done')),
   why TEXT, question TEXT, choices TEXT, result TEXT, cut INTEGER NOT NULL DEFAULT 0,
   touched INTEGER NOT NULL DEFAULT 0, stopping INTEGER NOT NULL DEFAULT 0,
   since INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
-CREATE TABLE turns (
+CREATE TABLE IF NOT EXISTS turns (
   task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, n INTEGER NOT NULL,
   message_id TEXT NOT NULL UNIQUE, run TEXT, words TEXT, at INTEGER NOT NULL,
   PRIMARY KEY (task_id, n)
 );
-CREATE TABLE writes (
+CREATE TABLE IF NOT EXISTS writes (
   id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, at INTEGER NOT NULL
 );",
     )

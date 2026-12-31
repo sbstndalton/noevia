@@ -102,12 +102,23 @@ async function runSize(browser, cfg) {
 
     // 4. Her place: memory_percent absent draws nothing; present draws meter; German 200% fits.
     await page.goto(`${base}/ui-v2.html?front=next#/workspace/novies-place`, { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(500);
+    await page.locator('.nx-place-head').waitFor({ timeout: 10000 });
     check(await page.locator('[data-next-memory-percent]').count() === 0, `${cfg.name}: memory percent absent when door omits it`);
 
     await door(base, { memoryPercent: 42 });
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.locator('[data-next-memory-percent="42"]').waitFor({ timeout: 10000 });
+    try {
+      await page.locator('[data-next-memory-percent="42"]').waitFor({ timeout: 10000 });
+    } catch (e) {
+      const diag = await page.evaluate(() => ({
+        hash: location.hash,
+        hasMem: document.querySelectorAll('[data-next-memory-percent]').length,
+        memVal: document.querySelector('[data-next-memory-percent]')?.getAttribute('data-next-memory-percent'),
+        text: document.body.innerText.slice(0, 200),
+      }));
+      console.log('DIAG', JSON.stringify(diag));
+      throw e;
+    }
     check(await page.locator('[data-memory-value]').innerText() === '42%', `${cfg.name}: memory percent displays 42%`);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(overflow <= 1, `${cfg.name}: no horizontal overflow on Her place`, { overflow });
