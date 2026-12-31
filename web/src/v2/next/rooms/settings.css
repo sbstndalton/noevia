@@ -35,22 +35,21 @@ html[data-front="next"] [data-settings-modal] [data-settings-back]:hover {
 /* ── Page frame (desktop pane, phone full-page Settings over dots, and headless side-bar host) ── */
 html[data-front="next"] [data-settings-page] {
   max-width: min(100%, 1040px);
-  padding-inline: max(16px, env(safe-area-inset-left, 0px));
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
 }
 @media (min-width: 900px) {
   html[data-front="next"] [data-settings-page] {
     grid-template-columns: 248px minmax(0, 1fr);
     gap: 20px 32px;
     padding: 20px 24px 28px;
+    padding-left: max(24px, env(safe-area-inset-left, 0px));
+    padding-right: max(24px, env(safe-area-inset-right, 0px));
   }
   html[data-front="next"] [data-settings-page].settings-headless {
     grid-template-columns: minmax(0, 1fr);
     max-width: min(100%, 760px);
   }
-}
-html[data-front="next"] [data-settings-page] {
-  padding-left: max(16px, env(safe-area-inset-left, 0px));
-  padding-right: max(16px, env(safe-area-inset-right, 0px));
 }
 html[data-front="next"] .nxm-ground [data-settings-page] {
   padding-top: 8px;

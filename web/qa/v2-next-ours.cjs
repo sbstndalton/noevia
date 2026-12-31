@@ -254,6 +254,13 @@ async function walk(browser, at, phone) {
         });
         check(dupH1.w <= 1 && dupH1.h <= 1 && dupH1.text.length > 0, 'phone: duplicate Appearance h1 is visually hidden yet accessible', dupH1);
       }
+      if (!phone && shot === 'settings-appearance') {
+        const pad = await page.locator('[data-settings-page]').evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return { left: parseFloat(cs.paddingLeft), right: parseFloat(cs.paddingRight) };
+        });
+        check(pad.left >= 24 && pad.right >= 24, 'computer: settings page keeps >= 24px side padding', pad);
+      }
       if (shot === 'settings-account') {
         const acct = page.locator('[data-settings-section="account"]');
         check((await acct.count()) > 0, `${at}: account section present`);
