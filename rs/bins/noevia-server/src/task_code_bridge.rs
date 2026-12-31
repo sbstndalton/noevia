@@ -1182,7 +1182,7 @@ pub async fn start_linked_code_task(
     authn: &server_auth::Identity,
     svc: &Arc<Service>,
     input: StartLinkedCodeInput,
-) -> Result<StartedLinkedCodeRun, Response<Body>> {
+) -> Result<StartedLinkedCodeRun, Box<Response<Body>>> {
     let user = authn.user.id.as_str().to_owned();
 
     // 1. Diary taint hard refusal
@@ -1195,56 +1195,56 @@ pub async fn start_linked_code_task(
     )
     .await
     {
-        return Err(refused);
+        return Err(Box::new(refused));
     }
 
     // 2. Person browser-session wall (refuses device & service tokens with 403)
     if let Err(rej) = require_person_session_for_code_task(authn) {
-        return Err(rej.into_response());
+        return Err(Box::new(rej.into_response()));
     }
 
     // 3. CodeHarness feature & caller authorization (exact code_routes gate)
     let admin = authn.user.role == server_auth::Role::Admin;
     match task_routes::code_flag(app, &user, admin).await {
-        None => return Err(task_routes::unreachable()),
+        None => return Err(Box::new(task_routes::unreachable())),
         Some(task_routes::Facts::Off) => {
-            return Err(reply::error(
+            return Err(Box::new(reply::error(
                 StatusCode::NOT_FOUND,
                 "Code mode is not enabled on this server.",
                 true,
-            ))
+            )))
         }
         Some(task_routes::Facts::Member) => {
-            return Err(reply::error(
+            return Err(Box::new(reply::error(
                 StatusCode::FORBIDDEN,
                 "Administrator required",
                 true,
-            ))
+            )))
         }
         Some(task_routes::Facts::Admin(_)) => {
-            return Err(reply::error(
+            return Err(Box::new(reply::error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Code service unavailable",
                 true,
-            ))
+            )))
         }
         Some(task_routes::Facts::Front) => {}
     }
 
     if task_routes::no_code_for(&input.project_id) {
-        return Err(reply::error(
+        return Err(Box::new(reply::error(
             StatusCode::NOT_FOUND,
             "project not found",
             true,
-        ));
+        )));
     }
 
     let Some(data_dir) = app.config.data_dir.clone() else {
-        return Err(reply::error(
+        return Err(Box::new(reply::error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Data directory not configured",
             true,
-        ));
+        )));
     };
 
     let record = {
@@ -1256,34 +1256,34 @@ pub async fn start_linked_code_task(
     let record = match record {
         Ok(Ok(Some(r))) => r,
         Ok(Ok(None)) => {
-            return Err(reply::error(
+            return Err(Box::new(reply::error(
                 StatusCode::NOT_FOUND,
                 "project not found",
                 true,
-            ))
+            )))
         }
         Ok(Err(())) | Err(_) => {
-            return Err(reply::error(
+            return Err(Box::new(reply::error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Code request failed",
                 true,
-            ))
+            )))
         }
     };
 
     let Ok(user_dir_path) = server_projects::store::user_dir(&data_dir, &user) else {
-        return Err(reply::error(
+        return Err(Box::new(reply::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Code request failed",
             true,
-        ));
+        )));
     };
     let Some(dir_str) = user_dir_path.to_str().map(str::to_owned) else {
-        return Err(reply::error(
+        return Err(Box::new(reply::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Code request failed",
             true,
-        ));
+        )));
     };
 
     // Pre-check server-agents admission before starting the Code agent.
@@ -1298,21 +1298,25 @@ pub async fn start_linked_code_task(
         match adm {
             Ok(Ok(Ok(()))) => {}
             Ok(Ok(Err(server_agents::Refusal::NotAllowed))) => {
-                return Err(reply::error(StatusCode::NOT_FOUND, "not found", true))
+                return Err(Box::new(reply::error(
+                    StatusCode::NOT_FOUND,
+                    "not found",
+                    true,
+                )))
             }
             Ok(Ok(Err(r))) => {
-                return Err(reply::json(
+                return Err(Box::new(reply::json(
                     StatusCode::CONFLICT,
                     &json!({ "error": crate::agents_routes::refusal_text(r), "code": r.code() }),
                     true,
-                ))
+                )))
             }
             _ => {
-                return Err(reply::error(
+                return Err(Box::new(reply::error(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "Agents are unavailable right now. Try again shortly.",
                     true,
-                ))
+                )))
             }
         }
     }
@@ -1375,11 +1379,11 @@ pub async fn start_linked_code_task(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let Some(code_task_id) = code_task_id else {
-        return Err(reply::error(
+        return Err(Box::new(reply::error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Code task started without an id",
             true,
-        ));
+        )));
     };
 
     let link = CodeTaskLink {
@@ -1430,22 +1434,26 @@ pub async fn start_linked_code_task(
             // Roll back the launched Code task cleanly if server-agents raced.
             let _ = code_routes::cancel_for_bridge(app, dir_str, input.project_id, code_task_id).await;
             if refusal == server_agents::Refusal::NotAllowed {
-                Err(reply::error(StatusCode::NOT_FOUND, "not found", true))
+                Err(Box::new(reply::error(
+                    StatusCode::NOT_FOUND,
+                    "not found",
+                    true,
+                )))
             } else {
-                Err(reply::json(
+                Err(Box::new(reply::json(
                     StatusCode::CONFLICT,
                     &json!({ "error": crate::agents_routes::refusal_text(refusal), "code": refusal.code() }),
                     true,
-                ))
+                )))
             }
         }
         _ => {
             let _ = code_routes::cancel_for_bridge(app, dir_str, input.project_id, code_task_id).await;
-            Err(reply::error(
+            Err(Box::new(reply::error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "Agents are unavailable right now. Try again shortly.",
                 true,
-            ))
+            )))
         }
     }
 }

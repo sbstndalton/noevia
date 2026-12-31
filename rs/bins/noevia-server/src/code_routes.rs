@@ -1204,12 +1204,12 @@ pub(crate) async fn start_for_bridge(
     record: JValue,
     body: JValue,
     person: bool,
-) -> Result<JValue, Response<Body>> {
+) -> Result<JValue, Box<Response<Body>>> {
     let svc = service(app);
     match start(app, svc, dir, user, project_id, record, body, person).await {
         Some((Ok(v), _native)) => Ok(v),
-        Some((Err(e), _)) => Err(refused(&e)),
-        None => Err(Rejection::Unavailable.into_response()),
+        Some((Err(e), _)) => Err(Box::new(refused(&e))),
+        None => Err(Box::new(Rejection::Unavailable.into_response())),
     }
 }
 
@@ -1219,12 +1219,12 @@ pub(crate) async fn cancel_for_bridge(
     dir: String,
     project_id: String,
     task_id: String,
-) -> Result<JValue, Response<Body>> {
+) -> Result<JValue, Box<Response<Body>>> {
     let svc = service(app);
     match tokio::task::spawn_blocking(move || svc.cancel(&dir, &project_id, &task_id)).await {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err(refused(&e)),
-        Err(_) => Err(Rejection::Unavailable.into_response()),
+        Ok(Err(e)) => Err(Box::new(refused(&e))),
+        Err(_) => Err(Box::new(Rejection::Unavailable.into_response())),
     }
 }
 

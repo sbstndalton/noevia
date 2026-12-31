@@ -2315,7 +2315,7 @@ async fn create_with_app(
             let s = Arc::clone(&svc);
             let u = user.clone();
             let made = blocking(move || s.create_triggered(&u, "Daily brief", trigger)).await?;
-            return match made {
+            match made {
                 Ok(id) => Ok(reply::json(
                     StatusCode::ACCEPTED,
                     &json!({"runId": id}),
@@ -2327,7 +2327,7 @@ async fn create_with_app(
                     &json!({"error": refusal_text(r), "code": r.code()}),
                     true,
                 )),
-            };
+            }
         }
         Some("task") => {
             for k in o.keys() {
@@ -2588,8 +2588,7 @@ async fn create_with_app(
                         trigger,
                     },
                 )
-                .await
-                .map_err(Box::new)?;
+                .await?;
                 return Ok(reply::json(
                     StatusCode::ACCEPTED,
                     &json!({
