@@ -250,17 +250,18 @@ test('her screen: ScreenUnder shows working task and last talk lines only when u
   }
 });
 
-test('large letters (320/de/200%): a word of the header goes to the next line whole on narrow screens', () => {
+test('large letters (320/de/200%): header title, status and chip cap cleanly on narrow screens while leaving 100% sizes untouched', () => {
   const css = parse('src/v2/next/frame.css');
   const word = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-word');
+  assert.equal(word['font-size'], 'min(1.1875rem, 21px)');
   assert.equal(word['overflow-wrap'], 'break-word');
   assert.equal(word.hyphens, 'none');
-  // Keep 78.2's rule: header letters stay on the scale (no font-size cap on .nx-word, .nx-name p, or .nx-waits > .nx-chip).
-  assert.equal(word['font-size'], undefined);
-  // Must include html[data-front="next"] so padding-inline beats look.css :is(.nx-btn, .nx-chip).
+  const status = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-name p');
+  assert.equal(status['font-size'], 'min(0.875rem, 16px)');
+  // Must include html[data-front="next"] so padding-inline and font-size beat look.css :is(.nx-btn, .nx-chip).
   const chip = mediaDeclsFor(css, /max-width:\s*480px/, 'html[data-front="next"] .nx-waits > .nx-chip');
-  assert.equal(chip['font-size'], undefined);
-  assert.ok(chip['padding-inline'].includes('clamp(10px'));
+  assert.equal(chip['font-size'], 'min(0.9375rem, 17px)');
+  assert.ok(chip['padding-inline'].includes('clamp(8px'));
 });
 
 test('large letters (320/de/200%): no-picture Her screen frame grows with its words instead of clipping or overlapping', () => {
@@ -279,14 +280,19 @@ test('large letters (320/de/200%): no-picture Her screen frame grows with its wo
   const frame = declsFor(css, `${base} .her-screen-frame`);
   assert.equal(frame.position, 'relative');
   assert.equal(frame.display, 'grid');
+  assert.equal(frame['grid-template-columns'], 'minmax(0, 1fr)');
   assert.equal(frame.height, 'auto');
-  assert.equal(frame['min-height'], 'min-content');
-  assert.equal(frame['aspect-ratio'], 'var(--screen-w) / var(--screen-h)');
-  assert.equal(frame.overflow, 'visible');
+  assert.equal(frame['min-height'], '0');
+  assert.equal(frame['aspect-ratio'], 'auto');
+  assert.equal(frame.overflow, 'hidden');
+  const shape = declsFor(css, `${base} .her-screen-frame::before`);
+  assert.equal(shape['grid-area'], '1 / 1');
+  assert.equal(shape['aspect-ratio'], 'var(--screen-w) / var(--screen-h)');
   assert.equal(declsFor(css, `${base} .her-screen-scroll`).display, 'none');
   const off = declsFor(css, `${base} .her-screen-off:not([data-over])`);
   assert.equal(off.position, 'relative');
   assert.equal(off.inset, 'auto');
+  assert.equal(off['grid-area'], '1 / 1');
   assert.equal(off['overflow-wrap'], 'break-word');
   const over = declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-off[data-over]');
   assert.equal(over['overflow-y'], 'auto');
