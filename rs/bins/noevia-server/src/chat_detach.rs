@@ -1315,7 +1315,10 @@ mod tests {
             assert!(frame.is_ok());
             buffered += 1;
         }
-        assert!(closed, "client body must close after dropping stalled client");
+        assert!(
+            closed,
+            "client body must close after dropping stalled client"
+        );
         assert_eq!(buffered, CLIENT_FRAMES);
         assert!(!dropped.load(Ordering::SeqCst));
 
