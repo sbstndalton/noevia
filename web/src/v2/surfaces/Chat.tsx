@@ -57,7 +57,8 @@ import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { isNext } from '../front';
 import { useIsMobile } from '../lib/use-mobile';
-import { chatToolScene, ChatWritingContext } from '../next/rooms/ChatSky';
+import { chatToolScene, ChatSetHeaderContext, ChatWritingContext } from '../next/rooms/ChatSky';
+import { ModelPicker } from '../components/ModelPicker';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
@@ -75,6 +76,7 @@ import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
 import '../i18n/chat';
+import '../i18n/nextChat';
 import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -114,16 +116,34 @@ export function greeting(t: Translate, name: string, been: boolean | null, awake
   return { hello: t('chat.greeting.hey', { name }), more: say(been, 'chat.greeting.back') };
 }
 
-function CopyButton({ text, label }: { text: string | (() => string); label?: string }) {
+function CopyButton({ text, label, menuRow = false }: { text: string | (() => string); label?: string; menuRow?: boolean }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const handleCopy = async () => {
+    window.clearTimeout(timer.current);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('no clipboard');
+      await navigator.clipboard.writeText(typeof text === 'string' ? text : text());
+      setState('copied');
+    } catch {
+      setState('failed');
+    }
+    timer.current = window.setTimeout(() => setState('idle'), 1800);
+  };
+  const statusText = state === 'copied' ? t('common.copied') : state === 'failed' ? t('nextChat.copyFailed') : (label ?? t('common.copy'));
+  if (menuRow) {
+    return (
+      <Button type="button" variant="ghost" size="sm" data-copy-state={state} className="w-full justify-start phone:min-h-touch" onClick={() => void handleCopy()}>
+        {state === 'copied' ? <Check className="text-success" /> : state === 'failed' ? <TriangleAlert className="text-warning" /> : <Copy />}
+        <span role="status" aria-live="polite">{statusText}</span>
+      </Button>
+    );
+  }
   return (
-    <Button variant="ghost" size="icon-sm" aria-label={copied ? t('common.copied') : label ?? t('common.copy')} onClick={() => {
-      navigator.clipboard?.writeText(typeof text === 'string' ? text : text()).catch(() => {});
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    }}>
-      {copied ? <Check className="text-success" /> : <Copy />}
+    <Button variant="ghost" size="icon-sm" data-copy-state={state} aria-label={statusText} title={statusText} onClick={() => void handleCopy()}>
+      {state === 'copied' ? <Check className="text-success" /> : state === 'failed' ? <TriangleAlert className="text-warning" /> : <Copy />}
     </Button>
   );
 }
@@ -357,12 +377,14 @@ const ENGINE_WAITS: readonly string[] = ['loadingModel', 'waitingForModel', 'wai
 
 export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit, diaryBefore = false, firstMessage = false, shorten }: { m: Message; /** This reply answers the chat's first message. */ firstMessage?: boolean; /** Shortens the chat and sends the message again; absent where that cannot help. */ shorten?: { busy: boolean; run: () => void }; /** An earlier reply of this chat used the Diary. */ diaryBefore?: boolean; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
+  const next = isNext();
   // The tools' names and the note under a reply come from the shared texts: drawn again when those arrive.
   useSharedT();
   const shell = useContext(ShellContext);
   const openSettings = shell?.openSettings;
   const isMobile = shell?.isMobile ?? true;
   const live = last && chat.streaming;
+  const [actsOpen, setActsOpen] = useState(false);
   // Its card waits for the person right below: not "still writing".
   const atCard = !!m.keptRunning && chat.approvalsElsewhere.cards.some((c) => c.status === 'pending');
   const cutOff = !live && last && (m.interrupted || m.stopped);
@@ -388,8 +410,13 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
     </>,
   };
   const account = accountOfReply(m);
+  const onReplyTap = next && !live ? (e: MouseEvent<HTMLDivElement>) => {
+    if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
+    if ((e.target as Element).closest('button, a, input, textarea, select, summary, label, [data-approval], [data-reply-actions], [data-live-steps], [data-genui]')) return;
+    setActsOpen((v) => !v);
+  } : undefined;
   return (
-    <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
+    <div onClick={onReplyTap} className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-open={next && actsOpen ? '' : undefined} data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {account ? <AccountBy by={account} /> : !isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
       {engineSaid && <EngineLine view={m.engine!} said={engineSaid} since={m.at} />}
       {!(live && !m.content && waitsForEngine) && <LiveSteps steps={steps} live={live} last={last} alone={!live && !m.content && !!m.reasoning} running={stepping} parts={callParts}
@@ -544,7 +571,7 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
   const versions = branchCount(m);
   if (editing) {
     return (
-      <div className="ml-auto flex w-full max-w-4/5 flex-col gap-2 rounded-lg bg-elevated p-3">
+      <div className={cn('ml-auto flex w-full flex-col gap-2 rounded-lg bg-elevated p-3', next ? 'max-w-[82%]' : 'max-w-4/5')}>
         <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} aria-label={t('chat.editMessage')} autoFocus rows={3}
           onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!draft.trim() || chat.streaming) return; setEditing(false); chat.editAndRerun(m.id, draft); } }} />
         <div className="flex justify-end gap-2">
@@ -559,7 +586,7 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
     setActsOpen((v) => !v);
   } : undefined;
   return (
-    <div className="group ml-auto flex max-w-4/5 min-w-0 flex-col items-end gap-1" data-role="user" data-open={next && actsOpen ? '' : undefined}>
+    <div className={cn('group ml-auto flex min-w-0 flex-col items-end gap-1', next ? 'max-w-[82%]' : 'max-w-4/5')} data-role="user" data-open={next && actsOpen ? '' : undefined}>
       <AttachmentChips names={m.files ?? []} label={t('chat.filesAttachedToMessage')} />
       <div dir="auto" data-arrive={arrive ? 'true' : undefined} onClick={toggleActs} className={cn(arrive ? 'msg-u forced-outline whitespace-pre-wrap break-words nv-msg-in' : 'msg-u forced-outline whitespace-pre-wrap break-words', next && 'cursor-pointer')}>{m.content}</div>
       <div data-user-acts="" className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
@@ -638,6 +665,7 @@ function ChatScreen() {
   const next = isNext();
   const isMobile = useIsMobile();
   const setWriting = useContext(ChatWritingContext);
+  const setHeader = useContext(ChatSetHeaderContext);
   const { layout } = useShell();
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
@@ -960,40 +988,89 @@ function ChatScreen() {
   ) : null;
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
   useEffect(() => { if (next) viewport.current?.setAttribute('data-sky-scroll', ''); }, [next, empty, missing]);
-  const activeToolScene = chatToolScene(
+  const pendingCall = [...messages].reverse().flatMap((m) => m.toolCalls ?? []).find((c) => c.status === 'pending')
+    ?? [...chat.approvalsElsewhere.cards].reverse().find((c) => c.status === 'pending');
+  const hasPendingApproval = Boolean(pendingCall || chat.approvalsElsewhere.waiting);
+  const activeToolScene = hasPendingApproval ? null : chatToolScene(
     lastReply?.role === 'assistant' ? lastReply.toolCalls : undefined,
     chat.streaming,
     Boolean(lastReply?.role === 'assistant' && lastReply.reasoning),
   );
   useEffect(() => {
     if (!next) return undefined;
-    setWriting({ writing: chat.streaming, picture: activeToolScene });
-    return () => setWriting({ writing: false, picture: null });
-  }, [next, chat.streaming, activeToolScene, setWriting]);
+    setWriting({
+      writing: !hasPendingApproval && chat.streaming,
+      picture: activeToolScene,
+      asks: hasPendingApproval ? (pendingCall?.approvalId ?? pendingCall?.name ?? 'pending') : null,
+    });
+    return () => setWriting({ writing: false, picture: null, asks: null });
+  }, [next, hasPendingApproval, pendingCall?.approvalId, pendingCall?.name, chat.streaming, activeToolScene, setWriting]);
+  const headerStatusText = hasPendingApproval ? t('nextChat.waitsForAnswer') : chat.streaming ? t('nextChat.writing') : undefined;
+  useEffect(() => {
+    if (!next) return undefined;
+    setHeader({
+      node: (
+        <span data-control="model" className="contents">
+          <ModelPicker project={project} chatModel={chatModelProp} statusText={headerStatusText} headerLine />
+        </span>
+      ),
+    });
+    return () => setHeader(null);
+  }, [next, project, modelChoice.enabled, modelChoice.choice, modelChoice.choose, modelChoice.clear, headerStatusText, setHeader]);
+  const firstUserIdx = messages.findIndex((x) => x.role === 'user');
+  const firstReplyMsg = messages[firstUserIdx + 1];
+  const firstReplyEmpty = !!firstReplyMsg && firstReplyMsg.role === 'assistant' && !!firstReplyMsg.stopped && !firstReplyMsg.content;
+  const firstReplyAnswered = firstReplyMsg?.role === 'assistant' && !firstReplyEmpty && !(chat.streaming && messages.length === firstUserIdx + 2);
+  const filingDraft = firstReplyAnswered && framing ? (frame.drafts[chatId] ?? null) : null;
+  const filingCount = filingDraft
+    ? Math.max(1, (filingDraft.frame.projectId ? 1 : 0) + (filingDraft.frame.kind ? 1 : 0) + filingDraft.frame.tags.length + (filingDraft.frame.links?.length ?? 0))
+    : 0;
   const transcript = () => transcriptCopy(t, messages);
-  // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat (collapsed behind one quiet button on /next phone).
+  const filingMenuBlock = filingDraft ? (
+    <div className="border-t border-border pt-1.5" data-next-file-chat="">
+      <FrameChips draft={filingDraft} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
+        onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
+    </div>
+  ) : null;
+  // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat (collapsed behind one quiet button on /next phone, with "File this chat" inside "..." in /next).
   const chatActions = messages.length === 0 ? null : next && isMobile ? (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="phone:min-h-touch phone:min-w-touch" aria-label={t('rail.moreActions')}>
+        <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="relative phone:min-h-touch phone:min-w-touch" aria-label={filingDraft ? `${t('rail.moreActions')} (${t('chat.frame.aria')}: ${formatCount(filingCount)})` : t('rail.moreActions')}>
           <MoreHorizontal />
+          {filingDraft && <em data-next-file-badge={filingCount} className="nxr-more-badge" aria-hidden="true">{formatCount(filingCount)}</em>}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="flex w-52 flex-col gap-1 p-1.5">
+      <PopoverContent align="end" className="flex w-72 max-w-(--radix-popover-content-available-width) flex-col gap-1 p-1.5">
         {framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}
-        <Button variant="ghost" size="sm" className="w-full justify-start phone:min-h-touch" onClick={() => { navigator.clipboard?.writeText(transcript()).catch(() => {}); }}>
-          <Copy /> {t('chat.copyChat')}
-        </Button>
+        <CopyButton text={transcript} label={t('chat.copyChat')} menuRow />
         <Button variant="ghost" size="sm" className="w-full justify-start phone:min-h-touch" onClick={() => go('chat')}>
           <SquarePen /> {t('rail.newChat')}
         </Button>
+        {filingMenuBlock}
       </PopoverContent>
     </Popover>
+  ) : next && filingDraft ? (
+    <>
+      {framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}
+      <CopyButton text={transcript} label={t('chat.copyChat')} />
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="relative" aria-label={`${t('rail.moreActions')} (${t('chat.frame.aria')}: ${formatCount(filingCount)})`}>
+            <MoreHorizontal />
+            <em data-next-file-badge={filingCount} className="nxr-more-badge" aria-hidden="true">{formatCount(filingCount)}</em>
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="flex w-80 max-w-(--radix-popover-content-available-width) flex-col gap-1 p-2">
+          {filingMenuBlock}
+        </PopoverContent>
+      </Popover>
+    </>
   ) : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
-    <SurfaceLayout title={title} actions={chatActions} compose={empty || (next && isMobile) ? undefined : () => go('chat')} bare runs>
+    <SurfaceLayout title={title} actions={chatActions} compose={empty || (next && isMobile && messages.length > 0) ? undefined : () => go('chat')} bare runs>
       <div className="relative flex min-h-0 flex-1 flex-col" data-next-chat={next ? '' : undefined} data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
@@ -1021,7 +1098,7 @@ function ChatScreen() {
               )}
               <div ref={homeBoxHeight} className="home-box">
                 {healthBanner && <div className="mb-2">{healthBanner}</div>}
-                <Composer className={next ? 'nxr-composer' : undefined} nextChat={next} placeholder={t(next ? 'chat.homePlaceholderShort' : 'chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+                <Composer className={next ? 'nxr-composer' : undefined} nextChat={next} hideModel={next} placeholder={t(next ? 'chat.homePlaceholderShort' : 'chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
               </div>
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
                 {STARTERS.map((g) => {
@@ -1082,7 +1159,7 @@ function ChatScreen() {
                     <AssistantRow key={m.id} m={m} firstMessage={i === firstUserIndex + 1} shorten={i === messages.length - 1 ? shortenFor(messages[i - 1], m) : undefined} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                   const answered = firstReply?.role === 'assistant' && !firstReplyEmptyStop && !(chat.streaming && messages.length === firstUserIndex + 2);
-                  if (answered && framing && frame.drafts[chatId]) turns.splice(firstUserIndex + 2, 0, (
+                  if (!next && answered && framing && frame.drafts[chatId]) turns.splice(firstUserIndex + 2, 0, (
                     <FrameChips key="filing" draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
                       onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
                   ));
@@ -1112,7 +1189,7 @@ function ChatScreen() {
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
             {earlier && accountName && <AccountEarlier earlier={earlier} name={accountName} onNewChat={newChatWithAccount} />}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} nextChat={next} /><Composer className={next ? 'nxr-composer' : undefined} nextChat={next} onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+              <ContextMeter state={context} nextChat={next} /><Composer className={next ? 'nxr-composer' : undefined} nextChat={next} hideModel={next} onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
           </div>
           </div>

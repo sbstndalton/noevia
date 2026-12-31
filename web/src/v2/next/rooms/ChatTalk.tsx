@@ -1,13 +1,23 @@
 // Honest "Talk" button for model chat in /next: rendered ONLY when novieHears is enabled and Novie's unlocked door can transcribe.
 // Never uses browser speech recognition (sound stays on his own machine via tab.writeDown).
 import { useEffect, useMemo, useState, useSyncExternalStore, type RefObject } from 'react';
-import { Hearing, putIn } from '../../data/hearing';
+import { X } from 'lucide-react';
+import { Hearing, putIn, type HearWhy } from '../../data/hearing';
 import { novieTabOf, type NovieTab } from '../../data/novie-tab';
 import { useFeature } from '../../data/features';
 import { useSession } from '../../data/session';
 import { useNovieHome } from '../../shell/novie-home';
 import { useT } from '../../i18n';
+import '../../i18n/common';
+import '../../i18n/novie';
 import '../../i18n/nextChat';
+
+const LONGEST_S = 120;
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const HEAR_WHY = {
+  refused: 'novie.hear.refused', not_ready: 'novie.hear.notReady', reload: 'novie.hear.reload', none: 'novie.hear.none', in_use: 'novie.hear.inUse', cannot: 'novie.hear.cannot', nothing: 'novie.hear.nothing', too_long: 'novie.hear.tooLong',
+  busy: 'novie.hear.busy', no_room: 'novie.hear.noRoom', away: 'novie.hear.away', broken: 'novie.hear.broken',
+} as const satisfies Record<HearWhy, string>;
 
 export interface NextChatTalkProps {
   getText: () => string;
@@ -52,31 +62,63 @@ function ActiveTalk({ tab, getText, setText, textareaRef, disabled }: NextChatTa
       }
     },
   ));
-  const { at } = useSyncExternalStore(hearing.subscribe, hearing.snapshot, hearing.snapshot);
+  const { at, seconds, why } = useSyncExternalStore(hearing.subscribe, hearing.snapshot, hearing.snapshot);
 
   useEffect(() => {
     const hidden = () => { if (document.visibilityState === 'hidden') hearing.hidden(); };
     const gone = () => hearing.cancel();
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && hearing.snapshot().at !== 'off') { e.preventDefault(); hearing.cancel(); } };
     document.addEventListener('visibilitychange', hidden);
+    document.addEventListener('keydown', esc);
     window.addEventListener('pagehide', gone);
     return () => {
       document.removeEventListener('visibilitychange', hidden);
+      document.removeEventListener('keydown', esc);
       window.removeEventListener('pagehide', gone);
       hearing.cancel();
     };
   }, [hearing]);
 
   const listening = at === 'listening';
+  const busyStarting = at === 'asking' || at === 'writing';
+  const doing = at === 'off' ? '' : t(listening ? 'novie.hear.listening' : at === 'asking' ? 'novie.hear.asking' : 'novie.hear.writing');
   return (
-    <button
-      type="button"
-      className="chip-btn nxr-talk"
-      data-next-chat-talk={at}
-      aria-pressed={listening}
-      disabled={disabled || at === 'asking' || at === 'writing'}
-      onClick={() => (listening ? void hearing.finish() : void hearing.start())}
-    >
-      {t(listening ? 'nextChat.talkEnd' : 'nextChat.talk')}
-    </button>
+    <span className="nxr-talk-wrap" data-next-chat-hears={at}>
+      {(why || doing) && (
+        <span className="nxr-talk-status">
+          {why && <span role="alert" className="nxr-talk-why" data-next-chat-hear-why={why}>{t(HEAR_WHY[why])}</span>}
+          {why === 'reload' && (
+            <button type="button" className="chip-btn nxr-talk-reload" onClick={() => window.location.reload()}>
+              {t('novie.hear.reloadNow')}
+            </button>
+          )}
+          {doing && (
+            <span className="nxr-talk-doing" role="status">
+              <span>{doing}</span>
+              {listening && <span role="timer" aria-live="off">{t('novie.hear.time', { time: clock(seconds), max: clock(LONGEST_S) })}</span>}
+              <button
+                type="button"
+                className="chip-btn nxr-talk-cancel"
+                data-next-chat-hear-cancel=""
+                onClick={() => hearing.cancel()}
+              >
+                <X aria-hidden className="size-3.5" /> {t('common.cancel')}
+              </button>
+            </span>
+          )}
+        </span>
+      )}
+      <button
+        type="button"
+        className="chip-btn nxr-talk"
+        data-next-chat-talk={at}
+        aria-pressed={listening}
+        // disabled blocks only STARTING; he can always switch the microphone off while listening.
+        disabled={listening ? false : (disabled || busyStarting)}
+        onClick={() => (listening ? void hearing.finish() : void hearing.start())}
+      >
+        {t(listening ? 'nextChat.talkEnd' : 'nextChat.talk')}
+      </button>
+    </span>
   );
 }

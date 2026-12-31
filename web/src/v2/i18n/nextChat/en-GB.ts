@@ -31,5 +31,11 @@ export const EN_GB_NEXTCHAT = {
   "nextChat.offer.justTalking": "Just talking",
   "nextChat.offer.who.novie": "Novie",
   "nextChat.offer.get.task": "An answer in Tasks",
+  "nextChat.writing": "Writing",
+  "nextChat.waitsForAnswer": "Waits for your answer",
+  "nextChat.copyFailed": "Couldn’t copy",
+  "nextChat.attachFiles": "Attach files",
+  "nextChat.moreOptions": "Attachments and tools",
+  "nextChat.toolsActive": "tools changed",
 };
 export type NextChatKey = keyof typeof EN_GB_NEXTCHAT;

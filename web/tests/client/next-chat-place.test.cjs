@@ -15,7 +15,7 @@ let server;
 test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
-test('chatToolScene maps real active tool calls to dot scenes and never leaks Diary', async () => {
+test('chatToolScene maps real active tool calls to dot scenes, returns null on pending approval, and never leaks Diary', async () => {
   const { chatToolScene } = await server.ssrLoadModule('/src/v2/next/rooms/ChatSky.tsx');
   assert.equal(chatToolScene(undefined, false, false), null);
   assert.equal(chatToolScene(undefined, true, false), 'write');
@@ -25,9 +25,32 @@ test('chatToolScene maps real active tool calls to dot scenes and never leaks Di
   assert.equal(chatToolScene([{ name: 'bash_exec', status: 'running' }], true, false), 'code');
   assert.equal(chatToolScene([{ name: 'plan_steps', status: 'running' }], true, false), 'weigh');
   assert.equal(chatToolScene([{ name: 'web_search', status: 'done' }], true, false), 'write');
+  // Guard #1: any pending approval forces null (still sky, never write).
+  assert.equal(chatToolScene([{ name: 'write_file', status: 'pending', approvalId: 'ap-1' }], true, false), null);
+  assert.equal(chatToolScene([{ name: 'web_search', status: 'running' }, { name: 'write_file', status: 'pending' }], true, true), null);
   // Never leak Diary activity via the dot scene.
   assert.equal(chatToolScene([{ name: 'diary_read', status: 'running' }], true, false), 'write');
   assert.equal(chatToolScene([{ name: 'diary_search', status: 'running' }], true, false), 'write');
+});
+
+test('NovieDots shouldPulseLine pulses only for a new last line while already open and without a card', async () => {
+  const { shouldPulseLine } = await server.ssrLoadModule('/src/v2/surfaces/NovieDots.tsx');
+  // First snapshot never pulses.
+  assert.equal(shouldPulseLine(null, { at: 'open', len: 5, lastKey: 'said:5', card: false }), false);
+  // Unlocking (locked -> open) never pulses.
+  assert.equal(shouldPulseLine({ at: 'locked', len: 0, lastKey: null, card: false }, { at: 'open', len: 5, lastKey: 'said:5', card: false }), false);
+  // Loading older lines (len grows, lastKey unchanged) never pulses.
+  assert.equal(shouldPulseLine({ at: 'open', len: 5, lastKey: 'said:5', card: false }, { at: 'open', len: 10, lastKey: 'said:5', card: false }), false);
+  // While an approval/question card is open, never pulses.
+  assert.equal(shouldPulseLine({ at: 'open', len: 5, lastKey: 'said:5', card: false }, { at: 'open', len: 6, lastKey: 'said:6', card: true }), false);
+  assert.equal(shouldPulseLine({ at: 'open', len: 5, lastKey: 'said:5', card: true }, { at: 'open', len: 6, lastKey: 'said:6', card: true }), false);
+  // A genuine new last line while open and no card pulses.
+  assert.equal(shouldPulseLine({ at: 'open', len: 5, lastKey: 'said:5', card: false }, { at: 'open', len: 6, lastKey: 'said:6', card: false }), true);
+});
+
+test('shown.ts gates immediate stepArrived behind isNext()', () => {
+  const src = read('src/v2/lib/dots/shown.ts');
+  assert.match(src, /const stepArrived = isNext\(\) && QUIET_PICS\.has\(picture\)/);
 });
 
 test('ContextMeter hides below 70% in /next chat when not compactable, shows from 70% on, and leaves classic unchanged', async () => {
@@ -58,12 +81,22 @@ test('ContextMeter hides below 70% in /next chat when not compactable, shows fro
   });
 });
 
-test('model-chat.css stays scoped to /next and clean of forbidden literals or approval overrides', () => {
+test('model-chat.css stays scoped to /next and enforces guard and look invariants', () => {
   const css = read('src/v2/next/rooms/model-chat.css');
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.doesNotMatch(noComments, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|\boklch\(|!important|backdrop-filter|z-index|position:\s*fixed|transition:\s*all|100vh/);
-  assert.doesNotMatch(noComments, /\.nv-approval|data-approval="open"/);
   assert.match(noComments, /html\[data-front="next"\]/);
+  // Guard #3: strip glow from approval cards.
+  assert.match(noComments, /\[data-next-chat\] \[data-approval\]\s*\{[^}]*text-shadow:\s*none/);
+  // Guard #4: .nxr-end may shrink and wrap, never pushing Stop out of box.
+  assert.match(noComments, /\.nxr-end\s*\{[^}]*flex:\s*0 1 auto;[^}]*min-width:\s*0;[^}]*max-width:\s*100%/);
+  // Look #1: solid burgundy approval panel using --nx-pane over linear-gradient(--bg, --bg).
+  assert.match(noComments, /\[data-next-chat\] \.nv-approval\s*\{[^}]*linear-gradient\(var\(--bg\), var\(--bg\)\)/);
+  // Look #6: Send disabled stays opacity: 1 (only glow gone).
+  assert.match(noComments, /\.send\[disabled\]\s*\{[^}]*opacity:\s*1/);
+  // tokens.css Guard #2: solid foot while approval is open in Chat.
+  const tokens = read('src/v2/tokens.css');
+  assert.match(tokens, /\[data-next-chat\]:has\(\[data-approval="open"\]\) \.run-foot\s*\{[^}]*background:\s*var\(--bg\)\s*!important/);
 });
 
 test('planet mode keeps two waiting yellow lights apart when words push both to the margin', async () => {

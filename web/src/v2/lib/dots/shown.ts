@@ -1,6 +1,7 @@
 // A picture that is shown stays a moment, whatever comes after it: behind her talk (surfaces/NovieDots.tsx) and behind the pages of her menu (next/menu).
 import { useEffect, useRef, useState } from 'react';
 import { useHer } from '../../data/novie-mood';
+import { isNext } from '../../front';
 import { behindHer, type Behind } from './steps';
 import { useTaskLights } from './task-lights';
 
@@ -15,8 +16,8 @@ export function useShown(now: Behind): Behind {
   const [picture, setPicture] = useState(now.picture), since = useRef(performance.now());
   useEffect(() => {
     if (picture === now.picture) return undefined;
-    // A real active step arriving while quiet switches immediately instead of waiting out the 1.2 s hold.
-    const stepArrived = QUIET_PICS.has(picture) && now.works && !now.between && !QUIET_PICS.has(now.picture);
+    // A real active step arriving while quiet switches immediately in /next instead of waiting out the 1.2 s hold.
+    const stepArrived = isNext() && QUIET_PICS.has(picture) && now.works && !now.between && !QUIET_PICS.has(now.picture);
     const turn = () => { since.current = performance.now(); setPicture(now.picture); }, left = stepArrived ? 0 : Math.max(now.between ? BETWEEN_MS : 0, SHOWN_MS - (performance.now() - since.current));
     if (left <= 0) { turn(); return undefined; }
     const timer = window.setTimeout(turn, left);

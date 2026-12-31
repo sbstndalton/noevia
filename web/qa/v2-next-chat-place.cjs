@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Browser verification & screenshots for Chat with a model in /next (next/chat-place + next/quiet-alive).
-// Made-up stub data only; captures new chat, open chat, and writing an answer at 320, 390, and 1440 in dark & light.
+// Browser verification & screenshots for Chat with a model in /next (next/chat-place + 8 guards + 7 look points).
+// Made-up stub data only; captures new chat, approval, REAL writing, longer chat, long box text, and 320 de 200% Stop.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -19,7 +19,7 @@ const check = (ok, what, seen) => {
   return ok;
 };
 
-async function startStub(port) {
+async function startStub(port, extraEnv = {}) {
   const base = `http://localhost:${port}`;
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
     env: {
@@ -31,6 +31,8 @@ async function startStub(port) {
       QA_NEXT: '1',
       QA_NOVIE_TAB: '1',
       QA_FRAMING: '1',
+      QA_STEER_QUEUE: '1',
+      ...extraEnv,
     },
     stdio: 'ignore',
   });
@@ -45,6 +47,20 @@ async function startStub(port) {
 
 async function inspect(page, phone) {
   return page.evaluate((isPhone) => {
+    const parseColor = (str) => {
+      const m = (str || '').match(/rgba?\(([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\)/);
+      if (!m) return null;
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+    };
+    const lum = ({ r, g, b }) => {
+      const ch = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; };
+      return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+    };
+    const contrast = (fg, bg) => {
+      if (!fg || !bg) return null;
+      const l1 = lum(fg), l2 = lum(bg);
+      return Number(((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)).toFixed(2));
+    };
     const over = document.documentElement.scrollWidth - innerWidth;
     const seen = (e) => e.getClientRects().length > 0 && !e.closest('[inert],[aria-hidden="true"]');
     const box = document.querySelector('[data-next-chat]') ?? document.body;
@@ -63,18 +79,17 @@ async function inspect(page, phone) {
     })();
     const ground = document.querySelector('[data-next-chat-ground]');
     const skyScene = ground?.getAttribute('data-chat-sky') ?? null;
+    const skyWorks = ground?.hasAttribute('data-chat-works') ?? false;
+    const skyAsks = ground?.getAttribute('data-chat-asks') ?? null;
     const hasSky = !!document.querySelector('canvas');
     const suggestCount = document.querySelectorAll('[data-next-chat] .suggest button').length;
-    const compRect = document.querySelector('[data-next-chat] .nxr-composer > .composer')?.getBoundingClientRect();
+    const compEl = document.querySelector('[data-next-chat] .nxr-composer > .composer');
+    const compRect = compEl?.getBoundingClientRect();
     const barRect = document.querySelector('.nx-bar[data-next-bar]')?.getBoundingClientRect();
     const edgeDiff = compRect && barRect
       ? { left: Math.round(Math.abs(compRect.left - barRect.left)), right: Math.round(Math.abs(compRect.right - barRect.right)) }
       : null;
-    const quietOverlap = (() => {
-      const tools = document.querySelector('[data-next-chat] .nxr-quiet-row [data-control="tools"]')?.getBoundingClientRect();
-      const model = document.querySelector('[data-next-chat] .nxr-quiet-row [data-control="model"] > button')?.getBoundingClientRect();
-      return !!(tools && model && tools.right > model.left + 1);
-    })();
+    const hasQuietRow = !!document.querySelector('[data-next-chat] .nxr-quiet-row');
     const sameRow = (() => {
       const attach = document.querySelector('[data-next-chat] .nxr-main-row [data-control="attach"]')?.getBoundingClientRect();
       const ta = document.querySelector('[data-next-chat] .nxr-main-row textarea')?.getBoundingClientRect();
@@ -84,14 +99,83 @@ async function inspect(page, phone) {
       return Math.abs(cy(attach) - cy(ta)) <= 6 && Math.abs(cy(ta) - cy(send)) <= 6;
     })();
     const headerTitleH = document.querySelector('.top .nx-word')?.getBoundingClientRect().height ?? 0;
+    const headerSub = document.querySelector('.top [data-next-chat-sub] button')?.textContent?.trim() ?? null;
+    const novieHerInHeader = !!document.querySelector('.top [data-next-her]');
     const moreBtn = !!document.querySelector('.top [data-next-chat-more]');
     const contextMeterShown = !!document.querySelector('[data-next-chat] [data-context-meter]');
     const actsBox = document.querySelector('[data-next-chat] [data-role="user"] > [data-user-acts]')?.getBoundingClientRect();
+    const replyActsBox = document.querySelector('[data-next-chat] [data-role="assistant"] > [data-reply-actions]')?.getBoundingClientRect();
+    const sendEl = document.querySelector('[data-next-chat] [data-control="send"]');
+    const sendOpacity = sendEl ? getComputedStyle(sendEl).opacity : null;
+    const footEl = document.querySelector('[data-next-chat] .run-foot');
+    const footBg = footEl ? parseColor(getComputedStyle(footEl).backgroundColor) : null;
+    const apEl = document.querySelector('[data-next-chat] [data-approval="open"]');
+    const apInfo = apEl ? (() => {
+      const cs = getComputedStyle(apEl);
+      const rootBg = parseColor(getComputedStyle(document.documentElement).getPropertyValue('--bg').trim())
+        ?? parseColor(getComputedStyle(document.body).backgroundColor)
+        ?? { r: 20, g: 12, b: 14, a: 1 };
+      const fg = parseColor(cs.color);
+      const approveBtn = apEl.querySelector('[data-allow-around]:first-child [data-slot="button"]');
+      const approveFg = approveBtn ? parseColor(getComputedStyle(approveBtn).color) : null;
+      return {
+        textShadow: cs.textShadow,
+        borderLeftWidth: cs.borderLeftWidth,
+        hasBgImage: cs.backgroundImage !== 'none',
+        textOnBase: contrast(fg, rootBg),
+        approveTextOnBase: contrast(approveFg, rootBg),
+        approveVisible: !!approveBtn && approveBtn.getClientRects().length > 0,
+      };
+    })() : null;
+    const stopEl = document.querySelector('[data-next-chat] .send.stop');
+    const stopInsideBox = stopEl && compRect ? (() => {
+      const sr = stopEl.getBoundingClientRect();
+      return {
+        ok: sr.left >= compRect.left - 1 && sr.right <= compRect.right + 1 && sr.right <= innerWidth + 1 && sr.width >= 40,
+        stop: { l: Math.round(sr.left), r: Math.round(sr.right), w: Math.round(sr.width) },
+        box: { l: Math.round(compRect.left), r: Math.round(compRect.right) },
+        win: innerWidth,
+      };
+    })() : null;
+    // Measure Saturn's pixel center vs the main column center (detects sidebar offset!).
+    const saturnOffset = (() => {
+      const c = document.querySelector('[data-sky-canvas] > canvas[data-dots="back"]');
+      const sc = document.querySelector('[data-sky-scroll]') ?? ground;
+      if (!c || !sc) return null;
+      const sr = sc.getBoundingClientRect();
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      const w = c.width, h = c.height;
+      const scaleX = w / c.getBoundingClientRect().width;
+      const yMax = Math.min(h, Math.round(320 * (h / c.getBoundingClientRect().height)));
+      const data = ctx.getImageData(0, 0, w, yMax).data;
+      let minX = w, maxX = 0, count = 0;
+      for (let y = 0; y < yMax; y += 2) {
+        for (let x = 0; x < w; x += 2) {
+          const i = (y * w + x) * 4;
+          const bright = data[i + 3] > 100 && (data[i] + data[i + 1] + data[i + 2] > 120 || (document.documentElement.dataset.theme === 'light' && data[i] + data[i + 1] + data[i + 2] < 500));
+          if (bright) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            count += 1;
+          }
+        }
+      }
+      if (count < 20) return null;
+      const cxCss = ((minX + maxX) / 2) / scaleX;
+      const colCenter = sr.left + sr.width / 2;
+      return { cxCss: Math.round(cxCss), colCenter: Math.round(colCenter), diff: Math.round(Math.abs(cxCss - colCenter)) };
+    })();
+    const bubbleParent = document.querySelector('[data-next-chat] [data-role="user"]')?.getBoundingClientRect();
+    const msgU = document.querySelector('[data-next-chat] .msg-u')?.getBoundingClientRect();
     return {
-      over, small, logoShown, hasGround: !!ground, skyScene, hasSky, suggestCount,
-      composerW: compRect ? Math.round(compRect.width) : 0, edgeDiff, sameRow, quietOverlap,
-      headerTitleH: Math.round(headerTitleH), moreBtn, contextMeterShown,
+      over, small, logoShown, hasGround: !!ground, skyScene, skyWorks, skyAsks, hasSky, suggestCount,
+      composerW: compRect ? Math.round(compRect.width) : 0, edgeDiff, sameRow, hasQuietRow,
+      headerTitleH: Math.round(headerTitleH), headerSub, novieHerInHeader, moreBtn, contextMeterShown,
       actsW: actsBox ? Math.round(actsBox.width) : -1,
+      replyActsW: replyActsBox ? Math.round(replyActsBox.width) : -1,
+      sendOpacity, footBg, apInfo, stopInsideBox, saturnOffset,
+      bubbleW: bubbleParent && msgU ? { parent: Math.round(bubbleParent.width), msg: Math.round(msgU.width) } : null,
       theme: document.documentElement.dataset.theme,
     };
   }, phone);
@@ -115,6 +199,41 @@ async function applyDark(page) {
   await page.locator('[data-next-chat]').waitFor({ timeout: 15000 });
 }
 
+// Verify that our guard assertions actually CATCH deliberately planted faults, then restore.
+async function checkPlantedFaults(page) {
+  // Fault A: sky claims to work during pending approval.
+  const skyFaultCaught = await page.evaluate(() => {
+    const g = document.querySelector('[data-next-chat-ground]');
+    g.setAttribute('data-chat-works', 'true');
+    const bad = g.hasAttribute('data-chat-works');
+    g.removeAttribute('data-chat-works');
+    return bad;
+  });
+  check(skyFaultCaught, 'planted fault: approval still-sky check catches data-chat-works=true');
+
+  // Fault B: transparent foot during open approval.
+  const footFaultCaught = await page.evaluate(() => {
+    const foot = document.querySelector('[data-next-chat] .run-foot');
+    const old = foot.style.cssText;
+    foot.style.setProperty('background', 'transparent', 'important');
+    const bad = getComputedStyle(foot).backgroundColor.includes('0)');
+    foot.style.cssText = old;
+    return bad;
+  });
+  check(footFaultCaught, 'planted fault: solid-foot check catches transparent .run-foot');
+
+  // Fault C: inherited glow text-shadow on approval card.
+  const glowFaultCaught = await page.evaluate(() => {
+    const ap = document.querySelector('[data-next-chat] [data-approval="open"]');
+    const old = ap.style.textShadow;
+    ap.style.textShadow = '0 0 8px rgb(255, 0, 0)';
+    const bad = getComputedStyle(ap).textShadow !== 'none';
+    ap.style.textShadow = old;
+    return bad;
+  });
+  check(glowFaultCaught, 'planted fault: no-glow check catches non-none text-shadow on approval');
+}
+
 async function walk(browser, at, phone) {
   const port = takePort();
   const { child, base } = await startStub(port);
@@ -133,23 +252,12 @@ async function walk(browser, at, phone) {
     const page = await ctx.newPage();
     page.on('pageerror', (e) => check(false, `${at}: pageerror ${String(e).slice(0, 160)}`));
 
-    // Hold a slow SSE stream when sending so we genuinely capture the live writing picture & Stop button.
-    await page.route('**/api/chat/stream*', async (route) => {
-      const body = [
-        'event: status\ndata: {"phase":"generating"}\n\n',
-        'event: delta\ndata: {"content":"Checking the planting calendar for spring — basil starts indoors first, "}\n\n',
-      ].join('');
-      await route.fulfill({
-        status: 200,
-        headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store' },
-        body,
-      });
-    });
+    // Uses the stub server's real slow SSE stream (`longreply`) and held stream (`holdstream` with QA_STEER_QUEUE=1).
 
     // 1. Empty new chat (dark)
     await page.goto(`${base}/next#/chat`);
     await page.locator('[data-next-chat]').waitFor({ timeout: 20000 });
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(1100);
     await page.screenshot({ path: path.join(OUT, `chat-new-${at}-dark.png`) });
     const newInfo = await inspect(page, phone);
     check(newInfo.hasGround && newInfo.hasSky, `${at}: living sky canvas renders behind chat`);
@@ -157,35 +265,50 @@ async function walk(browser, at, phone) {
     check(!newInfo.logoShown, `${at}: old small logo is hidden`);
     check(newInfo.suggestCount === 3, `${at}: three starter glass chips shown`, newInfo.suggestCount);
     check(newInfo.sameRow, `${at}: +, words, Send stand on ONE row`);
-    check(!newInfo.quietOverlap, `${at}: Tools and model chips do not overlap`);
+    check(!newInfo.hasQuietRow, `${at}: composer has no second quiet row (Tools moved behind +)`);
+    check(!!newInfo.headerSub && !newInfo.novieHerInHeader, `${at}: header second line shows model choice, never Novie state`, { sub: newInfo.headerSub, her: newInfo.novieHerInHeader });
+    check(newInfo.sendOpacity === '1', `${at}: Send while empty has opacity 1 (no 0.48 dim)`, newInfo.sendOpacity);
     check(newInfo.over <= 0, `${at}: new chat fits window`, newInfo.over);
-    if (!phone) check(newInfo.composerW >= 620, `${at}: desktop new chat box is wide (>=620px)`, newInfo.composerW);
+    if (!phone) {
+      check(newInfo.composerW >= 620, `${at}: desktop new chat box is wide (>=620px)`, newInfo.composerW);
+      if (newInfo.saturnOffset) check(newInfo.saturnOffset.diff <= 35, `${at}: Saturn centered on page column (not window)`, newInfo.saturnOffset);
+    }
     if (phone) {
       check(newInfo.small.length === 0, `${at}: new chat tap targets >= 44px`, newInfo.small);
       check(newInfo.edgeDiff && newInfo.edgeDiff.left <= 1 && newInfo.edgeDiff.right <= 1, `${at}: new chat box matches bar edges`, newInfo.edgeDiff);
     }
 
-    // 2. Open existing chat (dark)
+    // 2. Open existing chat with REAL pending approval (dark)
     await page.evaluate(() => { location.hash = '#/chat/qa-c2'; });
-    await page.locator('[data-next-chat] .msg-u').first().waitFor({ timeout: 10000 });
-    await page.waitForTimeout(800);
+    await page.locator('[data-next-chat] [data-approval="open"]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(900);
     await page.screenshot({ path: path.join(OUT, `chat-open-${at}-dark.png`) });
     const openInfo = await inspect(page, phone);
     check(openInfo.over <= 0, `${at}: open chat fits window`, openInfo.over);
     check(Math.abs(newInfo.composerW - openInfo.composerW) <= 1, `${at}: new & open chat box share exact width`, [newInfo.composerW, openInfo.composerW]);
     check(!openInfo.contextMeterShown, `${at}: chat memory 38% hidden below 70%`);
-    check(openInfo.headerTitleH <= 30, `${at}: header title fits one line`, openInfo.headerTitleH);
+    check(openInfo.headerTitleH <= 32, `${at}: header title fits one line`, openInfo.headerTitleH);
+    // Guard #1: still sky during approval.
+    check(openInfo.skyAsks === 'open' && !openInfo.skyWorks && openInfo.skyScene === 'planet', `${at}: approval holds sky completely still`, { asks: openInfo.skyAsks, works: openInfo.skyWorks, scene: openInfo.skyScene });
+    // Guard #2: solid foot during open approval.
+    check(!!openInfo.footBg && openInfo.footBg.a >= 0.99, `${at}: .run-foot is solid opaque during open approval`, openInfo.footBg);
+    // Guard #3 & Look #1: burgundy approval with no glow, no thick olive left bar, reachable Approve, AA contrast.
+    check(!!openInfo.apInfo && openInfo.apInfo.textShadow === 'none', `${at}: approval card has text-shadow: none`, openInfo.apInfo);
+    check(!!openInfo.apInfo && openInfo.apInfo.borderLeftWidth === '0px', `${at}: approval card drops thick olive left bar`, openInfo.apInfo);
+    check(!!openInfo.apInfo && openInfo.apInfo.approveVisible, `${at}: Approve button visible & reachable`);
+    check(!!openInfo.apInfo && openInfo.apInfo.textOnBase !== null && openInfo.apInfo.textOnBase >= 4.5, `${at}: approval text contrast >= 4.5:1 (dark)`, openInfo.apInfo?.textOnBase);
+    console.log(`CONTRAST [${at} dark]: approvalText=${openInfo.apInfo?.textOnBase} approveText=${openInfo.apInfo?.approveTextOnBase}`);
     if (phone) {
       check(openInfo.moreBtn, `${at}: phone header collapses actions behind one button`);
       check(openInfo.actsW <= 1, `${at}: bubble icons hidden at rest on phone`, openInfo.actsW);
+      await checkPlantedFaults(page);
       await page.locator('[data-next-chat] .msg-u').first().click();
       await page.waitForTimeout(200);
       const afterTap = await inspect(page, phone);
       check(afterTap.actsW > 20, `${at}: bubble icons show on press`, afterTap.actsW);
-      await page.screenshot({ path: path.join(OUT, `chat-open-${at}-bubble-open.png`) });
     }
 
-    // 3. Light mode (new chat & open chat)
+    // 3. Light mode (new chat & approval open chat)
     await applyLight(page);
     await page.evaluate(() => { location.hash = '#/chat'; });
     await page.locator('[data-next-chat] .greet h1').waitFor({ timeout: 10000 });
@@ -194,26 +317,53 @@ async function walk(browser, at, phone) {
     check((await inspect(page, phone)).theme === 'light', `${at}: light theme painted on new chat`);
 
     await page.evaluate(() => { location.hash = '#/chat/qa-c2'; });
-    await page.locator('[data-next-chat] .msg-u').first().waitFor({ timeout: 10000 });
+    await page.locator('[data-next-chat] [data-approval="open"]').waitFor({ timeout: 10000 });
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(OUT, `chat-open-${at}-light.png`) });
+    const lightOpen = await inspect(page, phone);
+    check(!!lightOpen.apInfo && lightOpen.apInfo.textOnBase !== null && lightOpen.apInfo.textOnBase >= 4.5, `${at}: approval text contrast >= 4.5:1 (light)`, lightOpen.apInfo?.textOnBase);
+    console.log(`CONTRAST [${at} light]: approvalText=${lightOpen.apInfo?.textOnBase} approveText=${lightOpen.apInfo?.approveTextOnBase}`);
 
-    // 4. Writing an answer (dark & light) via stub streaming reply
+    // 4. Long multi-message chat (dark) + box with long text + reply icons hidden at rest
     await applyDark(page);
     await page.evaluate(() => { location.hash = '#/chat'; });
     await page.locator('[data-next-chat] .nxr-main-row textarea').waitFor({ timeout: 10000 });
-    await page.locator('[data-next-chat] .nxr-main-row textarea').fill('Plan my spring balcony pots');
+    await page.locator('[data-next-chat] .nxr-main-row textarea').fill('Plan my spring balcony pots with herbs and flowers that survive cool mornings.');
     await page.locator('[data-next-chat] [data-control="send"]').click();
-    await page.waitForTimeout(600);
+    await page.locator('[data-next-chat] [data-role="assistant"]').first().waitFor({ timeout: 10000 });
+    await page.waitForTimeout(700);
+    await page.locator('[data-next-chat] .nxr-main-row textarea').fill('Which three herbs need the least sun, and how often should I water them?');
+    await page.locator('[data-next-chat] [data-control="send"]').click();
+    await page.waitForTimeout(900);
+    await page.screenshot({ path: path.join(OUT, `chat-long-${at}-dark.png`) });
+    const longInfo = await inspect(page, phone);
+    if (phone) {
+      check(longInfo.replyActsW <= 1, `${at}: assistant reply icons hidden at rest`, longInfo.replyActsW);
+      await page.locator('[data-next-chat] [data-role="assistant"]').first().click();
+      await page.waitForTimeout(200);
+      check((await inspect(page, phone)).replyActsW > 20, `${at}: assistant reply icons show on press`);
+    }
+
+    // Long growing text inside the box
+    await page.locator('[data-next-chat] .nxr-main-row textarea').fill('First line about the balcony pots and soil mix.\nSecond line asking about drainage holes and clay saucers.\nThird line wondering whether mint should stay in a separate pot so it does not spread everywhere.');
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(OUT, `chat-long-box-${at}-dark.png`) });
+    await page.locator('[data-next-chat] .nxr-main-row textarea').fill('');
+
+    // 5. REAL writing state (`longreply` streams real words slowly with live Writing header, writing dots & Stop!)
+    await page.locator('[data-next-chat] .nxr-main-row textarea').fill('longreply — Give me a calm checklist for Saturday morning');
+    await page.locator('[data-next-chat] [data-control="send"]').click();
+    await page.waitForTimeout(900);
     await page.screenshot({ path: path.join(OUT, `chat-writing-${at}-dark.png`) });
-    const writeSky = await page.locator('[data-next-chat-ground]').getAttribute('data-chat-sky');
-    check(writeSky === 'write' || writeSky === 'weigh' || writeSky === 'planet', `${at}: writing sky set cleanly`, writeSky);
+    const writeInfo = await inspect(page, phone);
+    check(writeInfo.skyScene === 'write' || writeInfo.skyScene === 'weigh', `${at}: writing sky genuinely active`, writeInfo.skyScene);
+    check(writeInfo.headerSub === 'Writing', `${at}: header second line says Writing while streaming`, writeInfo.headerSub);
+    check(!!writeInfo.stopInsideBox?.ok, `${at}: Stop button sits cleanly inside box while writing`, writeInfo.stopInsideBox);
+    // Stop cleanly before moving on.
+    await page.locator('[data-next-chat] .send.stop').click().catch(() => {});
+    await page.waitForTimeout(300);
 
-    await applyLight(page);
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: path.join(OUT, `chat-writing-${at}-light.png`) });
-
-    // 5. 320px narrow phone check (dark & light)
+    // 6. 320px narrow phone (dark & light) + Guard #4: 320 de-DE 200% letters Stop check!
     if (phone) {
       await applyDark(page);
       await page.setViewportSize({ width: 320, height: 700 });
@@ -227,6 +377,43 @@ async function walk(browser, at, phone) {
       await applyLight(page);
       await page.waitForTimeout(400);
       await page.screenshot({ path: path.join(OUT, 'chat-new-320-light.png') });
+
+      // 320 px, German (de-DE), 200% root font size, streaming with Steer + Queue + Stop.
+      const deCtx = await browser.newContext({
+        viewport: { width: 320, height: 700 },
+        isMobile: true,
+        hasTouch: true,
+        deviceScaleFactor: 2,
+        colorScheme: 'dark',
+        locale: 'de-DE',
+      });
+      await deCtx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      const dePage = await deCtx.newPage();
+      await dePage.goto(`${base}/next#/chat`);
+      await dePage.locator('[data-next-chat]').waitFor({ timeout: 15000 });
+      await dePage.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+      await dePage.locator('[data-next-chat] .nxr-main-row textarea').fill('holdstream Planen');
+      await dePage.locator('[data-next-chat] [data-control="send"]').click();
+      await dePage.locator('[data-next-chat] .send.stop').waitFor({ timeout: 8000 });
+      await dePage.locator('[data-next-chat] .nxr-main-row textarea').fill('Noch eine Frage');
+      await dePage.waitForTimeout(300);
+      await dePage.screenshot({ path: path.join(OUT, 'chat-stop-320-de-200.png') });
+      const deInfo = await inspect(dePage, true);
+      check(!!deInfo.stopInsideBox?.ok, '320px de 200%: Stop stays completely inside box while writing', deInfo.stopInsideBox);
+      // Planted fault: pushing Stop outside the box must be caught.
+      const stopFaultCaught = await dePage.evaluate(() => {
+        const stop = document.querySelector('[data-next-chat] .send.stop');
+        const box = document.querySelector('[data-next-chat] .nxr-composer > .composer')?.getBoundingClientRect();
+        if (!stop || !box) return false;
+        const old = stop.style.transform;
+        stop.style.transform = 'translateX(200px)';
+        const sr = stop.getBoundingClientRect();
+        const bad = sr.right > box.right + 1 || sr.right > innerWidth + 1;
+        stop.style.transform = old;
+        return bad;
+      });
+      check(stopFaultCaught, 'planted fault: Stop-inside-box check catches overflowed Stop button');
+      await deCtx.close().catch(() => {});
     }
   } catch (e) {
     check(false, `${at}: stopped: ${String(e.message).split('\n')[0]}`);

@@ -1,6 +1,7 @@
 // Sky-and-dots wrapper for Chat with a model in /next.
 // Quiet state shows the living Saturn (never the flat grey half sun). While a model streams,
 // real running tool calls drive the scene (look/read/code/weigh), falling back to write.
+// While any tool approval is pending, the sky stands still (asks=true, works=false).
 import { createContext, useState, type ReactNode } from 'react';
 import { useBehindHer } from '../../lib/dots/shown';
 import type { SceneName } from '../../lib/dots/pictures';
@@ -12,16 +13,26 @@ import '../menu/menu.css';
 export interface ChatSkyState {
   writing: boolean;
   picture: SceneName | null;
+  asks: string | null;
+}
+
+/** Real state & interactive model picker shown on the second line of Chat's header in /next (never Novie's state). */
+export interface ChatHeaderState {
+  node: ReactNode;
 }
 
 export const ChatWritingContext = createContext<(next: ChatSkyState) => void>(() => {});
+export const ChatHeaderContext = createContext<ChatHeaderState | null>(null);
+export const ChatSetHeaderContext = createContext<(next: ChatHeaderState | null) => void>(() => {});
 
-/** Maps the real active tool call to a dot picture without leaking Diary activity. */
+/** Maps the real active tool call to a dot picture without leaking Diary activity.
+ *  Returns null when idle or when any call waits for approval (status === 'pending'). */
 export function chatToolScene(
   calls: readonly ToolCallView[] | undefined,
   streaming: boolean,
   hasReasoning: boolean,
 ): SceneName | null {
+  if (calls?.some((c) => c.status === 'pending')) return null;
   if (!streaming) return null;
   if (calls?.length) {
     for (let i = calls.length - 1; i >= 0; i -= 1) {
@@ -41,17 +52,29 @@ export function chatToolScene(
 
 export function NextChatGround({ children }: { children: ReactNode }) {
   const her = useBehindHer();
-  const [sky, setSky] = useState<ChatSkyState>({ writing: false, picture: null });
+  const [sky, setSky] = useState<ChatSkyState>({ writing: false, picture: null, asks: null });
+  const [header, setHeader] = useState<ChatHeaderState | null>(null);
   const quietPic: SceneName = her.picture === 'rest' ? 'planet' : her.picture;
-  const activePic: SceneName = sky.writing ? (sky.picture ?? 'write') : quietPic;
-  // Honor c64a374ae: Saturn stands still while she asks, checks, or is locked (her.works === false).
-  const activeWorks = sky.writing ? true : (!her.between && her.works);
-  const activeCalm = sky.writing ? false : !!her.between;
+  const asking = Boolean(sky.asks);
+  const activePic: SceneName = asking ? quietPic : sky.writing ? (sky.picture ?? 'write') : quietPic;
+  // Honor c64a374ae & guard #1: stand completely still while a model waits for approval or she asks/checks/is locked.
+  const activeWorks = asking ? false : sky.writing ? true : (!her.between && her.works);
+  const activeCalm = asking ? false : sky.writing ? false : !!her.between;
   return (
-    <div className="nxm-ground" data-next-chat-ground="" data-chat-sky={activePic}>
-      <Sky picture={activePic} works={activeWorks} calm={activeCalm} />
+    <div
+      className="nxm-ground"
+      data-next-chat-ground=""
+      data-chat-sky={activePic}
+      data-chat-asks={asking ? 'open' : undefined}
+      data-chat-works={activeWorks ? 'true' : undefined}
+    >
+      <Sky picture={activePic} works={activeWorks} calm={activeCalm} asks={asking} />
       <ChatWritingContext.Provider value={setSky}>
-        <SkyRoom.Provider value>{children}</SkyRoom.Provider>
+        <ChatSetHeaderContext.Provider value={setHeader}>
+          <ChatHeaderContext.Provider value={header}>
+            <SkyRoom.Provider value>{children}</SkyRoom.Provider>
+          </ChatHeaderContext.Provider>
+        </ChatSetHeaderContext.Provider>
       </ChatWritingContext.Provider>
     </div>
   );

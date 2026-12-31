@@ -178,7 +178,7 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
   const { tasks: effectiveTasks, known: effectiveKnown } = useSkyWithCodeLights(picture, baseTasks, baseKnown, tasks === undefined && known);
   const shownPic = resolveSkyPicture(picture, lastPicture(), known);
   const shownTasks = resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
-  const shownWorks = known && !isDiary && picture !== 'last' && works;
+  const shownWorks = known && !isDiary && picture !== 'last' && works && !asks;
   const quiet = isDiary || wasDiary.current || (!wasKnown.current && effectiveKnown);
   const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? (tasks === undefined ? storeLights.done : EMPTY_DONE);
 
@@ -202,10 +202,10 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
     g.el.style.setProperty('--sky-h', `${startH}px`);
     const above = stageEl && scroll ? stageEl.getBoundingClientRect().top + scroll.scrollTop - scroll.getBoundingClientRect().top : 0;
     g.el.style.setProperty('--sky-above', `${Math.max(0, Math.round(above))}px`);
-    const col = scroll?.getBoundingClientRect() ?? stageEl?.getBoundingClientRect();
-    const sx = col ? col.left - g.x : 0;
-    const sw = col ? col.width : g.width;
-    const edge = scroll ? scroll.getBoundingClientRect().top - g.y : 0;
+    const col = scroll?.getBoundingClientRect() ?? stageEl?.getBoundingClientRect() ?? g.el.getBoundingClientRect();
+    const sx = col.left - g.x;
+    const sw = col.width;
+    const edge = scroll ? scroll.getBoundingClientRect().top - g.y : Math.max(0, col.top - g.y);
     const floor = g.whole ? g.height : floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
     const free = Math.max(0, floor - edge);
     if (stageEl?.hasAttribute('data-sky-cover')) {
