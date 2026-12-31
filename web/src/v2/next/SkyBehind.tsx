@@ -274,7 +274,7 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
       words={words}
       tasks={shownTasks}
       done={shownDone}
-      still={!known}
+      still={!known || asks}
       quietTasks={quiet}
       concept
       glow={1}
