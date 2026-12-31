@@ -159,6 +159,12 @@ async function run() {
       check((await page.locator('[data-task-box]').count()) === 1, `${s.name}: task box visible`);
       check((await page.locator('[data-task-plus]').count()) === 1, `${s.name}: + button visible`);
 
+      const checkEmptyTray = await page.evaluate(() => {
+        const tray = document.querySelector('[data-task-tray]');
+        return tray ? Math.round(tray.getBoundingClientRect().height) : 0;
+      });
+      check(checkEmptyTray === 0, `${s.name}: empty tray adds no height`, String(checkEmptyTray));
+
       // Add a made-up text file and a picture; wait for chips to render.
       await page.locator('[data-task-file-input]').setInputFiles([
         { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Shelf notes') },
@@ -184,7 +190,7 @@ async function run() {
       });
       const checkBoxAndRemovables = async (stage) => {
         const res = await page.evaluate(() => {
-          const head = document.querySelector('[data-next-head]');
+          const head = document.querySelector('header.top');
           const box = document.querySelector('[data-task-box]').getBoundingClientRect();
           const textarea = document.querySelector('[data-task-box] textarea').getBoundingClientRect();
           const headBottom = head ? head.getBoundingClientRect().bottom : 0;

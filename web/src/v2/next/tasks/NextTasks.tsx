@@ -23,7 +23,7 @@ import { skyOf } from './lights';
 import { Schedules } from './Schedules';
 import { TaskFileBags } from './files-contract';
 import { filesText } from './files-i18n';
-import { TaskFilesRow, TaskLineFilesNote, TaskRetryFilesNote, useTaskFiles, useTaskVoice } from './files';
+import { TaskFilesRow, TaskLineFilesNote, TaskRetryFilesNote, useTaskFiles, useTaskVoice, useTrayReveal } from './files';
 import { TaskVersionsStore } from './versions-model';
 import { TaskVersionActions, TaskVersionsSection } from './versions';
 import '../../i18n/common';
@@ -547,6 +547,7 @@ function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, 
   const filesOn = cap !== null;
   const boxRef = useRef<HTMLTextAreaElement>(null);
   const pickerRef = useRef<HTMLInputElement>(null);
+  const trayRef = useRef<HTMLDivElement>(null);
   const draft = state.drafts[name] ?? '';
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -559,6 +560,8 @@ function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, 
     boxRef,
     hearDeps,
   );
+  const errorKeys = files.filter((f) => f.why).map((f) => f.key).join('|');
+  useTrayReveal(trayRef, at !== 'off', hearWhy, errorKeys);
   useEffect(() => { if (!mayHear && at !== 'off') hearing.cancel(); }, [mayHear, at, hearing]);
   useEffect(() => { if (cardHere) hearing.hidden(); }, [cardHere, hearing]);
 
@@ -573,7 +576,7 @@ function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, 
   const above = (mayHear || filesOn) ? (
     <>
       {mayHear && <p role="status" className="sr-only">{hearStatus}</p>}
-      <div className="nxtf-tray" data-task-tray="">
+      <div ref={trayRef} className="nxtf-tray" data-task-tray="">
         {mayHear && (
           <>
             <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
