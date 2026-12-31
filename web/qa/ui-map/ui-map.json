@@ -1895,17 +1895,21 @@
    "place": "Side bar (computer)",
    "name": "Collapse or expand sidebar icon rail"
   },
-  "next/side/NextSideBar.tsx#NextSideBar#rail.waiting~2": {
+  "next/side/NextSideBar.tsx#NextSideBar#shell.nav.main": {
    "place": "Side bar (computer)",
-   "name": "Switch place with waiting count badge"
+   "name": "Open current mode chooser"
   },
-  "next/side/NextSideBar.tsx#NextSideBar#data-side-mode": {
-   "place": "Side bar (computer)",
-   "name": "Switch between Novie and Code modes"
+  "next/side/SidePlaces.tsx#NovieSideBody#next.bar.thread": {
+   "place": "Side bar > Novie",
+   "name": "Main thread"
   },
-  "next/side/NextSideBar.tsx#NextSideBar#data-side-mode~2": {
-   "place": "Side bar (computer)",
-   "name": "Switch to Code mode"
+  "next/side/SidePlaces.tsx#NovieSideBody#next.bar.tasks": {
+   "place": "Side bar > Novie",
+   "name": "Tasks"
+  },
+  "next/side/SidePlaces.tsx#TasksSideBody#next.bar.thread": {
+   "place": "Side bar > Novie > Tasks",
+   "name": "Back to main thread"
   },
   "next/side/NextSideBar.tsx#NextSideBar#data-side-resizer": {
    "place": "Side bar (computer)",

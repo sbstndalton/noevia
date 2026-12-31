@@ -222,7 +222,7 @@ async function runDesktop(browser) {
 
     const geom = await page.evaluate(() => {
       const side = document.querySelector('[data-next-side]');
-      const modes = side.querySelector('.nx-side-modes');
+      const modes = side.querySelector('.nx-side-places');
       const foot = side.querySelector('.nx-side-foot');
       const places = side.querySelector('.nx-side-places');
       const placeBtns = [...side.querySelectorAll('.nx-side-place-btn')];
@@ -250,12 +250,12 @@ async function runDesktop(browser) {
 
     check(geom.sideW === 252, 'desktop sidebar default width is 252 px (v44)', geom.sideW);
     check(geom.brandText === 'Noevia' && geom.hasLogoSvg, 'brand row shows Noevia + new beaded-Saturn NextLogo', geom);
-    check(geom.modesCount === 2, 'desktop sidebar shows Novie | Code mode pill', geom.modesCount);
+    check(geom.modesCount === 1, 'desktop sidebar shows just one mode', geom.modesCount);
     check(geom.footH > 0 && geom.footH <= 56, 'desktop sidebar footer height <= 56 px', geom.footH);
     check(geom.placesOverflow <= 1, 'desktop primary nav has 0 horizontal overflow', geom.placesOverflow);
     check(geom.overflowX <= 1, 'desktop sidebar has 0 horizontal overflow', geom.overflowX);
-    check(geom.placeLabels.length === 4 && geom.placeLabels.every(Boolean), 'desktop vertical nav shows readable labels on all 4 Novie-mode places', geom.placeLabels);
-    check(geom.placeHeights.every((h) => h >= 34), 'desktop v44 vertical nav rows are >= 34 px tall', geom.placeHeights);
+    check(geom.placeLabels.length === 1 && geom.placeLabels[0] === 'Novie', 'desktop current mode reads Novie', geom.placeLabels);
+    check(geom.placeHeights.every((h) => h >= 44), 'desktop mode selector is >= 44 px tall', geom.placeHeights);
     check(geom.footHeights.every((h) => h >= 36), 'desktop footer controls are >= 36 px tall', geom.footHeights);
     check(geom.searchH === null || geom.searchH >= 34, 'desktop inline search is >= 34 px tall', geom.searchH);
     check(geom.resizerMin === '216' && geom.resizerMax === '360', 'drag-resize handle bounds are 216–360 px', geom);

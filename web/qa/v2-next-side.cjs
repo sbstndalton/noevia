@@ -655,8 +655,9 @@ async function runNoCode(browser) {
     await desk.goto(`${base}/next#/chat`);
     await desk.locator('[data-next-side]').waitFor({ timeout: 20000 });
     await desk.waitForTimeout(400);
-    const deskPlaces = await desk.locator('[data-next-side] [data-next-place]').evaluateAll((els) => els.map((e) => e.getAttribute('data-next-place')));
-    check(!deskPlaces.includes('code'), 'desktop side bar hides Code sign on account without Code', deskPlaces);
+    await desk.locator('[data-side-mode]').click();
+    const deskPlaces = await desk.locator('[role=menu] [data-next-place]').evaluateAll((els) => els.map((e) => e.getAttribute('data-next-place')));
+    check(deskPlaces.includes('classic') && !deskPlaces.includes('code'), 'desktop side bar hides Code sign on account without Code', deskPlaces);
 
     ctxPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
     await ctxPhone.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
@@ -706,9 +707,9 @@ async function runTouchWide(browser) {
           const row = document.querySelector('[data-next-side] .nx-side-places');
           if (!row) return null;
           const r = row.getBoundingClientRect();
-          const btns = [...row.querySelectorAll('[data-next-place]')].map((b) => {
+          const btns = [...row.querySelectorAll('[data-side-mode]')].map((b) => {
             const br = b.getBoundingClientRect();
-            return { id: b.getAttribute('data-next-place'), left: Math.round(br.left * 10) / 10, right: Math.round(br.right * 10) / 10, w: Math.round(br.width * 10) / 10, h: Math.round(br.height * 10) / 10 };
+            return { id: b.getAttribute('data-side-mode'), left: Math.round(br.left * 10) / 10, right: Math.round(br.right * 10) / 10, w: Math.round(br.width * 10) / 10, h: Math.round(br.height * 10) / 10 };
           });
           return {
             coarse: matchMedia('(pointer: coarse)').matches,
@@ -720,14 +721,14 @@ async function runTouchWide(browser) {
             btns,
           };
         });
-        const allFiveFit = Boolean(
+        const chooserFits = Boolean(
           info &&
           info.coarse &&
-          info.btns.length === 5 &&
+          info.btns.length === 1 &&
           info.scrollW <= info.clientW + 1 &&
           info.btns.every((b) => b.left >= info.rowLeft - 0.5 && b.right <= info.rowRight + 0.5 && b.h >= 43.5),
         );
-        check(allFiveFit, `touch ${label}: all 5 place signs fit whole inside the side-bar row at >= 44 px tall`, info);
+        check(chooserFits, `touch ${label}: one mode selector fits inside the side-bar row at >= 44 px tall`, info);
         await page.screenshot({ path: path.join(OUT, `touch-${label}-places.png`) });
       } finally {
         await ctx.close().catch(() => {});
@@ -760,7 +761,7 @@ async function runCodeWaitingEverywhere(browser) {
       });
     };
 
-    // Desktop 1440: Code waiting badge ("1" and "?" when unknown) visible from every place!
+    // Desktop 1440: Code waiting badge ("1" and "?" when unknown) inside the mode menu.
     const ctxDesk = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
     try {
       await ctxDesk.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
@@ -768,11 +769,13 @@ async function runCodeWaitingEverywhere(browser) {
       const desk = await ctxDesk.newPage();
       desk.on('pageerror', (e) => check(false, `code-wait desktop pageerror: ${e.message}`));
       await desk.goto(`${base}/next#/chat`);
-      await desk.locator('[data-next-side] [data-side-wait="code"]').waitFor({ timeout: 20000 });
-      for (const [place, hash] of [['diary', '#/diary'], ['chat', '#/chat'], ['novie', '#/agents'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings'], ['search', '#/agents/more/search']]) {
+      await desk.locator('[data-side-mode]').waitFor({ timeout: 20000 });
+      for (const [place, hash] of [['diary', '#/diary'], ['chat', '#/chat'], ['novie', '#/agents'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['search', '#/agents/more/search']]) {
         await desk.evaluate((h) => { location.hash = h; }, hash);
         await desk.waitForTimeout(250);
-        const badge = await desk.locator('[data-next-side] [data-side-wait="code"]').textContent().catch(() => null);
+        await desk.locator('[data-side-mode]').click();
+        const badge = await desk.locator('[role=menu] [data-side-wait="code"]').textContent().catch(() => null);
+        await desk.keyboard.press('Escape');
         check(badge?.trim() === '1', `desktop ${place}: Code waiting badge shows 1`, badge);
       }
       await desk.evaluate(() => { location.hash = '#/chat'; });
@@ -782,8 +785,9 @@ async function runCodeWaitingEverywhere(browser) {
       // Unknown state when /api/code/active fails
       failActive = true;
       await desk.reload({ waitUntil: 'domcontentloaded' });
-      await desk.locator('[data-next-side] [data-side-wait="code"][data-unknown="true"]').waitFor({ timeout: 20000 });
-      const unknownText = await desk.locator('[data-next-side] [data-side-wait="code"]').textContent();
+      await desk.locator('[data-side-mode]').click();
+      await desk.locator('[role=menu] [data-side-wait="code"][data-unknown="true"]').waitFor({ timeout: 20000 });
+      const unknownText = await desk.locator('[role=menu] [data-side-wait="code"]').textContent();
       check(unknownText?.trim() === '?', 'desktop: Code waiting badge shows ? when unreadable', unknownText);
       await desk.screenshot({ path: path.join(OUT, 'round1-item1-desktop-unknown-1440.png') });
     } finally {

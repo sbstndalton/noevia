@@ -1,4 +1,4 @@
-// "What she made" in the next front end: everything Novie gave him, and apart from that what the old agents made.
+// Make separates his agent outputs from files Novie shared. The shelf never reads private media.
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Download, FilePlus2 } from 'lucide-react';
 import { relativeTime } from '../../../../shared/spaces-format';
@@ -15,6 +15,7 @@ import { activeLocale, useT } from '../../../i18n';
 import '../../../i18n/common';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
+import '../../../i18n/next';
 import '../menu.css';
 import '../../alive/drop-menu.css';
 import { EmptyHonest } from '../EmptyHonest';
@@ -96,198 +97,209 @@ export function NextMadePage() {
   const agentsLoading = !agentsAvailable && !agentsFailed && !agentsSettled;
   const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (!outputsState.loading && !outputsState.allowed && agentsAvailable);
   const outputs = outputsState.outputs;
-  // Nothing of theirs is no news: then the page is hers alone. What can't be told is said.
+  // An empty list is meaningful only after the agent backend has answered.
   const nothing = !agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length === 0;
 
   return (
-    <SurfaceLayout bare runs title={t('nextMenu.made.title')}>
+    <SurfaceLayout bare runs title={t('next.bar.made')}>
       <div className="nx-scroll run-scroll" data-sky-scroll=""><div data-sky-stage="" aria-hidden="true" />
       <div className="nx-page" data-next-page="made">
-        <h1 className="nx-title">{t('nextMenu.made.title')}</h1>
-        <p className="nx-subtitle">{t('nextMenu.made.subtitle')}</p>
+        <h1 className="nx-title">{t('next.bar.made')}</h1>
+        <section data-make-owner="his" aria-labelledby="make-his">
+          <h2 className="nx-heading" id="make-his">{t('next.make.his')}</h2>
+          {nothing && <p className="nx-row-meta" data-make-empty="his">{t('next.make.hisEmpty')}</p>}
+          {!nothing && <section aria-label={t('nextMenu.made.oldAgentsTitle')} data-next-made-old-agents="">
+            <p className="nx-row-meta">{t('nextMenu.made.oldAgentsTitle')}</p>
 
-        {hers && <AllSheMade userId={userId} />}
-
-        {!nothing && <section aria-label={t('nextMenu.made.oldAgentsTitle')} data-next-made-old-agents="">
-          <h2 className="nx-heading">{t('nextMenu.made.oldAgentsTitle')}</h2>
-
-          {facts.spacesAvailable && spacesState.error && (
-            <div className="nx-unknown" role="alert" data-next-made-spaces-error="">
-              <p className="nx-row-title m-0">{t('nextMenu.made.spacesFailed')}</p>
-              <div className="nx-actions">
-                <button
-                  type="button"
-                  className="nx-btn"
-                  data-next-made-spaces-retry=""
-                  onClick={() => void spacesState.reload()}
-                >
-                  {t('nextMenu.made.retry')}
-                </button>
+            {facts.spacesAvailable && spacesState.error && (
+              <div className="nx-unknown" role="alert" data-next-made-spaces-error="">
+                <p className="nx-row-title m-0">{t('nextMenu.made.spacesFailed')}</p>
+                <div className="nx-actions">
+                  <button
+                    type="button"
+                    className="nx-btn"
+                    data-next-made-spaces-retry=""
+                    onClick={() => void spacesState.reload()}
+                  >
+                    {t('nextMenu.made.retry')}
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {outputs.length > 0 && facts.spacesAvailable && spacesState.spaces.length > 1 && (
-            <div className="nx-actions">
-              <select
-                data-next-made-space-select=""
-                aria-label={t('shell.make.spacePickerLabel')}
-                className="nx-chip"
-                value={selectedSpaceId}
-                onChange={(e) => setSelectedSpaceId(e.target.value)}
-              >
-                {spacesState.spaces.map((sp) => (
-                  <option key={sp.id} value={sp.id}>{sp.name}</option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {saveError && (
-            <div className="nx-unknown" role="alert" data-next-made-save-error="">
-              <p className="m-0">{saveError}</p>
-            </div>
-          )}
-
-          {agentsFailed && (
-            <EmptyHonest
-              kind="unreachable"
-              surface="made-old-agents"
-              role="alert"
-              rootProps={{ 'data-next-made': 'error' }}
-              message={t('nextMenu.made.unknown')}
-              action={(
-                <button
-                  type="button"
-                  className="nx-btn"
-                  data-next-made-retry=""
-                  onClick={agentsProbeError.retry}
+            {outputs.length > 0 && facts.spacesAvailable && spacesState.spaces.length > 1 && (
+              <div className="nx-actions">
+                <select
+                  data-next-made-space-select=""
+                  aria-label={t('shell.make.spacePickerLabel')}
+                  className="nx-chip"
+                  value={selectedSpaceId}
+                  onChange={(e) => setSelectedSpaceId(e.target.value)}
                 >
-                  {t('nextMenu.made.retry')}
-                </button>
-              )}
-            />
-          )}
+                  {spacesState.spaces.map((sp) => (
+                    <option key={sp.id} value={sp.id}>{sp.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
 
-          {agentsOff && (
-            <EmptyHonest
-              kind="unreachable"
-              surface="made-old-agents"
-              rootProps={{ 'data-next-made': 'unavailable' }}
-              message={t('nextMenu.made.unavailable')}
-            />
-          )}
+            {saveError && (
+              <div className="nx-unknown" role="alert" data-next-made-save-error="">
+                <p className="m-0">{saveError}</p>
+              </div>
+            )}
 
-          {(agentsLoading || (!agentsOff && !agentsFailed && outputsState.loading)) && (
-            <p className="nx-empty" role="status" data-next-made="loading">
-              {t('nextMenu.made.loading')}
-            </p>
-          )}
+            {agentsFailed && (
+              <EmptyHonest
+                kind="unreachable"
+                surface="made-old-agents"
+                role="alert"
+                rootProps={{ 'data-next-made': 'error' }}
+                message={t('nextMenu.made.unknown')}
+                action={(
+                  <button
+                    type="button"
+                    className="nx-btn"
+                    data-next-made-retry=""
+                    onClick={agentsProbeError.retry}
+                  >
+                    {t('nextMenu.made.retry')}
+                  </button>
+                )}
+              />
+            )}
 
-          {!agentsOff && !agentsFailed && !outputsState.loading && outputsState.error && (
-            <EmptyHonest
-              kind="unreachable"
-              surface="made-old-agents"
-              role="alert"
-              rootProps={{ 'data-next-made': 'error' }}
-              message={t('nextMenu.made.unknown')}
-              action={(
-                <button
-                  type="button"
-                  className="nx-btn"
-                  data-next-made-retry=""
-                  onClick={() => void outputsState.reload()}
-                >
-                  {t('nextMenu.made.retry')}
-                </button>
-              )}
-            />
-          )}
+            {agentsOff && (
+              <EmptyHonest
+                kind="unreachable"
+                surface="made-old-agents"
+                rootProps={{ 'data-next-made': 'unavailable' }}
+                message={t('nextMenu.made.unavailable')}
+              />
+            )}
 
-          {!agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length > 0 && (
-            <>
-              <div className="nxm-grid" data-next-made-outputs="">
-                {outputs.map((out) => {
-                  const saved = savedOutputIds[out.id];
-                  return (
-                    <article key={out.id} className="nx-card nxm-pic" data-next-made-output={out.id}>
-                      <b className="nx-row-title">{out.title}</b>
-                      {out.createdAt > 0 && (
-                        <small className="nx-row-meta">{relativeTime(out.createdAt, locale)}</small>
-                      )}
-                      {out.points.length > 0 ? (
-                        <ul className="nx-prose list-disc pl-5 m-0 mt-1">
-                          {out.points.slice(0, 2).map((pt, i) => (
-                            <li key={`${i}-${pt}`}>{pt}</li>
-                          ))}
-                        </ul>
-                      ) : out.body ? (
-                        <p className="nx-prose line-clamp-3 m-0 mt-1">{out.body}</p>
-                      ) : null}
-                      <div className="nx-actions">
-                        {out.runId && (
-                          <a
-                            href={`#/agents/tasks/${encodeURIComponent(out.runId)}`}
-                            className="nx-chip"
-                            data-next-made-inspect={out.id}
-                            onClick={(e) => {
-                              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                              e.preventDefault();
-                              goPath('agents', 'tasks', out.runId!);
-                            }}
-                          >
-                            <span>{t('shell.make.inspectOutput')}</span>
-                            <ArrowUpRight className="size-4" aria-hidden />
-                          </a>
+            {(agentsLoading || (!agentsOff && !agentsFailed && outputsState.loading)) && (
+              <p className="nx-empty" role="status" data-next-made="loading">
+                {t('nextMenu.made.loading')}
+              </p>
+            )}
+
+            {!agentsOff && !agentsFailed && !outputsState.loading && outputsState.error && (
+              <EmptyHonest
+                kind="unreachable"
+                surface="made-old-agents"
+                role="alert"
+                rootProps={{ 'data-next-made': 'error' }}
+                message={t('nextMenu.made.unknown')}
+                action={(
+                  <button
+                    type="button"
+                    className="nx-btn"
+                    data-next-made-retry=""
+                    onClick={() => void outputsState.reload()}
+                  >
+                    {t('nextMenu.made.retry')}
+                  </button>
+                )}
+              />
+            )}
+
+            {!agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length > 0 && (
+              <>
+                <div className="nxm-grid" data-next-made-outputs="">
+                  {outputs.map((out) => {
+                    const saved = savedOutputIds[out.id];
+                    return (
+                      <article key={out.id} className="nx-card nxm-pic" data-next-made-output={out.id}>
+                        <b className="nx-row-title">{out.title}</b>
+                        {out.createdAt > 0 && (
+                          <small className="nx-row-meta">{relativeTime(out.createdAt, locale)}</small>
                         )}
-                        <button
-                          type="button"
-                          className="nx-chip"
-                          data-next-made-download={out.id}
-                          onClick={() => downloadMarkdown(out.title, formatOutputMarkdown(out))}
-                        >
-                          <Download className="size-4" aria-hidden />
-                          <span>{t('shell.make.downloadOutput')}</span>
-                        </button>
-                        {saved ? (
-                          <a
-                            href={`#/spaces/${encodeURIComponent(saved.spaceId)}/${encodeURIComponent(saved.pageId)}`}
-                            className="nx-chip"
-                            data-next-made-open-space={out.id}
-                            onClick={(e) => {
-                              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                              e.preventDefault();
-                              goPath('spaces', saved.spaceId, saved.pageId);
-                            }}
-                          >
-                            <span>{t('nextMenu.made.openInSpace')}</span>
-                            <ArrowUpRight className="size-4" aria-hidden />
-                          </a>
-                        ) : facts.spacesAvailable && selectedSpaceId ? (
+                        {out.points.length > 0 ? (
+                          <ul className="nx-prose list-disc pl-5 m-0 mt-1">
+                            {out.points.slice(0, 2).map((pt, i) => (
+                              <li key={`${i}-${pt}`}>{pt}</li>
+                            ))}
+                          </ul>
+                        ) : out.body ? (
+                          <p className="nx-prose line-clamp-3 m-0 mt-1">{out.body}</p>
+                        ) : null}
+                        <div className="nx-actions">
+                          {out.runId && (
+                            <a
+                              href={`#/agents/tasks/${encodeURIComponent(out.runId)}`}
+                              className="nx-chip"
+                              data-next-made-inspect={out.id}
+                              onClick={(e) => {
+                                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                                e.preventDefault();
+                                goPath('agents', 'tasks', out.runId!);
+                              }}
+                            >
+                              <span>{t('shell.make.inspectOutput')}</span>
+                              <ArrowUpRight className="size-4" aria-hidden />
+                            </a>
+                          )}
                           <button
                             type="button"
                             className="nx-chip"
-                            data-next-made-save={out.id}
-                            disabled={savingOutputId !== null}
-                            onClick={() => void handleSaveOutputToSpace(out)}
+                            data-next-made-download={out.id}
+                            onClick={() => downloadMarkdown(out.title, formatOutputMarkdown(out))}
                           >
-                            <FilePlus2 className="size-4" aria-hidden />
-                            <span>{t('shell.make.saveToSpace')}</span>
+                            <Download className="size-4" aria-hidden />
+                            <span>{t('shell.make.downloadOutput')}</span>
                           </button>
-                        ) : null}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-              {outputs.length >= OUTPUTS_LIMIT && (
-                <p className="nx-empty" data-next-made-limit="">
-                  {t('nextMenu.made.onlyNewest')}
-                </p>
-              )}
-            </>
-          )}
-        </section>}
+                          {saved ? (
+                            <a
+                              href={`#/spaces/${encodeURIComponent(saved.spaceId)}/${encodeURIComponent(saved.pageId)}`}
+                              className="nx-chip"
+                              data-next-made-open-space={out.id}
+                              onClick={(e) => {
+                                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                                e.preventDefault();
+                                goPath('spaces', saved.spaceId, saved.pageId);
+                              }}
+                            >
+                              <span>{t('nextMenu.made.openInSpace')}</span>
+                              <ArrowUpRight className="size-4" aria-hidden />
+                            </a>
+                          ) : facts.spacesAvailable && selectedSpaceId ? (
+                            <button
+                              type="button"
+                              className="nx-chip"
+                              data-next-made-save={out.id}
+                              disabled={savingOutputId !== null}
+                              onClick={() => void handleSaveOutputToSpace(out)}
+                            >
+                              <FilePlus2 className="size-4" aria-hidden />
+                              <span>{t('shell.make.saveToSpace')}</span>
+                            </button>
+                          ) : null}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+                {outputs.length >= OUTPUTS_LIMIT && (
+                  <p className="nx-empty" data-next-made-limit="">
+                    {t('nextMenu.made.onlyNewest')}
+                  </p>
+                )}
+              </>
+            )}
+          </section>}
+        </section>
+
+        {hers && (
+          <section data-make-owner="hers" aria-labelledby="make-hers">
+            <h2 className="nx-heading" id="make-hers">{t('next.make.hers')}</h2>
+            <AllSheMade userId={userId} />
+            <section data-make-shelf="" aria-labelledby="make-shelf">
+              <h3 className="nx-row-title" id="make-shelf">{t('next.make.shelf')}</h3>
+              <p className="nx-row-meta">{t('next.make.shelfEmpty')}</p>
+            </section>
+          </section>
+        )}
       </div></div>
       <HerFoot runs />
     </SurfaceLayout>

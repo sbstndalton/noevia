@@ -44,7 +44,9 @@ import { SessionContext } from '../../data/session';
 import { shortAge, useWorkspace } from '../../data/workspace';
 import { workspaceHash, type Workspace, type WorkspaceId } from '../../data/workspaces';
 import { useT, type V2Key } from '../../i18n';
-import { formatCount, formatLongDay } from '../../i18n/format';
+import { useSideContext } from './context';
+import '../../i18n/engine';
+import { formatCount, formatPct, formatLongDay } from '../../i18n/format';
 import { settingsPageLabel, surfaceLabel } from '../../i18n/labels';
 import '../../i18n/common';
 import '../../i18n/diary';
@@ -455,11 +457,41 @@ function UnlockedChannels({ open, query, onGo }: { open: string | null; query: s
   );
 }
 
+function EngineContext() {
+  const t = useT();
+  const reading = useSideContext();
+  if (!reading) return null;
+  return (
+    <div className="nx-side-context" data-context-mode={reading.mode}>
+      <span className="nx-side-brain">
+        <i aria-hidden="true" />{reading.mode === 'split' && <i aria-hidden="true" />}
+        {t(reading.mode === 'split' ? 'next.context.split' : 'next.context.single')}
+      </span>
+      {reading.slots.map(({ id, percent }) => {
+        const label = reading.mode === 'split' || reading.slots.length > 1
+          ? t('engine.slots.name', { n: String(id + 1) }) : t('engine.slots.context');
+        return (
+          <div key={id} role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+            <span>{label}</span> <span>{t('next.context.full', { value: formatPct(percent) })}</span>
+            <div className="nx-side-track"><div style={{ width: `${percent}%` }} /></div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function UnlockedHerFoot() {
   const t = useT();
-  const her = herState(useHer(), useTaskLights());
+  const state = useHer();
+  const her = herState(state, useTaskLights());
+  const engine = useFeature('engineView').on;
+  const admin = useContext(SessionContext)?.user.role === 'admin';
   if (!her || her === 'next.unknown') return null;
-  return <div className="nx-menu-foot" data-next-menu-foot=""><b>{t(her)}</b></div>;
+  return <div className="nx-menu-foot" data-next-menu-foot="">
+    <b>{t(her)}</b>
+    {state.at === 'open' && state.mood === 'awake' && engine && admin && <EngineContext />}
+  </div>;
 }
 
 function AgentsRecentSessions({ activeRun, query, onGo }: { activeRun: string | null; query: string; onGo?: () => void }) {
@@ -506,7 +538,7 @@ function AgentsRecentSessions({ activeRun, query, onGo }: { activeRun: string | 
  *  Generic Chat-with-a-model threads stay in ChatSideBody rather than cluttering Novie's sidebar.
  *  Non-Novie agents accounts (!hers && places.agents): Tasks, Channels, Recent sessions (item 6).
  *  LOCKED: ONLY names of places, NEVER channel names, channel groups/counts, open things, passkey counts, Live badge, or mood/state footer. */
-export function NovieSideBody({ hers, locked, page, sub, app, places, query, onGo }: SidePlacesProps) {
+export function NovieSideBody({ hers, locked, page, sub, app, places, query, onGo, tasksCount }: SidePlacesProps & { tasksCount?: number | null }) {
   const t = useT();
   const { keys } = useHer();
   const at = page === 'agents' ? menuPageOf(sub) : null;
@@ -530,15 +562,21 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
 
   return (
     <div data-side-body="novie" data-side-locked={locked ? 'true' : undefined}>
-      {keep(t('rail.hers.talk')) && (
-        <Row id="our-talk" icon="chat" to="#/agents" lit={page === 'agents' && sub.length === 0} onGo={onGo}>{t('rail.hers.talk')}</Row>
+      {keep(t('next.bar.thread')) && (
+        <Row id="our-talk" icon="chat" to="#/agents" lit={page === 'agents' && sub.length === 0} onGo={onGo}>{t('next.bar.thread')}</Row>
+      )}
+      {keep(t('next.bar.tasks')) && (
+        <Row id="our-tasks" icon="tasks" to={`#/agents/${TASKS_SUB}`} onGo={onGo}
+          trailing={!locked && typeof tasksCount === 'number' && tasksCount > 0 ? <span className="nx-side-count" data-side-wait="tasks">{formatCount(tasksCount)}</span> : null}>
+          {t('next.bar.tasks')}
+        </Row>
       )}
       {!locked && <NovieThingsRailRows onNavigate={() => onGo?.()} />}
       {keep(t('next.menu.earlierTalks')) && (
         <Row id="earlier" lead={<History size={16} strokeWidth={1.75} />} to={more('earlier')} lit={at === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
       )}
 
-      <div className="nx-ch-head">
+      {!locked && <div className="nx-ch-head">
         <h2 className="nx-cat">{t('next.menu.channels')}</h2>
         {keep(t('next.menu.newChannel')) && (
           <button
@@ -552,7 +590,7 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
             <Plus size={15} strokeWidth={1.9} aria-hidden="true" />
           </button>
         )}
-      </div>
+      </div>}
       {!locked && <UnlockedChannels open={page === 'agents' && sub[0] === 'channels' ? (sub[1] ?? '').toLowerCase() : null} query={query} onGo={onGo} />}
       {keep(t('next.menu.allChannels')) && (
         <Row id="channels" lead={<Hash size={16} strokeWidth={1.75} />} to={more('channels')} lit={at === 'channels'} onGo={onGo}>{t('next.menu.allChannels')}</Row>
@@ -568,7 +606,6 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
           icon="screen"
           to={workspaceHash('novie-computer')}
           lit={app === 'novie-computer'}
-          trailing={!locked ? <span className="nx-side-live-dot" aria-hidden="true" /> : null}
           onGo={onGo}
         >
           {t('next.menu.screen')}
@@ -600,7 +637,11 @@ export function TasksSideBody({ locked, query, onGo }: { locked: boolean; query:
   const userId = useContext(SessionContext)?.user.id ?? '';
   const tab = useMemo(() => (!locked && userId ? novieTabOf(userId) : null), [locked, userId]);
   const counts = tab ? <TasksCountsList store={tab.tasks} locked={locked} query={query} onGo={onGo} /> : <TasksStaticList query={query} onGo={onGo} />;
-  return <div data-side-body="tasks">{counts}</div>;
+  const t = useT();
+  return <div data-side-body="tasks">
+    <Row id="tasks-thread" icon="back" to="#/agents" onGo={onGo}>{t('next.bar.thread')}</Row>
+    {counts}
+  </div>;
 }
 
 function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?: () => void; counts?: ReturnType<typeof taskCountsOf> }) {
@@ -753,7 +794,7 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
           });
         if (!groupMatches.length) return null;
         return (
-          <div key={group.id} data-side-settings-group={group.id} className="nx-side-set-group">
+          <section key={group.id} aria-label={groupLabel} data-side-settings-group={group.id} className="nx-side-set-group">
             <h2 className="nx-cat">{groupLabel}</h2>
             <p className="nx-side-set-sub">{t(GROUP_SUB[group.id])}</p>
             {groupMatches.map(({ page: p, via }) => {
@@ -777,7 +818,7 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
                 </button>
               );
             })}
-          </div>
+          </section>
         );
       })}
       <h2 className="nx-cat">{t('next.menu.you')}</h2>

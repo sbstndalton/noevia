@@ -239,7 +239,7 @@ test('side-3: search heading has no lit switcher place, code is gated, channels 
 
   // 1. Everyday phone bar without Code fills the bar width; her own bar stays 5 slotted.
   assert.match(frameSrc, /isOwn = places\.some\(\(p\) => p\.id === 'back'\)/);
-  assert.match(frameSrc, /slotOf = \(p: NavPlace, i: number\) => \(isOwn \? SLOT\[p\.id\] \?\? i : i\)/);
+  assert.match(frameSrc, /gridColumn: i \+ 1/);
   assert.match(frameSrc, /n = isOwn \? 5 : places\.length/);
 
   // 2. Desktop switcher gates Code on account capability.
@@ -393,11 +393,11 @@ test('round1 items 10 & 6: NovieThingsRailRows gated on !locked; non-Novie agent
   const checkItem6 = (ps, bs) => /id="agents" lead=\{<Sparkles[^>]*\/>\} to="#\/agents"/.test(ps)
     && /id="agents-tasks" icon="tasks" to="#\/agents\/tasks"/.test(ps)
     && /<AgentsRecentSessions/.test(ps)
-    && /places\.agents \? \['novie' as const\] : \[\]/.test(bs)
+    && /hers \|\| places\.agents \? \['novie' as const\] : \[\]/.test(bs)
     && /case 'novie': return hers \? t\('shell\.mode\.novie'\) : surfaceLabel\(t, 'agents'\);/.test(bs);
 
   assert.equal(checkItem10(placesSrc), true, 'NovieThingsRailRows renders only while unlocked');
   assert.equal(checkItem6(placesSrc, barSrc), true, 'Non-Novie agents accounts retain Agents, Tasks, Channels, Sessions');
   assert.equal(checkItem10(placesSrc.replace('{!locked && <NovieThingsRailRows', '{<NovieThingsRailRows')), false, 'planted fault: ungated NovieThingsRailRows must fail');
-  assert.equal(checkItem6(placesSrc, barSrc.replace(" : places.agents ? ['novie' as const] : []", ' : []')), false, 'planted fault: hiding Agents switcher icon must fail');
+  assert.equal(checkItem6(placesSrc, barSrc.replace("hers || places.agents ? ['novie' as const] : []", ' : []')), false, 'planted fault: hiding Agents switcher icon must fail');
 });

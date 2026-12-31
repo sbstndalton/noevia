@@ -130,8 +130,8 @@ test('SB-1 / SB-2: side.css hygiene — 0 literal hex/rgb, 0 !important, 0 z-ind
   assert.match(css, /--nx-side-w:\s*252px;/, 'desktop sidebar default width is 252px');
   assert.match(css, /--nx-side-slim-w:\s*60px;/, 'desktop slim icon-rail width is 60px');
 
-  // v44 mode toggle, vertical nav, flat channel accent bar, resizer, Settings modal & micro-press present.
-  assert.match(css, /\.nx-side-modes\b/, 'Novie | Code mode pill rule present');
+  // current mode chooser, flat channel accent bar, resizer, Settings modal & micro-press present.
+  assert.match(css, /\.nx-side-choice\b/, 'mode menu choice rule present');
   assert.match(css, /\.nx-side-places\b/, 'place nav rule present');
   assert.match(css, /\.nx-side-place-label\b/, 'place nav visible label rule present');
   assert.match(css, /\.nx-side-foot-utils\b/, 'compact desktop utility footer rule present');
@@ -139,11 +139,11 @@ test('SB-1 / SB-2: side.css hygiene — 0 literal hex/rgb, 0 !important, 0 z-ind
   assert.match(css, /\.nx-ch-group-list > \.nx-line\[aria-current="page"\]::before/, 'active channel 4x18px left accent bar rule present');
   assert.match(css, /width:\s*4px;\s*height:\s*18px;/, 'active channel accent bar is 4x18px');
   assert.match(css, /\.nx-side-resizer\b/, 'drag-resize handle rule present');
-  assert.match(css, /max-width:\s*900px;/, 'desktop Settings modal widens to 900px at >= 1300px');
+  assert.match(css, /max-width:\s*1040px;/, 'desktop Settings modal widens to 1040px at >= 1300px');
   assert.match(css, /scale\(0\.97\)/, 'tactile micro-press scale(0.97) present');
 });
 
-test('SB-1 / v44: clampSideWidth, slim rail toggle, mode pill, resizer, zero ghost gutters, Settings chevrons, and Today\'s Noevia preserved', () => {
+test('SB-1 / v44: clampSideWidth, slim rail toggle, mode chooser, resizer, zero ghost gutters, Settings chevrons, and Today\'s Noevia preserved', () => {
   const barSrc = readSide('NextSideBar.tsx');
   const placesSrc = readSide('SidePlaces.tsx');
 
@@ -163,12 +163,13 @@ test('SB-1 / v44: clampSideWidth, slim rail toggle, mode pill, resizer, zero gho
   assert.match(placesSrc, /ChevronRight/, 'Settings rows include subtle trailing chevron');
   assert.match(placesSrc, /GROUP_SUB\[group\.id\]/, 'Settings groups show quiet muted subtitles');
 
-  // Brand row uses new beaded-Saturn NextLogo, fold toggle, Novie | Code mode pill, and resizer.
+  // Brand row uses new beaded-Saturn NextLogo, fold toggle, current mode chooser, and resizer.
   assert.match(barSrc, /<NextLogo size=\{24\}/, 'brand row renders new beaded-Saturn NextLogo (24px)');
   assert.match(barSrc, /data-side-fold=""/, 'collapse/fold sidebar button present');
   assert.match(barSrc, /aria-expanded=\{!slim\}/, 'fold button exposes aria-expanded');
-  assert.match(barSrc, /data-side-mode="novie"/, 'Novie mode pill button present');
-  assert.match(barSrc, /data-side-mode="code"/, 'Code mode pill button present');
+  assert.match(barSrc, /data-side-mode=\{place\}/, 'current mode only');
+  assert.match(barSrc, /<DropdownMenuTrigger asChild>/, 'other places available on demand');
+  assert.doesNotMatch(barSrc, /nx-side-(nav|modes)"/, 'no permanent stack of modes');
   assert.match(barSrc, /data-side-resizer=""/, 'desktop drag-resize edge present');
 
   // Place nav stands above search box so nav Y never shifts across all 7 places.
@@ -177,7 +178,7 @@ test('SB-1 / v44: clampSideWidth, slim rail toggle, mode pill, resizer, zero gho
   assert.ok(placesIdx > 0 && searchIdx > placesIdx, 'nav renders above search box for 0px shift');
 
   // Visible labels inside nav rows.
-  assert.match(barSrc, /className="nx-side-place-label"/, 'desktop vertical nav includes readable labels');
+  assert.match(barSrc, /className="nx-side-place-label"/, 'desktop mode chooser includes readable labels');
 
   // Compact footer preserves all required selectors.
   for (const id of ['account', 'search', 'settings']) {
