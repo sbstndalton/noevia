@@ -176,14 +176,88 @@ pub fn require_person_session_for_code_task(
 
 const DIARY_PROMPT_NEEDLES: &[&str] = &[
     "/var/lib/noevia-diary",
+    "noevia-diary",
     "/var/lib/diaryro",
+    "diaryro",
     "cowork/state/diary",
     "cowork-diary-extras",
+    "cowork-chat-context-diary-",
+    "notes to check",
+    "diary://",
+    "diary:/",
+    "/api/diary",
+    "/diary/",
+    "diary_tainted",
+    "diary-tainted",
     "diary_entry",
     "diary-entry",
 ];
 
-/// Pure synchronous check for Diary taint in a Task->Code request's project, channel, or prompt.
+fn decode_percent_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') {
+            if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
+                let d1 = (h1 as char).to_digit(16);
+                let d2 = (h2 as char).to_digit(16);
+                if let (Some(n1), Some(n2)) = (d1, d2) {
+                    out.push(((n1 << 4) | n2) as u8);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        if let Some(&b) = bytes.get(i) {
+            out.push(b);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn collapse_slashes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_slash = false;
+    for ch in input.chars() {
+        let mapped = if ch == '\\' { '/' } else { ch };
+        if mapped == '/' {
+            if !prev_slash {
+                out.push('/');
+            }
+            prev_slash = true;
+        } else {
+            out.push(mapped);
+            prev_slash = false;
+        }
+    }
+    out
+}
+
+fn diary_text_is_tainted(raw: &str) -> bool {
+    let mut current = raw.to_owned();
+    for _ in 0..6 {
+        let folded = policy_leaves::diary_scope::normalise(&current);
+        let slashed = collapse_slashes(&folded);
+        for form in [folded.as_str(), slashed.as_str()] {
+            if policy_leaves::diary_scope::is_diary_or_journal_marker(form)
+                || DIARY_PROMPT_NEEDLES.iter().any(|needle| form.contains(needle))
+            {
+                return true;
+            }
+        }
+        let decoded = decode_percent_once(&current);
+        if decoded == current {
+            break;
+        }
+        current = decoded;
+    }
+    false
+}
+
+/// Pure synchronous check for Diary taint in a Task->Code request's project, channel, prompt,
+/// or optional repository identifier.
 pub fn is_request_diary_tainted(
     prompt: &str,
     channel: Option<&str>,
@@ -191,29 +265,28 @@ pub fn is_request_diary_tainted(
 ) -> bool {
     if let Some(pid) = project_id {
         let p = pid.trim();
-        let lower = p.to_ascii_lowercase();
+        let norm = policy_leaves::diary_scope::normalise(p);
         if crate::chat_graph::is_diary_space(p)
-            || lower == "cowork-diary-extras"
-            || lower.contains("noevia-diary")
-            || lower.contains("diaryro")
+            || crate::chat_graph::is_diary_space(&norm)
+            || diary_text_is_tainted(p)
         {
             return true;
         }
     }
     if let Some(ch) = channel {
-        let c = ch.trim().to_ascii_lowercase();
-        if crate::chat_graph::is_diary_space(&c)
-            || c == "diary"
-            || c.starts_with("diary-")
-            || c.starts_with("diary_")
+        let c = ch.trim();
+        let norm = policy_leaves::diary_scope::normalise(c);
+        if crate::chat_graph::is_diary_space(c)
+            || crate::chat_graph::is_diary_space(&norm)
+            || norm == "diary"
+            || norm.starts_with("diary-")
+            || norm.starts_with("diary_")
+            || diary_text_is_tainted(c)
         {
             return true;
         }
     }
-    let prompt_lower = prompt.to_ascii_lowercase();
-    DIARY_PROMPT_NEEDLES
-        .iter()
-        .any(|needle| prompt_lower.contains(needle))
+    diary_text_is_tainted(prompt)
 }
 
 /// Security wall 3: hard-refuses Diary-tainted requests/projects/channels/tenants with
@@ -459,18 +532,25 @@ pub fn channel_context_from(ch: &Channel) -> ChannelContext {
     }
 }
 
-/// Persists `bridge.json` inside `agents-runs/<run_id>/`.
-pub fn save_run_bridge_meta(svc: &Service, run_id: &str, meta: &RunBridgeMeta) {
+/// Atomically persists `bridge.json` inside `agents-runs/<run_id>/` via temp file + rename.
+pub fn save_run_bridge_meta(
+    svc: &Service,
+    run_id: &str,
+    meta: &RunBridgeMeta,
+) -> std::io::Result<()> {
     if !server_agents::id_shaped(run_id) {
-        return;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid run id",
+        ));
     }
     let dir = svc.run_dir(run_id);
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    if let Ok(bytes) = serde_json::to_vec(meta) {
-        let _ = std::fs::write(dir.join(BRIDGE_META_FILE), bytes);
-    }
+    std::fs::create_dir_all(&dir)?;
+    let bytes = serde_json::to_vec(meta)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let tmp = dir.join(format!(".{BRIDGE_META_FILE}.tmp.{}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, dir.join(BRIDGE_META_FILE))
 }
 
 /// Loads `bridge.json` from `agents-runs/<run_id>/`, if present.
@@ -1153,6 +1233,7 @@ pub struct StartLinkedCodeInput {
     pub project_id: String,
     pub repository: Option<String>,
     pub channel: String,
+    pub explicit_channel: Option<String>,
     pub channel_context: Option<ChannelContext>,
     pub effort: String,
     pub approval: String,
@@ -1185,7 +1266,7 @@ pub async fn start_linked_code_task(
 ) -> Result<StartedLinkedCodeRun, Box<Response<Body>>> {
     let user = authn.user.id.as_str().to_owned();
 
-    // 1. Diary taint hard refusal
+    // 1. Diary taint hard refusal (prompt, channel, project_id, AND repository)
     if let Some(refused) = refuse_if_diary_tainted(
         Some(app),
         &user,
@@ -1196,6 +1277,20 @@ pub async fn start_linked_code_task(
     .await
     {
         return Err(Box::new(refused));
+    }
+    if input
+        .repository
+        .as_deref()
+        .is_some_and(diary_text_is_tainted)
+    {
+        return Err(Box::new(
+            BridgeRejection::new(
+                StatusCode::FORBIDDEN,
+                "Diary content cannot cross into Code mode.",
+                "diary_tainted",
+            )
+            .into_response(),
+        ));
     }
 
     // 2. Person browser-session wall (refuses device & service tokens with 403)
@@ -1286,8 +1381,47 @@ pub async fn start_linked_code_task(
         )));
     };
 
-    // Pre-check server-agents admission before starting the Code agent.
+    // Pre-check server-agents admission and resolve/ensure channel AFTER code_flag + project auth
+    // so unauthorized callers cannot auto-create `#code` before receiving 403/404.
     let now = identity::now_ms();
+    let (resolved_channel_name, resolved_channel_context) = if input.channel_context.is_some() {
+        (input.channel.clone(), input.channel_context)
+    } else {
+        let s_ch = Arc::clone(svc);
+        let u_ch = user.clone();
+        let lookup_ch = input.channel.clone();
+        let explicit_ch = input.explicit_channel.clone();
+        let ch_res = tokio::task::spawn_blocking(move || {
+            if let Some(existing) = s_ch.store.channel_by_name(&u_ch, &lookup_ch)? {
+                return Ok::<_, server_agents::Error>(Some(existing));
+            }
+            if explicit_ch.is_none() || explicit_ch.as_deref() == Some(WORK_TYPE_CHANNEL_CODE) {
+                ensure_work_type_channel(&s_ch.store, &u_ch, TaskWorkType::Code, &lookup_ch, now)
+                    .map(Some)
+            } else {
+                Ok(None)
+            }
+        })
+        .await;
+        match ch_res {
+            Ok(Ok(Some(ch))) => (ch.name.clone(), Some(channel_context_from(&ch))),
+            Ok(Ok(None)) => {
+                return Err(Box::new(reply::json(
+                    StatusCode::NOT_FOUND,
+                    &json!({"error": "Channel not found.", "code": "channel_not_found"}),
+                    true,
+                )))
+            }
+            _ => {
+                return Err(Box::new(reply::error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Agents are unavailable right now. Try again shortly.",
+                    true,
+                )))
+            }
+        }
+    };
+
     {
         let s_adm = Arc::clone(svc);
         let u_adm = user.clone();
@@ -1389,7 +1523,7 @@ pub async fn start_linked_code_task(
     let link = CodeTaskLink {
         project_id: input.project_id.clone(),
         code_task_id: code_task_id.clone(),
-        channel: input.channel.clone(),
+        channel: resolved_channel_name.clone(),
         work_type: TaskWorkType::Code,
     };
 
@@ -1401,13 +1535,13 @@ pub async fn start_linked_code_task(
         approval: input.approval,
         client_sent_at: input.client_sent_at,
         time_zone: input.time_zone,
-        channel: Some(input.channel.clone()),
-        channel_context: input.channel_context,
+        channel: Some(resolved_channel_name.clone()),
+        channel_context: resolved_channel_context,
     };
 
     let s_create = Arc::clone(svc);
     let u_create = user.clone();
-    let ch_create = input.channel.clone();
+    let ch_create = resolved_channel_name.clone();
     let title_create = input.title;
     let link_create = link.clone();
     let created = tokio::task::spawn_blocking(move || {
@@ -1425,7 +1559,7 @@ pub async fn start_linked_code_task(
     match created {
         Ok(Ok(Ok(run_id))) => Ok(StartedLinkedCodeRun {
             run_id,
-            channel: input.channel,
+            channel: resolved_channel_name,
             work_type: TaskWorkType::Code,
             code_task_id,
             project_id: input.project_id,
@@ -1489,19 +1623,22 @@ pub async fn cancel_linked_code_task(
     let Some(dir_str) = user_dir_path.to_str().map(str::to_owned) else {
         return false;
     };
-    let _ = code_routes::cancel_for_bridge(
+    let cancel_ok = code_routes::cancel_for_bridge(
         app,
         dir_str,
         link.project_id.clone(),
         link.code_task_id.clone(),
     )
-    .await;
+    .await
+    .is_ok();
 
     let store = Arc::clone(&svc.store);
     let u = user.to_owned();
     let rid_audit = run_id.to_owned();
     let ctid = link.code_task_id;
     let now = identity::now_ms();
+    let outcome_str = if cancel_ok { "ok" } else { "error" };
+    let detail_code = if cancel_ok { None } else { Some("cancel_failed") };
     let _ = tokio::task::spawn_blocking(move || {
         let _ = store.audit(
             &u,
@@ -1511,13 +1648,13 @@ pub async fn cancel_linked_code_task(
                 actor: &u,
                 action: "code_task.cancel",
                 target: Some(&ctid),
-                outcome: "ok",
-                detail_code: None,
+                outcome: outcome_str,
+                detail_code,
             },
         );
     })
     .await;
-    true
+    cancel_ok
 }
 
 /// Checks whether a parsed journal file in `data_dir` exists for `user` / `project_id` / `code_task_id`.
@@ -2470,5 +2607,114 @@ mod tests {
             }
             _ => panic!("expected Code task journal to remain readable"),
         }
+    }
+
+    #[test]
+    fn diary_taint_blocks_encoded_backslash_zero_width_and_fullwidth_variants() {
+        let bypass_probes = [
+            "%2fvar%2flib%2fnoevia-diary%2fentry.md",
+            "%252fvar%252flib%252fnoevia-diary%252fentry.md",
+            "\\var\\lib\\noevia-diary\\entry.md",
+            "cowork\\state\\diary\\note.txt",
+            "/var/lib//noevia-diary/entry.md",
+            "/var/lib/noevia\u{200b}-diary/entry.md",
+            "\u{ff0f}var\u{ff0f}lib\u{ff0f}noevia-diary",
+            "bare noevia-diary reference",
+            "inspect diaryro mount",
+            "cowork-chat-context-diary-123",
+        ];
+        for probe in bypass_probes {
+            assert!(
+                is_request_diary_tainted(probe, Some("code"), Some("proj-safe")),
+                "Diary taint probe MUST be refused: {probe:?}"
+            );
+        }
+        assert!(diary_text_is_tainted("repo/noevia-diary"));
+    }
+
+    #[tokio::test]
+    async fn recover_excluding_preserves_live_linked_code_run_and_stop_cancels_code_task() {
+        let (app, dir, svc) = make_h30_app().await;
+        let now = identity::now_ms();
+        let ch =
+            ensure_work_type_channel(&svc.store, QA_ADMIN, TaskWorkType::Code, "code", now)
+                .unwrap();
+
+        let code_tid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let events = vec![
+            json!({"type":"job.created","at":now - 10_000,"prompt":"Emergency stop test"}),
+            json!({"type":"job.started","at":now - 9_000,"stage":"coding"}),
+        ];
+        write_code_journal(dir.path(), QA_ADMIN, "proj-h30", code_tid, &events);
+        let user_dir = server_projects::store::user_dir(dir.path(), QA_ADMIN).unwrap();
+        warm_code_tenant(&app, user_dir.to_str().unwrap(), "proj-h30").await;
+
+        let link = CodeTaskLink {
+            project_id: "proj-h30".to_owned(),
+            code_task_id: code_tid.to_owned(),
+            channel: "code".to_owned(),
+            work_type: TaskWorkType::Code,
+        };
+        let spec = TaskSpec {
+            reply_scope: None,
+            prompt: "Emergency stop test".to_owned(),
+            harness: "code".to_owned(),
+            effort: "medium".to_owned(),
+            approval: "ask".to_owned(),
+            client_sent_at: None,
+            time_zone: None,
+            channel: Some("code".to_owned()),
+            channel_context: Some(channel_context_from(&ch)),
+        };
+        let run_id = svc
+            .create_linked_code_run(QA_ADMIN, "code", "Emergency stop test", "manual", spec, link)
+            .unwrap()
+            .unwrap();
+
+        // Simulate concurrent brief/task/schedule tick acquiring LOCK_FILE and recovering.
+        let excluded = svc.active_linked_code_run_ids();
+        assert!(excluded.contains(&run_id));
+        let recovered = svc.store.recover_excluding(now + 1000, &excluded).unwrap();
+        assert_eq!(recovered, 0, "live linked Code run must NOT be interrupted");
+        let after_recover = svc.store.run(QA_ADMIN, &run_id).unwrap().unwrap();
+        assert!(after_recover.active(), "linked Code run must stay active after recover_excluding");
+
+        // Emergency stop (POST /api/agents/stop) must cancel BOTH the Task run AND the linked Code task!
+        let (st, v) = serve_cookie(&app, "POST", "/api/agents/stop", "sess-admin", json!({})).await;
+        assert_eq!(st, 200, "{v}");
+        let found = journals::get(dir.path(), QA_ADMIN, Surface::Code, "proj-h30", code_tid).unwrap();
+        match found {
+            Found::Task(job) => {
+                assert_eq!(
+                    job.status.as_str(),
+                    Some("cancelled"),
+                    "emergency stop must propagate cancel to linked Code task"
+                );
+            }
+            _ => panic!("expected Code task journal"),
+        }
+    }
+
+    #[tokio::test]
+    async fn unauthorized_code_task_request_does_not_create_code_channel() {
+        let (app, _dir, svc) = make_h30_app().await;
+        assert!(svc.store.channel_by_name(QA_MEMBER, "code").unwrap().is_none());
+        let (st, _v) = serve_cookie(
+            &app,
+            "POST",
+            "/api/agents/runs",
+            "sess-member",
+            json!({
+                "prompt": "Try to start code as non-admin member",
+                "workType": "code",
+                "projectId": "proj-h30",
+            }),
+        )
+        .await;
+        assert_eq!(st, 403);
+        assert!(
+            svc.store.channel_by_name(QA_MEMBER, "code").unwrap().is_none(),
+            "unauthorized caller must NOT create #code channel"
+        );
     }
 }

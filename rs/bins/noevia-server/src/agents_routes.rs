@@ -283,7 +283,14 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             (Method::POST, []) => channels_create(svc, user, body).await,
             (Method::PATCH, [id]) => channels_update(svc, user, (*id).to_owned(), body).await,
             (Method::DELETE, [id]) => {
-                channels_delete(app.config.data_dir.clone(), svc, user, (*id).to_owned()).await
+                channels_delete_with_app(
+                    Some(app),
+                    app.config.data_dir.clone(),
+                    svc,
+                    user,
+                    (*id).to_owned(),
+                )
+                .await
             }
             _ => Err(Box::new(not_found())),
         };
@@ -414,7 +421,7 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
         }
         (Method::GET, ["settings"]) => settings_get(svc, user).await,
         (Method::PUT, ["settings"]) => settings_put(svc, user, body).await,
-        (Method::POST, ["stop"]) => stop(svc, user, body).await,
+        (Method::POST, ["stop"]) => stop(Some(app), svc, user, body).await,
         (Method::GET, ["audit"]) => audit(svc, user, q).await,
         _ => Err(Box::new(not_found())),
     };
@@ -2534,42 +2541,7 @@ async fn create_with_app(
                 let (Some(app_ref), Some(authn_ref)) = (app, authn) else {
                     return Err(Box::new(unavailable()));
                 };
-                let now = identity::now_ms();
                 let target_channel = classification.resolved_channel.clone();
-                let s_ch = Arc::clone(&svc);
-                let u_ch = user.clone();
-                let explicit_ch = explicit_channel.clone();
-                let lookup_ch = target_channel.clone();
-                let resolved_ch = blocking(move || {
-                    if let Some(existing) = s_ch.store.channel_by_name(&u_ch, &lookup_ch)? {
-                        return Ok(Some(existing));
-                    }
-                    if explicit_ch.is_none()
-                        || explicit_ch.as_deref()
-                            == Some(crate::task_code_bridge::WORK_TYPE_CHANNEL_CODE)
-                    {
-                        crate::task_code_bridge::ensure_work_type_channel(
-                            &s_ch.store,
-                            &u_ch,
-                            crate::task_code_bridge::TaskWorkType::Code,
-                            &lookup_ch,
-                            now,
-                        )
-                        .map(Some)
-                    } else {
-                        Ok(None)
-                    }
-                })
-                .await?;
-                let Some(ch) = resolved_ch else {
-                    return Err(Box::new(reply::json(
-                        StatusCode::NOT_FOUND,
-                        &json!({"error": "Channel not found.", "code": "channel_not_found"}),
-                        true,
-                    )));
-                };
-                let ch_name = ch.name.clone();
-                let ch_ctx = Some(crate::task_code_bridge::channel_context_from(&ch));
                 let started = crate::task_code_bridge::start_linked_code_task(
                     app_ref,
                     authn_ref,
@@ -2579,8 +2551,9 @@ async fn create_with_app(
                         title,
                         project_id: pid,
                         repository,
-                        channel: ch_name,
-                        channel_context: ch_ctx,
+                        channel: target_channel,
+                        explicit_channel,
+                        channel_context: None,
                         effort,
                         approval,
                         client_sent_at,
@@ -2689,7 +2662,7 @@ async fn create_with_app(
                     let rid_meta = id.clone();
                     let wt = classification.work_type;
                     let _ = tokio::task::spawn_blocking(move || {
-                        crate::task_code_bridge::save_run_bridge_meta(
+                        let _ = crate::task_code_bridge::save_run_bridge_meta(
                             &s_meta,
                             &rid_meta,
                             &crate::task_code_bridge::RunBridgeMeta {
@@ -3364,9 +3337,17 @@ async fn waiting_room_defer(svc: Arc<Service>, user: String, id: String, body: B
     }
 }
 
-async fn stop(svc: Arc<Service>, user: String, body: Body) -> Answer {
+async fn stop(app: Option<&Arc<App>>, svc: Arc<Service>, user: String, body: Body) -> Answer {
     object(body).await?;
-    let n = blocking(move || svc.stop_user(&user)).await?;
+    let s_snap = Arc::clone(&svc);
+    let u_snap = user.clone();
+    let active_runs = blocking(move || s_snap.store.active_runs(Some(&u_snap))).await?;
+    let s_stop = Arc::clone(&svc);
+    let u_stop = user.clone();
+    let n = blocking(move || s_stop.stop_user(&u_stop)).await?;
+    for (u, rid) in active_runs {
+        let _ = crate::task_code_bridge::cancel_linked_code_task(app, &svc, &u, &rid).await;
+    }
     Ok(ok(json!({"ok": true, "paused": true, "cancelled": n})))
 }
 
@@ -3485,6 +3466,11 @@ async fn admin_put(svc: Arc<Service>, admin: String, body: Body) -> Response<Bod
 
 async fn admin_stop(app: &Arc<App>, svc: Arc<Service>, admin: String) -> Response<Body> {
     let owner_loop = app.config.owner_loop.clone();
+    let s_snap = Arc::clone(&svc);
+    let active_runs = blocking(move || s_snap.store.active_runs(None))
+        .await
+        .unwrap_or_default();
+    let s_stop = Arc::clone(&svc);
     match blocking(move || {
         // Spec §6.5 (F3): only write the sticky owner-loop off-flag when NOEVIA_OWNER_LOOP=1,
         // avoiding any side effect when default-off, and log a reason code on write failure.
@@ -3493,11 +3479,18 @@ async fn admin_stop(app: &Arc<App>, svc: Arc<Service>, admin: String) -> Respons
                 eprintln!("noevia-server: owner_loop.stop_off_write_failed reason=internal: {e}");
             }
         }
-        svc.stop_all(&admin)
+        s_stop.stop_all(&admin)
     })
     .await
     {
-        Ok(n) => ok(json!({"ok": true, "cancelled": n})),
+        Ok(n) => {
+            for (u, rid) in active_runs {
+                let _ =
+                    crate::task_code_bridge::cancel_linked_code_task(Some(app), &svc, &u, &rid)
+                        .await;
+            }
+            ok(json!({"ok": true, "cancelled": n}))
+        }
         Err(r) => *r,
     }
 }
@@ -5019,6 +5012,16 @@ pub(crate) async fn channels_delete(
     user: String,
     id: String,
 ) -> Answer {
+    channels_delete_with_app(None, data_dir, svc, user, id).await
+}
+
+pub(crate) async fn channels_delete_with_app(
+    app: Option<&Arc<App>>,
+    data_dir: Option<std::path::PathBuf>,
+    svc: Arc<Service>,
+    user: String,
+    id: String,
+) -> Answer {
     let u_del = user.clone();
     let id_del = id.clone();
     let store = Arc::clone(&svc.store);
@@ -5030,6 +5033,7 @@ pub(crate) async fn channels_delete(
     };
     for run in &ended {
         svc.channel_run_ended(&user, run);
+        let _ = crate::task_code_bridge::cancel_linked_code_task(app, &svc, &user, run).await;
     }
     if let Some(dir) = data_dir {
         let now = identity::now_ms();

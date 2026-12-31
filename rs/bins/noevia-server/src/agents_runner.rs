@@ -2685,8 +2685,10 @@ impl Service {
         };
         match open_lock(&path, Duration::ZERO) {
             Ok(lock) => {
-                // Nobody holds the lock: whatever is still unfinished was left by a dead front.
-                self.store.recover(now)?;
+                // Nobody holds the lock: whatever is still unfinished was left by a dead front
+                // (excluding externally-driven linked Code runs whose execution lives in `server_code`).
+                self.store
+                    .recover_excluding(now, &self.active_linked_code_run_ids())?;
                 let made = self.store.create_run_with(
                     user,
                     "brief",
@@ -3344,7 +3346,8 @@ impl Service {
             ),
             Some(path) => match open_lock(&path, Duration::ZERO) {
                 Ok(lock) => {
-                    self.store.recover(now)?;
+                    self.store
+                        .recover_excluding(now, &self.active_linked_code_run_ids())?;
                     (
                         self.store.create_run_with(
                             user,
@@ -3381,9 +3384,28 @@ impl Service {
         }))
     }
 
+    /// Active run IDs that have a persisted `CodeTaskLink` in `bridge.json`, so `recover_excluding`
+    /// never marks live linked Code runs `interrupted` when a brief, task, or schedule tick
+    /// acquires `LOCK_FILE`.
+    pub(crate) fn active_linked_code_run_ids(&self) -> std::collections::HashSet<String> {
+        let Ok(active) = self.store.active_runs(None) else {
+            return std::collections::HashSet::new();
+        };
+        active
+            .into_iter()
+            .filter(|(_, rid)| {
+                crate::task_code_bridge::load_run_bridge_meta(self, rid)
+                    .and_then(|m| m.code_task)
+                    .is_some()
+            })
+            .map(|(_, rid)| rid)
+            .collect()
+    }
+
     /// Creates a parent Task run in `server-agents` that is driven by a linked Code agent
-    /// (`task_code_bridge.rs`). Persists `task.json` and `bridge.json` without spawning the
-    /// local LLM `agents_runner` loop (the Code agent owns execution and its journal is mirrored).
+    /// (`task_code_bridge.rs`). Persists `task.json` and `bridge.json` atomically without
+    /// spawning the local LLM `agents_runner` loop (the Code agent owns execution and its journal
+    /// is mirrored). Rolls back the SQLite run if `bridge.json` persistence fails.
     pub(crate) fn create_linked_code_run(
         self: &Arc<Self>,
         user: &str,
@@ -3397,42 +3419,51 @@ impl Service {
         let made = self
             .store
             .create_run_with(user, "task", trigger, channel, title, now, false, true)?;
-        Ok(made.map(|(id, _)| {
-            self.save_task_spec(&id, &spec);
-            crate::task_code_bridge::save_run_bridge_meta(
-                self,
-                &id,
-                &crate::task_code_bridge::RunBridgeMeta {
-                    work_type: link.work_type,
-                    code_task: Some(link.clone()),
-                },
-            );
-            let _ = self.store.append_event(
-                user,
-                &id,
-                now,
-                NewEvent {
-                    event: "step.started",
-                    step: Some("code"),
-                    tool: Some("code_agent"),
-                    arg: Some(&link.code_task_id),
-                    ok: None,
-                },
-            );
-            let _ = self.store.audit(
-                user,
-                now,
-                &Audit {
-                    run_id: Some(&id),
-                    actor: user,
-                    action: "task.code_bridge",
-                    target: Some(&link.code_task_id),
-                    outcome: "accepted",
-                    detail_code: Some(&link.project_id),
-                },
-            );
-            id
-        }))
+        let (id, _) = match made {
+            Ok(pair) => pair,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        if crate::task_code_bridge::save_run_bridge_meta(
+            self,
+            &id,
+            &crate::task_code_bridge::RunBridgeMeta {
+                work_type: link.work_type,
+                code_task: Some(link.clone()),
+            },
+        )
+        .is_err()
+        {
+            let _ = self
+                .store
+                .finish(user, &id, "failed", Some("bridge_meta_write_failed"), now);
+            return Err(server_agents::Error::Unavailable);
+        }
+        self.save_task_spec(&id, &spec);
+        let _ = self.store.append_event(
+            user,
+            &id,
+            now,
+            NewEvent {
+                event: "step.started",
+                step: Some("code"),
+                tool: Some("code_agent"),
+                arg: Some(&link.code_task_id),
+                ok: None,
+            },
+        );
+        let _ = self.store.audit(
+            user,
+            now,
+            &Audit {
+                run_id: Some(&id),
+                actor: user,
+                action: "task.code_bridge",
+                target: Some(&link.code_task_id),
+                outcome: "accepted",
+                detail_code: Some(&link.project_id),
+            },
+        );
+        Ok(Ok(id))
     }
 
     /// Phase (a) of two-phase `rhythm_tick` dispatch (R7-1): atomically admits and inserts a
@@ -3477,7 +3508,8 @@ impl Service {
             ),
             Some(path) => match open_lock(&path, Duration::ZERO) {
                 Ok(lock) => {
-                    self.store.recover(now)?;
+                    self.store
+                        .recover_excluding(now, &self.active_linked_code_run_ids())?;
                     (
                         self.store.create_run_checked(
                             user,
