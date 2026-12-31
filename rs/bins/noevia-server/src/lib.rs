@@ -98,6 +98,7 @@ pub mod decision_settings_routes;
 pub mod decision_state;
 pub mod delete_model;
 pub mod diary_backup;
+pub mod earlier_handoff;
 #[cfg(feature = "rust-storage-reads")]
 pub mod diary_place;
 pub mod diary_routes;
@@ -1807,6 +1808,16 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             bytes::Bytes::new()
         };
         return gateway::serve(&app, &info, method, path, body).await;
+    }
+    // Server-side clean-only eligibility gate for Earlier ("Go on with this") handoff
+    // (`POST /api/chats/{chatId}/earlier-handoff`): inspects full chat history including archived
+    // turns and refuses any Diary-touched or unclassified chat with 403 diary_tainted.
+    if earlier_handoff::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(earlier_handoff::owns)
+    {
+        return earlier_handoff::serve(&app, req).await;
     }
     // Scoped read-only web search & fetch for isolated assistants (`/api/web/search`, `/api/web/fetch`):
     // requires a live `web_search` service token, honours account web policy and Diary egress gate.
