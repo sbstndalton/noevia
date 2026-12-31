@@ -989,9 +989,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let conn = open(d.path()).unwrap();
         let eqp = |sql: &str| -> Vec<String> {
-            let mut stmt = conn
-                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-                .unwrap();
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
             stmt.query_map([], |r| r.get::<_, String>(3))
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()

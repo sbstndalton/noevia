@@ -2546,8 +2546,11 @@ fn old_correlated_prune(conn: &mut Connection, now: i64) {
         [KEEP_RUNS],
     )
     .unwrap();
-    tx.execute(&format!("DELETE FROM runs WHERE id IN ({old})"), [KEEP_RUNS])
-        .unwrap();
+    tx.execute(
+        &format!("DELETE FROM runs WHERE id IN ({old})"),
+        [KEEP_RUNS],
+    )
+    .unwrap();
     tx.commit().unwrap();
 }
 
@@ -2603,9 +2606,7 @@ fn prune_window_matches_correlated_semantics_with_ties_and_active() {
             ins_run
                 .execute(params![id, user, AGENT_ID, state, created_at, ended_at])
                 .unwrap();
-            ins_ev
-                .execute(params![id, user, 0i64, created_at])
-                .unwrap();
+            ins_ev.execute(params![id, user, 0i64, created_at]).unwrap();
             ins_ev
                 .execute(params![id, user, 1i64, created_at + 1])
                 .unwrap();
@@ -2671,8 +2672,14 @@ fn prune_window_matches_correlated_semantics_with_ties_and_active() {
 
     let (b_runs, b_events, b_feed) = snapshot_ids(&before_db);
     let (a_runs, a_events, a_feed) = snapshot_ids(&after_db);
-    assert_eq!(a_runs, b_runs, "kept run IDs must match correlated subquery");
-    assert_eq!(a_events, b_events, "kept run_events must match correlated subquery");
+    assert_eq!(
+        a_runs, b_runs,
+        "kept run IDs must match correlated subquery"
+    );
+    assert_eq!(
+        a_events, b_events,
+        "kept run_events must match correlated subquery"
+    );
     assert_eq!(a_feed, b_feed);
 
     // Sanity check boundary semantics explicitly:
@@ -2723,7 +2730,13 @@ fn prune_2000_runs_speed_and_eqp() {
             ins_ev.execute(params![id, A, 1i64, ts + 1]).unwrap();
             if i < 100 {
                 ins_feed
-                    .execute(params![format!("f-{i:03}"), A, id, i, Some(format!("ap-{i}"))])
+                    .execute(params![
+                        format!("f-{i:03}"),
+                        A,
+                        id,
+                        i,
+                        Some(format!("ap-{i}"))
+                    ])
                     .unwrap();
             }
         }
@@ -2814,5 +2827,9 @@ fn prune_2000_runs_speed_and_eqp() {
     assert!(
         !user_eqp.iter().any(|l| l.contains("SCAN runs")),
         "per-user tokens_since must not scan runs: {user_eqp:?}"
+    );
+    assert!(
+        !prune_eqp.iter().any(|l| l.contains("TEMP B-TREE")),
+        "prune query must not use TEMP B-TREE: {prune_eqp:?}"
     );
 }

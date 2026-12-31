@@ -2497,15 +2497,30 @@ fn ensure_runs_constitution_sha256(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+        [name],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
 /// Additive, rollback-safe performance indexes (no `SCHEMA` bump so older v4 binaries stay compatible).
 fn ensure_perf_indexes(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
-        "CREATE INDEX IF NOT EXISTS runs_created_tokens ON runs(created_at, tokens_in, tokens_out);
-         CREATE INDEX IF NOT EXISTS runs_user_created_tokens ON runs(user_id, created_at, tokens_in, tokens_out);
-         CREATE INDEX IF NOT EXISTS runs_user_ended ON runs(user_id, ended_at);
-         CREATE INDEX IF NOT EXISTS feed_items_created ON feed_items(created_at);
-         CREATE INDEX IF NOT EXISTS feed_items_user_approval ON feed_items(user_id, approval_id) WHERE approval_id IS NOT NULL;",
-    )?;
+    if table_exists(conn, "runs")? {
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS runs_created_tokens ON runs(created_at, tokens_in, tokens_out);
+             CREATE INDEX IF NOT EXISTS runs_user_created_tokens ON runs(user_id, created_at DESC, tokens_in, tokens_out);
+             CREATE INDEX IF NOT EXISTS runs_user_ended ON runs(user_id, ended_at);",
+        )?;
+    }
+    if table_exists(conn, "feed_items")? {
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS feed_items_created ON feed_items(created_at);
+             CREATE INDEX IF NOT EXISTS feed_items_user_approval ON feed_items(user_id, approval_id) WHERE approval_id IS NOT NULL;",
+        )?;
+    }
     Ok(())
 }
 
