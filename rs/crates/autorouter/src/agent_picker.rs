@@ -2663,7 +2663,20 @@ fn evaluate_quotas(
 
         let unavail_entry = latest_unavail
             .get(prov)
-            .or_else(|| latest_unavail.get(source_prov));
+            .or_else(|| latest_unavail.get(source_prov))
+            .or_else(|| {
+                if prov_windows.is_empty() {
+                    policy.provider_fallbacks.get(prov).and_then(|fbs| {
+                        fbs.iter().find_map(|fb| {
+                            latest_unavail
+                                .get(fb)
+                                .or_else(|| latest_unavail.get(&fb.trim().to_ascii_lowercase()))
+                        })
+                    })
+                } else {
+                    None
+                }
+            });
 
         if prov_windows.is_empty() {
             if let Some((_, r)) = unavail_entry {

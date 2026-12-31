@@ -1814,6 +1814,192 @@ fn explicit_provider_unavailable_record_stays_refused_under_offline_policy() {
 }
 
 #[test]
+fn fallback_alias_unavailable_record_stays_refused_under_offline_policy() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let fb_pair_opt = policy
+        .provider_fallbacks
+        .iter()
+        .find_map(|(prov, fbs)| fbs.first().map(|fb| (prov.clone(), fb.clone())));
+    assert!(
+        fb_pair_opt.is_some(),
+        "policy must configure at least one provider_fallbacks alias"
+    );
+    let Some((primary_provider, fallback_alias)) = fb_pair_opt else {
+        return;
+    };
+    let primary_agent_opt = policy
+        .agents
+        .iter()
+        .find(|(_, info)| !info.is_local && info.provider == primary_provider)
+        .map(|(ag, _)| ag.clone());
+    assert!(
+        primary_agent_opt.is_some(),
+        "policy must define a cloud agent for primary fallback provider '{primary_provider}'"
+    );
+    let Some(primary_agent) = primary_agent_opt else {
+        return;
+    };
+    let other_cloud_provider = policy_cloud_providers(&policy)
+        .into_iter()
+        .find(|p| p != &primary_provider);
+
+    let fallback_unavail_rec = QuotaReadingRecord {
+        kind: Some("unavailable".to_owned()),
+        provider: Some(fallback_alias.clone()),
+        window: None,
+        window_minutes: None,
+        scope: None,
+        used_pct: None,
+        resets_at: None,
+        observed_at: Some("2026-12-31T06:58:00Z".to_owned()),
+        status: None,
+        reason: Some("probeFailed".to_owned()),
+    };
+    let fallback_error_rec = QuotaReadingRecord {
+        kind: Some("reading".to_owned()),
+        provider: Some(fallback_alias.clone()),
+        window: None,
+        window_minutes: None,
+        scope: None,
+        used_pct: None,
+        resets_at: None,
+        observed_at: Some("2026-12-31T06:58:00Z".to_owned()),
+        status: Some("error".to_owned()),
+        reason: Some("upstream_503".to_owned()),
+    };
+    let fallback_unavail_jsonl = format!(
+        r#"{{"kind":"unavailable","provider":"{fallback_alias}","observed_at":"2026-12-31T06:58:00Z","reason":"probeFailed"}}"#
+    );
+
+    let cases = [
+        (
+            "readings kind=unavailable",
+            QuotaInput::Readings(vec![fallback_unavail_rec.clone()]),
+        ),
+        (
+            "readings status=error",
+            QuotaInput::Readings(vec![fallback_error_rec]),
+        ),
+        (
+            "jsonl kind=unavailable",
+            QuotaInput::Jsonl(fallback_unavail_jsonl),
+        ),
+    ];
+
+    for (label, quota_input) in cases {
+        let d = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(primary_agent.clone()),
+                quota_readings: quota_input,
+                allow_offline_policy: true,
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(
+            d.refused,
+            "fallback alias unavailable ({label}) must stay refused under allow_offline_policy=true: {d:?}"
+        );
+        assert_eq!(
+            d.wall_violation.as_deref(),
+            Some("owner_pick_quota_unavailable"),
+            "fallback alias unavailable ({label}) must yield owner_pick_quota_unavailable"
+        );
+        assert_eq!(d.quota_status, "unavailable");
+        assert_eq!(
+            d.provider_quota_status
+                .get(&primary_provider)
+                .map(String::as_str),
+            Some("unavailable")
+        );
+        assert!(d
+            .walls_applied
+            .iter()
+            .any(|w| w == "owner_pick_quota_wall"));
+        if let Some(ref other_prov) = other_cloud_provider {
+            assert_eq!(
+                d.provider_quota_status.get(other_prov).map(String::as_str),
+                Some("offline_policy"),
+                "genuinely missing provider '{other_prov}' should still use offline_policy fallback"
+            );
+        }
+    }
+
+    // Non-owner_pick routing under allow_offline_policy=true must also mark the primary provider
+    // unavailable rather than offline_policy and must not pick its agent.
+    let d_regular = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            quota_readings: QuotaInput::Readings(vec![fallback_unavail_rec.clone()]),
+            allow_offline_policy: true,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert_eq!(
+        d_regular
+            .provider_quota_status
+            .get(&primary_provider)
+            .map(String::as_str),
+        Some("unavailable")
+    );
+    assert_ne!(
+        d_regular.chosen.as_deref(),
+        Some(primary_agent.as_str()),
+        "primary provider with unavailable fallback alias must not be selected under offline policy"
+    );
+
+    // When the primary provider has its own fresh direct reading windows, an unavailable record
+    // on a fallback alias must NOT override the primary provider's healthy readings.
+    let d_direct_ok = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            owner_pick: Some(primary_agent.clone()),
+            quota_readings: QuotaInput::Readings(vec![
+                make_reading(
+                    &primary_provider,
+                    "5h",
+                    300,
+                    20.0,
+                    "2026-12-31T06:55:00Z",
+                    "2026-12-31T10:00:00Z",
+                ),
+                make_reading(
+                    &primary_provider,
+                    "7d",
+                    10_080,
+                    20.0,
+                    "2026-12-31T06:55:00Z",
+                    "2027-01-04T07:00:00Z",
+                ),
+                fallback_unavail_rec,
+            ]),
+            allow_offline_policy: true,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(
+        !d_direct_ok.refused,
+        "direct healthy reading on primary provider must not be overridden by fallback alias unavailable: {d_direct_ok:?}"
+    );
+    assert_eq!(d_direct_ok.chosen.as_deref(), Some(primary_agent.as_str()));
+    assert_eq!(d_direct_ok.quota_status, "ok");
+}
+
+#[test]
 fn regex_compile_bounds_nested_empty_exact_repetitions() {
     let base_val_res: Result<serde_json::Value, _> =
         serde_json::from_str(DEFAULT_AGENT_PICKER_POLICY_JSON);
