@@ -25,8 +25,10 @@ async function sizes(browser, { name, locale = 'en-GB', ...opts }) {
   const ctx = await browser.newContext({ timezoneId: 'UTC', locale, colorScheme: 'dark', ...opts });
   try {
     await ctx.request.post(`${BASE}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
-    const set = await ctx.request.post(`${BASE}/api/projects/proj-qa1/config`, { data: { name: NAME, instructions: 'Old text', memories: ['One', 'Two'], files: FILES.map((n) => ({ name: n, chars: 1200 })) } });
+    const set = await ctx.request.post(`${BASE}/api/projects/proj-qa1/config`, { data: { name: NAME, instructions: 'Old text', memories: ['One', 'Two'] } });
     if (set.status() !== 200) throw new Error(`config ${set.status()}`);
+    // Files come in as his do, one by one; from an earlier size they are there already (409).
+    for (const name of FILES) { const up = await ctx.request.post(`${BASE}/api/projects/proj-qa1/upload`, { data: { name, dataBase64: Buffer.from('Made up: soup, then bread.').toString('base64') } }); if (![200, 409].includes(up.status())) throw new Error(`upload ${up.status()}`); }
     const p = await ctx.newPage();
     const shot = async (what) => { if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await p.screenshot({ path: path.join(SHOTS, `${name}-${what}.png`) }); } };
     p.on('pageerror', (e) => check(false, `${name}: page error ${e.message}`));

@@ -43,7 +43,8 @@ def sign(user, method, path, body=b'', extra=None, query=b'', content_type=None)
 
 
 def db(state_dir, uid, name='managed-diary.db'):
-    return sqlite3.connect(state_dir / 'users' / uid / name)
+    # As patient as the service (30 s): its own index run commits document after document meanwhile.
+    return sqlite3.connect(state_dir / 'users' / uid / name, timeout=30)
 
 
 def quiesce(state_dir, *uids):

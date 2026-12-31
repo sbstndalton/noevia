@@ -64,11 +64,14 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     };
     await p.goto(`${base}/ui-v2.html#/diary`); await box.waitFor({ timeout: 15000 }); await p.waitForTimeout(400);
     check(await p.locator('[data-turn]').count() === 0, `${at}: opens on today`); await shot('1-empty'); await whole('empty');
+    const pace = (slow) => ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { slow } } });
     for (const [n, words] of [H1, H2].entries()) {
+      // The second answer is held back until it was looked at: at its usual pace it is written in under two seconds, and a busy machine misses that.
+      if (n === 1) await pace(500);
       await box.fill(words); await p.locator('.composer [data-control=send]').click();
       await p.locator('.msg-u').nth(n).waitFor();
       check(await p.locator('.msg-u').nth(n).textContent() === words && await box.inputValue() === '', `${at}: his words stand there at once`);
-      if (n === 1) { await p.locator('[data-streaming]').waitFor(); await p.waitForTimeout(350); await shot('2-answering'); }
+      if (n === 1) { await p.locator('[data-streaming]').waitFor(); await p.waitForTimeout(350); await shot('2-answering'); await pace(30); }
       await p.locator('[data-summary-fold]').nth(n).waitFor({ timeout: 20000 });
     }
     await p.waitForTimeout(300); await shot('3-answered'); await whole('answered'); await atEnd('answered');
@@ -91,6 +94,17 @@ async function view(browser, { w, h, phone = false, theme, lang = 'en-US' }) {
     await p.evaluate(() => { for (const e of document.querySelectorAll('[data-big]')) { e.style.fontSize = ''; e.style.lineHeight = ''; } }); await p.waitForTimeout(150);
     await p.reload(); await p.locator('.msg-u').nth(1).waitFor(); await p.waitForTimeout(400);
     check((await p.locator('[data-role=assistant]').allTextContents()).every((x, i) => x.includes([A1, A2][i].slice(0, 60))), `${at}: whole answers after a reload`); await shot('5-reloaded'); await atEnd('reloaded');
+    {
+      // Two more while she answers: both saved, said to wait once, Stop and Send side by side; then one answer for both, by itself.
+      const folds = await p.locator('[data-summary-fold]').count(), send = p.locator('.composer [data-control=send]');
+      await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { next: [{ busyMs: 5000, answer: A1, summary: S1 }, { answer: A2, summary: S2 }] } } });
+      await box.fill('The kettle is on.'); await send.click(); await p.locator('.composer .stop').waitFor();
+      await box.fill('Forget the kettle, I am going out.'); await send.waitFor(); check(await p.locator('.composer .stop').isVisible(), `${at}: while she answers there is Stop, and Send`); await shot('5f-writing-on'); await whole('writing on'); await send.click();
+      await p.locator('[data-mail="1"]').waitFor(); await box.fill('Is it too cold for the thin coat?'); await send.click(); await p.locator('[data-mail="2"]').waitFor(); await p.waitForTimeout(250);
+      check(await p.locator('[data-mail]').count() === 1 && await p.locator('[data-turn]').last().locator('[data-saved]').count() === 1, `${at}: two wait, said once, both saved`); await shot('5g-two-wait'); await whole('two wait'); await atEnd('two wait');
+      await p.locator('[data-summary-fold]').nth(folds + 1).waitFor({ timeout: 20000 }); await p.waitForTimeout(300);
+      check(await p.locator('[data-mail]').count() === 0 && await p.locator('[data-summary-fold]').count() === folds + 2 && await p.locator('[data-no-answer]').count() === 0, `${at}: one answer for both`); await shot('5h-one-answer'); await atEnd('one answer for both');
+    }
     if (w === 393 && theme === 'black') {
       // The model works for somebody else: said quietly under his words, with Stop; then not free the whole time.
       await ctx.request.post(`${base}/api/qa-diary`, { data: { talk: { next: [{ busyMs: 4000, fail: { code: 'busyModel' } }] } } });

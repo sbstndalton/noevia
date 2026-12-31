@@ -174,6 +174,44 @@ impl IdentityLayer {
         Ok(origin && server_auth::identity::open_fetch_site_valid(creds))
     }
 
+    /// Whether the request names an `Origin` and it is one of this server's own. Stricter than the rule for every
+    /// write: a missing one is a no, and so is every one while no address is known. Blocking (SQLite).
+    pub fn says_own_origin_blocking(&self, creds: &Creds) -> Result<bool, Rejection> {
+        if creds.origin.as_deref().is_none_or(str::is_empty) {
+            return Ok(false);
+        }
+        let auth = self.auth.as_ref().map_err(|_| Rejection::Unavailable)?;
+        let store = self.store().map_err(|_| Rejection::Unavailable)?;
+        store
+            .read(|r| {
+                let known = auth.current_origin(r)? != server_auth::CurrentOrigin::Unset;
+                Ok(known && auth.origin_valid(r, creds)?)
+            })
+            .map_err(|_| Rejection::Unavailable)
+    }
+
+    /// Whether what somebody types on the page behind this request travels unreadable: over https, or without leaving their
+    /// own computer. A POST of a page names its address, and the browser writes that itself; one that only says from which
+    /// site it comes says it on such pages alone. The gate lets no write of a browser session through that says neither.
+    pub fn typed_unread(creds: &Creds) -> bool {
+        match creds.origin.as_deref().filter(|o| !o.is_empty()) {
+            Some(origin) => {
+                let origin = origin.to_ascii_lowercase();
+                if origin.starts_with("https://") {
+                    return true;
+                }
+                let at = origin.strip_prefix("http://").unwrap_or_default();
+                let host = match at.strip_prefix('[') {
+                    Some(v6) => v6.split(']').next().unwrap_or_default(),
+                    None => at.split(':').next().unwrap_or_default(),
+                };
+                let ip = host.parse::<std::net::IpAddr>();
+                host == "localhost" || ip.is_ok_and(|ip| ip.is_loopback())
+            }
+            None => creds.sec_fetch_site.is_some(),
+        }
+    }
+
     /// Checks whether an `/api/` request satisfies [`api_read_policy`] for `method` and `path`.
     /// Fails closed (returns `Ok(false)` -> 403) when origin or fetch-site is disallowed.
     pub fn api_origin_allowed_blocking(
@@ -245,6 +283,7 @@ pub enum ApiReadPolicy {
 pub const SIGN_IN_RETURNS: &[&str] = &[
     "/api/mcp-oauth/callback",
     "/api/providers/{kind}/auth/callback",
+    "/api/mail/google/back",
 ];
 
 /// Explicit exceptions to [`ApiReadPolicy::OwnPageOnly`]: `(method, pattern, policy)`.
@@ -375,13 +414,9 @@ pub fn api_origin_allowed(
         }
         Some(_) => false,
         None => {
-            if has_origin && origin_known && origin_valid {
-                true
-            } else if old_cookie_names {
-                true
-            } else {
-                !server_auth::request::has_session_cookie_with(creds, false)
-            }
+            (has_origin && origin_known && origin_valid)
+                || old_cookie_names
+                || !server_auth::request::has_session_cookie_with(creds, false)
         }
     }
 }
@@ -547,7 +582,7 @@ fn is_agent_run(method: &str, path: &str) -> bool {
 pub enum Pre {
     Pass,
     Deny,
-    Check(Creds, String, String),
+    Check(Box<Creds>, String, String),
 }
 
 pub fn service_scope_pre(req: &axum::http::Request<Body>) -> Pre {
@@ -568,7 +603,7 @@ pub fn service_scope_pre(req: &axum::http::Request<Body>) -> Pre {
     if !(same && server_auth::service::route_scope(req.method().as_str(), raw).is_some()) {
         return Pre::Deny;
     }
-    Pre::Check(creds, raw.to_string(), req.method().to_string())
+    Pre::Check(Box::new(creds), raw.to_string(), req.method().to_string())
 }
 
 /// A request Node's gate lets through, with who it is.
@@ -671,6 +706,7 @@ mod api_origin_policy_tests {
             &[
                 "/api/mcp-oauth/callback",
                 "/api/providers/{kind}/auth/callback",
+                "/api/mail/google/back",
             ]
         );
         assert_eq!(
@@ -705,8 +741,6 @@ mod api_origin_policy_tests {
                 ),
             ]
         );
-        // Planned routes must not be listed before they exist.
-        assert!(!SIGN_IN_RETURNS.contains(&"/api/mail/google/back"));
     }
 
     #[test]
@@ -802,6 +836,8 @@ mod api_origin_policy_tests {
             "/api/chat-framing/preferences",
             "/api/memory/settings",
             "/api/chat-framing/suggest",
+            "/api/chat/task-offer",
+            "/api/draw/blocks",
             "/api/admin/framing-settings",
             "/api/chat-vault-mirror/preferences",
             "/api/chats/{chatId}/context",
@@ -868,6 +904,7 @@ mod api_origin_policy_tests {
             "/api/models/capabilities",
             "/api/models/delete",
             "/api/models/downloads",
+            "/api/models/helpers",
             "/api/model-library",
             "/api/inference/queue",
             "/api/agent/status",
@@ -884,6 +921,8 @@ mod api_origin_policy_tests {
             "/api/models/machines",
             "/api/models/autotune/queue",
             "/api/models/autotune/queue/{id}/start",
+            "/api/models/autotune/restore",
+            "/api/models/autotune/snapshots",
             "/api/models/plan",
             "/api/models/preset",
             "/api/models/preset/suggest",
@@ -1184,6 +1223,7 @@ mod api_origin_policy_tests {
         for path in [
             "/api/mcp-oauth/callback",
             "/api/providers/openrouter/auth/callback",
+            "/api/mail/google/back",
         ] {
             let pol = api_read_policy("GET", path);
             assert_eq!(pol, ApiReadPolicy::SignInReturn, "{path}");
@@ -1247,11 +1287,18 @@ mod api_origin_policy_tests {
                 );
             }
         }
-        // Planned route is not exempted yet.
-        assert_eq!(
-            api_read_policy("GET", "/api/mail/google/back"),
-            ApiReadPolicy::OwnPageOnly
-        );
+        // Only the exact GET return is exempted, not the other mail routes.
+        for (method, path) in [
+            ("POST", "/api/mail/google/back"),
+            ("GET", "/api/mail/accounts"),
+            ("GET", "/api/mail/google/back/x"),
+        ] {
+            assert_eq!(
+                api_read_policy(method, path),
+                ApiReadPolicy::OwnPageOnly,
+                "{method} {path}"
+            );
+        }
     }
 
     #[test]

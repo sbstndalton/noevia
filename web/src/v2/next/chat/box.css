@@ -1,0 +1,15 @@
+/* The message box of the new front end grows with his words (lib/tall-box.ts). Today's page never sees a rule of it. */
+html[data-front="next"] .nt-box .composer > textarea { max-height: min(9lh + 20px, var(--box-most)) }
+/* Nine lines at most, less where the view is low, and whole lines where the browser can count them. While she asks something the box takes less, so that her question and a line of the
+   talk stay in view. */
+@supports (height: round(down, 4em, 1lh)) { html[data-front="next"] .nt-box .composer > textarea { max-height: min(9lh + 20px, max(1lh, round(down, var(--box-most) - 20px, 1lh)) + 20px) }
+  /* The limits of a low view, further down, end with a whole line too. */
+  html[data-front="next"][data-short-viewport]:root .nt-box .composer > textarea { max-height: calc(max(1lh, round(down, min(96px, 120px - 1.4rem, var(--visible-viewport-height, 100dvh) * .3) - 20px, 1lh)) + 20px) }
+  html[data-front="next"][data-short-viewport]:root .nt-queue[data-told] ~ .nt-box .composer > textarea { max-height: max(44px, round(down, min(96px, 148px - 3.25rem) - 20px, 1lh) + 20px) }
+  html[data-front="next"][data-short-viewport]:root .nt-queue[data-open] ~ .nt-box .composer > textarea { max-height: 44px } }
+html[data-front="next"] .nt-box { --box-most: calc(var(--visible-viewport-height, 100dvh) * .4) }
+html[data-front="next"] .nt[data-asks] .nt-box { --box-most: min(4lh + 20px, var(--visible-viewport-height, 100dvh) * .2) }
+/* From the second line on (lib/tall-box.ts): his words have the whole width, and the buttons stand below them, the plus at the start of their row. */
+html[data-front="next"] .nt-box .composer[data-tall] { flex-wrap: wrap }
+html[data-front="next"] .nt-box .composer[data-tall] > textarea, html[data-front="next"] .nt-box .composer[data-tall][data-novie-composer="waits"] > .nt-plus ~ textarea { flex: 1 0 100%; order: -1 }
+html[data-front="next"] .nt-box .composer[data-tall] > .comp-row, html[data-front="next"] .nt-box .composer[data-tall][data-novie-composer="waits"] > .comp-row { display: flex; flex: 1 1 0; align-items: center; justify-content: flex-end; min-width: 0 }

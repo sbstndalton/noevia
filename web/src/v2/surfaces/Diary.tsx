@@ -31,6 +31,10 @@ import { DiaryWaiting } from './DiaryWaiting';
 import { useTalkSwitch } from '../data/diary-talk-switch';
 import { unsentDiaryWords } from '../../shared/diary-unsent';
 import { DiaryOnThisDay } from './DiaryOnThisDay';
+import { front } from '../front';
+import { DiaryTop, type DiaryPlace } from '../next/diary/DiaryTop';
+import { DiaryUnder } from '../next/diary/DiaryUnder';
+import { onDiaryWish, takeDiaryWish, tellDiaryDay } from '../next/diary/open';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
 import '../i18n/diary';
@@ -65,7 +69,9 @@ export function DiarySurface() {
   const view = chosen === 'talk' && !talkOn ? 'calendar' : chosen;
   const [talkDay, setDay] = useState(today);
   const [evening, setEvening] = useState<string | null>(null);
-  const setTalkDay = (day: string) => { setDay(day); setEvening(null); };
+  // "On this day" under today, in the new front.
+  const [earlier, setEarlier] = useState(false);
+  const setTalkDay = (day: string) => { setDay(day); setEvening(null); setEarlier(false); };
   const [restore, setRestore] = useState<string | null>(null);
   const back = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { if (view === 'day') back.current?.focus(); }, [view]);
@@ -98,6 +104,12 @@ export function DiarySurface() {
   // Two addresses now live in Settings: where the Diary is kept and, for a Diary in the person's own storage, the apps that have access.
   const moved = sub === 'storage' ? 'Integrations' : sub === 'sharing' && hideSharing ? 'Devices' : null;
   const tab = (SECTIONS.includes(sub) && !moved ? sub : 'journal') as Section;
+  // Asked for from the new front's top: the box takes the focus once the month is read and the page is there.
+  const find = useRef(false);
+  useEffect(() => {
+    if (view !== 'list') find.current = false;
+    else if (find.current && tab === 'journal' && searchBox.current) { find.current = false; searchBox.current.focus(); }
+  });
   useEffect(() => {
     if (!moved || held) return;
     // First the plain Diary, so that Back and Close in Settings return here and not to the old address. No clean-up: the change itself re-renders this page,
@@ -170,6 +182,7 @@ export function DiarySurface() {
   const next = shiftDay(editing, 1);
   const saved = async (day: string) => {
     justSaved.current = day;
+    tellDiaryDay(day, true);
     setOpen(day.slice(0, 7));
     setTick((n) => n + 1);
     setRevision((n) => n + 1);
@@ -242,11 +255,37 @@ export function DiarySurface() {
         </AlertDialog>
   );
 
+  const openList = () => {
+    if (months?.length && !months.some(m => m.id === open)) changeMonth(months[0].id);
+    setView('list');
+  };
+  // The new front (front.ts): the same page with its own top and foot. In today's, both are left out.
+  const topFor = front() === 'next' && ((place: DiaryPlace, day: string) => <DiaryTop place={place} day={day} today={today} talks={talkOn} onDay={selectDay} onBack={() => setView('talk')}
+    onCalendar={() => { changeMonth(day.slice(0, 7)); setRestore(day === today ? null : day); setView('calendar'); }}
+    onSearch={() => { find.current = true; openList(); if (view === 'list' && tab === 'journal') searchBox.current?.focus(); }} />);
+
+  // What was asked for outside of this page (next/diary/open.ts), as soon as it is known which of the two pages this is.
+  const known = shownAs.current !== null;
+  useEffect(() => {
+    if (!known || tab !== 'journal') return undefined;
+    const run = () => {
+      const wish = takeDiaryWish();
+      if (!wish) return;
+      if (typeof wish === 'object') { if (wish.day <= today) selectDay(wish.day); return; }
+      if (wish === 'calendar' || !talkOn) { changeMonth(today.slice(0, 7)); setRestore(null); setView('calendar'); return; }
+      selectDay(today);
+      if (wish === 'earlier') setEarlier(true);
+    };
+    run();
+    return onDiaryWish(run);
+  });
+
   // Until the server has said which of the two it is, neither is shown: no page that is gone a moment later.
   if (shownAs.current === null && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('diary.reading')}</p></SurfaceLayout>;
   if (view === 'talk' && tab === 'journal') {
     return <>
       <DiaryTalk userId={userId} day={talkDay} today={today} evening={evening} onDay={setTalkDay}
+        top={topFor ? topFor('talk', talkDay) : undefined} under={topFor ? (talk, state) => <DiaryUnder key={talkDay} day={talkDay} today={today} talk={talk} state={state} refresh={revision} earlier={earlier} onEarlier={setEarlier} onPage={openPage} onDay={selectDay} /> : undefined}
         onNewDay={(now, before) => { setToday(now); setEditing((d) => (d === today ? now : d)); setDay(now); setEvening(before); }} onPage={openPage}
         offers={<><StorageBanner storage={storage} /><ImportOfferNote storage={storage} onOpen={() => openSettingsPage('Integrations')} />{offers}</>}
         onCalendar={() => { changeMonth(talkDay.slice(0, 7)); setRestore(talkDay === today ? null : talkDay); setView('calendar'); }} />
@@ -259,11 +298,11 @@ export function DiarySurface() {
   return (
     <SurfaceLayout title={heading} ownHeading>
       <Column width={tab === 'files' || (tab === 'journal' && view === 'calendar') ? 'page' : 'diary'} className={cn('journal-column flex flex-col gap-6 py-12', tab === 'journal' && view === 'calendar' && 'journal-wide')}>
-        <div className="diary-head"><div className="diary-head-t">
+        {topFor ? topFor(tab === 'journal' ? view : tab, tab === 'journal' && view === 'day' ? editing : today) : <div className="diary-head"><div className="diary-head-t">
           <span className="mb-2 flex items-center gap-2 text-xs text-fg-subtle"><NoeviaMark className="size-4" />{tab === 'journal' ? t('diary.privateJournal') : t('diary.title')}</span>
           <h1 className="display h1" data-diary-heading={tab}>{heading}</h1>
           {tab === 'journal' && !talkOn && <p className="diary-priv-line">{t('diary.intro')}</p>}
-        </div></div>
+        </div></div>}
 
         <StorageBanner storage={storage} />
         <ImportOfferNote storage={storage} onOpen={() => openSettingsPage('Integrations')} />
@@ -277,7 +316,7 @@ export function DiarySurface() {
         {tab === 'extras' && <div data-diary-section="extras"><Later><DiaryExtras /></Later></div>}
         {/* The journal stays mounted while another section is open, so a half-written entry is never torn down. */}
         <div data-diary-section="journal" hidden={tab !== 'journal'} className="flex flex-col gap-6">
-        {talkOn && <Button variant="ghost" size="sm" data-back-talk="" className="-ml-3 self-start justify-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
+        {talkOn && !topFor && <Button variant="ghost" size="sm" data-back-talk="" className="-ml-3 self-start justify-start phone:min-h-touch" onClick={() => setView('talk')}><ChevronLeft /> {t('diary.talk.back')}</Button>}
         {view === 'day' && (
           <div className="journal-day-nav">
             <button ref={back} type="button" className="journal-back" data-back-month onClick={() => {
@@ -299,10 +338,7 @@ export function DiarySurface() {
               setRestore(null);
               setView('calendar');
             }}>{t('diary.cal.calendar')}</button>
-            <button type="button" data-journal-list aria-pressed={view === 'list'} onClick={() => {
-              if (months?.length && !months.some(m => m.id === open)) changeMonth(months[0].id);
-              setView('list');
-            }}>{t('diary.cal.list')}</button>
+            <button type="button" data-journal-list aria-pressed={view === 'list'} onClick={openList}>{t('diary.cal.list')}</button>
           </div>
         )}
         {view === 'calendar' && <DiaryCalendar month={open ?? today.slice(0, 7)} today={today} days={days}
@@ -320,7 +356,7 @@ export function DiarySurface() {
             <div role="radiogroup" aria-label={t('diary.month')} className="flex flex-wrap gap-1.5">
               {months.map((m) => (
                 <button key={m.id} type="button" role="radio" aria-checked={open === m.id} onClick={() => changeMonth(m.id)}
-                  className={cn('inline-flex h-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', open === m.id ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
+                  className={cn('inline-flex h-line-7 items-center rounded-full px-3 text-xs transition-colors duration-instant', open === m.id ? 'bg-selected font-medium text-fg ring-2 ring-brand' : 'text-fg-muted hover:bg-field hover:text-fg')}>
                   {m.label}
                 </button>
               ))}

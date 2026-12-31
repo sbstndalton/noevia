@@ -58,6 +58,8 @@ const AGAIN_MS = [3_000, 10_000, 30_000, 60_000];
 const JOIN_MS = [300, 3_000, 10_000, 30_000, 60_000];
 /** Where there is no line to listen to: how often the day is read again, and how often after a minute. In a tab nobody sees: not at all. */
 const LOOK_MS = 15_000, LATER_MS = 60_000;
+/** How often at most the server is told that he is writing. */
+const TYPING_MS = 8_000;
 /** Past midnight the evening before stays above the new day while its last words are younger than this. */
 const EVENING_MS = 3 * 3_600_000;
 /** A line that says nothing for this long is taken for broken: before his words are saved, and after. The same id finds the running exchange again. */
@@ -96,9 +98,13 @@ export class DiaryTalk {
   private looks = 0;
   private readonly joins = new Map<string, number>();
   private readonly again = new Map<string, { timer: unknown; tries: number }>();
-  /** To be sent again, but another answer was being written: they go out right after it. */
-  private readonly next = new Set<string>();
+  /** "Try again", pressed while the line of that message's last answer was still open: asked for again as soon as it has ended. Whatever else is to be answered waits in the
+   *  server's mailbox, not here. */
+  private readonly pressed = new Set<string>();
+  private typedAt = 0;
   private watched = 0;
+  /** Ends the listening to an answer, if the server has all that this page wanted to tell it. */
+  private readonly hears = new Set<() => void>();
 
   constructor(private readonly user: string, readonly day: string, private readonly api: TalkApi = talkApi, private readonly store: StorageLike & { kept?: (key: string) => boolean } = safeSession, private readonly clock: Clock = realClock) {
     this.kept = readKept(store, user, day);
@@ -174,7 +180,15 @@ export class DiaryTalk {
       this.follow = this.clock.later(() => { void this.join(running.id); }, JOIN_MS[Math.min(n, JOIN_MS.length - 1)]!);
       return;
     }
-    const waits = !!running || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued') || this.state.readFailed || this.state.answersMissing
+    // The newest that waits: under it the next answer will stand. The server tells when she begins.
+    const waiting = running ? undefined : [...this.records].sort((a, b) => a.startedAt - b.startedAt).reverse().find((x) => x.answer.state === 'waiting');
+    if (waiting && !this.state.answering && canSend() && ![...this.lines.values()].some((l) => l.open)) {
+      const n = this.joins.get(waiting.id) ?? 0;
+      this.joins.set(waiting.id, n + 1);
+      this.follow = this.clock.later(() => { void this.join(waiting.id); }, JOIN_MS[Math.min(n, JOIN_MS.length - 1)]!);
+      return;
+    }
+    const waits = !!running || !!waiting || this.state.turns.some((t) => t.answerState === 'failed' && t.again) || [...this.lines.values()].some((l) => !l.open) || this.kept.some((k) => k.state === 'queued') || this.state.readFailed || this.state.answersMissing
       || this.state.turns.some((t) => t.wordsState === 'saved' && t.summaryState === 'failed');
     if (!waits) { this.looks = 0; return; }
     this.follow = this.clock.later(() => { void this.read(); }, ++this.looks * LOOK_MS <= LATER_MS ? LOOK_MS : LATER_MS);
@@ -186,14 +200,22 @@ export class DiaryTalk {
     if (this.closed || !this.watched) return;
     const now = got?.rows.map(readExchange).find((x) => x?.id === id);
     // What the record says now, not what it said when the day was read: the model may have become free since.
-    if (now?.running) this.records = this.records.map((x) => (x.id === id ? now : x));
-    if (now?.running && !this.state.answering) await this.deliver(id, true); else await this.read();
+    if (now) this.records = this.records.map((x) => (x.id === id ? now : x));
+    if ((now?.running || now?.answer.state === 'waiting') && !this.state.answering) await this.deliver(id, true); else await this.read();
   }
 
-  /** Takes his words. False: nothing was taken, and they stay in the box. */
+  /** Tells the server that he writes on while something waits, or an answer is being written. */
+  typing(): void {
+    const now = this.clock.now().getTime();
+    if (now - this.typedAt < TYPING_MS || !canSend() || this.gone() || !(this.state.answering || this.state.turns.some((t) => t.answerState === 'waiting'))) return;
+    this.typedAt = now;
+    void this.api.typing();
+  }
+
+  /** Takes his words, also while an answer is being written: then they wait for the next one. False: nothing was taken, and they stay in the box. */
   send(words: string): boolean {
     // Exactly as typed, blank lines and spaces too: what the file does with them is the server's to say.
-    if (!words.trim() || this.state.answering || this.gone()) return false;
+    if (!words.trim() || this.gone()) return false;
     const id = randomSessionId().toLowerCase();
     this.fresh.add(id);
     if (this.state.deleted) this.set({ deleted: false });
@@ -207,7 +229,13 @@ export class DiaryTalk {
   retry(id: string): void {
     const a = this.again.get(id);
     if (a) { this.clock.cancel(a.timer); this.again.delete(id); }
-    if (!this.state.answering) void this.deliver(id);
+    const turn = this.state.turns.find((x) => x.id === id), state = turn?.answerState ?? '';
+    // It waits already, or the answer to a later message is for it too: the server has it.
+    if (['waiting', 'with'].includes(state) && turn?.wordsState !== 'unsaved') return;
+    // Also while another answer is being written: the server puts it into its mailbox then, and it is answered next.
+    if (!this.lines.get(id)?.open) void this.deliver(id);
+    // The button is there as soon as it failed, a moment before that line has ended: the press counts, and it goes out right after it.
+    else if (['failed', 'stopped'].includes(state)) this.pressed.add(id);
   }
 
   /** Words the server won't take as they are go back into the box, to be changed. Only those: of any others it may hold a record, and they would stand there twice. */
@@ -272,6 +300,10 @@ export class DiaryTalk {
     this.clock.cancel(this.follow);
     for (const a of this.again.values()) this.clock.cancel(a.timer);
     this.again.clear();
+    this.pressed.clear();
+    // Nobody looks at the answer any more, and the server goes on without this page. What is still on its way there, his words or "Try again", is not cut off: that line ends
+    // once the server has it.
+    for (const end of [...this.hears]) end();
   }
 
   private async deliver(id: string, join = false): Promise<void> {
@@ -280,11 +312,9 @@ export class DiaryTalk {
     // For an answer that is still missing: the message as it was sent. If he has corrected it since, the server asks with the words as they stand in the file now.
     const words = kept?.words ?? (this.records.find((r) => r.id === id)?.message || turn?.words);
     if (!words || this.lines.get(id)?.open) return;
-    // One answer at a time; the summary of the one before doesn't hold his next words back.
-    if (this.state.answering && this.state.live !== id) { if (kept) this.next.add(id); return; }
-    this.next.delete(id);
     if (kept && kept.state !== 'saved' && kept.state !== 'queued') this.mark(id, 'sending', null);
-    this.set({ live: id, stopFailed: false });
+    // One answer at a time: what he sends meanwhile is saved now, and the server puts it with the next one.
+    if (!this.state.answering) this.set({ live: id, stopFailed: false });
     try {
       if (talkSwitch().alone && kept && !this.confirmed.has(id)) {
         const said = await this.api.words({ id, text: words, entryDay: this.day, entryTime: this.sentAt(id) });
@@ -292,11 +322,12 @@ export class DiaryTalk {
         else if (said.kind === 'taken') { this.rename(id); return; }
         else { if (said.code === 'reload') this.set({ token: tokenRefused() }); this.fail(id, said.code); return; }
       }
+      // Signed out while they were being saved: the answer isn't asked for with whoever is signed in by now.
+      if (this.gone()) return;
       await this.answer(id, words, join);
     } finally {
       if (this.state.live === id) this.set({ live: null });
-      const [first] = this.next;
-      if (first) void this.deliver(first);
+      if (this.pressed.delete(id)) void this.deliver(id);
     }
   }
 
@@ -307,24 +338,32 @@ export class DiaryTalk {
     const known = this.confirmed.has(id) || recorded === 'saved' || recorded === 'queued' || this.entries.some((e) => e.xid === id);
     const before = this.lines.get(id)?.x ?? this.records.find((r) => r.id === id);
     const x: Exchange = { id, message: words, entryTime: this.sentAt(id), startedAt: before?.startedAt ?? this.kept.find((k) => k.id === id)?.at ?? this.clock.now().getTime(), running: true, words: known ? null : { state: 'pending', code: null },
-      answer: { state: before?.answer.state === 'complete' ? 'complete' : 'running', by: before?.answer.by ?? null, shortened: before?.answer.shortened ?? false, code: join && before?.answer.code === BUSY_MODEL ? BUSY_MODEL : null, reason: null }, summary: { state: 'none', text: '', edited: false, code: null }, content: join || before?.answer.state === 'complete' ? before?.content ?? '' : '' };
+      answer: { state: before?.answer.state === 'complete' ? 'complete' : before?.answer.state === 'waiting' ? 'waiting' : 'running', by: before?.answer.by ?? null, shortened: before?.answer.shortened ?? false, code: join && before?.answer.code === BUSY_MODEL ? BUSY_MODEL : null, reason: null }, summary: { state: 'none', text: '', edited: false, code: null }, content: join || before?.answer.state === 'complete' ? before?.content ?? '' : '' };
+    const cut = new AbortController();
     const line = { x, open: true, since: this.reads };
     this.lines.set(id, line);
     const say = (patch: Partial<Exchange>) => { line.x = { ...line.x, ...patch }; this.draw(); };
     this.draw();
-    let ended = false, saved = known, fresh = true;
-    const cut = new AbortController();
+    let ended = false, saved = known, fresh = true, heard = join;
     let still: unknown = null;
     const quiet = () => { this.clock.cancel(still); still = this.clock.later(() => cut.abort(), saved ? QUIET_MS : WORDS_MS); };
     quiet();
+    const end = () => { if (join || (saved && heard)) { this.clock.cancel(still); cut.abort(); } };
+    this.hears.add(end);
     try {
       for await (const ev of this.api.answer({ exchangeId: id, entryDay: this.day, entryTime: this.sentAt(id), message: words, ...(join ? { follow: true as const } : {}) }, cut.signal)) {
         quiet();
+        heard = true;
+        if (this.closed && (join || saved)) { end(); return; }
         // The server took this page's token: whatever was remembered of a refusal is over, also from before a reload.
         if (tokenInDoubt()) tokenWorks();
         if (this.state.token) this.set({ token: null });
         if (ev.type === 'idle') { ended = true; this.lines.delete(id); return; } // nothing runs there any more: the day says how it ended
-        if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); }
+        if (ev.type === 'with') { ended = true; this.lines.delete(id); return; } // read together with a later one: the day says which
+        if (ev.type === 'waiting') { say({ answer: { ...line.x.answer, state: 'waiting' }, running: false }); if (this.state.live === id) this.set({ live: null }); continue; }
+        // It waited, and now it is the one that is answered: whoever listened is told everything from its beginning.
+        if (join && line.x.answer.state === 'waiting' && ['saved', 'status', 'delta', 'answer'].includes(ev.type)) { say({ answer: { ...line.x.answer, state: 'running' }, running: true }); this.set({ live: id, stopFailed: false }); }
+        if (ev.type === 'saved' && ev.part === 'words') { saved = true; quiet(); const state = ev.queued === true ? 'queued' : 'saved'; say({ words: { state, code: null } }); this.confirm(id, state); if (this.closed) { end(); return; } }
         else if (ev.type === 'words_failed') { this.lines.delete(id); this.fail(id, ev.code ?? 'lost'); ended = true; return; }
         // Busy is said again and again while the model works for somebody else; any other status, or the first word of the answer, means that it has begun.
         else if (ev.type === 'status') { if (line.x.answer.state === 'running') say({ answer: { ...line.x.answer, code: ev.code === BUSY_MODEL ? BUSY_MODEL : null } }); }
@@ -356,12 +395,13 @@ export class DiaryTalk {
       }
     } finally {
       this.clock.cancel(still);
+      this.hears.delete(end);
       line.open = false;
       line.since = this.reads;
       if (!ended && !saved) { this.lines.delete(id); this.fail(id, typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'lost'); }
       // The line broke after his words were saved: the server goes on, and its record says how. Nothing is called failed here.
       say({ running: !ended && saved });
-      void Promise.resolve(this.reading).then(() => this.read());
+      if (!this.closed) void Promise.resolve(this.reading).then(() => this.read());
     }
   }
 
@@ -382,6 +422,7 @@ export class DiaryTalk {
   }
 
   private later(id: string): void {
+    if (this.closed) return;
     const tries = (this.again.get(id)?.tries ?? 0) + 1;
     const timer = this.clock.later(() => { const a = this.again.get(id); if (a) a.timer = null; void this.deliver(id); }, AGAIN_MS[Math.min(tries, AGAIN_MS.length) - 1]!);
     this.again.set(id, { timer, tries });
@@ -406,7 +447,7 @@ export class DiaryTalk {
   /** He deleted this entry: the server never writes it again, so nothing here keeps it, sends it or asks for it. */
   private letGo(id: string): void {
     this.again.delete(id);
-    this.next.delete(id);
+    this.pressed.delete(id);
     this.set({ deleted: true });
     this.keep(this.kept.filter((k) => k.id !== id));
   }
@@ -441,7 +482,7 @@ export class DiaryTalk {
     for (const [id, line] of this.lines) exchanges.set(id, { ...line.x, words: line.x.words ?? exchanges.get(id)?.words ?? null });
     const turns = conversation(this.entries, [...exchanges.values()], this.kept, this.whole, this.day);
     const live = this.state.live, now = live ? turns.find((t) => t.id === live) : undefined;
-    this.state = { ...this.state, turns, fresh: this.fresh, answering: !!now && now.answerState !== 'complete' };
+    this.state = { ...this.state, turns, fresh: this.fresh, answering: !!now && !['complete', 'waiting', 'with'].includes(now.answerState) };
     for (const run of [...this.listeners]) run();
   }
 }

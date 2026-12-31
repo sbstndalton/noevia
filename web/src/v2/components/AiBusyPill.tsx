@@ -12,7 +12,7 @@ export function AiBusyPill() {
   if (!size || size.waiting < 1) return null;
   const n = formatCount(size.waiting);
   return (
-    <span data-ai-busy role="status" aria-label={t('chat.line.busyLabel', { n })} className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-field px-2.5 text-xs text-fg">
+    <span data-ai-busy role="status" aria-label={t('chat.line.busyLabel', { n })} className="inline-flex h-line-7 shrink-0 items-center gap-1 rounded-full bg-field px-2.5 text-xs text-fg">
       <Hourglass aria-hidden className="size-3 text-fg-muted" />
       <span>{t('chat.line.busy', { n })}</span>
     </span>

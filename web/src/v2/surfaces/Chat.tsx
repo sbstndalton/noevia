@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
-  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
+  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, MoreHorizontal, Pencil, PenLine, Play, RotateCcw, Square, SquarePen, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { askAtStart, metByHim } from '../lib/ask-at-start';
 import { useRunFoot } from '../lib/run-foot';
@@ -8,7 +8,7 @@ import { cn } from '../lib/utils';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
 import { QueueStrip } from '../components/QueueStrip';
-import { useSteerQueue } from '../data/use-steer-queue';
+import { useSteerQueue, type QueueSendHooks } from '../data/use-steer-queue';
 import { isChatStreaming } from '../data/chat-streams';
 import { AttachmentChips } from '../components/AttachmentChips';
 import { ContextMeter } from '../components/ContextMeter';
@@ -55,12 +55,17 @@ import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popove
 import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
+import { isNext } from '../front';
+import { useIsMobile } from '../lib/use-mobile';
+import { chatToolScene, ChatSetHeaderContext, ChatWritingContext } from '../next/rooms/ChatSky';
+import { ModelPicker } from '../components/ModelPicker';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
+import { useModelsChanged } from '../../shared/models-changed';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
 import { useFreshChatId } from '../data/use-fresh-chat';
@@ -71,6 +76,8 @@ import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
 import '../i18n/chat';
+import '../i18n/nextChat';
+import '../i18n/shell';
 import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
@@ -80,7 +87,7 @@ import { isResident } from '../../shared/model-residency';
 import { isSystemModel } from '../../shared/model-system';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
-import { validateSpec } from '../genui/schema';
+import { specAsksQuestion, validateSpec } from '../genui/schema';
 import type { Message, Project, ToolCallView } from '../../shared/types';
 
 const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
@@ -110,16 +117,34 @@ export function greeting(t: Translate, name: string, been: boolean | null, awake
   return { hello: t('chat.greeting.hey', { name }), more: say(been, 'chat.greeting.back') };
 }
 
-function CopyButton({ text, label }: { text: string | (() => string); label?: string }) {
+function CopyButton({ text, label, menuRow = false }: { text: string | (() => string); label?: string; menuRow?: boolean }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const handleCopy = async () => {
+    window.clearTimeout(timer.current);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('no clipboard');
+      await navigator.clipboard.writeText(typeof text === 'string' ? text : text());
+      setState('copied');
+    } catch {
+      setState('failed');
+    }
+    timer.current = window.setTimeout(() => setState('idle'), 1800);
+  };
+  const statusText = state === 'copied' ? t('common.copied') : state === 'failed' ? t('nextChat.copyFailed') : (label ?? t('common.copy'));
+  if (menuRow) {
+    return (
+      <Button type="button" variant="ghost" size="sm" data-copy-state={state} className="w-full justify-start phone:min-h-touch" onClick={() => void handleCopy()}>
+        {state === 'copied' ? <Check className="text-success" /> : state === 'failed' ? <TriangleAlert className="text-warning" /> : <Copy />}
+        <span role="status" aria-live="polite">{statusText}</span>
+      </Button>
+    );
+  }
   return (
-    <Button variant="ghost" size="icon-sm" aria-label={copied ? t('common.copied') : label ?? t('common.copy')} onClick={() => {
-      navigator.clipboard?.writeText(typeof text === 'string' ? text : text()).catch(() => {});
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    }}>
-      {copied ? <Check className="text-success" /> : <Copy />}
+    <Button variant="ghost" size="icon-sm" data-copy-state={state} aria-label={statusText} title={statusText} onClick={() => void handleCopy()}>
+      {state === 'copied' ? <Check className="text-success" /> : state === 'failed' ? <TriangleAlert className="text-warning" /> : <Copy />}
     </Button>
   );
 }
@@ -353,12 +378,14 @@ const ENGINE_WAITS: readonly string[] = ['loadingModel', 'waitingForModel', 'wai
 
 export function AssistantMessage({ m, prev, last, arrive, chat, project, resetModel, contextLimit, diaryBefore = false, firstMessage = false, shorten }: { m: Message; /** This reply answers the chat's first message. */ firstMessage?: boolean; /** Shortens the chat and sends the message again; absent where that cannot help. */ shorten?: { busy: boolean; run: () => void }; /** An earlier reply of this chat used the Diary. */ diaryBefore?: boolean; prev?: Message; last: boolean; arrive?: boolean; chat: ChatApi; project?: Project | null; /** #223: takes this chat's own model choice away (shown when the server refused it). */ resetModel?: () => void; contextLimit?: number | null }) {
   const t = useT();
+  const next = isNext();
   // The tools' names and the note under a reply come from the shared texts: drawn again when those arrive.
   useSharedT();
   const shell = useContext(ShellContext);
   const openSettings = shell?.openSettings;
   const isMobile = shell?.isMobile ?? true;
   const live = last && chat.streaming;
+  const [actsOpen, setActsOpen] = useState(false);
   // Its card waits for the person right below: not "still writing".
   const atCard = !!m.keptRunning && chat.approvalsElsewhere.cards.some((c) => c.status === 'pending');
   const cutOff = !live && last && (m.interrupted || m.stopped);
@@ -384,8 +411,13 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
     </>,
   };
   const account = accountOfReply(m);
+  const onReplyTap = next && !live ? (e: MouseEvent<HTMLDivElement>) => {
+    if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
+    if ((e.target as Element).closest('button, a, input, textarea, select, summary, label, [data-approval], [data-reply-actions], [data-live-steps], [data-genui]')) return;
+    setActsOpen((v) => !v);
+  } : undefined;
   return (
-    <div className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
+    <div onClick={onReplyTap} className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-open={next && actsOpen ? '' : undefined} data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {account ? <AccountBy by={account} /> : !isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
       {engineSaid && <EngineLine view={m.engine!} said={engineSaid} since={m.at} />}
       {!(live && !m.content && waitsForEngine) && <LiveSteps steps={steps} live={live} last={last} alone={!live && !m.content && !!m.reasoning} running={stepping} parts={callParts}
@@ -533,12 +565,14 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
 
 function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: ChatApi }) {
   const t = useT();
+  const next = isNext();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(m.content);
+  const [actsOpen, setActsOpen] = useState(false);
   const versions = branchCount(m);
   if (editing) {
     return (
-      <div className="ml-auto flex w-full max-w-4/5 flex-col gap-2 rounded-lg bg-elevated p-3">
+      <div className={cn('ml-auto flex w-full flex-col gap-2 rounded-lg bg-elevated p-3', next ? 'nxr-user-wrap' : 'max-w-4/5')}>
         <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} aria-label={t('chat.editMessage')} autoFocus rows={3}
           onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!draft.trim() || chat.streaming) return; setEditing(false); chat.editAndRerun(m.id, draft); } }} />
         <div className="flex justify-end gap-2">
@@ -548,11 +582,15 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
       </div>
     );
   }
+  const toggleActs = next ? () => {
+    if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
+    setActsOpen((v) => !v);
+  } : undefined;
   return (
-    <div className="group ml-auto flex max-w-4/5 min-w-0 flex-col items-end gap-1" data-role="user">
+    <div className={cn('group ml-auto flex min-w-0 flex-col items-end gap-1', next ? 'nxr-user-wrap' : 'max-w-4/5')} data-role="user" data-open={next && actsOpen ? '' : undefined}>
       <AttachmentChips names={m.files ?? []} label={t('chat.filesAttachedToMessage')} />
-      <div dir="auto" data-arrive={arrive ? 'true' : undefined} className={arrive ? 'msg-u forced-outline whitespace-pre-wrap break-words nv-msg-in' : 'msg-u forced-outline whitespace-pre-wrap break-words'}>{m.content}</div>
-      <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
+      <div dir="auto" data-arrive={arrive ? 'true' : undefined} onClick={toggleActs} className={cn(arrive ? 'msg-u forced-outline whitespace-pre-wrap break-words nv-msg-in' : 'msg-u forced-outline whitespace-pre-wrap break-words', next && 'cursor-pointer')}>{m.content}</div>
+      <div data-user-acts="" className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
         <Stepper kind="version" index={m.branch ?? 0} count={versions} onPick={(n) => chat.chooseVersion(m.id, n)} disabled={chat.streaming} />
         <CopyButton text={m.content} />
         <Button variant="ghost" size="sm" aria-label={t('chat.editRerun')} title={t('chat.editRerun')} disabled={chat.streaming} onClick={() => { setDraft(m.content); setEditing(true); }}>
@@ -625,6 +663,10 @@ const NEW_CHAT_DRAFT = 'new-chat';
 
 function ChatScreen() {
   const t = useT();
+  const next = isNext();
+  const isMobile = useIsMobile();
+  const setWriting = useContext(ChatWritingContext);
+  const setHeader = useContext(ChatSetHeaderContext);
   const { layout } = useShell();
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
@@ -669,10 +711,13 @@ function ChatScreen() {
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const focusComposer = useCallback(() => { composerTextareaRef.current?.focus(); }, []);
-  const queueSendRef = useRef<(text: string) => boolean>(() => false);
+  const queueSendRef = useRef<(text: string, hooks?: QueueSendHooks) => boolean>(() => false);
   const steerQueueOn = useFeature('steerQueue').on;
   const lastReply = messages[messages.length - 1];
-  const canAutoDrain = !chat.historyFailed && !chat.tooLong && lastReply?.role === 'assistant' && !lastReply.stopped && !lastReply.error && !lastReply.failure && !lastReply.interrupted && !lastReply.paused;
+  const hasOpenUiCard = Boolean(chat.genUi && lastReply?.ui?.v === 1 && lastReply.ui.spec !== undefined && !lastReply.uiAnswered && !lastReply.uiClosed && specAsksQuestion(lastReply.ui.spec));
+  const replyBroken = lastReply?.role !== 'assistant' || Boolean(lastReply.stopped || lastReply.error || lastReply.failure || lastReply.interrupted || lastReply.paused);
+  const holdForQuestion = hasOpenUiCard && !chat.historyFailed && !chat.tooLong && !replyBroken;
+  const canAutoDrain = !chat.historyFailed && !chat.tooLong && !replyBroken && !hasOpenUiCard;
   const steerTurnKey = `${chatId}:${messages.length}:${lastReply?.id ?? ''}`;
   const steerQueue = useSteerQueue({
     chatId,
@@ -680,8 +725,9 @@ function ChatScreen() {
     streaming: chat.streaming,
     loading: chat.loading,
     canAutoDrain,
+    holdAutoDrain: holdForQuestion,
     turnKey: steerTurnKey,
-    onSendPrompt: useCallback((text: string) => queueSendRef.current(text), []),
+    onSendPrompt: useCallback((text: string, hooks?: QueueSendHooks) => queueSendRef.current(text, hooks), []),
     onStopForSteer: chat.stopForSteer,
   });
   const steerQueueActive = steerQueue.active;
@@ -862,33 +908,37 @@ function ChatScreen() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const send = (text: string, turn?: { files: string[]; turnImageIds: string[] }) => {
+  const send = (text: string, turn?: { files: string[]; turnImageIds: string[] }, hooks?: QueueSendHooks) => {
+    // A manual send during a post-stop busy wait pauses the waiting item first so queue order stays intact.
+    if (!hooks && steerQueueActive && steerQueue.busyWaiting) steerQueue.pauseDrain();
     // A new chat gets its address now, without a remount, so its reply keeps streaming.
     if (!sub) window.history.replaceState(window.history.state, '', `#/chat/${chatId}`);
     stick.current = true;
     away.current = false;
     // C17: a new chat's first message also asks for a suggested project and tags; it never delays the reply.
     if (messages.length === 0) void frame.suggest(chatId, text, project?.id ?? started?.projectId ?? null);
-    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}) });
+    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}), ...(hooks ?? {}) });
     setSkillPin('');
   };
   // The queue's own sends go through send() too, and are told whether a turn actually began (so nothing leaves the queue unsent).
-  queueSendRef.current = (text: string) => {
+  queueSendRef.current = (text: string, hooks?: QueueSendHooks) => {
     if (isChatStreaming(chatId) || chat.historyFailed || chat.tooLong) return false;
-    send(text);
+    send(text, undefined, hooks);
     return isChatStreaming(chatId);
   };
 
   // C31: a server with no model installed says why a first reply cannot start, once and plainly (a failed read says nothing).
   const [noModel, setNoModel] = useState(false);
   const [awake, setAwake] = useState<boolean | null>(null);
+  const [modelsRev, setModelsRev] = useState(0);
+  useModelsChanged(useCallback(() => setModelsRev((n) => n + 1), []));
   const hello = greeting(t, user.displayName || user.username, chats.some((c) => c.id !== chatId) || (loaded ? false : null), awake);
   useEffect(() => {
     if (!empty) return;
     let live = true;
     fetchInstalledModels().then((rows) => { if (!live) return; setNoModel(Array.isArray(rows) && rows.length === 0); setAwake(rows.some((m) => isResident(m) && m.chatCapable !== false && !isSystemModel(m.name))); }).catch(() => { if (live) { setNoModel(false); setAwake(false); } });
     return () => { live = false; };
-  }, [empty]);
+  }, [empty, modelsRev]);
   // A8: in-chat unreachable-model banner backed by GET /api/health (which probes only the env-default local provider).
   // Shown only when this chat's selected model is served by the default local provider, not a cloud or other registered provider.
   const projectUsesDefaultProvider = useProjectUsesDefaultProvider(attachProject);
@@ -938,14 +988,91 @@ function ChatScreen() {
     </div>
   ) : null;
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
+  useEffect(() => { if (next) viewport.current?.setAttribute('data-sky-scroll', ''); }, [next, empty, missing]);
+  const pendingCall = [...messages].reverse().flatMap((m) => m.toolCalls ?? []).find((c) => c.status === 'pending')
+    ?? [...chat.approvalsElsewhere.cards].reverse().find((c) => c.status === 'pending');
+  const hasPendingApproval = Boolean(pendingCall || chat.approvalsElsewhere.waiting);
+  const activeToolScene = hasPendingApproval ? null : chatToolScene(
+    lastReply?.role === 'assistant' ? lastReply.toolCalls : undefined,
+    chat.streaming,
+    Boolean(lastReply?.role === 'assistant' && lastReply.reasoning),
+  );
+  useEffect(() => {
+    if (!next) return undefined;
+    setWriting({
+      writing: !hasPendingApproval && chat.streaming,
+      picture: activeToolScene,
+      asks: hasPendingApproval ? (pendingCall?.approvalId ?? pendingCall?.name ?? 'pending') : null,
+    });
+    return () => setWriting({ writing: false, picture: null, asks: null });
+  }, [next, hasPendingApproval, pendingCall?.approvalId, pendingCall?.name, chat.streaming, activeToolScene, setWriting]);
+  const headerStatusText = hasPendingApproval ? t('nextChat.waitsForAnswer') : chat.streaming ? t('nextChat.writing') : undefined;
+  useEffect(() => {
+    if (!next) return undefined;
+    setHeader({
+      node: (
+        <span data-control="model" className="contents">
+          <ModelPicker project={project} chatModel={chatModelProp} statusText={headerStatusText} headerLine />
+        </span>
+      ),
+    });
+    return () => setHeader(null);
+  }, [next, project, modelChoice.enabled, modelChoice.choice, modelChoice.choose, modelChoice.clear, headerStatusText, setHeader]);
+  const firstUserIdx = messages.findIndex((x) => x.role === 'user');
+  const firstReplyMsg = messages[firstUserIdx + 1];
+  const firstReplyEmpty = !!firstReplyMsg && firstReplyMsg.role === 'assistant' && !!firstReplyMsg.stopped && !firstReplyMsg.content;
+  const firstReplyAnswered = firstReplyMsg?.role === 'assistant' && !firstReplyEmpty && !(chat.streaming && messages.length === firstUserIdx + 2);
+  const filingDraft = firstReplyAnswered && framing ? (frame.drafts[chatId] ?? null) : null;
+  const filingCount = filingDraft
+    ? Math.max(1, (filingDraft.frame.projectId ? 1 : 0) + (filingDraft.frame.kind ? 1 : 0) + filingDraft.frame.tags.length + (filingDraft.frame.links?.length ?? 0))
+    : 0;
   const transcript = () => transcriptCopy(t, messages);
-  // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
-  const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
+  const filingMenuBlock = filingDraft ? (
+    <div className="border-t border-border pt-1.5" data-next-file-chat="">
+      <FrameChips draft={filingDraft} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
+        onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
+    </div>
+  ) : null;
+  // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat (collapsed behind one quiet button on /next phone, with "File this chat" inside "..." in /next).
+  const chatActions = messages.length === 0 ? null : next && isMobile ? (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="relative phone:min-h-touch phone:min-w-touch" aria-label={filingDraft ? `${t('rail.moreActions')} (${t('chat.frame.aria')}: ${formatCount(filingCount)})` : t('rail.moreActions')}>
+          <MoreHorizontal />
+          {filingDraft && <em data-next-file-dot="" className="nxr-more-badge" aria-hidden="true" />}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="flex w-72 max-w-(--radix-popover-content-available-width) flex-col gap-1 p-1.5">
+        {framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}
+        <CopyButton text={transcript} label={t('chat.copyChat')} menuRow />
+        <Button variant="ghost" size="sm" className="w-full justify-start phone:min-h-touch" onClick={() => go('chat')}>
+          <SquarePen /> {t('rail.newChat')}
+        </Button>
+        {filingMenuBlock}
+      </PopoverContent>
+    </Popover>
+  ) : next && filingDraft ? (
+    <>
+      {framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}
+      <CopyButton text={transcript} label={t('chat.copyChat')} />
+      <Popover>
+        <PopoverTrigger asChild>
+          <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="relative" aria-label={`${t('rail.moreActions')} (${t('chat.frame.aria')}: ${formatCount(filingCount)})`}>
+            <MoreHorizontal />
+            <em data-next-file-dot="" className="nxr-more-badge" aria-hidden="true" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent align="end" className="flex w-80 max-w-(--radix-popover-content-available-width) flex-col gap-1 p-2">
+          {filingMenuBlock}
+        </PopoverContent>
+      </Popover>
+    </>
+  ) : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
-    <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare runs>
-      <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
+    <SurfaceLayout title={title} actions={chatActions} compose={empty || (next && isMobile && messages.length > 0) ? undefined : () => go('chat')} bare runs>
+      <div className="relative flex min-h-0 flex-1 flex-col" data-next-chat={next ? '' : undefined} data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
           <p>{t('chat.missing')}</p>
@@ -954,7 +1081,7 @@ function ChatScreen() {
       ) : empty ? (
         // One box, one place in the page, on every width: turning a phone keeps its focus, its caret and an open sheet. The styles dock it at the bottom
         // (prototype.css, data-home-docked), where it stays from the first frame through typing and sending.
-        <div className="run-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" onMouseDown={keepMessageFocus}>
+        <div className="run-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" data-sky-scroll={next ? '' : undefined} onMouseDown={keepMessageFocus}>
           <div className="chat-home">
             <div className="chat-home-body">
               <Greet className="greet">
@@ -972,7 +1099,7 @@ function ChatScreen() {
               )}
               <div ref={homeBoxHeight} className="home-box">
                 {healthBanner && <div className="mb-2">{healthBanner}</div>}
-                <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+                <Composer className={next ? 'nxr-composer' : undefined} nextChat={next} hideModel={next} placeholder={t(next ? 'chat.homePlaceholderShort' : 'chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
               </div>
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
                 {STARTERS.map((g) => {
@@ -1033,7 +1160,7 @@ function ChatScreen() {
                     <AssistantRow key={m.id} m={m} firstMessage={i === firstUserIndex + 1} shorten={i === messages.length - 1 ? shortenFor(messages[i - 1], m) : undefined} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
                   ));
                   const answered = firstReply?.role === 'assistant' && !firstReplyEmptyStop && !(chat.streaming && messages.length === firstUserIndex + 2);
-                  if (answered && framing && frame.drafts[chatId]) turns.splice(firstUserIndex + 2, 0, (
+                  if (!next && answered && framing && frame.drafts[chatId]) turns.splice(firstUserIndex + 2, 0, (
                     <FrameChips key="filing" draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
                       onAction={(a) => frame.act(chatId, a)} onAccept={(tagText) => { const d = frame.drafts[chatId]; if (d) void frame.accept(chatId, d, tagText); }} />
                   ));
@@ -1063,7 +1190,7 @@ function ChatScreen() {
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
             {earlier && accountName && <AccountEarlier earlier={earlier} name={accountName} onNewChat={newChatWithAccount} />}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+              <ContextMeter state={context} nextChat={next} /><Composer className={next ? 'nxr-composer' : undefined} nextChat={next} hideModel={next} placeholder={next ? t('nextChat.replyPlaceholder') : undefined} onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
           </div>
           </div>

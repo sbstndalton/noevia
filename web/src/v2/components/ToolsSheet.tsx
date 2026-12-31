@@ -18,7 +18,7 @@ function Choice<V extends string>({ label, value, options, onChange, disabled = 
     <div role="radiogroup" aria-label={label} aria-disabled={disabled || undefined} className={cn('inline-flex shrink-0 rounded-full bg-selected p-0.5 text-xs', disabled && 'opacity-75')}>
       {options.map((o) => (
         <button key={o.id} type="button" role="radio" aria-checked={o.id === value} data-choice={o.id} disabled={disabled} onClick={() => !disabled && onChange(o.id)}
-          className={cn('h-7 rounded-full px-2.5 outline-none transition-colors duration-instant focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch phone:min-w-touch pointer-coarse:min-h-touch pointer-coarse:min-w-touch disabled:cursor-not-allowed', o.id === value ? 'bg-surface font-medium text-fg shadow-raised' : 'text-fg-muted hover:text-fg')}>{o.text}</button>
+          className={cn('h-line-7 rounded-full px-2.5 outline-none transition-colors duration-instant focus-visible:ring-2 focus-visible:ring-ring phone:min-h-touch phone:min-w-touch pointer-coarse:min-h-touch pointer-coarse:min-w-touch disabled:cursor-not-allowed', o.id === value ? 'bg-surface font-medium text-fg shadow-raised' : 'text-fg-muted hover:text-fg')}>{o.text}</button>
       ))}
     </div>
   );
@@ -40,12 +40,14 @@ function Row({ title, hint, children }: { title: string; hint?: string; children
  *  composer never covers the top navigation; right/bottom/left keep the popover inside the viewport on Project pages too. */
 export const DESKTOP_TOOLS_COLLISION_PADDING = { top: 56, right: 16, bottom: 16, left: 16 } as const;
 
-export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | null } }) {
+export function ToolsSheet({ chat, externalOpen, onExternalOpenChange, hideTrigger = false }: { chat: { chatId: string; home: string | null }; externalOpen?: boolean; onExternalOpenChange?: (open: boolean) => void; hideTrigger?: boolean }) {
   const { chatId, home } = chat;
   const t = useT();
   const mobile = useIsMobile();
   const { openSettings } = useShell();
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = externalOpen ?? ownOpen;
+  const setOpen = onExternalOpenChange ?? setOwnOpen;
   const sheetRef = useRef<HTMLDivElement>(null);
   const tools = useChatTools(chatId, home);
   const webOptions: { id: WebMode; text: string }[] = [{ id: 'auto', text: t('chat.tools.auto') }, { id: 'on', text: t('chat.tools.on') }, { id: 'off', text: t('chat.tools.off') }];
@@ -114,7 +116,7 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
   if (mobile) {
     return (
       <Drawer open={open} onOpenChange={setOpen}>
-        <DrawerTrigger asChild>{trigger}</DrawerTrigger>
+        {!hideTrigger && <DrawerTrigger asChild>{trigger}</DrawerTrigger>}
         {/* F3: the drawer is modal and takes focus when it opens, so Tab does not walk through the page behind it. */}
         <DrawerContent aria-modal="true" onOpenAutoFocus={(e) => { e.preventDefault(); sheetRef.current?.focus(); }}>
           <DrawerTitle>{t('chat.tools.title')}</DrawerTitle>
@@ -126,7 +128,7 @@ export function ToolsSheet({ chat }: { chat: { chatId: string; home: string | nu
   }
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      {!hideTrigger && <PopoverTrigger asChild>{trigger}</PopoverTrigger>}
       <PopoverContent
         side="top"
         align="start"

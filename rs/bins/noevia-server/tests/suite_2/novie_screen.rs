@@ -127,6 +127,61 @@ async fn front(data: &Path, screen: Option<SocketAddr>, pin: &str) -> SocketAddr
     front_env(data, screen, pin, None, &[]).await
 }
 
+/// Sets up a tiny script-backed made-up door inside `data` so `novie_screen` and `novie_hand` can ask `screen_open`.
+fn write_door(data: &Path, initial: serde_json::Value) -> (std::path::PathBuf, String) {
+    let dir = data.join("fake-door");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let state_file = dir.join("state.json");
+    std::fs::write(&state_file, serde_json::to_string(&initial).unwrap()).unwrap();
+    let node = std::env::var_os("PATH")
+        .and_then(|p| {
+            std::env::split_paths(&p)
+                .map(|d| d.join("node"))
+                .find(|f| f.exists())
+        })
+        .expect("these tests need node");
+    let script = dir.join("door.cjs");
+    std::fs::write(
+        &script,
+        r#"
+'use strict';
+const fs = require('node:fs');
+const stateFile = process.argv[2];
+let raw = '';
+process.stdin.on('data', (d) => { raw += d; });
+process.stdin.on('end', () => {
+  const req = JSON.parse(raw.trim());
+  const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const reply = (n, obj) => process.stdout.write(JSON.stringify({ v: 1, id: req.id, n, ...obj }) + '\n');
+  const finish = (ev) => { reply(0, ev); reply(1, { event: 'end' }); };
+  if (req.do === 'status') {
+    if (st.die) process.exit(1);
+    if (st.delay_ms) { setTimeout(() => finish(st.event), st.delay_ms); return; }
+    return finish(st.event);
+  }
+  return finish({ event: 'error', code: 'bad_request', retry_after: null });
+});
+"#,
+    )
+    .unwrap();
+    let ssh = bin.join("ssh");
+    std::fs::write(
+        &ssh,
+        format!("#!/bin/sh\nexec {} {} {}\n", node.display(), script.display(), state_file.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let key = dir.join("key");
+    std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----\nmade up\n").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let host = dir.join("host");
+    std::fs::write(&host, format!("novie-door ssh-ed25519 {}\n", "MadeUp".repeat(11))).unwrap();
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    (state_file, path)
+}
+
 async fn front_env(
     data: &Path,
     screen: Option<SocketAddr>,
@@ -145,6 +200,29 @@ async fn front_env(
         ("NOEVIA_HERMES_DIARY_ALLOWED_IPS", "127.0.0.1".into()),
     ]);
     if let Some(at) = screen {
+        if !more.iter().any(|(k, _)| *k == "NOEVIA_NOVIE_TAB") {
+            let path = if data.join("fake-door/state.json").exists() {
+                format!(
+                    "{}:{}",
+                    data.join("fake-door/bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                )
+            } else {
+                write_door(
+                    data,
+                    serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": true}}),
+                )
+                .1
+            };
+            env.extend([
+                ("PATH", path),
+                ("NOEVIA_NOVIE_TAB", "1".into()),
+                ("NOEVIA_NOVIE_TAB_ACCOUNT", A.into()),
+                ("NOEVIA_NOVIE_TAB_DOOR", "novie@127.0.0.1:22".into()),
+                ("NOEVIA_NOVIE_TAB_KEY_FILE", data.join("fake-door/key").display().to_string()),
+                ("NOEVIA_NOVIE_TAB_HOST_KEY_FILE", data.join("fake-door/host").display().to_string()),
+            ]);
+        }
         env.extend([
             ("NOEVIA_NOVIE_SCREEN", "1".into()),
             ("NOEVIA_NOVIE_SCREEN_ACCOUNT", A.into()),
@@ -229,6 +307,160 @@ async fn read(page: &mut Page, n: usize) -> (Vec<u8>, Option<u16>) {
     tokio::time::timeout(Duration::from_secs(8), all)
         .await
         .expect("the page heard nothing")
+}
+
+#[tokio::test]
+async fn door_closed_missing_late_or_unreachable_matches_silent_on_both_lines() {
+    let data = tempfile::tempdir().unwrap();
+    accounts(data.path());
+    let her = computer().await;
+    let hand = made_up_hand(KEY).await;
+    let (state_file, path) = write_door(
+        data.path(),
+        serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": false}}),
+    );
+    let key = data.path().join("fake-door/key").display().to_string();
+    let host = data.path().join("fake-door/host").display().to_string();
+    let addr = front_env(
+        data.path(),
+        Some(her.at),
+        &pin(),
+        Some(hand.port),
+        &[
+            ("PATH", &path),
+            ("NOEVIA_NOVIE_TAB", "1"),
+            ("NOEVIA_NOVIE_TAB_ACCOUNT", A),
+            ("NOEVIA_NOVIE_TAB_DOOR", "novie@127.0.0.1:22"),
+            ("NOEVIA_NOVIE_TAB_KEY_FILE", &key),
+            ("NOEVIA_NOVIE_TAB_HOST_KEY_FILE", &host),
+        ],
+    )
+    .await;
+    let set_door = |v: serde_json::Value| {
+        let tmp = state_file.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_string(&v).unwrap()).unwrap();
+        std::fs::rename(&tmp, &state_file).unwrap();
+    };
+    let closed_cases = [
+        ("false", serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": false}})),
+        ("missing", serde_json::json!({"event": {"event": "state", "unlocked": false}})),
+        ("late", serde_json::json!({"delay_ms": 2000, "event": {"event": "state", "unlocked": false, "screen_open": true}})),
+        ("unreachable", serde_json::json!({"die": true})),
+    ];
+
+    // Before open: zero dials to computer or hand; watch closes 4003, hand reports unreachable.
+    for (label, st) in &closed_cases {
+        set_door(st.clone());
+        let mut page = watch(addr).await;
+        let (bytes, code) = read(&mut page, 1024).await;
+        assert!(bytes.is_empty(), "{label}: no bytes before open");
+        assert_eq!(code, Some(4003), "{label}: watch matches silent close");
+        assert_eq!(*her.calls.lock().unwrap(), 0, "{label}: computer must not be dialed");
+
+        let mut hp = reach(addr).await;
+        assert_eq!(
+            told(&mut hp).await,
+            Some(serde_json::json!({"over": "unreachable"})),
+            "{label}: hand matches unreachable"
+        );
+        assert_eq!(*hand.calls.lock().unwrap(), 0, "{label}: hand must not be dialed");
+    }
+
+    // While open: watch cuts within 2s with 4003 and never redials.
+    for (label, st) in &closed_cases {
+        set_door(serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": true}}));
+        let calls_before = *her.calls.lock().unwrap();
+        let mut page = watch(addr).await;
+        let (bytes, _) = read(&mut page, 16).await;
+        assert!(!bytes.is_empty(), "{label}: received opening");
+        set_door(st.clone());
+        let close_code = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match page.next().await {
+                    Some(Ok(Message::Close(f))) => return f.map(|x| u16::from(x.code)),
+                    Some(Ok(_)) => continue,
+                    _ => return None,
+                }
+            }
+        })
+        .await
+        .expect("watch line must cut promptly");
+        assert_eq!(close_code, Some(4003), "{label}: open watch matches silent close");
+        assert_eq!(*her.calls.lock().unwrap(), calls_before + 1, "{label}: single dial");
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(*her.calls.lock().unwrap(), calls_before + 1, "{label}: no redial");
+    }
+
+    // While open: hand cuts promptly on false, missing, late, and unreachable; input after cut never reaches hand.
+    for (label, st) in &closed_cases {
+        set_door(serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": true}}));
+        let mut hp = taken_over(addr).await;
+        set_door(st.clone());
+        let over = tokio::time::timeout(Duration::from_secs(3), told(&mut hp))
+            .await
+            .expect("hand line must cut promptly");
+        assert_eq!(over, Some(serde_json::json!({"over": "line-lost"})), "{label}");
+        let _ = hp
+            .send(Message::binary(typed("CUT-MARKER").bytes()))
+            .await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            !hand
+                .heard()
+                .iter()
+                .any(|m| String::from_utf8_lossy(&m.bytes()).contains("CUT-MARKER")),
+            "{label}: input during/after cut must never reach hand"
+        );
+    }
+
+    // Simultaneous open watch + hand: flipping door closed cuts BOTH within 1.5s, hand included.
+    set_door(serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": true}}));
+    let mut wp_both = watch(addr).await;
+    let (bytes, _) = read(&mut wp_both, 16).await;
+    assert!(!bytes.is_empty());
+    let mut hp_both = taken_over(addr).await;
+    set_door(serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": false}}));
+    let (w_code, h_over) = tokio::time::timeout(Duration::from_millis(1500), async {
+        tokio::join!(
+            async {
+                loop {
+                    match wp_both.next().await {
+                        Some(Ok(Message::Close(f))) => return f.map(|x| u16::from(x.code)),
+                        Some(Ok(_)) => continue,
+                        _ => return None,
+                    }
+                }
+            },
+            told(&mut hp_both)
+        )
+    })
+    .await
+    .expect("both watch and hand must cut together promptly");
+    assert_eq!(w_code, Some(4003));
+    assert_eq!(h_over, Some(serde_json::json!({"over": "line-lost"})));
+
+    // Without door settings (NOEVIA_NOVIE_TAB=0), both lines fail closed with 0 dials.
+    let no_tab = front_env(
+        data.path(),
+        Some(her.at),
+        &pin(),
+        Some(hand.port),
+        &[("NOEVIA_NOVIE_TAB", "0")],
+    )
+    .await;
+    let watch_calls = *her.calls.lock().unwrap();
+    let hand_calls = *hand.calls.lock().unwrap();
+    let mut wp = watch(no_tab).await;
+    let (bytes, code) = read(&mut wp, 1024).await;
+    assert!(bytes.is_empty());
+    assert_eq!(code, Some(4003));
+    assert_eq!(*her.calls.lock().unwrap(), watch_calls);
+    let mut hp = reach(no_tab).await;
+    assert_eq!(
+        told(&mut hp).await,
+        Some(serde_json::json!({"over": "unreachable"}))
+    );
+    assert_eq!(*hand.calls.lock().unwrap(), hand_calls);
 }
 
 #[tokio::test]
@@ -928,7 +1160,11 @@ async fn what_he_signs_here_is_good_for_nothing_else() {
     *hand.challenge.lock().unwrap() = bytes;
     // He presses "Take over" and touches his phone, which signs what the page was told.
     let ours = [
-        ("cookie", ADMIN),
+        // This install is https://: the sign-in goes under the host-locked names.
+        (
+            "cookie",
+            "__Host-noevia_session=admin-token; __Host-noevia_csrf=csrf; n8n-auth=wk",
+        ),
         ("origin", "https://app.example.test"),
         SITE,
     ];

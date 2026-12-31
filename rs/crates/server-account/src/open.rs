@@ -195,7 +195,7 @@ fn setup(acct: &Account, req: &Request, body: &JValue, now: i64) -> Handled {
     {
         return Ok(Reply::error(
             400,
-            "use https:// when NOEVIA_OLD_COOKIE_NAMES=0",
+            "use https://; plain http needs NOEVIA_OLD_COOKIE_NAMES=1 and a restart",
         )
         .into());
     }

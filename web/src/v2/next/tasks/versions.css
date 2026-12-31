@@ -1,0 +1,254 @@
+/* Result versions, "Not quite", and reopening a done task (piece G).
+ * Concept reference: hub/design/novie-v62/index.html (lines ~1085-1097, 1282: again, ver, see).
+ * Zero outlines, >= 44px touch targets, calm readable contrast using existing tokens only. */
+
+.nxv-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  margin: 8px 0 12px;
+}
+
+.nxv-shot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.nxv-shot:hover {
+  background: var(--nx-on2);
+}
+
+.nxv-shot:focus-visible {
+  box-shadow: var(--nx-edge), 0 0 0 2px var(--accent);
+  outline: none;
+}
+
+.nxv-cap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.nxv-cap b {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-shadow: var(--nx-text-glow);
+}
+
+.nxv-cap small {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.nxv-open-word {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.nxv-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nxv-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+}
+
+.nxv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.nxv-head-label {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.nxv-body {
+  margin: 0;
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.nxv-meta {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.nxv-files-heading {
+  margin: 4px 0 0;
+  font-family: var(--display-font);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.nxv-files {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: var(--nx-radius-chip);
+  overflow: hidden;
+}
+
+.nxv-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  min-height: 44px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--nx-line);
+}
+
+.nxv-file:last-child {
+  border-bottom-color: transparent;
+}
+
+.nxv-file-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.nxv-file-name {
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.nxv-file[data-gone="true"] .nxv-file-name {
+  color: var(--text-muted);
+}
+
+.nxv-file-meta {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+.nxv-file-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.nxv-acts-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 8px 0 12px;
+}
+
+.nxv-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.nxv-note {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.45;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.nxv-note::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.nxv-note:focus-visible {
+  box-shadow: var(--nx-edge), 0 0 0 2px var(--accent);
+  outline: none;
+}
+
+.nxv-err {
+  margin: 0;
+  color: var(--warning);
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nxv-shot,
+  .nxv-view {
+    transition: none;
+    animation: none;
+  }
+}
+
+@media (max-width: 400px) {
+  .nxv-shot {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .nxv-file {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

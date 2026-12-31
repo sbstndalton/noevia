@@ -176,3 +176,7 @@ light/dark layouts and phone widths **using synthetic data**. Native folder
 selection needs a user permission dialog, so the automated check verifies only that
 it opens; file API behaviour is tested with in-memory handles. Real personal diary
 data is not modified during verification.
+
+## Messages that wait
+
+In the conversation, a message is saved the moment it is sent, also while an answer is being written or while no model can answer. Messages that wait are answered together, in one answer under the newest of them, with the time each was written. If more than one waits, the answer begins after twenty quiet seconds, two minutes at most. It begins by itself, also when the page is closed and after a restart of the server. If no answer comes, it is tried again by itself. An answer that was stopped is not: its message is read with the next one. The Diary's files keep their form: which messages an answer was for stands in the record of the conversation, not in the file.

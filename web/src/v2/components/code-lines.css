@@ -1,5 +1,5 @@
 /* Code straight on the page (CodeLines.tsx): no box, no tint. */
-.code-lines { min-width: 0; font-family: var(--mono-font); font-size: 13px; line-height: 23px; letter-spacing: -.02em }
+.code-lines { min-width: 0; font-family: var(--mono-font); font-size: 0.8125rem; line-height: 1.4375rem; letter-spacing: -.02em }
 .code-lines > div { display: grid; grid-template-columns: var(--code-no, 3ch) 2ch minmax(0, 1fr); color: var(--text-subtle) }
 .code-lines[data-single] > div { grid-template-columns: minmax(0, 1fr) }
 .code-lines[data-single] :is(.code-no, .code-mark) { display: none }
@@ -10,22 +10,22 @@
 .code-lines > [data-line="add"] .code-mark { color: var(--success) }
 .code-lines > [data-line="del"] .code-mark { color: var(--danger) }
 .code-lines > [data-line="del"] .code-text { text-decoration: line-through; text-decoration-color: color-mix(in oklab, var(--danger) 65%, transparent) }
-.code-head { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; color: var(--text-muted); font-size: 13px; line-height: 20px }
+.code-head { display: flex; align-items: baseline; gap: var(--sp-3); min-width: 0; color: var(--text-muted); font-size: 0.8125rem; line-height: 1.25rem }
 .code-head > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere }
 .code-count { flex: none; color: var(--text-subtle); font-variant-numeric: tabular-nums }
-[data-code-wide] .code-lines { font-size: 14px; line-height: 25px }
-[data-code-wide] .code-head { font-size: 15px }
-[data-code-wide] .code-count { font-size: 14px }
+[data-code-wide] .code-lines { font-size: 0.875rem; line-height: 1.5625rem }
+[data-code-wide] .code-head { font-size: 0.9375rem }
+[data-code-wide] .code-count { font-size: 0.875rem }
 /* An action, part by part (ActionCode.tsx), and the mark at its end that must have been in view. */
 .code-parts { display: flex; flex-direction: column; gap: var(--sp-6) }
-.code-parts p { margin: 0; color: var(--text-muted); font-size: 14px }
+.code-parts p { margin: 0; color: var(--text-muted); font-size: 0.875rem }
 .code-parts .code-head { margin-bottom: var(--sp-2) }
 .code-end-mark { display: block; height: 1px }
-.code-files { margin: 0; padding: 0; list-style: none; font-family: var(--mono-font); font-size: 13px; line-height: 23px; overflow-wrap: anywhere }
+.code-files { margin: 0; padding: 0; list-style: none; font-family: var(--mono-font); font-size: 0.8125rem; line-height: 1.4375rem; overflow-wrap: anywhere }
 /* The assistant's own words beside a command, and what the server could not hand over whole. */
 .code-words { margin: 0; color: var(--text-muted); white-space: pre-wrap; overflow-wrap: anywhere }
-.code-unplaced { color: var(--warning); font-size: 13px; font-weight: 600 }
-.code-full { color: var(--text-subtle); font-size: 13px }
+.code-unplaced { color: var(--warning); font-size: 0.8125rem; font-weight: 600 }
+.code-full { color: var(--text-subtle); font-size: 0.8125rem }
 .code-full > summary { min-height: 32px; cursor: pointer; align-content: center }
 .code-full > p { margin: 0; overflow-wrap: anywhere; font-family: var(--mono-font) }
 @media (pointer: coarse) { .code-full > summary { min-height: 44px } }

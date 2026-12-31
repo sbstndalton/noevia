@@ -43,7 +43,7 @@ const STATE_KEYS = { loaded: 'ai.library.state.loaded', ready: 'ai.library.state
 const STATE_VARIANT = { loaded: 'success', ready: 'default', archived: 'outline', unknown: 'outline' } as const;
 const STATES: LibraryState[] = ['loaded', 'ready', 'archived'];
 
-const FIELD = 'h-8 phone:min-h-touch rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const FIELD = 'h-line-8 phone:min-h-touch rounded-md bg-field px-2 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 function Row({ m }: { m: LibraryModel }) {
   const t = useT();
