@@ -173,7 +173,7 @@ test('behind the pages of her menu the picture says what the header says', async
     const { herState } = await d.ssr('/src/v2/next/Frame.tsx'), { behindHer } = await d.ssr('/src/v2/lib/dots/steps.ts'), lights = (known, state) => ({ known, tasks: state ? [{ id: 'a', state }] : [] });
     const HER = { at: 'open', mood: 'awake', asks: false, working: false, asleepOver: false, step: null }, both = (her, at = lights(true)) => [herState({ ...HER, ...her }, at), behindHer({ ...HER, ...her }, at)?.picture ?? null];
     assert.deepEqual([both({}), both({ mood: 'asleep' }), both({ working: true }), both({ step: 'reading' }), both({ step: 'terminal', working: true }), both({ asks: true, step: 'reading' }), both({ at: 'unreachable', mood: null }), both({ mood: null }), both({}, lights(true, 'working')), both({}, lights(false, 'working')), both({}, lights(true, 'ready'))],
-      [['next.her.awake', 'rest'], ['next.her.asleep', 'sleep'], ['next.her.working', 'weigh'], ['next.step.reading', 'read'], ['next.step.terminal', 'code'], ['next.her.asks', 'rest'], ['next.her.away', null], ['next.unknown', null], ['next.her.onTask', 'planet'], ['next.unknown', null], ['next.her.awake', 'rest']]);
+      [['next.her.awake', 'planet'], ['next.her.asleep', 'sleep'], ['next.her.working', 'weigh'], ['next.step.reading', 'read'], ['next.step.terminal', 'code'], ['next.her.asks', 'planet'], ['next.her.away', null], ['next.unknown', null], ['next.her.onTask', 'planet'], ['next.unknown', null], ['next.her.awake', 'planet']]);
   });
 });
 

@@ -41,7 +41,7 @@ test('still (known=false) stops both clocks, lets in-flight dots arrive, and onc
     assert.equal(e.y[i], settledY[i], `dot ${i} stayed put after stop`);
   }
   assert.equal(skyBehind.resolveSkyPicture('planet', parts.PICTURES.code, false), parts.PICTURES.code);
-  assert.equal(skyBehind.resolveSkyPicture('planet', null, false), parts.PICTURES.rest);
+  assert.equal(skyBehind.resolveSkyPicture('planet', null, false), parts.PICTURES.planet);
   const kept = [{ id: 'w1', state: 'working' }];
   assert.equal(skyBehind.resolveSkyTasks('planet', [], kept, false), kept);
 });
@@ -726,7 +726,7 @@ test('behind the other pages of her menu stands what she is doing, as the header
   for (const her of [{ mood: null }, { at: 'unreachable', mood: null }]) assert.equal(is(her), null, 'nobody can tell');
   assert.equal(skyBehind.resolveSkyPicture('rest', skyBehind.moonForDay(), true), parts.PICTURES.rest, 'coming from the Diary');
   const page = read('next/menu/index.tsx') + read('next/menu/sky.ts') + read('next/menu/screen/index.tsx'); assert.doesNotMatch(page, /'last'|"last"|'moon'/);
-  assert.match(read('lib/dots/shown.ts'), /told = useRef<Behind\['picture'\]>\('rest'\);\n {2}if \(now\) told\.current = now\.picture;/);
+  assert.match(read('lib/dots/shown.ts'), /told = useRef<Behind\['picture'\]>\('planet'\);\n {2}if \(now\) told\.current = now\.picture;/);
 });
 
 test('each page has its own picture: Search the magnifying glass, what she made the boat, Code its lines, the Diary the moon without lights; the others and her screen what she is doing, never the planet', async () => {
