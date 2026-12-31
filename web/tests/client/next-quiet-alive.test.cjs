@@ -253,9 +253,10 @@ test('canSplit pairs non-blush beads, keeps blush & frost unpaired, and settles 
     e.concept = true; e.glow = 1;
     e.words = new words.Words(() => 0);
     e.paint({ ink: '#fff', accent: '#df7b90', dust: '#444', yellow: '#f0b', green: '#0c8', flow: Array(12).fill('#fc0'), greenFlow: Array(12).fill('#0c8') });
-    e.show(parts.PICTURES.planet);
+    e.place(390, 720, { x: 0, y: 54, w: 390, h: 194 }, 504); // starts on rest like Chromium
+    e.show(parts.PICTURES.planet); // permutes slot[]
     e.working = true;
-    e.place(390, 720, { x: 0, y: 54, w: 390, h: 194 }, 504);
+    e.star = null; e.starIn = 99; // keep shooting star out of deterministic canSplit sub-checks
     made.now = 1000;
     let lastOps = [];
     const run = (ms) => {

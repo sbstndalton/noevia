@@ -61,6 +61,8 @@ export class NoeviaDots {
   private vx = new Float32Array(COUNT); private vy = new Float32Array(COUNT); private a = new Float32Array(COUNT); private s = new Float32Array(COUNT);
   private tx = new Float32Array(COUNT); private ty = new Float32Array(COUNT); private ta = new Float32Array(COUNT); private ts = new Float32Array(COUNT); private wait = new Float32Array(COUNT);
   private slot = Uint16Array.from({ length: PICTURE }, (_, i) => i);
+  private drawOrder = Uint16Array.from({ length: PICTURE }, (_, i) => i);
+  private drawOrderDirty = false;
   /** Where each dot of dust lives: [across, down (0 to 1 beside the picture, 1 to 2 below it), brightness, size]. */
   private lives: [number, number, number, number][] = [];
   /** 1 for dust that is lent to a light. */
@@ -323,6 +325,7 @@ export class NoeviaDots {
     for (let k = 0; k < PICTURE; k++) { const o = this.spot(next, k); U[k] = this.cx + o.u * this.R; V[k] = this.cy + o.v * this.R; }
     const to = order((i) => U[i], (i) => V[i]);
     for (let k = 0; k < PICTURE; k++) this.slot[from[k]] = to[k];
+    this.drawOrderDirty = true;
     this.aim();
     if (!this.away) { if (this.reduced) { this.fade = 0.25; this.jump(); } else this.leave(MOTION.sweep); } // reduced motion: nothing travels, the picture dims, changes, and comes back
     this.wake();
@@ -597,7 +600,7 @@ export class NoeviaDots {
         const ds = Math.abs(this.ts[i] - this.s[i]);
         if (dp > 0.25 || dv > 1 || da > 0.01 || ds > 0.02) {
           dustBusy = true;
-          if (dp > 1 || dv > 3 || da > 0.03 || ds > 0.05) dustFar = true;
+          if (dp > 1.5 || dv > 5 || da > 0.03 || ds > 0.05) dustFar = true;
         }
       }
     }
@@ -805,22 +808,31 @@ export class NoeviaDots {
       const sp0 = this.dotSprites[0]!, sp1 = this.dotSprites[1]!, quiet = this.quietBuf; quiet.length = 0;
       const { dust } = this, hasL = hasLens, maxW = this.W - 2, maxH = this.H - 2;
       const { lensMinX, lensMaxX, lensMinY, lensMaxY } = this;
+      if (this.drawOrderDirty) {
+        const ord = this.drawOrder, inv = new Uint16Array(PICTURE);
+        for (let i = 0; i < PICTURE; i++) inv[this.slot[i]!] = i;
+        for (let k = 0; k < PICTURE; k++) ord[k] = inv[k]!;
+        this.drawOrderDirty = false;
+      }
+      const ord = this.drawOrder;
       let lastAlpha = -1, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (let i = 0; i < PICTURE; i++) {
+      for (let idx = 0; idx < PICTURE; idx++) {
+        const i = ord[idx]!;
         let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i];
         const col = this.picColour[i] === 1 ? 1 : 0;
-        const pair = i + 1 < PICTURE && this.x[i + 1] === x && this.y[i + 1] === y && this.s[i + 1] === s && (this.picColour[i + 1] === 1 ? 1 : 0) === col;
+        const n = idx + 1 < PICTURE ? ord[idx + 1]! : -1;
+        const pair = n >= 0 && Math.abs(this.x[n] - x) < 0.02 && Math.abs(this.y[n] - y) < 0.02 && Math.abs(this.s[n] - s) < 0.02 && (this.picColour[n] === 1 ? 1 : 0) === col;
         let a2 = 0;
         if (y > cover - 26) {
           const z = clamp((y - cover + 26) / 70, 0, 1);
           const part = (i * 0.618034) % 1;
           a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z;
           if (pair) {
-            const part2 = ((i + 1) * 0.618034) % 1;
-            a2 = this.a[i + 1] * (part2 > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z);
+            const part2 = (n * 0.618034) % 1;
+            a2 = this.a[n] * (part2 > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z);
           }
         } else if (pair) {
-          a2 = this.a[i + 1];
+          a2 = this.a[n];
         }
         x = clamp(x, 2, maxW); y = clamp(y, 2, maxH); a = Math.max(MOTION.dim, Math.min(1, a));
         const minA = pair ? Math.min(a, (a2 = Math.max(MOTION.dim, Math.min(1, a2)))) : a;
@@ -840,7 +852,7 @@ export class NoeviaDots {
           }
         }
         if (words.behind(x, y)) {
-          if (dust === null) { if (pair) i++; continue; }
+          if (dust === null) { if (pair) idx++; continue; }
           quiet.push(dx, dy, Math.min(s, 1.75) * d);
         } else {
           const sz = Math.max(1, Math.min(18, Math.round(s * d)));
@@ -849,7 +861,7 @@ export class NoeviaDots {
           if (da !== lastAlpha) { pen.globalAlpha = da; lastAlpha = da; }
           pen.drawImage(spr, Math.round(dx - sz / 2), Math.round(dy - sz / 2));
         }
-        drawn += pair ? 2 : 1; if (minA < st.faintest) st.faintest = minA; if (pair) i++;
+        drawn += pair ? 2 : 1; if (minA < st.faintest) st.faintest = minA; if (pair) idx++;
       }
       if (quiet.length && dust !== null) {
         pen.globalAlpha = MOTION.dim; pen.fillStyle = dust; pen.beginPath();
