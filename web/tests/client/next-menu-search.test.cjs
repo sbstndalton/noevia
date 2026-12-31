@@ -131,13 +131,14 @@ test('search page: waits while workspace is not loaded yet', async () => {
 
 test('search page: before typing or with only spaces shows Go to and up to 8 newest live chats with quiet ring and keyboard navigation', async () => {
   const freeChats = [
-    ...Array.from({ length: 10 }, (_, i) => ({ id: `c${i}`, title: `Chat ${i}`, updatedAt: i + 1, createdAt: 1, projectId: i === 9 ? 'p1' : undefined })),
+    ...Array.from({ length: 9 }, (_, i) => ({ id: `c${i}`, title: `Chat ${i}`, updatedAt: i + 1, createdAt: 1 })),
     { id: 'arch1', title: 'Archived talk', updatedAt: 999, createdAt: 1, archived: true },
   ];
+  const projectChats = [{ id: 'c9', title: 'Chat 9', updatedAt: 10, createdAt: 1 }];
   const seenUrls = [];
   const handler = (rel) => {
     seenUrls.push(rel);
-    if (rel === '/api/workspace') return { projects: [{ id: 'p1', name: 'Garden', files: [], chats: [] }], freeChats };
+    if (rel === '/api/workspace') return { projects: [{ id: 'p1', name: 'Garden', files: [], chats: projectChats }], freeChats };
     if (rel === '/api/features') return { flags: { diary: true }, features: [] };
     if (rel.startsWith('/api/diary')) return { entries: [{ id: 'd1', title: 'Private diary row' }] };
     return undefined;
@@ -181,7 +182,8 @@ test('search page: before typing or with only spaces shows Go to and up to 8 new
 test('search page: New task appears for non-Novie accounts before and during search, and hides for Novie accounts', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
-    if (rel === '/api/features') return { flags: {}, features: [] };
+    if (rel === '/api/features') return { flags: { agents: true }, features: [] };
+    if (rel === '/api/agents/summary') return {};
     if (rel.startsWith('/api/chats/search')) return { chats: [], truncated: false };
     if (rel.startsWith('/api/workspace/search')) return { files: [], truncated: false };
     return undefined;
@@ -198,7 +200,8 @@ test('search page: New task appears for non-Novie accounts before and during sea
     await d.waitFor(() => d.q('[data-next-search-hit="new-chat"]'), { what: 'default New chat hit' });
     assert.equal(d.q('[data-next-search-hit="new-task"]'), null);
     await d.setValue(d.q('[data-next-search-input]'), 'task');
-    await d.waitFor(() => d.q('[data-next-search-empty]'), { what: 'empty for Novie task search' });
+    // Novie accounts still match the Novie place via rail-search keywords ("tasks schedule"), never New task.
+    await d.waitFor(() => d.q('[data-next-search-hit="place:agents"]'), { what: 'Novie place hit for task search' });
     assert.equal(d.q('[data-next-search-hit="new-task"]'), null);
   });
 });
@@ -213,7 +216,11 @@ test('Cmd+K, Ctrl+K, and openPalette focus the next Search input on first press 
   for (const trigger of ['meta', 'ctrl', 'event']) {
     releaseWorkspace = undefined;
     await withDom(server, { role: 'admin', hash: '#/chat', handler }, async (d) => {
-      d.doc.documentElement.setAttribute('data-front', 'next');
+      const doc = d.w.document;
+      const meta = doc.createElement('meta');
+      meta.setAttribute('name', 'noevia-front');
+      meta.setAttribute('content', 'next');
+      doc.head.appendChild(meta);
       (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
       const focusMod = await d.ssr('/src/v2/next/menu/search/focus.ts');
       const { CommandPalette, openPalette } = await d.ssr('/src/v2/shell/CommandPalette.tsx');
@@ -237,23 +244,23 @@ test('Cmd+K, Ctrl+K, and openPalette focus the next Search input on first press 
 
       // Mount Search while workspace is still pending: input focuses immediately and Go to is shown.
       await d.mount(E(NovieHomeContext.Provider, { value: { on: true, known: true } }, E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(AgentsAvailabilityProvider, null, E(d.React.Fragment, null, E(CommandPalette), E('main', null, E(NextSearchPage)))))))));
-      await d.waitFor(() => d.q('[data-next-search-input]') && d.doc.activeElement === d.q('[data-next-search-input]'), { what: `${trigger} focuses input while loading` });
+      await d.waitFor(() => d.q('[data-next-search-input]') && doc.activeElement === d.q('[data-next-search-input]'), { what: `${trigger} focuses input while loading` });
       assert.equal(focusMod.hasSearchFocusRequest(), false);
       assert.ok(d.q('[data-next-search-hit="new-chat"]'), 'Go to renders while workspace is still loading');
       assert.ok(d.q('[data-next-search-pending]'), 'loading indicator remains visible while chats load');
 
       // With Settings modal over Search, Cmd+K keeps focus pending until modal closes.
-      const modal = d.doc.createElement('div');
+      const modal = doc.createElement('div');
       modal.setAttribute('data-settings-modal', '');
-      d.doc.body.appendChild(modal);
+      doc.body.appendChild(modal);
       d.w.location.hash = '#/settings';
       await d.settle(15);
-      d.doc.activeElement.blur();
+      doc.activeElement.blur();
       d.w.dispatchEvent(new d.w.KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
       await d.waitFor(() => d.w.location.hash === '#/agents/more/search', { what: 'leaves Settings for Search' });
       assert.equal(focusMod.hasSearchFocusRequest(), true);
       modal.remove();
-      await d.waitFor(() => d.doc.activeElement === d.q('[data-next-search-input]'), { what: 'focuses after Settings modal closes' });
+      await d.waitFor(() => doc.activeElement === d.q('[data-next-search-input]'), { what: 'focuses after Settings modal closes' });
       assert.equal(focusMod.hasSearchFocusRequest(), false);
 
       releaseWorkspace?.();

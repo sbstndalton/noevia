@@ -87,31 +87,47 @@ export function NextSearchPage({ tasks, made }: { tasks?: readonly TaskRow[] | n
   // Focus the field on Ctrl/Cmd+K while on this page, or when arriving from Cmd/Ctrl+K (even after lazy load or while still fetching).
   useEffect(() => {
     let timer: number | undefined;
+    let observer: MutationObserver | undefined;
+    const stopWatching = () => {
+      if (observer) { observer.disconnect(); observer = undefined; }
+      if (timer !== undefined) { window.clearTimeout(timer); timer = undefined; }
+    };
+    const focusIfReady = () => {
+      if (!hasSearchFocusRequest()) { stopWatching(); return; }
+      if (document.querySelector('[data-settings-modal]')) return;
+      stopWatching();
+      if (inputRef.current && consumeSearchFocus()) inputRef.current.focus();
+    };
     const tryFocus = () => {
-      if (!hasSearchFocusRequest()) return;
+      if (!hasSearchFocusRequest()) { stopWatching(); return; }
       if (document.querySelector('[data-settings-modal]')) {
+        if (!observer && typeof MutationObserver !== 'undefined' && document.body) {
+          observer = new MutationObserver(() => {
+            if (!document.querySelector('[data-settings-modal]')) {
+              if (timer !== undefined) window.clearTimeout(timer);
+              timer = window.setTimeout(focusIfReady, 0);
+            }
+          });
+          observer.observe(document.body, { childList: true, subtree: true });
+        }
         if (timer !== undefined) window.clearTimeout(timer);
-        timer = window.setTimeout(() => {
-          timer = undefined;
-          if (!document.querySelector('[data-settings-modal]') && inputRef.current && consumeSearchFocus()) {
-            inputRef.current.focus();
-          }
-        }, 0);
+        timer = window.setTimeout(focusIfReady, 0);
         return;
       }
-      if (inputRef.current && consumeSearchFocus()) inputRef.current.focus();
+      focusIfReady();
     };
     tryFocus();
     const onHash = () => tryFocus();
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
+      if (document.querySelector('[data-settings-modal]')) return;
       e.preventDefault();
       inputRef.current?.focus();
     };
     window.addEventListener('hashchange', onHash);
     window.addEventListener('keydown', onKey);
     return () => {
-      if (timer !== undefined) window.clearTimeout(timer);
+      stopWatching();
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('keydown', onKey);
     };
