@@ -301,7 +301,7 @@ export function createStrictNovieHelperAdapter(
 export function selectedIdFromChatChoice(
   choice: ChatModelChoice | null,
   project: Project | null,
-  homeNameById: ReadonlyMap<string, string>,
+  _homeNameById: ReadonlyMap<string, string>,
   cloudEntryById: ReadonlyMap<string, CloudModelEntry>,
 ): string | null {
   if (choice) {

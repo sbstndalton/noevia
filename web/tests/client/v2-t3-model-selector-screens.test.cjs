@@ -486,16 +486,22 @@ test('readOnlyFree disables picker with zero no-op clicks, and effort changes pr
     const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
     const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
     const chosen = [];
+    const ControlledLocal = () => {
+      const [choice, setChoice] = d.React.useState(null);
+      return d.React.createElement(ModelPicker, {
+        useT3Picker: true,
+        project: localProject,
+        chatModel: {
+          choice,
+          onChoose: (c) => { chosen.push(c); setChoice(c); },
+        },
+      });
+    };
     await d.mount(
       d.React.createElement(
         SessionContext.Provider,
         { value: { user: { id: 'u1', username: 'owner', displayName: 'Owner', role: 'admin', diaryEnabled: false }, logout: async () => {}, setDiaryEnabled: () => {} } },
-        d.React.createElement(WorkspaceProvider, null,
-          d.React.createElement(ModelPicker, {
-            useT3Picker: true,
-            project: localProject,
-            chatModel: { choice: null, onChoose: (c) => chosen.push(c) },
-          })),
+        d.React.createElement(WorkspaceProvider, null, d.React.createElement(ControlledLocal)),
       ),
     );
     await d.waitFor(() => d.q('input[data-effort-level][value="high"]'), { what: 'local manual project effort radios' });
@@ -504,6 +510,7 @@ test('readOnlyFree disables picker with zero no-op clicks, and effort changes pr
 
     const defaultRadio = d.q('input[data-effort-level][value="default"]');
     assert.ok(defaultRadio, 'Auto/default effort radio is offered for reset');
+    assert.equal(defaultRadio.checked, false, 'default radio unchecked after choosing high');
     await d.click(defaultRadio);
     assert.deepEqual(chosen.at(-1), { routing: 'manual', model: 'Synth-Think-35B', effort: 'default' });
   });
