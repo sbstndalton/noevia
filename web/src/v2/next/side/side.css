@@ -333,6 +333,10 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   font-size: 0.8125rem;
   line-height: 1.4;
 }
+.nx-side-shell .nx-side-more {
+  color: var(--nx-side-note);
+  font-size: 0.875rem;
+}
 
 /* Task counts: small round badge pill as in the bar. Yellow only for needs, green only for ready, 0 = not rendered. */
 .nx-side-shell .nx-line > .nx-side-count {

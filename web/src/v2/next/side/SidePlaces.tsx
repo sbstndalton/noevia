@@ -27,6 +27,7 @@ import '../../i18n/projects';
 import '../../i18n/settings';
 import '../../i18n/shell';
 import { useTaskLights } from '../../lib/dots/task-lights';
+import { requestArchivedList } from '../../lib/entry-routes';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, type SettingsGroupId, type SettingsPageName } from '../../lib/settings-search';
 import { useIsMobile } from '../../lib/use-mobile';
 import { goPath, useSubroute, type Surface } from '../../shell/routes';
@@ -212,68 +213,103 @@ export function DiarySideBody({ locked, page, sub, query, onGo }: { locked: bool
 }
 
 /** Chat (a model): New chat, pinned and recent chats by day, folders (Projects, Spaces, Assistants, Make, other apps), Models. */
-export function ChatSideBody({ page, sub, app, places, apps, query, onGo }: SidePlacesProps) {
+export function ChatSideBody({ hers, page, sub, app, places, apps, query, onGo }: SidePlacesProps) {
   const t = useT();
   const engine = useEngineStats();
   const { chats, projects } = useWorkspace();
+  const [allProjects, setAllProjects] = useState(false);
+  const [openBuckets, setOpenBuckets] = useState<Partial<Record<'pinned' | 'today' | 'yesterday' | 'earlier', boolean>>>({});
   const buckets = useMemo(() => {
     const filtered = chats.filter((c) => !c.archived && c.title && matchesQuery(c.title, query, t.locale));
     return groupChatsByDay(filtered);
   }, [chats, query, t.locale]);
   const openChatId = page === 'chat' ? sub[0] ?? null : null;
   const on = (surface: Surface) => page === surface;
-  const visibleProjects = projects.filter((p) => !p.archived && matchesQuery(p.name, query, t.locale)).slice(0, 6);
+  const searching = Boolean(query.trim());
+  const matchingProjects = projects.filter((p) => !p.archived && matchesQuery(p.name, query, t.locale));
+  const PROJECT_CAP = 6;
+  const CHAT_CAP = 12;
+  const visibleProjects = allProjects || searching ? matchingProjects : matchingProjects.slice(0, PROJECT_CAP);
+  const moreProjects = !searching && matchingProjects.length > PROJECT_CAP;
 
-  const renderChats = (list: typeof chats) =>
-    list.slice(0, 12).map((c) => (
-      <Row
-        key={c.id}
-        id={`chat:${c.id}`}
-        to={`#/chat/${encodeURIComponent(c.id)}`}
-        lit={openChatId === c.id}
-        small={shortAge(c.updatedAt)}
-        onGo={onGo}
-      >
-        {c.title}
-      </Row>
-    ));
+  const renderBucket = (key: 'pinned' | 'today' | 'yesterday' | 'earlier', heading: string, list: typeof chats) => {
+    if (list.length === 0) return null;
+    const expanded = Boolean(openBuckets[key]) || searching;
+    const shown = expanded ? list : list.slice(0, CHAT_CAP);
+    const hasMore = !searching && list.length > CHAT_CAP;
+    return (
+      <>
+        <h2 className="nx-cat">{heading}</h2>
+        {shown.map((c) => (
+          <Row
+            key={c.id}
+            id={`chat:${c.id}`}
+            to={`#/chat/${encodeURIComponent(c.id)}`}
+            lit={openChatId === c.id}
+            small={shortAge(c.updatedAt)}
+            onGo={onGo}
+          >
+            {c.title}
+          </Row>
+        ))}
+        {hasMore && (
+          <button
+            type="button"
+            className="nx-line nx-side-line nx-side-more"
+            data-next-line={`chat-more:${key}`}
+            aria-expanded={Boolean(openBuckets[key])}
+            onClick={() => setOpenBuckets((prev) => ({ ...prev, [key]: !prev[key] }))}
+          >
+            <span className="nx-side-lead" aria-hidden="true" />
+            <span className="nx-side-label">{openBuckets[key] ? t('rail.agent.showLessSessions') : t('shell.workspaces.noviesPlace.showMore')}</span>
+          </button>
+        )}
+      </>
+    );
+  };
 
   return (
     <div data-side-body="chat">
       <Row id="model" icon="chat" to="#/chat" lit={on('chat') && !openChatId} onGo={onGo}>{t('rail.newChat')}</Row>
 
-      {buckets.pinned.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('next.side.pinned')}</h2>
-          {renderChats(buckets.pinned)}
-        </>
+      {renderBucket('pinned', t('next.side.pinned'), buckets.pinned)}
+      {renderBucket('today', t('diary.cal.today'), buckets.today)}
+      {renderBucket('yesterday', t('next.side.yesterday'), buckets.yesterday)}
+      {renderBucket('earlier', t('next.menu.earlier'), buckets.earlier)}
+
+      {hers && matchesQuery(t('next.menu.earlierTalks'), query, t.locale) && (
+        <Row id="chat-earlier" to={more('earlier')} lit={page === 'agents' && sub[0] === MORE_SUB && sub[1] === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
       )}
-      {buckets.today.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('diary.cal.today')}</h2>
-          {renderChats(buckets.today)}
-        </>
-      )}
-      {buckets.yesterday.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('next.side.yesterday')}</h2>
-          {renderChats(buckets.yesterday)}
-        </>
-      )}
-      {buckets.earlier.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('next.menu.earlier')}</h2>
-          {renderChats(buckets.earlier)}
-        </>
+      {hers && matchesQuery(t('rail.archivedChats'), query, t.locale) && (
+        <Row
+          id="chat-archived"
+          to={more('earlier')}
+          onPress={() => { requestArchivedList(); }}
+          onGo={onGo}
+        >
+          {t('rail.archivedChats')}
+        </Row>
       )}
 
       <h2 className="nx-cat">{t('next.menu.workspace')}</h2>
       {places.projects && matchesQuery(surfaceLabel(t, 'projects'), query, t.locale) && (
-        <Row id="projects" to="#/projects" lit={on('projects')} onGo={onGo}>{surfaceLabel(t, 'projects')}</Row>
+        <Row id="projects" to="#/projects" lit={on('projects') && !sub[0]} onGo={onGo}>{surfaceLabel(t, 'projects')}</Row>
       )}
       {visibleProjects.map((p) => (
         <Row key={p.id} id={`project:${p.id}`} to={`#/projects/${encodeURIComponent(p.id)}`} lit={page === 'projects' && sub[0] === p.id} onGo={onGo}>{p.name}</Row>
       ))}
+      {moreProjects && (
+        <button
+          type="button"
+          className="nx-line nx-side-line nx-side-more"
+          data-next-line="projects-more"
+          aria-expanded={allProjects}
+          onClick={() => setAllProjects((v) => !v)}
+        >
+          <span className="nx-side-lead" aria-hidden="true" />
+          <span className="nx-side-label">{allProjects ? t('rail.agent.showLessSessions') : t('shell.workspaces.noviesPlace.showMore')}</span>
+        </button>
+      )}
       {places.spaces && matchesQuery(surfaceLabel(t, 'spaces'), query, t.locale) && (
         <Row id="spaces" to="#/spaces" lit={on('spaces')} onGo={onGo}>{surfaceLabel(t, 'spaces')}</Row>
       )}

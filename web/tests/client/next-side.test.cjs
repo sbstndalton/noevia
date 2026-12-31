@@ -330,3 +330,19 @@ test('round1 item 5: Tasks side-bar links jump to their real group, Schedules, o
   assert.equal(checkWired(placesSrc.replace('onPress={jump(r.target)}', '')), true); // two occurrences (visible + extra)
   assert.equal(checkWired(placesSrc.replaceAll('onPress={jump(r.target)}', '')), false, 'planted fault: dead Tasks side-bar links must fail');
 });
+
+test('round1 items 4 & 17: Chat side bar paginates projects/buckets, links Earlier & Archived, and never double-lights Projects + planted faults', () => {
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const checkItem17 = (s) => /id="projects" to="#\/projects" lit=\{on\('projects'\) && !sub\[0\]\}/.test(s);
+  const checkItem4 = (s) => /data-next-line=\{`chat-more:\$\{key\}`\}/.test(s)
+    && /data-next-line="projects-more"/.test(s)
+    && /id="chat-earlier"/.test(s)
+    && /id="chat-archived"/.test(s)
+    && /requestArchivedList\(\)/.test(s);
+
+  assert.equal(checkItem17(placesSrc), true, 'Projects row is unlit inside a specific project');
+  assert.equal(checkItem4(placesSrc), true, 'Chat side bar has Show more toggles and links to Earlier & Archived');
+  // Planted faults against the real source.
+  assert.equal(checkItem17(placesSrc.replace("lit={on('projects') && !sub[0]}", "lit={on('projects')}")), false, 'planted fault: double-lit Projects must fail');
+  assert.equal(checkItem4(placesSrc.replace('data-next-line="projects-more"', 'data-removed="projects-more"')), false, 'planted fault: dropped projects Show more must fail');
+});
