@@ -50,7 +50,6 @@ pub const LOGOUT_PATH: &str = "/_door/logout";
 pub const SIGN_OUT_PATH: &str = "/api/auth/logout";
 /// `DELETE` under here ends sign-ins by hand: one (`{id}`) or all the others (`others`).
 pub const SESSIONS_END_PREFIX: &str = "/api/auth/sessions/";
-pub const PASSKEY_VERIFY_PATH: &str = "/api/auth/login/passkey/verify";
 pub const VOICE_WS_PATH: &str = "/ws/voice";
 pub const ALLOWED_WS_PATHS: &[&str] = &["/ws", VOICE_WS_PATH];
 pub const DOOR_COOKIE: &str = "__Host-fork_door";
@@ -61,10 +60,6 @@ pub const DESKTOP_TICKET_TTL_MS: i64 = 60_000;
 pub const DESKTOP_TICKET_PURPOSE: &str = "noevia-fork-door-desktop-v1";
 pub const DESKTOP_TICKET_HASH_PREFIX: &[u8] = b"noevia-fork-door-desktop-v1\n";
 pub const MAX_DESKTOP_BODY: usize = 1024;
-pub const MAX_PASSKEY_SESSIONS: usize = 64;
-pub const DESKTOP_CALLBACK_MIN_PORT: u16 = 1024;
-pub const DESKTOP_HANDOFF_SCRIPT: &str = "document.forms[0].submit();";
-pub const DESKTOP_HANDOFF_SCRIPT_SHA256: &str = "'sha256-8lDeP0UDwCO6/RhblgeH/ctdBzjVpJxrXizsnIk3cEQ='";
 pub const NONCE_COOKIE_MAX_AGE_S: i64 = 300;
 pub const DOOR_SESSION_TTL_MS: i64 = 12 * 3600 * 1000;
 pub const MAX_PENDING_TICKETS: usize = 16;

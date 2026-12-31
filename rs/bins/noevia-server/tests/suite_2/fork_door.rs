@@ -2982,7 +2982,7 @@ async fn perform_passkey_login(
         home_peer(),
         Request::builder()
             .method(Method::POST)
-            .uri(fork_door::PASSKEY_VERIFY_PATH)
+            .uri("/api/auth/login/passkey/verify")
             .header(header::HOST, MAIN_HOST)
             .header(header::ORIGIN, MAIN_ORIGIN)
             .header("sec-fetch-site", "same-origin")
@@ -3012,10 +3012,20 @@ fn pkce_pair(seed: u8) -> (String, String) {
     (verifier, challenge)
 }
 
-fn extract_hidden_input(html: &str, name: &str) -> Option<String> {
-    let needle = format!("name=\"{name}\" value=\"");
-    let rest = html.split_once(&needle)?.1;
-    Some(rest.split_once('"')?.0.to_owned())
+fn mint_desktop_ticket_in_store(app: &Arc<App>, sess: &str, verifier: &str) -> String {
+    let state = app.fork_door.as_ref().unwrap();
+    let challenge = fork_door::sha256_bytes(verifier);
+    state
+        .mint_desktop_ticket_at(
+            digest(sess),
+            Some(0),
+            OWNER_ID.into(),
+            DOOR_ORIGIN.into(),
+            challenge,
+            noevia_server::identity::now_ms(),
+        )
+        .unwrap()
+        .to_string()
 }
 
 async fn post_desktop_ticket_form(
@@ -3072,28 +3082,15 @@ async fn post_desktop_exchange(
 
 #[tokio::test]
 async fn desktop_exchange_dx1_pkce_s256_and_wrong_verifier() {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use base64::Engine;
     let f = fixture(true, None, &[]);
     let (sk, cred_id) = seed_passkey_and_build_cose(&f._dir.path().join("data"), OWNER_ID, &[1u8; 16]);
     let (st, pair) = perform_passkey_login(&f.app, "owner", &sk, &cred_id, 0x05, 1).await;
     assert_eq!(st, StatusCode::OK);
-    let (sess, csrf) = pair.unwrap();
-    let (verifier, challenge) = pkce_pair(41);
-    let state_b64 = URL_SAFE_NO_PAD.encode([55u8; 32]);
+    let (sess, _csrf) = pair.unwrap();
+    let (verifier, _challenge) = pkce_pair(41);
 
-    // 1. Reject `plain` challenge method at mint step.
-    let plain_res = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "plain", 45123, &state_b64).await;
-    assert_eq!(plain_res.status(), StatusCode::BAD_REQUEST, "DX1: plain must be rejected");
-
-    // 2. Valid S256 mint returns HTML form with ticket.
-    let ok_mint = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45123, &state_b64).await;
-    assert_eq!(ok_mint.status(), StatusCode::OK);
-    let html = String::from_utf8(ok_mint.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    let ticket = extract_hidden_input(&html, "ticket").expect("hidden ticket input");
-    assert_eq!(extract_hidden_input(&html, "state").as_deref(), Some(state_b64.as_str()));
-
-    // 3. Wrong code_verifier returns bare 404 (no Set-Cookie) AND burns the ticket.
+    // 1. Mint ticket through the store directly; wrong code_verifier returns bare 404 (no Set-Cookie) AND burns the ticket.
+    let ticket = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
     let (wrong_verifier, _) = pkce_pair(99);
     let bad_ex = post_desktop_exchange(&f.app, home_peer(), &ticket, &wrong_verifier).await;
     assert_eq!(bad_ex.status(), StatusCode::NOT_FOUND);
@@ -3101,11 +3098,8 @@ async fn desktop_exchange_dx1_pkce_s256_and_wrong_verifier() {
     let retry_right = post_desktop_exchange(&f.app, home_peer(), &ticket, &verifier).await;
     assert_eq!(retry_right.status(), StatusCode::NOT_FOUND, "burned ticket must not work after wrong verifier");
 
-    // 4. Fresh mint + matching code_verifier succeeds with 200 and __Host-fork_door cookie.
-    let mint2 = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45123, &state_b64).await;
-    assert_eq!(mint2.status(), StatusCode::OK);
-    let html2 = String::from_utf8(mint2.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    let ticket2 = extract_hidden_input(&html2, "ticket").unwrap();
+    // 2. Fresh store mint + matching code_verifier succeeds with 200 and __Host-fork_door cookie.
+    let ticket2 = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
     let good_ex = post_desktop_exchange(&f.app, home_peer(), &ticket2, &verifier).await;
     assert_eq!(good_ex.status(), StatusCode::OK);
     assert!(extract_cookie(&good_ex, fork_door::DOOR_COOKIE).is_some());
@@ -3113,20 +3107,15 @@ async fn desktop_exchange_dx1_pkce_s256_and_wrong_verifier() {
 
 #[tokio::test]
 async fn desktop_exchange_dx2_single_use_concurrent_supersede_and_purpose() {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use base64::Engine;
     let f = fixture(true, None, &[]);
     let (sk, cred_id) = seed_passkey_and_build_cose(&f._dir.path().join("data"), OWNER_ID, &[2u8; 16]);
     let (st, pair) = perform_passkey_login(&f.app, "owner", &sk, &cred_id, 0x05, 1).await;
     assert_eq!(st, StatusCode::OK);
     let (sess, csrf) = pair.unwrap();
-    let (verifier, challenge) = pkce_pair(42);
-    let state_b64 = URL_SAFE_NO_PAD.encode([66u8; 32]);
+    let (verifier, _challenge) = pkce_pair(42);
 
     // 1. Replay: used once succeeds, second attempt returns bare 404.
-    let m1 = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45124, &state_b64).await;
-    let html1 = String::from_utf8(m1.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    let t1 = extract_hidden_input(&html1, "ticket").unwrap();
+    let t1 = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
     let r1 = post_desktop_exchange(&f.app, home_peer(), &t1, &verifier).await;
     assert_eq!(r1.status(), StatusCode::OK);
     let r1_replay = post_desktop_exchange(&f.app, home_peer(), &t1, &verifier).await;
@@ -3134,9 +3123,7 @@ async fn desktop_exchange_dx2_single_use_concurrent_supersede_and_purpose() {
     assert!(r1_replay.headers().get(header::SET_COOKIE).is_none());
 
     // 2. Concurrent double exchange: exactly ONE wins, the other gets bare 404.
-    let m2 = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45125, &state_b64).await;
-    let html2 = String::from_utf8(m2.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    let t2 = extract_hidden_input(&html2, "ticket").unwrap();
+    let t2 = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
     let (ca, cb) = tokio::join!(
         post_desktop_exchange(&f.app, home_peer(), &t2, &verifier),
         post_desktop_exchange(&f.app, home_peer(), &t2, &verifier),
@@ -3146,11 +3133,9 @@ async fn desktop_exchange_dx2_single_use_concurrent_supersede_and_purpose() {
     assert_eq!(statuses.iter().filter(|s| **s == StatusCode::NOT_FOUND).count(), 1);
 
     // 3. Two at once: starting a new desktop sign-in invalidates the prior pending ticket.
-    let ma = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45126, &state_b64).await;
-    let ta = extract_hidden_input(&String::from_utf8(ma.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap(), "ticket").unwrap();
-    let (verifier_b, challenge_b) = pkce_pair(43);
-    let mb = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge_b, "S256", 45127, &state_b64).await;
-    let tb = extract_hidden_input(&String::from_utf8(mb.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap(), "ticket").unwrap();
+    let ta = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
+    let (verifier_b, _challenge_b) = pkce_pair(43);
+    let tb = mint_desktop_ticket_in_store(&f.app, &sess, &verifier_b);
     let ra = post_desktop_exchange(&f.app, home_peer(), &ta, &verifier).await;
     assert_eq!(ra.status(), StatusCode::NOT_FOUND, "prior pending ticket must be invalidated");
     let rb = post_desktop_exchange(&f.app, home_peer(), &tb, &verifier_b).await;
@@ -3161,8 +3146,7 @@ async fn desktop_exchange_dx2_single_use_concurrent_supersede_and_purpose() {
     let browser_tk = mint_ticket(&f.app, &sess, &csrf, &nonce_hash).await;
     let cross1 = post_desktop_exchange(&f.app, home_peer(), &browser_tk, &verifier).await;
     assert_eq!(cross1.status(), StatusCode::NOT_FOUND);
-    let mc = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45128, &state_b64).await;
-    let tc = extract_hidden_input(&String::from_utf8(mc.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap(), "ticket").unwrap();
+    let tc = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
     let cross2 = exchange_ticket(&f.app, &tc, Some(&nonce_cookie), Some(MAIN_ORIGIN)).await;
     assert_eq!(cross2.status(), StatusCode::NOT_FOUND);
 
@@ -3189,27 +3173,11 @@ async fn desktop_exchange_dx3_no_leak_404_oracle_and_lockout() {
     let (sk, cred_id) = seed_passkey_and_build_cose(&f._dir.path().join("data"), OWNER_ID, &[3u8; 16]);
     let (st, pair) = perform_passkey_login(&f.app, "owner", &sk, &cred_id, 0x05, 1).await;
     assert_eq!(st, StatusCode::OK);
-    let (sess, csrf) = pair.unwrap();
-    let (verifier, challenge) = pkce_pair(44);
-    let state_b64 = URL_SAFE_NO_PAD.encode([77u8; 32]);
+    let (sess, _csrf) = pair.unwrap();
+    let (verifier, _challenge) = pkce_pair(44);
+    let ticket = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
 
-    // 1. Handoff page headers: Referrer-Policy: no-referrer, Cache-Control: no-store, strict CSP, no Location.
-    let mint = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45200, &state_b64).await;
-    assert_eq!(mint.status(), StatusCode::OK);
-    assert!(mint.headers().get(header::LOCATION).is_none());
-    assert_eq!(mint.headers().get(header::REFERRER_POLICY).unwrap(), "no-referrer");
-    assert_eq!(mint.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
-    assert_eq!(mint.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
-    assert_eq!(mint.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
-    let csp = mint.headers().get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
-    assert!(csp.contains("form-action http://127.0.0.1:45200"));
-    assert!(!csp.contains("'unsafe-inline'"));
-    let html = String::from_utf8(mint.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    let ticket = extract_hidden_input(&html, "ticket").unwrap();
-    assert!(html.contains("action=\"http://127.0.0.1:45200/callback\""));
-    assert!(!html.contains(&format!("/callback?")));
-
-    // 2. Main page `/` CSP is NOT weakened (still form-action 'self' https://fork.example.test).
+    // 1. Main page `/` CSP is NOT weakened (still form-action 'self' https://fork.example.test).
     let main_html = send(
         &f.app,
         home_peer(),
@@ -3322,12 +3290,16 @@ async fn desktop_exchange_dx4_owner_passkey_only_no_password_fallback() {
     let m_res = post_desktop_ticket_form(&f.app, "member-sess", "member-csrf", &challenge, "S256", 45302, &state_b64).await;
     assert_eq!(m_res.status(), StatusCode::NOT_FOUND);
 
-    // 6. Owner AFTER full P-256 passkey sign-in (UP+UV=0x05) succeeds immediately (not locked out by stranger flood).
+    // 6. Owner AFTER full P-256 passkey sign-in (UP+UV=0x05) ALSO gets bare 404 (no mint from session alone).
     let (ok_st, ok_pair) = perform_passkey_login(&f.app, "owner", &owner_sk, &owner_cred, 0x05, 2).await;
     assert_eq!(ok_st, StatusCode::OK);
     let (o_sess, o_csrf) = ok_pair.unwrap();
-    let ok_mint = post_desktop_ticket_form(&f.app, &o_sess, &o_csrf, &challenge, "S256", 45303, &state_b64).await;
-    assert_eq!(ok_mint.status(), StatusCode::OK);
+    let no_mint = post_desktop_ticket_form(&f.app, &o_sess, &o_csrf, &challenge, "S256", 45303, &state_b64).await;
+    assert_bare_not_found(no_mint, "DX4: owner passkey session must not mint via POST").await;
+    assert!(
+        f.app.fork_door.as_ref().unwrap().desktop_ticket.lock().unwrap().is_none(),
+        "DX4: nothing may be stored in desktop_ticket"
+    );
 
     // 7. When door is OFF, desktop routes do not activate.
     let f_off = fixture(false, None, &[]);
@@ -3339,8 +3311,6 @@ async fn desktop_exchange_dx4_owner_passkey_only_no_password_fallback() {
 
 #[tokio::test]
 async fn desktop_exchange_dx5_door_cookie_only_and_same_session() {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use base64::Engine;
     let bin = tempfile::tempdir().unwrap();
     install_fake_ssh(
         bin.path(),
@@ -3364,14 +3334,10 @@ while True:
     let (sk, cred_id) = seed_passkey_and_build_cose(&f._dir.path().join("data"), OWNER_ID, &[6u8; 16]);
     let (st, pair) = perform_passkey_login(&f.app, "owner", &sk, &cred_id, 0x05, 1).await;
     assert_eq!(st, StatusCode::OK);
-    let (sess, csrf) = pair.unwrap();
-    let (verifier, challenge) = pkce_pair(46);
-    let state_b64 = URL_SAFE_NO_PAD.encode([91u8; 32]);
+    let (sess, _csrf) = pair.unwrap();
+    let (verifier, _challenge) = pkce_pair(46);
 
-    let mint = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45400, &state_b64).await;
-    assert_eq!(mint.status(), StatusCode::OK);
-    let html = String::from_utf8(mint.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    let ticket = extract_hidden_input(&html, "ticket").unwrap();
+    let ticket = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
 
     let ex = post_desktop_exchange(&f.app, home_peer(), &ticket, &verifier).await;
     assert_eq!(ex.status(), StatusCode::OK);
@@ -3504,11 +3470,7 @@ else:
         let (sess, csrf) = pair.unwrap();
         let (verifier, challenge) = pkce_pair(50 + trial as u8);
         let state_b64 = URL_SAFE_NO_PAD.encode([100 + trial as u8; 32]);
-
-        let mint = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45500 + trial as u16, &state_b64).await;
-        assert_eq!(mint.status(), StatusCode::OK);
-        let html = String::from_utf8(mint.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-        let ticket = extract_hidden_input(&html, "ticket").unwrap();
+        let ticket = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
 
         let ex = post_desktop_exchange(&f.app, home_peer(), &ticket, &verifier).await;
         assert_eq!(ex.status(), StatusCode::OK);
@@ -3724,9 +3686,6 @@ async fn end_by_hand(app: &Arc<App>, path: &str) {
 /// sessions at once, one by one or all others together.
 #[tokio::test]
 async fn ending_a_device_by_hand_cuts_its_browser_and_desktop_door_sessions() {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use base64::Engine;
-
     let bin = tempfile::tempdir().unwrap();
     install_fake_ssh(
         bin.path(),
@@ -3786,13 +3745,9 @@ else:
 
         let (st, pair) = perform_passkey_login(&f.app, "owner", &sk, &cred_id, 0x05, u32::from(round)).await;
         assert_eq!(st, StatusCode::OK);
-        let (sess, csrf) = pair.unwrap();
-        let (verifier, challenge) = pkce_pair(70 + round);
-        let state_b64 = URL_SAFE_NO_PAD.encode([120 + round; 32]);
-        let mint = post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45600, &state_b64).await;
-        assert_eq!(mint.status(), StatusCode::OK);
-        let html = mint.into_body().collect().await.unwrap().to_bytes();
-        let ticket = extract_hidden_input(&String::from_utf8_lossy(&html), "ticket").unwrap();
+        let (sess, _csrf) = pair.unwrap();
+        let (verifier, _challenge) = pkce_pair(70 + round);
+        let ticket = mint_desktop_ticket_in_store(&f.app, &sess, &verifier);
         let ex = post_desktop_exchange(&f.app, home_peer(), &ticket, &verifier).await;
         assert_eq!(ex.status(), StatusCode::OK);
         let desktop = extract_cookie(&ex, fork_door::DOOR_COOKIE).unwrap();
@@ -3823,4 +3778,69 @@ else:
         assert_eq!(get_door(&f.app, "/ok", &kept).await.status(), StatusCode::OK);
     }
     srv.abort();
+}
+
+#[tokio::test]
+async fn desktop_ticket_post_is_bare_404_even_with_valid_owner_passkey_session() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+
+    let f = fixture(true, None, &[]);
+    let (sk, cred_id) =
+        seed_passkey_and_build_cose(&f._dir.path().join("data"), OWNER_ID, &[20u8; 16]);
+    let (st, pair) = perform_passkey_login(&f.app, "owner", &sk, &cred_id, 0x05, 1).await;
+    assert_eq!(st, StatusCode::OK, "valid owner passkey login");
+    let (sess, csrf) = pair.unwrap();
+    let (_verifier, challenge) = pkce_pair(60);
+    let state_b64 = URL_SAFE_NO_PAD.encode([80u8; 32]);
+
+    let res =
+        post_desktop_ticket_form(&f.app, &sess, &csrf, &challenge, "S256", 45700, &state_b64).await;
+    assert_bare_not_found(res, "POST /api/continue/desktop/ticket with owner passkey session")
+        .await;
+    assert!(
+        f.app
+            .fork_door
+            .as_ref()
+            .unwrap()
+            .desktop_ticket
+            .lock()
+            .unwrap()
+            .is_none(),
+        "desktop ticket must not be stored from an existing session"
+    );
+
+    // Non-canonical spelling also answers bare 404 and stores nothing.
+    let non_canon = send(
+        &f.app,
+        home_peer(),
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/continue/../continue/desktop/ticket")
+            .header(header::HOST, MAIN_HOST)
+            .header(header::ORIGIN, MAIN_ORIGIN)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={sess}; __Host-noevia_csrf={csrf}"),
+            )
+            .body(Body::from(format!(
+                "code_challenge={challenge}&code_challenge_method=S256&port=45700&state={state_b64}&csrf_token={csrf}"
+            )))
+            .unwrap(),
+    )
+    .await;
+    assert_bare_not_found(non_canon, "non-canonical desktop ticket POST").await;
+    assert!(
+        f.app
+            .fork_door
+            .as_ref()
+            .unwrap()
+            .desktop_ticket
+            .lock()
+            .unwrap()
+            .is_none(),
+        "non-canonical POST must not store a desktop ticket"
+    );
 }

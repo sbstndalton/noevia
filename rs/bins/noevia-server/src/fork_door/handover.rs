@@ -5,15 +5,14 @@
 
 use super::headers::{apply_plain_security_headers, apply_response_security_headers, has_duplicate_noevia_auth_cookie, single_cookie, single_header};
 use super::session::{
-    extract_issued_session_id_hash, account_session_ids, gate_main_session, session_still_live_sync, DoorSession,
+    account_session_ids, gate_main_session, session_still_live_sync, DoorSession,
 };
 use super::settings::{
     decode_canonical_b64url_32, normalize_host, note, SignedOutMode, Settings,
-    CONTINUE_HASH_PATH, DESKTOP_CALLBACK_MIN_PORT, DESKTOP_HANDOFF_SCRIPT,
-    DESKTOP_HANDOFF_SCRIPT_SHA256, DESKTOP_TICKET_HASH_PREFIX, DESKTOP_TICKET_PATH,
+    CONTINUE_HASH_PATH, DESKTOP_TICKET_HASH_PREFIX,
     DESKTOP_TICKET_PURPOSE, DESKTOP_TICKET_TTL_MS, DOOR_COOKIE, DOOR_SESSION_TTL_MS,
     EXCHANGE_CONTINUE_HTML, EXCHANGE_PAGE_CSP, MAX_CONTROL_BODY, MAX_DESKTOP_BODY,
-    MAX_DOOR_SESSIONS, MAX_PASSKEY_SESSIONS, MAX_PENDING_TICKETS, MAX_SPENT_NONCES, NONCE_COOKIE,
+    MAX_DOOR_SESSIONS, MAX_PENDING_TICKETS, MAX_SPENT_NONCES, NONCE_COOKIE,
     NONCE_COOKIE_MAX_AGE_S, RATE_EXCHANGE_PER_MIN, RATE_SIGNED_OUT_PER_MIN, RATE_START_PER_MIN,
     SIGN_OUT_PATH, START_PATH, TICKET_PATH, TICKET_TTL_MS,
 };
@@ -449,9 +448,6 @@ pub fn after_sign_out(app: &Arc<App>, main_session_id_hash: String) {
                 *dt = None;
             }
         }
-        if let Ok(mut ps) = state.passkey_sessions.lock() {
-            ps.remove(&main_session_id_hash);
-        }
         note("signout", "revoked", Instant::now());
     }
 }
@@ -515,25 +511,6 @@ impl State {
             return Err("mismatch");
         }
         Ok(ticket)
-    }
-
-    pub fn record_passkey_session_at(&self, main_session_id_hash: String, now_ms: i64) {
-        if let Ok(mut ps) = self.passkey_sessions.lock() {
-            ps.retain(|_, exp| *exp > now_ms);
-            if !ps.contains_key(&main_session_id_hash) && ps.len() >= MAX_PASSKEY_SESSIONS {
-                if let Some(old) = ps.iter().min_by_key(|(_, e)| *e).map(|(k, _)| k.clone()) {
-                    ps.remove(&old);
-                }
-            }
-            ps.insert(main_session_id_hash, now_ms.saturating_add(DOOR_SESSION_TTL_MS));
-        }
-    }
-
-    pub fn is_passkey_session(&self, main_session_id_hash: &str, now_ms: i64) -> bool {
-        self.passkey_sessions.lock().is_ok_and(|mut ps| {
-            ps.retain(|_, exp| *exp > now_ms);
-            ps.get(main_session_id_hash).is_some_and(|exp| *exp > now_ms)
-        })
     }
 
     pub fn mint_desktop_ticket_at(
@@ -609,14 +586,6 @@ pub struct PendingDesktopTicket {
     pub expires_at_ms: i64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct DesktopTicketForm {
-    pub code_challenge: [u8; 32],
-    pub port: u16,
-    pub state: String,
-    pub csrf_token: Option<String>,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DesktopExchangeRequest {
@@ -629,187 +598,6 @@ pub fn is_valid_pkce_verifier(verifier: &str) -> bool {
         && verifier
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
-}
-
-fn extract_form_csrf(body: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(body).ok()?;
-    let mut found: Option<String> = None;
-    for part in text.split('&') {
-        let (k, v) = part.split_once('=')?;
-        if k == "csrf_token" {
-            if found.is_some() || v.is_empty() || v.len() > 128
-                || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            {
-                return None;
-            }
-            found = Some(v.to_owned());
-        }
-    }
-    found
-}
-
-pub fn parse_desktop_ticket_form(body: &[u8]) -> Option<DesktopTicketForm> {
-    let text = std::str::from_utf8(body).ok()?;
-    if text.is_empty() || text.contains('%') { return None; }
-    let mut challenge_raw: Option<&str> = None;
-    let mut method: Option<&str> = None;
-    let mut port_raw: Option<&str> = None;
-    let mut state_raw: Option<&str> = None;
-    let mut csrf_token: Option<String> = None;
-    for part in text.split('&') {
-        let (k, v) = part.split_once('=')?;
-        match k {
-            "code_challenge" => {
-                if challenge_raw.replace(v).is_some() { return None; }
-            }
-            "code_challenge_method" => {
-                if method.replace(v).is_some() { return None; }
-            }
-            "port" => {
-                if port_raw.replace(v).is_some() { return None; }
-            }
-            "state" => {
-                if state_raw.replace(v).is_some() { return None; }
-            }
-            "csrf_token" => {
-                if csrf_token.is_some() || v.is_empty() || v.len() > 128
-                    || !v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                {
-                    return None;
-                }
-                csrf_token = Some(v.to_owned());
-            }
-            _ => return None,
-        }
-    }
-    if method != Some("S256") { return None; }
-    let code_challenge = decode_canonical_b64url_32(challenge_raw?)?;
-    let ps = port_raw?;
-    if !(4..=5).contains(&ps.len()) || ps.starts_with('0') || !ps.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let port: u16 = ps.parse().ok()?;
-    if port < DESKTOP_CALLBACK_MIN_PORT { return None; }
-    let st = state_raw?;
-    decode_canonical_b64url_32(st)?;
-    Some(DesktopTicketForm {
-        code_challenge,
-        port,
-        state: st.to_owned(),
-        csrf_token,
-    })
-}
-
-pub fn desktop_handoff_csp(port: u16) -> String {
-    format!(
-        "default-src 'none'; script-src {DESKTOP_HANDOFF_SCRIPT_SHA256}; \
-         frame-ancestors 'none'; base-uri 'none'; form-action http://127.0.0.1:{port}"
-    )
-}
-
-pub fn build_desktop_handoff_html(port: u16, ticket: &str, state: &str) -> String {
-    format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <meta name=\"referrer\" content=\"no-referrer\">\
-         <title>Continuing</title></head>\
-         <body><form method=\"POST\" action=\"http://127.0.0.1:{port}/callback\">\
-         <input type=\"hidden\" name=\"ticket\" value=\"{ticket}\">\
-         <input type=\"hidden\" name=\"state\" value=\"{state}\">\
-         <noscript><button type=\"submit\">Continue</button></noscript>\
-         </form><script>{DESKTOP_HANDOFF_SCRIPT}</script></body></html>"
-    )
-}
-
-pub fn after_passkey_sign_in(app: &Arc<App>, set_cookies: &[String]) {
-    let Some(state) = app.fork_door.as_ref() else { return; };
-    if let Some(id_hash) = extract_issued_session_id_hash(set_cookies) {
-        state.record_passkey_session_at(id_hash, identity::now_ms());
-    }
-}
-
-/// Main-host page step (`POST /api/continue/desktop/ticket`):
-/// verifies owner + full passkey session FIRST (Rule 2), validates PKCE S256 + loopback port + state,
-/// mints one 60 s single-use desktop ticket (replacing any prior pending ticket), and returns a
-/// `no-referrer`/`no-store` auto-submit HTML form targeting `http://127.0.0.1:<port>/callback`.
-pub async fn serve_desktop_ticket(
-    app: &Arc<App>,
-    settings: &Settings,
-    state: &State,
-    req: Request<Body>,
-) -> Response<Body> {
-    let since = Instant::now();
-    let host_ok = single_header(req.headers(), "host").ok().flatten()
-        .and_then(|h| normalize_host(h, settings.main_default_port))
-        .is_some_and(|h| h == settings.main_host);
-    if !host_ok || has_duplicate_noevia_auth_cookie(req.headers()) {
-        return not_found_response();
-    }
-    let (parts, body) = req.into_parts();
-    let Ok(collected) = Limited::new(body, MAX_DESKTOP_BODY).collect().await else {
-        return not_found_response();
-    };
-    let body_bytes = collected.to_bytes();
-    let ct_form = single_header(&parts.headers, "content-type").ok().flatten()
-        .is_some_and(|ct| ct.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")));
-    let mut creds = Creds::from_headers(
-        parts.method.as_str(),
-        parts.headers.iter().map(|(k, v)| (k.as_str(), v.as_bytes())),
-    );
-    if creds.csrf.is_none() && ct_form {
-        creds.csrf = extract_form_csrf(&body_bytes);
-    }
-    let app_c = Arc::clone(app);
-    let who = match tokio::task::spawn_blocking(move || gate_main_session(&app_c, &creds, DESKTOP_TICKET_PATH)).await {
-        Ok(Ok(id)) => id,
-        _ => return not_found_response(),
-    };
-    if who.user.id != settings.account || who.user.role != Role::Admin || who.account_role != Role::Admin { // desktop_owner_gate
-        note("desktop_ticket", "wrong_account", since);
-        return not_found_response();
-    }
-    let Credential::Session { id_hash, credential_epoch, .. } = who.credential else {
-        return not_found_response();
-    };
-    let now_ms = identity::now_ms();
-    if !state.is_passkey_session(&id_hash, now_ms) {
-        note("desktop_ticket", "not_passkey", since);
-        return not_found_response();
-    }
-    // Only AFTER verified passkey-authenticated owner do we check method, origin, rate limit, content-type, and form fields.
-    if parts.method != Method::POST || parts.uri.query().is_some()
-        || !same_origin_ok(&parts.headers, &settings.main_origin, true)
-    {
-        return not_found_response();
-    }
-    if state.desktop_ticket_total_limited() {
-        return reply::error(StatusCode::TOO_MANY_REQUESTS, "Too many requests", true);
-    }
-    if !ct_form {
-        return reply::error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Form required", true);
-    }
-    let Some(form) = parse_desktop_ticket_form(&body_bytes) else {
-        return reply::error(StatusCode::BAD_REQUEST, "Invalid request", true);
-    };
-    match state.mint_desktop_ticket_at(
-        id_hash,
-        credential_epoch,
-        settings.account.clone(),
-        settings.door_origin.clone(),
-        form.code_challenge,
-        now_ms,
-    ) {
-        Ok(ticket) => {
-            note("desktop_ticket", "ok", since);
-            let html = build_desktop_handoff_html(form.port, ticket.as_str(), &form.state);
-            let csp = desktop_handoff_csp(form.port);
-            let mut res = Response::new(Body::from(html));
-            *res.status_mut() = StatusCode::OK;
-            apply_response_security_headers(res.headers_mut(), &csp, false, "no-store");
-            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-            res
-        }
-        Err(_) => reply::error(StatusCode::SERVICE_UNAVAILABLE, "Unavailable", true),
-    }
 }
 
 /// Door-host desktop PKCE exchange (`POST /_door/desktop/exchange`):
