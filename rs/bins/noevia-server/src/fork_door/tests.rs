@@ -1366,10 +1366,10 @@ fn http_slot_limits_keep_headroom_below_tasks_max() {
     assert_eq!(settings::HTTP_QUEUE_TIMEOUT, Duration::from_secs(15));
     assert_eq!(settings::WS_MAX_OPEN, 8);
     assert_eq!(settings::TOO_MANY_RETRY_AFTER, "2");
-    // At ~4 tasks per SSH session on the remote door slice, max active HTTP + WS stays < 128.
+    // At ~4 tasks per SSH session on the remote door slice, max active HTTP + WS + idle stays < 128.
     assert!(
-        (settings::HTTP_MAX_OPEN + settings::WS_MAX_OPEN) * 4 < 128,
-        "HTTP_MAX_OPEN + WS_MAX_OPEN must stay well below TasksMax=128"
+        (settings::HTTP_MAX_OPEN + settings::WS_MAX_OPEN + settings::GLOBAL_POOL_MAX_IDLE) * 4 < 128,
+        "HTTP_MAX_OPEN + WS_MAX_OPEN + GLOBAL_POOL_MAX_IDLE must stay well below TasksMax=128"
     );
     let st = State::new();
     assert_eq!(st.http_slots.available_permits(), settings::HTTP_MAX_OPEN);

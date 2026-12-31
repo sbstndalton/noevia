@@ -315,7 +315,7 @@ impl DoorSession {
             expires_at_ms: identity::now_ms() + 60_000,
             revoked: Arc::new(AtomicBool::new(false)),
             revoke_tx,
-            live: LiveSet::new(Arc::new(Semaphore::new(GLOBAL_POOL_MAX_IDLE))),
+            live: LiveSet::new(Arc::new(Semaphore::new(super::settings::GLOBAL_POOL_MAX_IDLE))),
             upstream_cookies: Mutex::new(HashMap::new()),
             auth_clock: DoorAuthClock::new(),
             signout_sent: AtomicBool::new(false),
