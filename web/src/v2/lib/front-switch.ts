@@ -26,6 +26,7 @@ export interface StorageLike {
 }
 
 const frontKey = (userId: string): string => `${FRONT_CHOICE_PREFIX}${userId}`;
+const rootCutoverKey = (userId?: string | null): string => (userId ? `${ROOT_CUTOVER_KEY}.${userId}` : ROOT_CUTOVER_KEY);
 const tasksPrefKey = (userId: string): string => `noevia.v2.tryNew.tasks.${userId}`;
 
 /** True when `pathname` is the root entry (`/` or `/index.html`). */
@@ -48,9 +49,14 @@ export function readFrontChoice(userId: string, store: StorageLike = safeLocal):
   return raw === 'next' || raw === 'today' ? raw : null;
 }
 
+/** Record that this account reached Today's Noevia (`ui-v2.html`) from a root-cutover `/`. */
+export function markRootCutover(userId?: string | null, store: StorageLike = safeLocal): void {
+  store.set(rootCutoverKey(userId), '1');
+}
+
 /** Whether Today's Noevia (`ui-v2.html`) was reached from a root-cutover `/` so "Try the new Noevia" returns to `/`. */
-export function wasFromRootCutover(store: StorageLike = safeLocal): boolean {
-  return store.get(ROOT_CUTOVER_KEY) === '1';
+export function wasFromRootCutover(userId?: string | null, store: StorageLike = safeLocal): boolean {
+  return store.get(rootCutoverKey(userId)) === '1';
 }
 
 /** Persist this account's explicit front choice ('next' or 'today'). Clears any stale auto-hop marker. */
@@ -62,8 +68,8 @@ export function recordFrontChoice(
   const store = opts.store ?? safeLocal;
   const session = opts.session ?? safeSession;
   if (userId) store.set(frontKey(userId), choice);
-  if (choice === 'today' && opts.fromRootCutover) store.set(ROOT_CUTOVER_KEY, '1');
-  else if (choice === 'next') store.remove(ROOT_CUTOVER_KEY);
+  if (choice === 'today' && opts.fromRootCutover) markRootCutover(userId, store);
+  else if (choice === 'next') store.remove(rootCutoverKey(userId));
   session.remove(FRONT_HOP_KEY);
 }
 

@@ -21,7 +21,7 @@ export function TryNext({ className = 'nav-i', group }: { className?: string; /*
   const { on } = useFeature('nextPage');
   const userId = useContext(SessionContext)?.user.id ?? '';
   const hash = useHash();
-  const fromRoot = !isNext() && typeof window !== 'undefined' && window.location.pathname === '/ui-v2.html' && wasFromRootCutover();
+  const fromRoot = !isNext() && typeof window !== 'undefined' && window.location.pathname === '/ui-v2.html' && wasFromRootCutover(userId);
   if ((!on && !fromRoot) || isNext()) return null;
   const href = nextFrontUrl(activeRouteForSwitch(hash, getSettingsBackHash()), { cutoverAtRoot: fromRoot });
   const row = (

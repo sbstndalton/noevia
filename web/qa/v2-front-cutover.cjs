@@ -123,7 +123,7 @@ const readState = (page, userId) => page.evaluate((uid) => ({
   lang: document.documentElement.lang,
   signedOut: !!document.querySelector('[data-signin], form[data-login]'),
   choice: localStorage.getItem(`noevia.v2.frontChoice.${uid}`),
-  rootCutover: localStorage.getItem('noevia.v2.frontCutoverRoot'),
+  rootCutover: localStorage.getItem(`noevia.v2.frontCutoverRoot.${uid}`),
   bodyLen: (document.body.innerText || '').trim().length,
 }), userId);
 

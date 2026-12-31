@@ -47,7 +47,7 @@ import { NovieHomeContext, keepHome, lastHome, useAskNovieHome, useNovieHome } f
 import { TASKS_SUB, modeOf, navigation, type NavPlace, type NavWho } from './nav-list';
 import { navLook } from './nav-look';
 import { isNext } from '../front';
-import { frontSwitchDecision, isTasksEnabledOnToday, markFrontHop, readFrontChoice, wasRecentFrontHop } from '../lib/front-switch';
+import { frontSwitchDecision, isTasksEnabledOnToday, markFrontHop, markRootCutover, readFrontChoice, wasRecentFrontHop } from '../lib/front-switch';
 import { rememberNonSettingsHash } from '../next/side/model';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { MORE_SUB, menuPageOf } from '../next/menu/pages';
@@ -314,6 +314,7 @@ function Shell() {
       tasksEnabledOnToday: isTasksEnabledOnToday(userId),
     });
     if (decision.action === 'navigate') {
+      if (next) markRootCutover(userId);
       markFrontHop();
       window.location.replace(decision.url);
     }
