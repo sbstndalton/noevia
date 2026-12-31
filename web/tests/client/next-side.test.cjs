@@ -248,7 +248,7 @@ test('side-3: search heading has no lit switcher place, code is gated, channels 
   assert.match(barSrc, /\.\.\.\(places\.code !== false \? \['code' as const\] : \[\]\)/);
 
   // 3. Channels splits "All channels" (lit on list) and "New channel" (opens create form, never lit on list).
-  assert.match(placesSrc, /id="channels" to=\{more\('channels'\)\} lit=\{at === 'channels'\} onGo=\{onGo\}>\{t\('next\.menu\.allChannels'\)\}/);
+  assert.match(placesSrc, /id="channels" lead=\{<Hash[^>]*\/>\} to=\{more\('channels'\)\} lit=\{at === 'channels'\} onGo=\{onGo\}>\{t\('next\.menu\.allChannels'\)\}/);
   assert.match(placesSrc, /data-next-line="channels-new"/);
   assert.match(placesSrc, /requestNewChannel\(\)/);
   assert.match(channelsSrc, /export function requestNewChannel\(\)/);
@@ -267,7 +267,7 @@ test('side-3: search heading has no lit switcher place, code is gated, channels 
   }
 
   // 5. Search everything has its own side place so no switcher place is lit and the heading says Search.
-  assert.match(barSrc, /\{place !== 'search' && place !== 'code' && \(\s*<label className="nx-side-search" data-side-search="">/);
+  assert.match(barSrc, /\{!slim && place !== 'search' && place !== 'code' && \(\s*<label className="nx-side-search" data-side-search="">/);
   assert.match(barSrc, /case 'search': return t\('next\.menu\.search'\);/);
   assert.match(barSrc, /\{place === 'search' && <div data-side-body="search" \/>\}/);
 });
@@ -280,9 +280,9 @@ test('round1 item 1: Code waiting-approval count and unknown (?) propagate from 
   const checkFrame = (s) => /codePlace = allPlaces\.find\(\(p\) => p\.id === 'code'\)/.test(s)
     && /codeCount=\{codeCount\}/.test(s)
     && /codeUnknown=\{codeUnknown\}/.test(s);
-  const checkBar = (s) => /id === 'code' && typeof codeCount === 'number' && codeCount > 0/.test(s)
-    && /id === 'code' && count === null && Boolean\(codeUnknown\)/.test(s)
-    && /data-side-wait=\{id\}/.test(s)
+  const checkBar = (s) => /const codeCountVal = typeof codeCount === 'number' && codeCount > 0/.test(s)
+    && /const codeIsUnknown = codeCountVal === null && Boolean\(codeUnknown\)/.test(s)
+    && /data-side-wait="code"/.test(s)
     && /data-unknown="true">?<\//.test(s) === false // guard against typo
     && /data-unknown="true">\?<\/em>/.test(s);
   const checkChip = (s) => /const showCode = isMobile && \(!novieHome\.known \|\| \(novie && isHers\(app \? null : surface, parts, app\)\)\);/.test(s);
@@ -342,7 +342,7 @@ test('round1 item 5: Tasks side-bar links jump to their real group, Schedules, o
 
 test('round1 items 4 & 17: Chat side bar paginates projects/buckets, links Earlier & Archived, and never double-lights Projects + planted faults', () => {
   const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
-  const checkItem17 = (s) => /id="projects" to="#\/projects" lit=\{on\('projects'\) && !sub\[0\]\}/.test(s);
+  const checkItem17 = (s) => /id="projects" lead=\{<Folder[^>]*\/>\} to="#\/projects" lit=\{on\('projects'\) && !sub\[0\]\}/.test(s);
   const checkItem4 = (s) => /data-next-line=\{`chat-more:\$\{key\}`\}/.test(s)
     && /data-next-line="projects-more"/.test(s)
     && /id="chat-earlier"/.test(s)
@@ -390,7 +390,7 @@ test('round1 items 10 & 6: NovieThingsRailRows gated on !locked; non-Novie agent
   const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
 
   const checkItem10 = (s) => /\{!locked && <NovieThingsRailRows onNavigate=\{\(\) => onGo\?\.\(\)\} \/>\}/.test(s);
-  const checkItem6 = (ps, bs) => /id="agents" to="#\/agents"/.test(ps)
+  const checkItem6 = (ps, bs) => /id="agents" lead=\{<Sparkles[^>]*\/>\} to="#\/agents"/.test(ps)
     && /id="agents-tasks" icon="tasks" to="#\/agents\/tasks"/.test(ps)
     && /<AgentsRecentSessions/.test(ps)
     && /places\.agents \? \['novie' as const\] : \[\]/.test(bs)

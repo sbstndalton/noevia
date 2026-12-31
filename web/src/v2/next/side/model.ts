@@ -124,6 +124,7 @@ export interface ChannelTypeGroup<T extends ChannelLike = ChannelLike> {
 }
 
 const DIARY_CHANNEL_NAME_RE = /(?:^|[-_./\s:])diary(?:$|[-_./\s:])/i;
+const DIARY_TAG_RE = /^(?:\[diary\]|(?:type|kind)\s*:\s*diary\b)/i;
 const EXPLICIT_TAG_RE = /^(?:\[(code|tasks?|chat|novie|general)\]|(?:type|kind)\s*:\s*(code|tasks?|chat|novie|general)\b)/i;
 
 const EXPLICIT_TYPE_MAP: Record<string, ChannelWorkType> = {
@@ -211,13 +212,16 @@ const NAME_SEGMENT_TYPE_MAP: Record<string, ChannelWorkType> = {
   made: 'novie',
 };
 
-/** Hard sealed-Diary wall: never surface any Diary-typed or Diary-named channel in the side bar. */
+/** Hard sealed-Diary wall: never surface any Diary-typed, Diary-tagged, or Diary-named channel in the side bar. */
 export function isDiaryChannel(channel: ChannelLike | null | undefined): boolean {
   if (!channel || typeof channel.name !== 'string') return true;
   const name = channel.name.trim();
   if (!name) return true;
   for (const raw of [channel.channelType, channel.type, channel.kind]) {
     if (typeof raw === 'string' && raw.trim().toLowerCase() === 'diary') return true;
+  }
+  for (const text of [channel.topic, channel.personaPrompt]) {
+    if (typeof text === 'string' && DIARY_TAG_RE.test(text.trim())) return true;
   }
   return DIARY_CHANNEL_NAME_RE.test(name);
 }

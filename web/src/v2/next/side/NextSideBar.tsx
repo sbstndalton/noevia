@@ -6,6 +6,7 @@
 // Foot: Account chip + Search + Settings utility bar (stacked icon buttons in slim rail; 3-item icon+label row on phone).
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Search, Settings, X } from 'lucide-react';
+import { safeLocal } from '../../../shared/safe-storage';
 import { SessionContext } from '../../data/session';
 import { useT } from '../../i18n';
 import { formatCount } from '../../i18n/format';
@@ -65,21 +66,12 @@ const PLACE_HASH: Record<Exclude<SidePlace, 'settings' | 'search'>, string> = {
 const hashFor = (id: Exclude<SidePlace, 'settings' | 'search'>, hers: boolean): string => (id === 'code' && hers ? '#/agents/more/code' : PLACE_HASH[id]);
 
 function readStoredSlim(): boolean {
-  try {
-    return typeof window !== 'undefined' && window.localStorage.getItem(SIDE_SLIM_KEY) === '1';
-  } catch {
-    return false;
-  }
+  return safeLocal.get(SIDE_SLIM_KEY) === '1';
 }
 
 function readStoredWidth(): number {
-  try {
-    if (typeof window === 'undefined') return SIDE_WIDTH_DEFAULT;
-    const raw = window.localStorage.getItem(SIDE_WIDTH_KEY);
-    return raw ? clampSideWidth(Number(raw)) : SIDE_WIDTH_DEFAULT;
-  } catch {
-    return SIDE_WIDTH_DEFAULT;
-  }
+  const raw = safeLocal.get(SIDE_WIDTH_KEY);
+  return raw ? clampSideWidth(Number(raw)) : SIDE_WIDTH_DEFAULT;
 }
 
 export function placeHeading(place: SidePlace, t: ReturnType<typeof useT>, hers = true): string {
@@ -139,9 +131,7 @@ export function NextSideBar({
 
   useEffect(() => {
     if (phone) return;
-    try {
-      window.localStorage.setItem(SIDE_SLIM_KEY, slim ? '1' : '0');
-    } catch { /* ignore storage restrictions */ }
+    safeLocal.set(SIDE_SLIM_KEY, slim ? '1' : '0');
   }, [phone, slim]);
 
   // Remember last non-Settings hash so Settings -> Back returns where he came from.
@@ -173,9 +163,7 @@ export function NextSideBar({
   const commitWidth = (next: number) => {
     const clamped = clampSideWidth(next);
     setSideWidth(clamped);
-    try {
-      window.localStorage.setItem(SIDE_WIDTH_KEY, String(clamped));
-    } catch { /* ignore */ }
+    safeLocal.set(SIDE_WIDTH_KEY, String(clamped));
   };
 
   const onResizerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {

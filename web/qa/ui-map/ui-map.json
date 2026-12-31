@@ -1891,6 +1891,14 @@
    "place": "Side bar (computer)",
    "name": "Collapse or expand sidebar icon rail"
   },
+  "next/side/NextSideBar.tsx#NextSideBar#data-side-fold": {
+   "place": "Side bar (computer)",
+   "name": "Collapse or expand sidebar icon rail"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#rail.waiting~2": {
+   "place": "Side bar (computer)",
+   "name": "Switch place with waiting count badge"
+  },
   "next/side/NextSideBar.tsx#NextSideBar#data-side-mode": {
    "place": "Side bar (computer)",
    "name": "Switch between Novie and Code modes"

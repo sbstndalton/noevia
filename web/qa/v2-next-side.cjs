@@ -311,7 +311,7 @@ async function runDesktop(browser) {
     const chLines = await page.evaluate(() => ({
       allText: document.querySelector('[data-next-side] [data-next-line="channels"]')?.textContent?.trim() ?? null,
       allLit: document.querySelector('[data-next-side] [data-next-line="channels"]')?.getAttribute('aria-current') ?? null,
-      newText: document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.textContent?.trim() ?? null,
+      newText: document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.getAttribute('aria-label')?.trim() || document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.textContent?.trim() || null,
       newLit: document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.getAttribute('aria-current') ?? null,
     }));
     check(chLines.allText === 'All channels' && chLines.allLit === 'page' && chLines.newText === 'New channel' && chLines.newLit === null, 'desktop Channels lights All channels and keeps New channel unlit', chLines);

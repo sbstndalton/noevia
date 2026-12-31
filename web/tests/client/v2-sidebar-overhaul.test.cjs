@@ -70,6 +70,8 @@ test('SB-3: groupChannelsByType categorizes code, tasks, chat, novie, general an
   }
   assert.equal(model.isDiaryChannel({ name: 'diary' }), true);
   assert.equal(model.isDiaryChannel({ name: 'harmless', channelType: 'DIARY' }), true);
+  assert.equal(model.isDiaryChannel({ name: 'private-notes', personaPrompt: 'type: diary\nPrivate' }), true);
+  assert.equal(model.isDiaryChannel({ name: 'quiet-log', personaPrompt: '[diary] Evening' }), true);
   assert.equal(model.isDiaryChannel({ name: 'engineering-journal' }), false);
 
   // Empty input yields zero groups (never invents fake channels).

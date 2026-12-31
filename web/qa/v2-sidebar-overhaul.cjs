@@ -54,14 +54,14 @@ const blend = (fg, bg, a) => ({
 
 const SAMPLE_CHANNELS = [
   { id: 'ch-code-1', name: 'backend-api', createdAt: 1, projectId: 'cp1', memoryNamespace: 'chan:self:1', personaPrompt: '', workerLane: 'lane_1' },
-  { id: 'ch-code-2', name: 'workbench', createdAt: 2, projectId: 'cp2', memoryNamespace: 'chan:self:2', personaPrompt: '', workerLane: 'lane_2', kind: 'code' },
+  { id: 'ch-code-2', name: 'workbench', createdAt: 2, projectId: 'cp2', memoryNamespace: 'chan:self:2', personaPrompt: '[code] Repository automation', workerLane: 'lane_2', kind: 'code' },
   { id: 'ch-task-1', name: 'ops-alerts', createdAt: 3, projectId: 'cp3', memoryNamespace: 'chan:self:3', personaPrompt: '', workerLane: 'lane_3' },
   { id: 'ch-chat-1', name: 'ideas-chat', createdAt: 4, projectId: 'cp4', memoryNamespace: 'chan:self:4', personaPrompt: '', workerLane: 'lane_4' },
   { id: 'ch-novie-1', name: 'novie-home', createdAt: 5, projectId: 'cp5', memoryNamespace: 'chan:self:5', personaPrompt: '', workerLane: 'lane_5' },
   { id: 'ch-gen-1', name: 'sandbox', createdAt: 6, projectId: 'cp6', memoryNamespace: 'chan:self:6', personaPrompt: '', workerLane: 'lane_6' },
   // Sealed Diary channels — MUST NEVER appear in the sidebar DOM!
   { id: 'ch-diary-1', name: 'daily-diary', createdAt: 7, projectId: 'cp7', memoryNamespace: 'chan:self:7', personaPrompt: '', workerLane: 'lane_7' },
-  { id: 'ch-diary-2', name: 'private-notes', createdAt: 8, projectId: 'cp8', memoryNamespace: 'chan:self:8', personaPrompt: '', workerLane: 'lane_8', type: 'diary' },
+  { id: 'ch-diary-2', name: 'private-notes', createdAt: 8, projectId: 'cp8', memoryNamespace: 'chan:self:8', personaPrompt: 'type: diary\nPrivate', workerLane: 'lane_8', type: 'diary' },
 ];
 
 function startStub(envExtra = {}) {
@@ -355,6 +355,7 @@ async function runDesktop(browser) {
       if (name === 'chat') await page.screenshot({ path: path.join(OUT, 'desktop-chat-trueblack.png') });
       if (name === 'tasks') await page.screenshot({ path: path.join(OUT, 'desktop-tasks-trueblack.png') });
       if (name === 'settings') {
+        await page.locator('[data-settings-modal] .settings').waitFor({ timeout: 5000 }).catch(() => {});
         const align = await page.evaluate(() => {
           const cat = document.querySelector('[data-side-body="settings"] .nx-cat');
           const row = document.querySelector('[data-side-body="settings"] [data-no-icon] .nx-side-label');
