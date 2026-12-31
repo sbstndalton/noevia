@@ -3,7 +3,7 @@
 // - Locked Novie: ONLY names of places, zero channel names, zero talk titles, zero passkey/task counts, zero mood/state.
 // - Diary: strictly dates only (never a word, title, or word count), fetched only while inside Diary, discarded immediately.
 // - Tasks: true counts only when unlocked and loaded; 0 or unknown = no number at all.
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { fetchDiaryMonth, fetchDiarySource } from '../../../shared/api';
 import { splitDays } from '../../../shared/diary-data';
 import { useAgentChannels } from '../../data/agents-channels';
@@ -38,6 +38,7 @@ import { requestNewChannel } from '../menu/channels';
 import { NextIcon, type NextIconName } from '../icons';
 import { MORE_SUB, menuPageOf, type MenuPage } from '../menu/pages';
 import { diaryDatesOnly, groupChatsByDay, matchesQuery, taskCountsOf } from './model';
+import { openTasksTarget, type TasksTarget } from './tasks-nav';
 
 export interface SidePlacesProps {
   hers: boolean;
@@ -61,6 +62,7 @@ function Row({
   to,
   lit,
   onGo,
+  onPress,
   small,
   trailing,
   children,
@@ -71,6 +73,7 @@ function Row({
   to: string;
   lit?: boolean;
   onGo?: () => void;
+  onPress?: (e: MouseEvent<HTMLAnchorElement>) => void;
   small?: string;
   trailing?: ReactNode;
   children: ReactNode;
@@ -81,7 +84,10 @@ function Row({
       className="nx-line nx-side-line"
       data-next-line={id}
       aria-current={lit ? 'page' : undefined}
-      onClick={onGo}
+      onClick={(e) => {
+        onPress?.(e);
+        onGo?.();
+      }}
     >
       <span className="nx-side-lead" aria-hidden="true">{lead ?? (icon ? <NextIcon name={icon} /> : null)}</span>
       <span className="nx-side-label">{children}</span>
@@ -410,18 +416,24 @@ export function TasksSideBody({ locked, query, onGo }: { locked: boolean; query:
 
 function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?: () => void; counts?: ReturnType<typeof taskCountsOf> }) {
   const t = useT();
-  const rows: { id: string; label: string; count: number | null; tone?: 'needs' | 'ready'; to: string }[] = [
-    { id: 'tasks-needs', label: t('nextTasks.g.needs_you'), count: counts?.needsYou ?? null, tone: 'needs', to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-working', label: t('nextTasks.g.working'), count: counts?.working ?? null, to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-waiting', label: t('nextTasks.g.waiting'), count: counts?.waiting ?? null, to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-ready', label: t('nextTasks.g.ready'), count: counts?.ready ?? null, tone: 'ready', to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-done', label: t('nextTasks.g.done'), count: counts?.done ?? null, to: `#/agents/${TASKS_SUB}` },
+  const baseHash = `#/agents/${TASKS_SUB}`;
+  const rows: { id: string; target: TasksTarget; label: string; count: number | null; tone?: 'needs' | 'ready' }[] = [
+    { id: 'tasks-needs', target: 'needs_you', label: t('nextTasks.g.needs_you'), count: counts?.needsYou ?? null, tone: 'needs' },
+    { id: 'tasks-working', target: 'working', label: t('nextTasks.g.working'), count: counts?.working ?? null },
+    { id: 'tasks-waiting', target: 'waiting', label: t('nextTasks.g.waiting'), count: counts?.waiting ?? null },
+    { id: 'tasks-ready', target: 'ready', label: t('nextTasks.g.ready'), count: counts?.ready ?? null, tone: 'ready' },
+    { id: 'tasks-done', target: 'done', label: t('nextTasks.g.done'), count: counts?.done ?? null },
   ];
   const visible = rows.filter((r) => matchesQuery(r.label, query, t.locale));
-  const extra = [
-    { id: 'tasks-schedule', label: t('nextTasks.g.schedule'), to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-add', label: t('nextTasks.add'), to: `#/agents/${TASKS_SUB}` },
+  const extra: { id: string; target: TasksTarget; label: string }[] = [
+    { id: 'tasks-schedule', target: 'schedule', label: t('nextTasks.g.schedule') },
+    { id: 'tasks-add', target: 'add', label: t('nextTasks.add') },
   ].filter((r) => matchesQuery(r.label, query, t.locale));
+
+  const jump = (target: TasksTarget) => (e: MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    openTasksTarget(target);
+  };
 
   return (
     <>
@@ -429,8 +441,9 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
         <Row
           key={r.id}
           id={r.id}
-          to={r.to}
+          to={baseHash}
           onGo={onGo}
+          onPress={jump(r.target)}
           trailing={r.count !== null && r.count > 0 ? (
             <span className="nx-side-count" data-tone={r.tone} data-task-count-for={r.id}>{formatCount(r.count)}</span>
           ) : null}
@@ -439,7 +452,11 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
         </Row>
       ))}
       {extra.length > 0 && <div className="nx-side-sep" aria-hidden="true" />}
-      {extra.map((r) => <Row key={r.id} id={r.id} to={r.to} onGo={onGo}>{r.label}</Row>)}
+      {extra.map((r) => (
+        <Row key={r.id} id={r.id} to={baseHash} onGo={onGo} onPress={jump(r.target)}>
+          {r.label}
+        </Row>
+      ))}
     </>
   );
 }

@@ -716,11 +716,125 @@ async function runTouchWide(browser) {
   }
 }
 
+async function runCodeWaitingEverywhere(browser) {
+  const { base, child } = startStub();
+  try {
+    await waitUp(base);
+    let failActive = false;
+    const waitTask = {
+      id: 'ct-qa-wait-1',
+      projectId: 'proj-qa1',
+      projectName: 'QA HomeLab',
+      title: 'QA patch wait',
+      status: 'waiting_approval',
+      stage: 'approval',
+      updatedAt: Date.now() - 120_000,
+      approvalAction: 'write_file',
+    };
+    const mockActive = async (ctx) => {
+      await ctx.route(/\/api\/code\/active(?:\?|$)/, (r) => {
+        if (failActive) return r.fulfill({ status: 500, json: { error: 'boom' } });
+        return r.fulfill({ json: { tasks: [waitTask], total: 1 } });
+      });
+    };
+
+    // Desktop 1440: Code waiting badge ("1" and "?" when unknown) visible from every place!
+    const ctxDesk = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
+    try {
+      await ctxDesk.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      await mockActive(ctxDesk);
+      const desk = await ctxDesk.newPage();
+      desk.on('pageerror', (e) => check(false, `code-wait desktop pageerror: ${e.message}`));
+      await desk.goto(`${base}/next#/chat`);
+      await desk.locator('[data-next-side] [data-side-wait="code"]').waitFor({ timeout: 20000 });
+      for (const [place, hash] of [['diary', '#/diary'], ['chat', '#/chat'], ['novie', '#/agents'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings'], ['search', '#/agents/more/search']]) {
+        await desk.evaluate((h) => { location.hash = h; }, hash);
+        await desk.waitForTimeout(250);
+        const badge = await desk.locator('[data-next-side] [data-side-wait="code"]').textContent().catch(() => null);
+        check(badge?.trim() === '1', `desktop ${place}: Code waiting badge shows 1`, badge);
+      }
+      await desk.evaluate(() => { location.hash = '#/chat'; });
+      await desk.waitForTimeout(300);
+      await desk.screenshot({ path: path.join(OUT, 'round1-item1-desktop-1440.png') });
+
+      // Unknown state when /api/code/active fails
+      failActive = true;
+      await desk.reload({ waitUntil: 'domcontentloaded' });
+      await desk.locator('[data-next-side] [data-side-wait="code"][data-unknown="true"]').waitFor({ timeout: 20000 });
+      const unknownText = await desk.locator('[data-next-side] [data-side-wait="code"]').textContent();
+      check(unknownText?.trim() === '?', 'desktop: Code waiting badge shows ? when unreadable', unknownText);
+      await desk.screenshot({ path: path.join(OUT, 'round1-item1-desktop-unknown-1440.png') });
+    } finally {
+      await ctxDesk.close().catch(() => {});
+    }
+
+    // Phone 390: on Novie's own place (#/agents, no Code bar button), header chip keeps Code 1 and ? visible!
+    failActive = false;
+    const ctxPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
+    try {
+      await ctxPhone.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      await mockActive(ctxPhone);
+      const phone = await ctxPhone.newPage();
+      phone.on('pageerror', (e) => check(false, `code-wait phone pageerror: ${e.message}`));
+      await phone.goto(`${base}/next#/agents`);
+      await phone.locator('[data-waiting-line="1"]').waitFor({ timeout: 20000 });
+      const chipText = await phone.locator('[data-waiting-line="1"]').innerText();
+      check(/Code\s+1/.test(chipText), 'phone on Novie place: header chip shows Code 1', chipText);
+      await phone.screenshot({ path: path.join(OUT, 'round1-item1-phone-390.png') });
+
+      failActive = true;
+      await phone.reload({ waitUntil: 'domcontentloaded' });
+      await phone.locator('[data-waiting-line="unknown"]').waitFor({ timeout: 20000 });
+      const chipUnknown = await phone.locator('[data-waiting-line="unknown"]').innerText();
+      check(chipUnknown.trim() === '?', 'phone on Novie place: header chip shows ? when Code is unreadable', chipUnknown);
+    } finally {
+      await ctxPhone.close().catch(() => {});
+    }
+
+    // Item 5: Tasks side-bar links jump to Ready group, Schedule group, and Add-a-task box.
+    failActive = false;
+    const ctxTasks = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
+    try {
+      await ctxTasks.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      const now = Date.now();
+      await ctxTasks.route(/\/api\/novie-tab\/tasks(?:\?|$)/, (r) => r.fulfill({
+        json: {
+          number: 3,
+          needs_you: 1,
+          tasks: [
+            { task: '11111111-1111-4111-8111-111111111111', title: 'QA active check', state: 'working', round: 1, since: now - 30_000, updated: now - 2_000, can: { stop: true } },
+            { task: '22222222-2222-4222-8222-222222222222', title: 'QA question', state: 'needs_you', round: 1, question: 'Pick?', choices: ['A', 'B'], since: now - 60_000, updated: now - 5_000, can: { reply: true, stop: true } },
+            { task: '33333333-3333-4333-8333-333333333333', title: 'QA ready item', state: 'ready', round: 1, result: 'Done.', since: now - 120_000, updated: now - 10_000, can: { done: true } },
+          ],
+        },
+      }));
+      const page = await ctxTasks.newPage();
+      await page.goto(`${base}/next#/agents/our-tasks`);
+      await page.locator('[data-menu-button], [data-next-side]').first().waitFor({ timeout: 20000 });
+      await unlockWithPasskey(ctxTasks, page, base, false);
+      await page.locator('[data-task-group="ready"]').waitFor({ timeout: 15000 });
+      await page.locator('[data-next-side] [data-next-line="tasks-ready"]').click();
+      await page.waitForTimeout(250);
+      const readyFocused = await page.evaluate(() => Boolean(document.activeElement?.closest('[data-task-group="ready"]')));
+      check(readyFocused, 'Tasks side bar: Ready link jumps into and focuses the Ready group');
+
+      await page.locator('[data-next-side] [data-next-line="tasks-add"]').click();
+      await page.waitForTimeout(250);
+      const addFocused = await page.evaluate(() => Boolean(document.activeElement?.matches('[data-next-tasks] .nt-foot-run textarea')));
+      check(addFocused, 'Tasks side bar: Add a task link focuses the add-task composer');
+    } finally {
+      await ctxTasks.close().catch(() => {});
+    }
+  } finally {
+    child.kill();
+  }
+}
+
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
   try {
-    await Promise.all([runDesktop(browser), runPhone(browser), runPlanetMotion(browser), run320German200(browser), runNoCode(browser), runTouchWide(browser)]);
+    await Promise.all([runDesktop(browser), runPhone(browser), runPlanetMotion(browser), run320German200(browser), runNoCode(browser), runTouchWide(browser), runCodeWaitingEverywhere(browser)]);
   } finally {
     await browser.close();
   }

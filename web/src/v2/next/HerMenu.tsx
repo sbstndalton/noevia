@@ -26,6 +26,10 @@ export interface HerLinesProps {
   places: { screen: boolean; place: boolean; projects: boolean; spaces: boolean; assistants: boolean; agents: boolean; code?: boolean };
   /** The other apps that answer. */
   apps: readonly Workspace[];
+  /** Waiting counts for the desktop side-bar switcher (tasks gated on unlocked, code always visible). */
+  tasksCount?: number | null;
+  codeCount?: number | null;
+  codeUnknown?: boolean;
   /** At the side of a wide screen: what stands in the groups above isn't said twice. */
   side?: boolean;
   /** The drawer closes when a line is taken. */

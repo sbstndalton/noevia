@@ -262,3 +262,71 @@ test('side-3: search heading has no lit switcher place, code is gated, channels 
   assert.match(barSrc, /case 'search': return t\('next\.menu\.search'\);/);
   assert.match(barSrc, /\{place === 'search' && <div data-side-body="search" \/>\}/);
 });
+
+test('round1 item 1: Code waiting-approval count and unknown (?) propagate from Frame to NextSideBar and WaitingChip + planted faults', () => {
+  const frameSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/Frame.tsx'), 'utf8');
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+  const chipSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/WaitingChip.tsx'), 'utf8');
+
+  const checkFrame = (s) => /codePlace = allPlaces\.find\(\(p\) => p\.id === 'code'\)/.test(s)
+    && /codeCount=\{codeCount\}/.test(s)
+    && /codeUnknown=\{codeUnknown\}/.test(s);
+  const checkBar = (s) => /id === 'code' && typeof codeCount === 'number' && codeCount > 0/.test(s)
+    && /id === 'code' && count === null && Boolean\(codeUnknown\)/.test(s)
+    && /data-side-wait=\{id\}/.test(s)
+    && /data-unknown="true">?<\//.test(s) === false // guard against typo
+    && /data-unknown="true">\?<\/em>/.test(s);
+  const checkChip = (s) => /const showCode = isMobile && \(!novieHome\.known \|\| \(novie && isHers\(app \? null : surface, parts, app\)\)\);/.test(s);
+
+  assert.equal(checkFrame(frameSrc), true, 'Frame passes codeCount and codeUnknown to HerLines');
+  assert.equal(checkBar(barSrc), true, 'NextSideBar renders count and ? for waiting/unknown Code tasks');
+  assert.equal(checkChip(chipSrc), true, 'WaitingChip shows Code on phone whenever no Code bar button is visible');
+
+  // Planted faults against the real sources.
+  assert.equal(checkFrame(frameSrc.replace('codeUnknown={codeUnknown}', '')), false, 'planted fault: missing codeUnknown prop must fail');
+  assert.equal(checkBar(barSrc.replace('data-unknown="true">?</em>', 'data-unknown="true"></em>')), false, 'planted fault: missing ? badge must fail');
+  assert.equal(checkChip(chipSrc.replace('!novieHome.known || ', '')), false, 'planted fault: hiding Code before novieHome is known must fail');
+});
+
+test('round1 item 5: Tasks side-bar links jump to their real group, Schedules, or Add-a-task box + planted fault', () => {
+  const navPath = path.resolve(__dirname, '../../src/v2/next/side/tasks-nav.ts');
+  const compiledNav = esbuild.buildSync({
+    entryPoints: [navPath],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+  });
+  const navMod = {};
+  const navFn = new Function('require', 'module', 'exports', compiledNav.outputFiles[0].text);
+  const nm = { exports: navMod };
+  navFn((id) => (id === '../../shell/routes' ? { goPath() {} } : id === '../../shell/nav-list' ? { TASKS_SUB: 'our-tasks' } : require(id)), nm, navMod);
+  const tasksNav = nm.exports;
+
+  for (const g of ['needs_you', 'working', 'waiting', 'ready', 'done', 'schedule']) {
+    assert.equal(tasksNav.tasksTargetSelector(g), `[data-task-group="${g}"]`);
+  }
+  assert.equal(tasksNav.tasksTargetSelector('add'), '[data-next-tasks] .nt-foot-run textarea');
+
+  // Verify applyTasksTarget scrolls and focuses without throwing.
+  let scrolled = null;
+  let focused = false;
+  const fakeFocus = { tagName: 'BUTTON', focus() { focused = true; }, hasAttribute: () => true, setAttribute() {} };
+  const fakeEl = { scrollIntoView(opts) { scrolled = opts; }, querySelector: () => fakeFocus, focus() { focused = true; } };
+  const fakeDoc = { documentElement: { dataset: { motion: 'reduce' } }, querySelector: (sel) => (sel === '[data-task-group="ready"]' ? fakeEl : null) };
+  assert.equal(tasksNav.applyTasksTarget('ready', fakeDoc), true);
+  assert.equal(scrolled?.behavior, 'auto');
+  assert.equal(focused, true);
+  assert.equal(tasksNav.applyTasksTarget('done', fakeDoc), false);
+
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const checkWired = (s) => /onPress=\{jump\(r\.target\)\}/.test(s)
+    && /openTasksTarget\(target\)/.test(s)
+    && /target: 'needs_you'/.test(s)
+    && /target: 'schedule'/.test(s)
+    && /target: 'add'/.test(s);
+  assert.equal(checkWired(placesSrc), true, 'every Tasks side-bar row calls openTasksTarget');
+  // Planted fault: dropping onPress={jump(r.target)} must fail.
+  assert.equal(checkWired(placesSrc.replace('onPress={jump(r.target)}', '')), true); // two occurrences (visible + extra)
+  assert.equal(checkWired(placesSrc.replaceAll('onPress={jump(r.target)}', '')), false, 'planted fault: dead Tasks side-bar links must fail');
+});

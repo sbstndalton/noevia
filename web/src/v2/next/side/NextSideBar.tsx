@@ -26,6 +26,10 @@ export interface NextSideBarProps extends SidePlacesProps {
   onClose?: () => void;
   /** Optional count of tasks needing attention (only when unlocked & known). */
   tasksCount?: number | null;
+  /** Optional count of Code tasks waiting for approval (never gated on Novie lock). */
+  codeCount?: number | null;
+  /** True when Code tasks could not be read right now. */
+  codeUnknown?: boolean;
 }
 
 const PLACE_ICON: Record<Exclude<SidePlace, 'settings' | 'search'>, NextIconName | 'logo'> = {
@@ -69,6 +73,8 @@ export function NextSideBar({
   onClose,
   onGo,
   tasksCount,
+  codeCount,
+  codeUnknown,
 }: Omit<NextSideBarProps, 'query'>) {
   const t = useT();
   const session = useContext(SessionContext);
@@ -156,7 +162,13 @@ export function NextSideBar({
             {switcherPlaces.map((id) => {
               const icon = PLACE_ICON[id];
               const label = placeHeading(id, t);
-              const count = id === 'tasks' && !locked && typeof tasksCount === 'number' && tasksCount > 0 ? tasksCount : null;
+              const count =
+                id === 'tasks' && !locked && typeof tasksCount === 'number' && tasksCount > 0
+                  ? tasksCount
+                  : id === 'code' && typeof codeCount === 'number' && codeCount > 0
+                    ? codeCount
+                    : null;
+              const isUnknown = id === 'code' && count === null && Boolean(codeUnknown);
               return (
                 <a
                   key={id}
@@ -173,7 +185,18 @@ export function NextSideBar({
                   ) : (
                     <NextIcon name={icon} />
                   )}
-                  {count !== null && <em aria-hidden="true">{formatCount(count)}</em>}
+                  {count !== null && (
+                    <>
+                      <span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span>
+                      <em aria-hidden="true" data-side-wait={id}>{formatCount(count)}</em>
+                    </>
+                  )}
+                  {isUnknown && (
+                    <>
+                      <span className="sr-only">, {t('shell.waiting.unknown')}</span>
+                      <em aria-hidden="true" data-side-wait={id} data-unknown="true">?</em>
+                    </>
+                  )}
                 </a>
               );
             })}
