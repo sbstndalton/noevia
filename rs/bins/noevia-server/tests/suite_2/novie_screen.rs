@@ -413,6 +413,32 @@ async fn door_closed_missing_late_or_unreachable_matches_silent_on_both_lines() 
         );
     }
 
+    // Simultaneous open watch + hand: flipping door closed cuts BOTH within 1.5s, hand included.
+    set_door(serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": true}}));
+    let mut wp_both = watch(addr).await;
+    let (bytes, _) = read(&mut wp_both, 16).await;
+    assert!(!bytes.is_empty());
+    let mut hp_both = taken_over(addr).await;
+    set_door(serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": false}}));
+    let (w_code, h_over) = tokio::time::timeout(Duration::from_millis(1500), async {
+        tokio::join!(
+            async {
+                loop {
+                    match wp_both.next().await {
+                        Some(Ok(Message::Close(f))) => return f.map(|x| u16::from(x.code)),
+                        Some(Ok(_)) => continue,
+                        _ => return None,
+                    }
+                }
+            },
+            told(&mut hp_both)
+        )
+    })
+    .await
+    .expect("both watch and hand must cut together promptly");
+    assert_eq!(w_code, Some(4003));
+    assert_eq!(h_over, Some(serde_json::json!({"over": "line-lost"})));
+
     // Without door settings (NOEVIA_NOVIE_TAB=0), both lines fail closed with 0 dials.
     let no_tab = front_env(
         data.path(),
