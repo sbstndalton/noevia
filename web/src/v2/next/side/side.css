@@ -7,13 +7,15 @@
  * Solid under less see-through / reduced transparency / forced colors. */
 
 html[data-front="next"] {
-  --nx-side-alpha: 46%;
+  --nx-side-w: 252px;
+  --nx-side-slim-w: 60px;
+  --nx-side-alpha: 48%;
   --nx-side-dot-dim: 0.42;
   --nx-side-blur: blur(2px) saturate(1.4) brightness(0.42);
   --nx-side-bg: linear-gradient(
     180deg,
-    color-mix(in srgb, color-mix(in srgb, var(--bubble) 42%, var(--surface)) var(--nx-side-alpha), transparent),
-    color-mix(in srgb, color-mix(in srgb, var(--surface) 30%, #000000) var(--nx-side-alpha), transparent)
+    color-mix(in srgb, color-mix(in srgb, var(--surface) 45%, var(--bg)) var(--nx-side-alpha), transparent),
+    color-mix(in srgb, color-mix(in srgb, var(--surface) 15%, var(--bg)) var(--nx-side-alpha), transparent)
   );
   --nx-side-note: color-mix(in oklab, var(--text) 85%, var(--text-muted));
   --nx-side-dur-in: 300ms;
@@ -22,23 +24,23 @@ html[data-front="next"] {
 }
 
 html[data-front="next"][data-theme="light"] {
-  --nx-side-alpha: 56%;
+  --nx-side-alpha: 60%;
   --nx-side-dot-dim: 0.4;
   --nx-side-blur: blur(2px) saturate(1.2) contrast(0.55) brightness(1.25);
   --nx-side-bg: linear-gradient(
     180deg,
-    color-mix(in srgb, #ffffff var(--nx-side-alpha), transparent),
-    color-mix(in srgb, color-mix(in srgb, var(--surface) 36%, #ffffff) var(--nx-side-alpha), transparent)
+    color-mix(in srgb, var(--elevated) var(--nx-side-alpha), transparent),
+    color-mix(in srgb, color-mix(in srgb, var(--surface) 25%, var(--elevated)) var(--nx-side-alpha), transparent)
   );
   --nx-side-note: color-mix(in oklab, var(--text) 90%, var(--text-muted));
 }
 
 /* Transparency "More": still keeps the measured translucent floor so every line stays >= 7:1 over the brightest dot. */
 html[data-front="next"][data-transparency="more"] {
-  --nx-side-alpha: 46%;
+  --nx-side-alpha: 48%;
 }
 html[data-front="next"][data-theme="light"][data-transparency="more"] {
-  --nx-side-alpha: 56%;
+  --nx-side-alpha: 60%;
 }
 
 /* When the phone sheet is open, page words and bottom bar fade out (180 ms) so ONLY the living sky stays behind the frost. */
@@ -59,13 +61,19 @@ html[data-front="next"] [data-shell="phone"]:is(:has(.nx-menu[data-next-menu][da
 }
 html[data-front="next"][data-motion="reduce"] [data-shell="phone"] > .phone-page { transition: none; }
 
-/* Computer: 236 px beside the page, living frosted glass (backdrop-filter lives in tokens.css). */
+/* Computer: 252 px default (resizable 216–360 px, slim 60 px) beside the page, living frosted glass (backdrop-filter lives in tokens.css). */
 html[data-front="next"] .nx-bar.nx-side[data-next-side] {
-  width: 236px;
-  min-width: 236px;
-  padding: 12px 10px 10px;
+  width: var(--nx-side-w, 252px);
+  min-width: var(--nx-side-w, 252px);
+  padding: 8px 8px 8px;
   background: var(--nx-side-bg);
   overflow: hidden;
+  position: relative;
+}
+html[data-front="next"] .nx-bar.nx-side[data-next-side].nx-side-slim {
+  width: var(--nx-side-slim-w, 60px);
+  min-width: var(--nx-side-slim-w, 60px);
+  padding-inline: 6px;
 }
 
 /* Inside our Mac app (look only, set by the window once its own bar has answered).
@@ -113,6 +121,26 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
     max-width: 780px;
     padding-inline: 24px;
   }
+  @media (min-width: 1300px) {
+    html[data-front="next"] [data-settings-modal] .settings {
+      max-width: 900px;
+    }
+  }
+  html[data-front="next"] [data-settings-modal] .settings :is(.srow, .set-row, .ap-row) {
+    border-radius: var(--nx-radius-chip);
+    border-color: transparent;
+    transition: background-color var(--nx-side-dur-out) ease;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    html[data-front="next"] [data-settings-modal] .settings :is(.srow, .set-row, .ap-row):hover {
+      background: var(--nx-on);
+    }
+  }
+  html[data-front="next"] [data-settings-modal] .settings .scard {
+    background: transparent;
+    border-color: var(--nx-line);
+    box-shadow: none;
+  }
   /* Item 11: keep a visible Close button (>= 44 px) and quiet loading note over the glass. */
   html[data-front="next"] [data-settings-modal] > [data-slot="dialog-close"] {
     display: inline-flex;
@@ -145,14 +173,24 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
 }
 
 .nx-side-brand-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 36px;
+  margin-bottom: 4px;
+}
+.nx-side-is-slim .nx-side-brand-row {
+  flex-direction: column;
+  gap: 4px;
+}
+[data-shell="phone"] .nx-side-brand-row {
+  min-height: 48px;
   gap: 8px;
-  min-height: 44px;
 }
 
 .nx-side-brand-row > .nx-side-brand {
@@ -160,14 +198,50 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   flex: 1 1 auto;
   min-width: 0;
   align-items: center;
-  gap: 10px;
-  padding: 4px 8px;
+  gap: 9px;
+  padding: 2px 6px;
   border-radius: var(--nx-radius-chip);
   color: var(--text);
   font-family: var(--display-font);
-  font-size: 1.1875rem;
+  font-size: 1.0625rem;
   font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
   text-align: start;
+  text-decoration: none;
+}
+.nx-side-is-slim .nx-side-brand-row > .nx-side-brand {
+  flex: none;
+  justify-content: center;
+  padding: 4px;
+}
+[data-shell="phone"] .nx-side-brand-row > .nx-side-brand {
+  padding: 4px 8px;
+  gap: 10px;
+  font-size: 1.1875rem;
+}
+
+.nx-side-fold-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--nx-radius-seg);
+  color: var(--nx-side-note);
+  transition: background-color var(--nx-side-dur-out) ease, color var(--nx-side-dur-out) ease, transform var(--nx-side-dur-out) ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .nx-side-fold-btn:hover {
+    background: var(--nx-on);
+    color: var(--text);
+  }
+}
+@media (pointer: coarse) {
+  .nx-side-fold-btn {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 .nx-side-place-name {
@@ -187,89 +261,124 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   color: var(--text);
 }
 
+/* Quiet inline search input (subtle hairline tint, never dominates top chrome). */
 .nx-side-search {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 0 12px;
-  border-radius: var(--nx-radius-chip);
-  background: var(--nx-on);
-  box-shadow: var(--nx-edge);
+  min-height: 36px;
+  margin-top: 2px;
+  padding: 0 10px;
+  border-radius: var(--nx-radius-seg);
+  background: color-mix(in srgb, var(--nx-on) 55%, transparent);
+  border-bottom: 1px solid var(--nx-line);
+  transition: background-color var(--nx-side-dur-out) ease, border-color var(--nx-side-dur-out) ease;
+}
+@media (pointer: coarse) {
+  .nx-side-search {
+    min-height: 44px;
+  }
 }
 .nx-side-search:focus-within {
-  box-shadow: var(--nx-focus-ring);
+  background: var(--nx-on);
+  border-bottom-color: var(--accent);
 }
 .nx-side-search > svg {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   flex: none;
   color: var(--nx-side-note);
 }
 .nx-side-search > input {
   flex: 1 1 0;
   min-width: 0;
-  min-height: 40px;
+  min-height: 34px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: var(--text);
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
+  line-height: 1.25;
   outline: none;
+}
+@media (pointer: coarse) {
+  .nx-side-search > input {
+    height: 42px;
+    min-height: 42px;
+  }
 }
 .nx-side-search > input::placeholder {
   color: var(--nx-side-note);
   opacity: 1;
 }
 
-/* Computer-only place switcher (phone already has the bottom bar). */
+/* Desktop v44 navigation: sleek dark-glass Novie | Code mode pill + calm vertical primary place rows. */
 .nx-side-places {
   display: flex;
   flex: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 0 4px;
+  border-bottom: 1px solid var(--nx-line);
+}
+.nx-side-modes {
+  display: flex;
   gap: 2px;
   padding: 3px;
   border-radius: var(--nx-radius-chip);
-  background: var(--nx-on);
-  overflow-x: auto;
-  scrollbar-width: none;
+  background: color-mix(in srgb, var(--bg) 42%, transparent);
 }
-.nx-side-place-btn {
-  display: grid;
-  flex: 1 0 36px;
-  place-items: center;
-  min-height: 36px;
+.nx-side-is-slim .nx-side-modes {
+  flex-direction: column;
+}
+.nx-side-mode-btn {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 8px;
   border-radius: var(--nx-radius-seg);
   color: var(--nx-side-note);
-  position: relative;
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color var(--nx-side-dur-out) ease, color var(--nx-side-dur-out) ease, transform var(--nx-side-dur-out) ease;
 }
-.nx-side-place-btn[aria-current="page"] {
+.nx-side-is-slim .nx-side-mode-btn {
+  flex: none;
+  min-height: 38px;
+  padding: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .nx-side-mode-btn:not([aria-current]):hover {
+    color: var(--text);
+  }
+}
+.nx-side-mode-btn[aria-current] {
   background: var(--nx-on2);
-  box-shadow: var(--nx-edge);
   color: var(--text);
+  font-weight: 600;
 }
-@media (pointer: coarse) {
-  html[data-front="next"] .nx-side-shell .nx-side-places {
-    gap: 0;
-    padding-inline: 0;
-  }
-  html[data-front="next"] .nx-side-shell .nx-side-place-btn {
-    flex: 1 1 0;
-    min-width: 0;
-    min-height: 44px;
-  }
+.nx-side-mode-btn > .nx-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
 }
-.nx-side-place-btn > .nx-icon {
-  width: 18px;
-  height: 18px;
-}
-.nx-side-place-btn > .nx-place-logo {
+.nx-side-mode-btn > .nx-place-logo {
   display: grid;
   place-items: center;
-  height: 20px;
+  height: 16px;
 }
-.nx-side-place-btn > em {
-  position: absolute;
-  top: 2px;
-  right: 2px;
+.nx-side-mode-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nx-side-mode-btn > em {
   min-width: 16px;
   padding: 0 4px;
   border-radius: var(--radius-full);
@@ -279,6 +388,106 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   font-style: normal;
   font-weight: 700;
   line-height: 1rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.nx-side-is-slim .nx-side-mode-btn > em {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  padding: 0 3px;
+  line-height: 0.875rem;
+}
+
+.nx-side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.nx-side-place-btn {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: var(--nx-radius-seg);
+  color: var(--nx-side-note);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  position: relative;
+  transition: background-color var(--nx-side-dur-out) ease, color var(--nx-side-dur-out) ease, transform var(--nx-side-dur-out) ease;
+}
+.nx-side-is-slim .nx-side-place-btn {
+  justify-content: center;
+  min-height: 44px;
+  padding: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .nx-side-place-btn:not([aria-current="page"]):hover {
+    background: var(--nx-on);
+    color: var(--text);
+  }
+}
+.nx-side-place-btn[aria-current="page"] {
+  background: var(--nx-on2);
+  color: var(--text);
+  font-weight: 600;
+}
+.nx-side-place-label {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+.nx-side-place-btn > .nx-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.nx-side-place-btn > .nx-place-logo {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.nx-side-place-btn > .nx-place-logo > .nx-logo {
+  margin-top: 0;
+}
+.nx-side-place-btn > em {
+  flex: none;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: var(--warning);
+  color: var(--bg);
+  font-size: 0.6875rem;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.125rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.nx-side-is-slim .nx-side-place-btn > em {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  min-width: 15px;
+  padding: 0 3px;
+  font-size: 0.6875rem;
+  line-height: 0.9375rem;
+}
+@media (pointer: coarse) {
+  html[data-front="next"] .nx-side-shell .nx-side-mode-btn,
+  html[data-front="next"] .nx-side-shell .nx-side-place-btn {
+    min-height: 44px;
+  }
 }
 
 /* Scrolling body: preserves scroll offset per place, slides quietly when place changes. */
@@ -297,11 +506,6 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   flex-direction: column;
   gap: 1px;
   padding-bottom: 6px;
-}
-
-/* Phone: list begins right under the search field; >= 48 px touch targets. */
-[data-shell="phone"] :is(.nx-side-line, .nx-line, .nx-side-foot-btn, .nx-side-search, .nx-side-back, .nx-side-brand) {
-  min-height: 48px;
 }
 
 /* Quiet divider where a redundant place-name heading was removed. */
@@ -326,29 +530,56 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   }
 }
 
-/* Every line shares the same leading edge (20 px icon slot, empty when no sign) and wraps cleanly instead of cutting words. */
+/* Purposeful row rhythm matching v44: crisp 36-40 px desktop rows (44 px coarse, 48 px phone), 8 px radius, zero ghost gutters. */
 .nx-side-shell .nx-line {
-  gap: 10px;
-  padding: 6px 10px;
+  position: relative;
+  gap: 11px;
+  min-height: 34px;
+  padding: 5px 10px;
+  border-radius: var(--nx-radius-seg);
   color: var(--text);
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
+  line-height: 1.25;
+  transition: background-color var(--nx-side-dur-out) ease, color var(--nx-side-dur-out) ease, transform var(--nx-side-dur-out) ease;
+}
+@media (pointer: coarse) {
+  .nx-side-shell .nx-line {
+    min-height: 44px;
+  }
+}
+[data-shell="phone"] .nx-side-shell :is(.nx-side-line, .nx-line, .nx-side-foot-btn, .nx-side-search, .nx-side-back, .nx-side-brand) {
+  min-height: 48px;
+}
+.nx-side-shell .nx-line[data-no-icon] {
+  gap: 6px;
+  padding-inline: 10px;
 }
 .nx-side-shell .nx-line > span.nx-side-lead {
   display: grid;
-  flex: 0 0 20px;
+  flex: 0 0 18px;
   place-items: center;
-  width: 20px;
-  min-height: 20px;
-}
-.nx-side-shell .nx-line > span.nx-side-lead > .nx-icon {
   width: 18px;
-  height: 18px;
+  min-height: 18px;
+  color: var(--nx-side-note);
+}
+.nx-side-shell .nx-line[aria-current="page"] > span.nx-side-lead {
+  color: var(--text);
+}
+.nx-side-shell .nx-line > span.nx-side-lead > .nx-icon,
+.nx-side-shell .nx-line > span.nx-side-lead > svg {
+  width: 17px;
+  height: 17px;
 }
 .nx-side-shell .nx-line > span.nx-side-label {
   flex: 1 1 0;
   min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
   line-height: 1.25;
 }
 .nx-side-shell .nx-line > small,
@@ -356,8 +587,138 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
 .nx-side-note {
   color: var(--nx-side-note);
 }
+.nx-side-shell .nx-line > small {
+  font-variant-numeric: tabular-nums;
+}
 .nx-side-shell .nx-cat {
-  padding: 10px 10px 4px;
+  padding: 12px 10px 3px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.015em;
+  line-height: 1.3;
+}
+
+/* Channels header + subtle + create button (matching v44). */
+.nx-ch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-end: 2px;
+  margin-top: 8px;
+}
+.nx-side-shell .nx-ch-head > .nx-cat {
+  padding: 4px 10px;
+}
+.nx-ch-add-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--nx-radius-seg);
+  color: var(--nx-side-note);
+  transition: background-color var(--nx-side-dur-out) ease, color var(--nx-side-dur-out) ease, transform var(--nx-side-dur-out) ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .nx-ch-add-btn:hover {
+    background: var(--nx-on);
+    color: var(--text);
+  }
+}
+@media (pointer: coarse) {
+  .nx-ch-add-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
+[data-shell="phone"] .nx-ch-add-btn {
+  width: 48px;
+  height: 48px;
+}
+
+/* Channels grouped by type of work: flat calm rows (no boxed/indented tree borders), 4x18px left accent bar when active. */
+.nx-ch-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 2px;
+}
+.nx-ch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.nx-ch-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 2px;
+  color: var(--nx-side-note);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.2;
+}
+.nx-ch-group-label > svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.nx-ch-group-count {
+  margin-inline-start: auto;
+  font-size: 0.6875rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.nx-ch-group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.nx-ch-group-list > .nx-line {
+  padding-inline: 10px;
+}
+.nx-ch-group-list > .nx-line[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 4px;
+  height: 18px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+}
+.nx-ch-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+}
+.nx-side-live-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--success);
+}
+
+/* Settings side-bar rows reflecting v44 V.set: quiet muted group subtitle + subtle trailing chevron. */
+.nx-side-set-sub {
+  margin: 0 10px 4px;
+  color: var(--nx-side-note);
+  font-size: 0.75rem;
+  line-height: 1.3;
+  opacity: 0.88;
+}
+.nx-side-chev {
+  flex: none;
+  color: var(--nx-side-note);
+  opacity: 0.7;
+}
+.nx-side-set-row[aria-current="page"] > .nx-side-chev {
+  color: var(--text);
+  opacity: 1;
 }
 .nx-side-note {
   margin: 4px 10px;
@@ -428,15 +789,16 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
 /* Task counts: small round badge pill as in the bar. Yellow only for needs, green only for ready, 0 = not rendered. */
 .nx-side-shell .nx-line > .nx-side-count {
   flex: 0 0 auto;
-  min-width: 18px;
+  min-width: 22px;
   padding: 0 6px;
   border-radius: var(--radius-full);
   background: var(--nx-on2);
   color: var(--text);
   font-size: 0.75rem;
   font-weight: 600;
-  line-height: 1.125rem;
+  line-height: 1.25rem;
   text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .nx-side-shell .nx-line > .nx-side-count[data-tone="needs"] {
   background: var(--warning);
@@ -524,9 +886,6 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   overflow-wrap: break-word;
   line-height: 1.25;
 }
-[data-shell="phone"] .nx-side-stop-line .nav-i {
-  min-height: 48px;
-}
 .nx-side-stop-line .nav-i > .i {
   width: 18px;
   height: 18px;
@@ -536,33 +895,115 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   min-height: 48px;
 }
 
-/* Consistent foot across every place. */
+/* Compact single-row utility footer on desktop (<= 56 px): Account chip left + Search & Settings icon buttons right.
+ * Slim rail stacks all three centered; phone uses a clean 3-column grid. */
 .nx-side-foot {
   display: flex;
   flex: none;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: center;
   gap: 2px;
+  min-height: 46px;
+  margin-top: auto;
   padding-top: 6px;
   border-top: 1px solid var(--nx-line);
+}
+.nx-side-is-slim .nx-side-foot {
+  flex-direction: column;
+  gap: 4px;
+}
+.nx-side-foot-utils {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+.nx-side-is-slim .nx-side-foot-utils {
+  flex-direction: column;
+  margin-inline-start: 0;
+}
+.nx-side-shell .nx-side-foot .nx-side-util-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--nx-side-note);
+}
+@media (pointer: coarse) {
+  .nx-side-shell .nx-side-foot .nx-side-util-btn {
+    width: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+.nx-side-is-slim .nx-side-foot .nx-side-util-btn {
+  width: 44px;
+  min-width: 44px;
+  min-height: 44px;
+}
+.nx-side-shell .nx-side-foot .nx-side-util-btn[aria-current="page"] {
+  background: var(--nx-on2);
+  color: var(--text);
+}
+@media (hover: hover) and (pointer: fine) {
+  .nx-side-shell .nx-side-foot .nx-side-util-btn:not([aria-current="page"]):hover {
+    background: var(--nx-on);
+    color: var(--text);
+  }
+}
+.nx-side-shell .nx-side-foot .nx-side-util-btn > .nx-side-util-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 .nx-side-account {
   display: flex;
+  flex: 1 1 0;
+  min-width: 0;
   align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 44px;
-  padding: 4px 10px;
-  border-radius: var(--nx-radius-chip);
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 8px;
+  border-radius: var(--nx-radius-seg);
   color: var(--text);
   text-align: start;
+  transition: background-color var(--nx-side-dur-out) ease, transform var(--nx-side-dur-out) ease;
+}
+.nx-side-is-slim .nx-side-account {
+  flex: none;
+  justify-content: center;
+  width: 44px;
+  min-height: 44px;
+  padding: 0;
+}
+@media (pointer: coarse) {
+  .nx-side-account {
+    min-height: 44px;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .nx-side-account:hover {
+    background: var(--nx-on);
+  }
 }
 .nx-side-account-avatar {
   display: grid;
   flex: none;
   place-items: center;
-  min-width: max(22px, 1.375rem);
-  min-height: max(22px, 1.375rem);
+  min-width: max(24px, 1.5rem);
+  min-height: max(24px, 1.5rem);
   padding: 0 3px;
   border-radius: var(--radius-full);
   background: var(--nx-on2);
@@ -576,7 +1017,7 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
   font-weight: 500;
 }
 
@@ -587,21 +1028,34 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   gap: 4px;
   padding-top: 8px;
 }
-[data-shell="phone"] .nx-side-foot :is(.nx-side-line, .nx-side-account) {
+[data-shell="phone"] .nx-side-foot-utils {
+  display: contents;
+}
+[data-shell="phone"] .nx-side-shell .nx-side-foot :is(.nx-side-line, .nx-side-account, .nx-side-util-btn) {
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: center;
   gap: 3px;
+  width: auto;
+  min-width: 0;
   min-height: 52px;
   padding: 6px 4px;
   text-align: center;
+  color: var(--text);
 }
 [data-shell="phone"] .nx-side-foot .nx-side-lead {
-  width: 20px;
+  display: grid;
+  place-items: center;
+  min-width: 20px;
   min-height: 20px;
 }
-[data-shell="phone"] .nx-side-shell .nx-side-foot :is(span.nx-side-label, .nx-side-account-name) {
+[data-shell="phone"] .nx-side-shell .nx-side-foot :is(span.nx-side-label, .nx-side-account-name, .nx-side-util-label) {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  clip-path: none;
   flex: 0 0 auto;
   font-size: 0.75rem;
   line-height: 1.15;
@@ -647,12 +1101,37 @@ html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [dat
   }
 }
 
-:is(.nx-side-brand, .nx-side-close, .nx-side-place-btn, .nx-side-back, .nx-side-account):focus-visible {
+/* Subtle hoverable drag-resize edge (216–360 px desktop only, matching v44). */
+.nx-side-resizer {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+.nx-side-resizer:hover,
+.nx-side-resizer:focus-visible {
+  background: linear-gradient(90deg, transparent 3px, var(--nx-line) 3px, var(--nx-line) 5px, transparent 5px);
+  outline: none;
+}
+
+/* Tactile micro-press (disabled cleanly under prefers-reduced-motion / data-motion="reduce"). */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-front="next"]:not([data-motion="reduce"]) :is(.nx-side-mode-btn, .nx-side-place-btn, .nx-side-fold-btn, .nx-ch-add-btn, .nx-side-account, .nx-side-util-btn):active {
+    transform: scale(0.97);
+  }
+}
+
+:is(.nx-side-brand, .nx-side-close, .nx-side-fold-btn, .nx-side-mode-btn, .nx-side-place-btn, .nx-ch-add-btn, .nx-side-back, .nx-side-account):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   html[data-front="next"] .nx-side-body { animation: none; }
+  html[data-front="next"] :is(.nx-side-mode-btn, .nx-side-place-btn, .nx-side-fold-btn, .nx-ch-add-btn, .nx-side-search, .nx-side-line, .nx-side-account) { transition: none; transform: none; }
 }
 html[data-front="next"][data-motion="reduce"] .nx-side-body { animation: none; }
+html[data-front="next"][data-motion="reduce"] :is(.nx-side-mode-btn, .nx-side-place-btn, .nx-side-fold-btn, .nx-ch-add-btn, .nx-side-search, .nx-side-line, .nx-side-account) { transition: none; transform: none; }

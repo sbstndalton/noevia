@@ -65,7 +65,7 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
     await app({ phone }, async (d) => {
       await d.waitFor(() => d.q('[data-next-her]'), { what: 'what she is doing' });
       assert.equal(d.qa('[data-nav="next"]').length, 1);
-      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'made', 'agent', 'tasks', 'screen'] : ['diary', 'classic', 'agent', 'tasks', 'code']);
+      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'made', 'agent', 'tasks', 'screen'] : ['code', 'diary', 'classic', 'agent', 'tasks']);
       assert.equal(d.qa('.tabbar, [data-slim-menu], .second-menu, .phone-menu, [data-one-side], [data-one-bar], [data-one-settings]').length, 0);
       assert.equal(d.qa('.top .nx-name').length, 1, 'the page says its name');
       assert.equal(d.qa('[data-next-her]').length, 1, 'and what she is doing');
