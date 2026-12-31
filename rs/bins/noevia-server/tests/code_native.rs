@@ -3362,6 +3362,323 @@ async fn booted_code_relay_counts_relayed_requests_as_app_machine_turns() {
     .await;
 }
 
+/// BE Round 1 L38 (mirroring #5062's slow-phone detach bound in `chat_detach.rs`): in the full
+/// booted server (`code_relay::boot_with_log` with production `SERVER_LIMITS`), stalled Code
+/// relay readers cannot pin `app.machines.native_turns`, per-task concurrency slots, or upstream
+/// engine streams past the 15 s chat send bound. Sibling streams run unblocked with strict FIFO
+/// output ordering, stalled sockets close without a clean final chunk, and freed slots accept
+/// subsequent requests cleanly on the same lease.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn booted_code_relay_detaches_stalled_reader_frees_slot_within_chat_bound_and_preserves_order(
+) {
+    within(async {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        assert_eq!(
+            noevia_server::code_relay::CLIENT_SEND_WAIT,
+            Duration::from_secs(15),
+            "Code relay slow-reader bound must match chat_detach::CLIENT_SEND_WAIT (15 s)"
+        );
+        assert_eq!(
+            code_engine_relay::bind::SERVER_LIMITS.client_send_timeout,
+            noevia_server::code_relay::CLIENT_SEND_WAIT
+        );
+
+        let stalled_active = Arc::new(AtomicUsize::new(0));
+        let stalled_aborted = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let m_addr = listener.local_addr().unwrap();
+        {
+            let stalled_active = Arc::clone(&stalled_active);
+            let stalled_aborted = Arc::clone(&stalled_aborted);
+            tokio::spawn(async move {
+                while let Ok((mut c, _)) = listener.accept().await {
+                    let stalled_active = Arc::clone(&stalled_active);
+                    let stalled_aborted = Arc::clone(&stalled_aborted);
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        let mut tmp = [0u8; 4096];
+                        let head_end = loop {
+                            let Ok(n) = c.read(&mut tmp).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break i + 4;
+                            }
+                        };
+                        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        while buf.len() < head_end + len {
+                            let Ok(n) = c.read(&mut tmp).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                        }
+                        let line = head.lines().next().unwrap_or("");
+                        if line.starts_with("POST /v1/chat/completions ") {
+                            let body_text = String::from_utf8_lossy(&buf[head_end..]);
+                            let headers = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n";
+                            if c.write_all(headers.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            if body_text.contains("qa-stalled") {
+                                struct ActiveGuard {
+                                    active: Arc<AtomicUsize>,
+                                    aborted: Arc<AtomicUsize>,
+                                }
+                                impl Drop for ActiveGuard {
+                                    fn drop(&mut self) {
+                                        self.active.fetch_sub(1, Ordering::SeqCst);
+                                        self.aborted.fetch_add(1, Ordering::SeqCst);
+                                    }
+                                }
+                                stalled_active.fetch_add(1, Ordering::SeqCst);
+                                let _guard = ActiveGuard {
+                                    active: stalled_active,
+                                    aborted: stalled_aborted,
+                                };
+                                let pad = "q".repeat(16 * 1024);
+                                let stop_at = Instant::now() + Duration::from_secs(60);
+                                let mut seq = 0usize;
+                                while Instant::now() < stop_at {
+                                    let chunk =
+                                        format!("data: {{\"seq\":{seq},\"pad\":\"{pad}\"}}\n\n");
+                                    let framed =
+                                        format!("{:x}\r\n{chunk}\r\n", chunk.len());
+                                    if c.write_all(framed.as_bytes()).await.is_err() {
+                                        break;
+                                    }
+                                    seq += 1;
+                                    if seq >= 256 {
+                                        tokio::time::sleep(Duration::from_millis(10)).await;
+                                    }
+                                }
+                                return;
+                            }
+                            let pad = "o".repeat(512);
+                            for seq in 0..64u32 {
+                                let chunk =
+                                    format!("data: {{\"seq\":{seq},\"pad\":\"{pad}\"}}\n\n");
+                                let framed = format!("{:x}\r\n{chunk}\r\n", chunk.len());
+                                if c.write_all(framed.as_bytes()).await.is_err() {
+                                    return;
+                                }
+                            }
+                            let _ = c.write_all(b"0\r\n\r\n").await;
+                            let _ = c.flush().await;
+                            return;
+                        }
+                        let body = if line.starts_with("GET /health ") {
+                            r#"{"status":"ok"}"#
+                        } else if line.starts_with("GET /v1/models ") {
+                            r#"{"object":"list","data":[{"id":"qa-code"}]}"#
+                        } else if line.starts_with("GET /props ") {
+                            r#"{"default_generation_settings":{"n_ctx":32768}}"#
+                        } else {
+                            "{}"
+                        };
+                        let out = format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = c.write_all(out.as_bytes()).await;
+                    });
+                }
+            });
+        }
+
+        let held = free_port();
+        let relay_port = held.port;
+        let r = rig(Opts {
+            code_machine: true,
+            machine: Some(m_addr),
+            relay: true,
+            relay_port: Some(relay_port),
+            ..Opts::default()
+        })
+        .await;
+        let state = r.app.code_relay.get().expect("relay booted");
+        let lease = state
+            .open_for(OWNER, "task-slow-reader-l38", None, None)
+            .await
+            .unwrap();
+        assert_eq!(r.app.machines.native_turns("qa-m"), 0);
+
+        let relay_addr: SocketAddr = format!("127.0.0.1:{relay_port}").parse().unwrap();
+        let token = lease.token.clone();
+        let base = lease.base_url.clone();
+
+        let open_stalled = |relay_addr: SocketAddr, token: String| async move {
+            let sock = tokio::net::TcpSocket::new_v4().unwrap();
+            let _ = sock.set_recv_buffer_size(4096);
+            let mut s = sock.connect(relay_addr).await.unwrap();
+            let req_body = r#"{"stream":true,"messages":[{"role":"user","content":"qa-stalled"}]}"#;
+            let raw = format!(
+                "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nAccept: text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{req_body}",
+                req_body.len()
+            );
+            s.write_all(raw.as_bytes()).await.unwrap();
+            s
+        };
+
+        let verify_ordered = |base: String, token: String| async move {
+            let resp = reqwest::Client::new()
+                .post(format!("{base}/chat/completions"))
+                .bearer_auth(&token)
+                .header("content-type", "application/json")
+                .header("accept", "text/event-stream")
+                .body(r#"{"stream":true,"messages":[{"role":"user","content":"qa-ordered"}]}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status().as_u16(), 200);
+            let text = resp.text().await.unwrap();
+            let seqs: Vec<u32> = text
+                .lines()
+                .filter_map(|l| {
+                    let payload = l.strip_prefix("data: ")?;
+                    let v: Value = serde_json::from_str(payload).ok()?;
+                    v["seq"].as_u64().map(|n| n as u32)
+                })
+                .collect();
+            assert_eq!(
+                seqs,
+                (0..64u32).collect::<Vec<_>>(),
+                "ordered stream chunks must arrive intact and in strict FIFO order"
+            );
+        };
+
+        // 1. Open 3 stalled readers (3 of MAX_CONCURRENT_PER_TASK=4 slots).
+        let mut stalled_conns = Vec::new();
+        for _ in 0..3 {
+            stalled_conns.push(open_stalled(relay_addr, token.clone()).await);
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !(r.app.machines.native_turns("qa-m") == 3
+                && stalled_active.load(Ordering::SeqCst) == 3)
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("3 stalled readers must register as 3 active machine turns");
+
+        // 2. While all 3 stalled readers are pinned, a sibling stream on slot #4 completes
+        //    immediately with all 64 chunks intact and in strict FIFO order.
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            verify_ordered(base.clone(), token.clone()),
+        )
+        .await
+        .expect("sibling stream must not be blocked by stalled readers");
+
+        // 3. Occupy slot #4 with a 4th stalled reader and prove a 5th request gets 429.
+        let began_all_stalled = Instant::now();
+        stalled_conns.push(open_stalled(relay_addr, token.clone()).await);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !(r.app.machines.native_turns("qa-m") == 4
+                && stalled_active.load(Ordering::SeqCst) == 4)
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("4th stalled reader must occupy final concurrency slot");
+
+        let over = reqwest::Client::new()
+            .post(format!("{base}/chat/completions"))
+            .bearer_auth(&token)
+            .header("content-type", "application/json")
+            .body(r#"{"stream":true,"messages":[{"role":"user","content":"qa-ordered"}]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            over.status().as_u16(),
+            429,
+            "5th concurrent request must see 429 while all 4 slots are held"
+        );
+
+        // 4. All 4 stalled readers must detach and release native_turns + upstream streams
+        //    within the 15 s chat bound (+ 7 s margin for scheduler load).
+        let freed = tokio::time::timeout(Duration::from_secs(22), async {
+            while !(r.app.machines.native_turns("qa-m") == 0
+                && stalled_active.load(Ordering::SeqCst) == 0)
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        assert!(
+            freed.is_ok(),
+            "stalled readers must detach and free slots within chat bound (elapsed={:?}, turns={}, active={})",
+            began_all_stalled.elapsed(),
+            r.app.machines.native_turns("qa-m"),
+            stalled_active.load(Ordering::SeqCst),
+        );
+        assert_eq!(
+            stalled_aborted.load(Ordering::SeqCst),
+            4,
+            "all 4 upstream engine streams must have been aborted"
+        );
+
+        // 5. Same lease accepts a fresh ordered stream with 200 OK (no leaked concurrency slots).
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            verify_ordered(base.clone(), token.clone()),
+        )
+        .await
+        .expect("post-detach stream on the same lease must succeed in order");
+        assert_eq!(r.app.machines.native_turns("qa-m"), 0);
+
+        // 6. Every stalled client socket is closed without a clean chunked final `0\r\n\r\n`.
+        for mut s in stalled_conns {
+            let mut drained = Vec::new();
+            let done =
+                tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut drained)).await;
+            assert!(done.is_ok(), "stalled client socket was not closed");
+            assert!(
+                !drained.windows(5).any(|w| w == b"0\r\n\r\n"),
+                "detached stalled client must never observe a clean chunked EOF"
+            );
+        }
+
+        // 7. Relay logs record `slowReader` under the real taskId and never leak the token.
+        let logs = r.relay_logs.lock().unwrap().clone();
+        assert!(
+            logs.iter().any(|e| {
+                e["event"] == "relay.failed"
+                    && e["taskId"] == "task-slow-reader-l38"
+                    && e["code"] == "slowReader"
+            }),
+            "expected relay.failed slowReader log entry: {logs:?}"
+        );
+        assert!(
+            logs.iter().all(|e| !e.to_string().contains(&token)),
+            "relay logs must never leak ncr_ token"
+        );
+
+        lease.close();
+        assert_eq!(r.relay_active(), 0);
+    })
+    .await;
+}
+
 // ── 7. noevia#2122: this machine's engine through the relay (NOEVIA_RUST_CODE_RELAY_LOCAL=1) ──
 
 const ROUTER_KEY: &str = "qa-synthetic-router-key-2122";

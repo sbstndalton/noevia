@@ -473,6 +473,14 @@ impl Tasks {
         done.await.unwrap_or(Err(Unkept))
     }
 
+    /// The door key of one task belonging to `user`, if it exists and `id` is a valid UUID.
+    pub(super) async fn own_of(self: &Arc<Self>, user: &str, id: &str) -> Option<String> {
+        if !is_uuid(id) {
+            return None;
+        }
+        self.one(user, id).await.ok().flatten().map(|t| t.own)
+    }
+
     async fn one(self: &Arc<Self>, user: &str, id: &str) -> Result<Option<Task>, Unkept> {
         let (user, id) = (user.to_owned(), id.to_owned());
         self.with(move |c| {
@@ -994,11 +1002,25 @@ pub async fn whole(
     let id = id.ok_or_else(super::bad_request)?;
     let t = tasks.one(&settings.account, &id).await?.ok_or(Not::Gone)?;
     let mut said = told(tasks, &t);
+    let screen_shown = if before.is_none() {
+        super::screen_card::check_shown(
+            settings,
+            &pass,
+            Some(&t.own),
+            super::screen_card::LATE_AFTER,
+        )
+        .await
+    } else {
+        false
+    };
     let read = talk(settings, &pass, &t.own, before).await.ok();
     let (lines, older) = read.map_or((None, None), |(l, o)| (Some(l), o));
     if let Some(o) = said.as_object_mut() {
         o.insert("talk".into(), json!(lines));
         o.insert("older".into(), json!(older));
+        if screen_shown {
+            o.insert("screen".into(), json!({"shown": true}));
+        }
     }
     Ok(json!({"task": said}))
 }

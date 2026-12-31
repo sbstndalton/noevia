@@ -1,0 +1,372 @@
+{
+  "schema_version": 1,
+  "description": "Declarative default policy for pick-agent (AGENT-PICKER-2026-12-31.md Step 1 & HIS-PLAN-1231.md 'Who does what').",
+  "thresholds": {
+    "stale_minutes": 15,
+    "exhausted_pct": 95.0,
+    "claude_weekly_hard_stop_pct": 97.0,
+    "near_reset_hours": 24.0,
+    "near_reset_max_used_pct": 85.0,
+    "astra_council_reserve_pct": 75.0,
+    "gemini_5h_throttle_pct": 80.0,
+    "few_results_min": 3,
+    "escalate_consecutive_failures": 2,
+    "step_down_consecutive_passes": 3
+  },
+  "claude_reservation_policy": {
+    "weekly_hard_stop_pct": 97.0,
+    "strength_order": ["opus-5.6", "sonnet-5.6", "opus-5.5"],
+    "opus_5_5_reference_rank": 4,
+    "sonnet_5_6_rank": 5,
+    "opus_5_6_rank": 6,
+    "allowed_purposes": [
+      "batched_security_signatures",
+      "fresh_one_shot_council_helper"
+    ],
+    "forbidden_uses": [
+      "long_threads",
+      "build",
+      "run",
+      "watch",
+      "release"
+    ],
+    "ui_council_helper": "opus",
+    "non_ui_council_helper": "sonnet",
+    "when_unavailable_or_scarce": "seat_stays_open_continue_with_astra_and_neon"
+  },
+  "valid_areas": [
+    "ui_look",
+    "ui_code",
+    "server",
+    "engine",
+    "door_security",
+    "diary_code",
+    "tests",
+    "reading",
+    "release"
+  ],
+  "valid_roles": [
+    "build",
+    "judge",
+    "plan"
+  ],
+  "valid_difficulties": [
+    "one_file",
+    "several",
+    "hangs_together"
+  ],
+  "refused_areas": [
+    "novie_model",
+    "novie-model",
+    "novie_own_model"
+  ],
+  "novie_model_path_patterns": [
+    "(?:^|/)models\\.ini$",
+    "(?:^|/)novie[_-]?model(?:s)?(?:\\.|/|$)",
+    "(?:^|/)novie/.*(?:model[_-]?config|own[_-]?model|model[_-]?select|active[_-]?model)"
+  ],
+  "private_path_patterns": [
+    "(?:^|/)var/lib/noevia-diary(?:/|$)",
+    "(?:^|/)var/lib/diaryro(?:/|$)",
+    "(?:^|/)mnt/docker/appdata/cowork/state/diary(?:/|$)",
+    "(?:^|/)diary/(?:data|entries|content|contents|vault|private)(?:/|$)",
+    "(?:^|/)diary[_-](?:data|entries|content|contents|vault|private)(?:/|\\.|$)",
+    "(?:^|/)desktop/notes to check(?:/|$)",
+    "(?:^|/)home/novie(?:/|$)",
+    "(?:^|/)novie[_-]home(?:/|$)",
+    "(?:^|/)novie/(?:memory|dreams|chats|private)(?:/|$)",
+    "(?:^|/)opencloud-drive(?:/|$)",
+    "(?:^|/)mail/(?:inbox|archive|messages|private)(?:/|$)",
+    "(?:^|/)secrets(?:/|$)",
+    "(?:^|/)\\.env(?:\\.|$)",
+    "\\.(?:pem|key|p12|pfx)$",
+    "(?:^|/)id_(?:rsa|ed25519|ecdsa)(?:\\.pub)?$",
+    "(?:^|/)(?:passwords|credentials|auth[_-]?tokens|signin[_-]?secrets)(?:\\.|/|$)"
+  ],
+  "agents": {
+    "home": {
+      "provider": "local",
+      "is_local": true,
+      "scarce": false,
+      "cost_rank": 0,
+      "strength_rank": 1,
+      "default_thinking": "medium",
+      "t3_provider": "acpRegistry_local_acp",
+      "t3_model": "custom:home:Qwen4-35B-A3B-Unbound-v1.4-Q4_K_M"
+    },
+    "helium": {
+      "provider": "antigravity",
+      "is_local": false,
+      "scarce": false,
+      "cost_rank": 1,
+      "strength_rank": 2,
+      "default_thinking": "medium",
+      "t3_provider": "antigravity",
+      "t3_model": "gemini-helium"
+    },
+    "neon": {
+      "provider": "antigravity",
+      "is_local": false,
+      "scarce": false,
+      "cost_rank": 2,
+      "strength_rank": 3,
+      "default_thinking": "high",
+      "t3_provider": "antigravity",
+      "t3_model": "gemini-4-neon"
+    },
+    "sonnet": {
+      "provider": "claude",
+      "is_local": false,
+      "scarce": true,
+      "cost_rank": 3,
+      "strength_rank": 5,
+      "default_thinking": "high",
+      "t3_provider": "claudeAgent",
+      "t3_model": "claude-sonnet-5-6",
+      "claude_rank_note": "Sonnet 5.6 slightly stronger than Opus 5.5; fresh one-shot non-UI council helper only"
+    },
+    "opus": {
+      "provider": "claude",
+      "is_local": false,
+      "scarce": true,
+      "cost_rank": 4,
+      "strength_rank": 6,
+      "default_thinking": "high",
+      "t3_provider": "claudeAgent",
+      "t3_model": "claude-opus-5-6",
+      "claude_rank_note": "Opus 5.6 strongest; batched Security signatures first, then fresh one-shot UI council helper"
+    },
+    "astra": {
+      "provider": "codex",
+      "is_local": false,
+      "scarce": true,
+      "cost_rank": 5,
+      "strength_rank": 5,
+      "default_thinking": "high",
+      "t3_provider": "codex",
+      "t3_model": "gpt-6.3-astra"
+    }
+  },
+  "agent_aliases": {
+    "local": "home",
+    "home-local": "home",
+    "home_local": "home",
+    "qwen4": "home",
+    "gemini-helium": "helium",
+    "gemini_helium": "helium",
+    "quick-helium": "helium",
+    "h": "helium",
+    "gemini-4-neon": "neon",
+    "gemini_4_neon": "neon",
+    "gemini-neon": "neon",
+    "n": "neon",
+    "claude-sonnet": "sonnet",
+    "claude-sonnet-5-6": "sonnet",
+    "claude-sonnet-5.6": "sonnet",
+    "sonnet-5.6": "sonnet",
+    "sonnet56": "sonnet",
+    "claude-opus": "opus",
+    "claude-opus-5-6": "opus",
+    "claude-opus-5.6": "opus",
+    "opus-5.6": "opus",
+    "opus56": "opus",
+    "codex": "astra",
+    "gpt-astra": "astra",
+    "gpt-6.3-astra": "astra",
+    "gpt6.3-astra": "astra",
+    "astra-6.3": "astra"
+  },
+  "scarce_allowed_scopes": {
+    "opus": [
+      {"area": "door_security", "role": "judge", "difficulties": ["one_file", "several", "hangs_together"]},
+      {"area": "door_security", "role": "plan", "difficulties": ["one_file", "several", "hangs_together"]},
+      {"area": "ui_look", "role": "plan", "difficulties": ["one_file", "several", "hangs_together"]},
+      {"area": "ui_code", "role": "plan", "difficulties": ["several", "hangs_together"]}
+    ],
+    "sonnet": [
+      {"area": "server", "role": "plan", "difficulties": ["one_file", "several", "hangs_together"]},
+      {"area": "door_security", "role": "plan", "difficulties": ["one_file", "several", "hangs_together"]},
+      {"area": "diary_code", "role": "plan", "difficulties": ["one_file", "several", "hangs_together"]},
+      {"area": "tests", "role": "plan", "difficulties": ["several", "hangs_together"]},
+      {"area": "reading", "role": "plan", "difficulties": ["several", "hangs_together"]}
+    ],
+    "astra": [
+      {"area": "ui_look", "role": "judge", "difficulties": ["one_file", "several", "hangs_together"]},
+      {"area": "ui_look", "role": "plan", "difficulties": ["one_file", "several", "hangs_together"]},
+      {"area": "ui_code", "role": "plan", "difficulties": ["hangs_together"]}
+    ]
+  },
+  "astra_claude_out_rules": {
+    "primary_build_areas": ["ui_look"],
+    "primary_build_difficulties": ["several", "hangs_together"],
+    "second_judge_areas": ["ui_look", "ui_code", "server", "engine", "diary_code", "tests", "reading", "release"],
+    "second_judge_difficulties": ["hangs_together"],
+    "council_reserve_scopes": [
+      {"area": "ui_look", "role": "plan", "difficulties": ["one_file", "several", "hangs_together"]},
+      {"area": "ui_look", "role": "judge", "difficulties": ["several", "hangs_together"]},
+      {"area": "ui_code", "role": "plan", "difficulties": ["hangs_together"]}
+    ]
+  },
+  "gemini_5h_throttle_rules": {
+    "deprioritize_areas": ["reading"],
+    "protected_roles": ["plan", "judge"]
+  },
+  "provider_fallbacks": {
+    "antigravity": ["gemini_cli"]
+  },
+  "table": {
+    "ui_look": {
+      "build": {
+        "one_file": [{"agent": "helium", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "helium", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "judge": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "astra", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "astra", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "astra", "thinking": "high"}, {"agent": "neon", "thinking": "xhigh"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "plan": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "astra", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "opus", "thinking": "high"}, {"agent": "astra", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "opus", "thinking": "high"}, {"agent": "astra", "thinking": "high"}, {"agent": "neon", "thinking": "xhigh"}, {"agent": "home", "thinking": "high"}]
+      }
+    },
+    "ui_code": {
+      "build": {
+        "one_file": [{"agent": "helium", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "helium", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "judge": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "xhigh"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "plan": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "opus", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "opus", "thinking": "high"}, {"agent": "astra", "thinking": "high"}, {"agent": "neon", "thinking": "xhigh"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      }
+    },
+    "server": {
+      "build": {
+        "one_file": [{"agent": "helium", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "helium", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "judge": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "xhigh"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "plan": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "sonnet", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "sonnet", "thinking": "high"}, {"agent": "neon", "thinking": "xhigh"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      }
+    },
+    "engine": {
+      "build": {
+        "one_file": [{"agent": "helium", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "xhigh"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "judge": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "xhigh"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "plan": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "xhigh"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      }
+    },
+    "door_security": {
+      "build": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "xhigh"}, {"agent": "opus", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "judge": {
+        "one_file": [{"agent": "opus", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "opus", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "opus", "thinking": "high"}, {"agent": "neon", "thinking": "xhigh"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "plan": {
+        "one_file": [{"agent": "opus", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "opus", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "opus", "thinking": "high"}, {"agent": "neon", "thinking": "xhigh"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      }
+    },
+    "diary_code": {
+      "build": {
+        "one_file": [{"agent": "helium", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "helium", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "judge": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "opus", "thinking": "high"}, {"agent": "neon", "thinking": "xhigh"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "plan": {
+        "one_file": [{"agent": "sonnet", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "sonnet", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "opus", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "neon", "thinking": "xhigh"}, {"agent": "home", "thinking": "high"}]
+      }
+    },
+    "tests": {
+      "build": {
+        "one_file": [{"agent": "helium", "thinking": "low"}, {"agent": "neon", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "helium", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "judge": {
+        "one_file": [{"agent": "neon", "thinking": "medium"}, {"agent": "helium", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "plan": {
+        "one_file": [{"agent": "neon", "thinking": "medium"}, {"agent": "helium", "thinking": "medium"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "sonnet", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "sonnet", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      }
+    },
+    "reading": {
+      "build": {
+        "one_file": [{"agent": "helium", "thinking": "low"}, {"agent": "neon", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "helium", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "judge": {
+        "one_file": [{"agent": "neon", "thinking": "medium"}, {"agent": "helium", "thinking": "medium"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "high"}, {"agent": "sonnet", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "plan": {
+        "one_file": [{"agent": "helium", "thinking": "medium"}, {"agent": "neon", "thinking": "medium"}, {"agent": "sonnet", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "sonnet", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "sonnet", "thinking": "high"}, {"agent": "neon", "thinking": "high"}, {"agent": "opus", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      }
+    },
+    "release": {
+      "build": {
+        "one_file": [{"agent": "helium", "thinking": "medium"}, {"agent": "neon", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "xhigh"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "judge": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "xhigh"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      },
+      "plan": {
+        "one_file": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "medium"}, {"agent": "home", "thinking": "medium"}],
+        "several": [{"agent": "neon", "thinking": "high"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "medium"}],
+        "hangs_together": [{"agent": "neon", "thinking": "xhigh"}, {"agent": "helium", "thinking": "high"}, {"agent": "home", "thinking": "high"}]
+      }
+    }
+  }
+}

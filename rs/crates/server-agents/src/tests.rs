@@ -2519,3 +2519,317 @@ fn step_wait_arg_round_trips_and_rejects_non_allowlisted_text() {
         (None, None)
     );
 }
+
+fn eqp_lines(conn: &Connection, sql: &str) -> Vec<String> {
+    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    stmt.query_map([], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+fn old_correlated_prune(conn: &mut Connection, now: i64) {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    tx.execute(
+        "DELETE FROM feed_items WHERE created_at<?1",
+        [now - KEEP_FEED_MS],
+    )
+    .unwrap();
+    let old = format!(
+        "SELECT id FROM runs r WHERE state NOT IN {ACTIVE} AND \
+         (SELECT COUNT(*) FROM runs n WHERE n.user_id=r.user_id AND n.created_at>r.created_at)>=?1"
+    );
+    tx.execute(
+        &format!("DELETE FROM run_events WHERE run_id IN ({old})"),
+        [KEEP_RUNS],
+    )
+    .unwrap();
+    tx.execute(
+        &format!("DELETE FROM runs WHERE id IN ({old})"),
+        [KEEP_RUNS],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+}
+
+fn snapshot_ids(path: &Path) -> (Vec<String>, Vec<(String, i64)>, i64) {
+    let c = Connection::open(path).unwrap();
+    let mut r_stmt = c.prepare("SELECT id FROM runs ORDER BY id").unwrap();
+    let run_ids: Vec<String> = r_stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let mut e_stmt = c
+        .prepare("SELECT run_id, seq FROM run_events ORDER BY run_id, seq")
+        .unwrap();
+    let event_ids: Vec<(String, i64)> = e_stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let feed_count: i64 = c
+        .query_row("SELECT COUNT(*) FROM feed_items", [], |r| r.get(0))
+        .unwrap();
+    (run_ids, event_ids, feed_count)
+}
+
+#[test]
+fn prune_window_matches_correlated_semantics_with_ties_and_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let template = dir.path().join("template.db");
+    {
+        let s = Store::open_file(&template).unwrap();
+        let c = s.conn.lock().unwrap();
+        let tx = c.unchecked_transaction().unwrap();
+        let mut ins_run = tx
+            .prepare(
+                "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at,ended_at) \
+                 VALUES(?1,?2,?3,'manual','task',?4,'brief','t',?5,?6)",
+            )
+            .unwrap();
+        let mut ins_ev = tx
+            .prepare(
+                "INSERT INTO run_events(run_id,user_id,seq,at,event) \
+                 VALUES(?1,?2,?3,?4,'step.started')",
+            )
+            .unwrap();
+
+        let mut add = |id: &str, user: &str, state: &str, created_at: i64| {
+            let ended_at = if ACTIVE.contains(state) {
+                None
+            } else {
+                Some(created_at + 5)
+            };
+            ins_run
+                .execute(params![id, user, AGENT_ID, state, created_at, ended_at])
+                .unwrap();
+            ins_ev.execute(params![id, user, 0i64, created_at]).unwrap();
+            ins_ev
+                .execute(params![id, user, 1i64, created_at + 1])
+                .unwrap();
+        };
+
+        // User A: 198 newer runs (2 active), 5 tied exactly at boundary ts=5000 (1 active, 4 ended),
+        // and 20 older runs (2 active: queued, needs-input).
+        for i in 0..198 {
+            let state = match i {
+                10 => "queued",
+                50 => "running",
+                _ => "done",
+            };
+            add(&format!("a-new-{i:03}"), A, state, 10_000 + i);
+        }
+        for i in 0..5 {
+            let state = if i == 2 { "needs-input" } else { "failed" };
+            add(&format!("a-tie-{i}"), A, state, 5_000);
+        }
+        for i in 0..20 {
+            let state = match i {
+                3 => "queued",
+                11 => "needs-input",
+                _ => "cancelled",
+            };
+            add(&format!("a-old-{i:02}"), A, state, 1_000 + i);
+        }
+
+        // User B: 200 strictly newer runs (so ties at ts=4000 have newer_count == 200 -> deleted
+        // unless active!), plus 10 older runs.
+        for i in 0..200 {
+            let state = if i == 0 { "running" } else { "done" };
+            add(&format!("b-new-{i:03}"), B, state, 20_000 + i);
+        }
+        for i in 0..4 {
+            let state = if i == 1 { "running" } else { "interrupted" };
+            add(&format!("b-tie-{i}"), B, state, 4_000);
+        }
+        for i in 0..10 {
+            let state = if i == 5 { "queued" } else { "done" };
+            add(&format!("b-old-{i:02}"), B, state, 500 + i);
+        }
+
+        drop(ins_run);
+        drop(ins_ev);
+        tx.commit().unwrap();
+    }
+
+    let before_db = dir.path().join("before.db");
+    let after_db = dir.path().join("after.db");
+    std::fs::copy(&template, &before_db).unwrap();
+    std::fs::copy(&template, &after_db).unwrap();
+
+    let now = KEEP_FEED_MS + 100_000;
+    {
+        let mut c = Connection::open(&before_db).unwrap();
+        old_correlated_prune(&mut c, now);
+    }
+    {
+        let s = Store::open_file(&after_db).unwrap();
+        s.prune(now).unwrap();
+    }
+
+    let (b_runs, b_events, b_feed) = snapshot_ids(&before_db);
+    let (a_runs, a_events, a_feed) = snapshot_ids(&after_db);
+    assert_eq!(
+        a_runs, b_runs,
+        "kept run IDs must match correlated subquery"
+    );
+    assert_eq!(
+        a_events, b_events,
+        "kept run_events must match correlated subquery"
+    );
+    assert_eq!(a_feed, b_feed);
+
+    // Sanity check boundary semantics explicitly:
+    // User A ties at ts=5000 have 198 strictly newer rows -> ALL 5 kept.
+    for i in 0..5 {
+        assert!(a_runs.contains(&format!("a-tie-{i}")));
+    }
+    // User B ties at ts=4000 have 200 strictly newer rows -> active b-tie-1 kept, ended ones deleted.
+    assert!(a_runs.contains(&"b-tie-1".to_string()));
+    for i in [0, 2, 3] {
+        assert!(!a_runs.contains(&format!("b-tie-{i}")));
+    }
+}
+
+#[test]
+fn prune_2000_runs_speed_and_eqp() {
+    let dir = tempfile::tempdir().unwrap();
+    let template = dir.path().join("template.db");
+    {
+        let s = Store::open_file(&template).unwrap();
+        let c = s.conn.lock().unwrap();
+        let tx = c.unchecked_transaction().unwrap();
+        let mut ins_run = tx
+            .prepare(
+                "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at,ended_at,tokens_in,tokens_out) \
+                 VALUES(?1,?2,?3,'manual','task','done','brief','t',?4,?5,10,20)",
+            )
+            .unwrap();
+        let mut ins_ev = tx
+            .prepare(
+                "INSERT INTO run_events(run_id,user_id,seq,at,event) \
+                 VALUES(?1,?2,?3,?4,'step.completed')",
+            )
+            .unwrap();
+        let mut ins_feed = tx
+            .prepare(
+                "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json,approval_id) \
+                 VALUES(?1,?2,?3,'update','brief',?4,'old','{}',?5)",
+            )
+            .unwrap();
+        for i in 0..2_000i64 {
+            let id = format!("r-{i:04}");
+            let ts = 1_000_000 + (i / 2) * 2; // include pairs of ties
+            ins_run
+                .execute(params![id, A, AGENT_ID, ts, ts + 100])
+                .unwrap();
+            ins_ev.execute(params![id, A, 0i64, ts]).unwrap();
+            ins_ev.execute(params![id, A, 1i64, ts + 1]).unwrap();
+            if i < 100 {
+                ins_feed
+                    .execute(params![
+                        format!("f-{i:03}"),
+                        A,
+                        id,
+                        i,
+                        Some(format!("ap-{i}"))
+                    ])
+                    .unwrap();
+            }
+        }
+        drop(ins_run);
+        drop(ins_ev);
+        drop(ins_feed);
+        tx.commit().unwrap();
+    }
+
+    let now = KEEP_FEED_MS + 10_000;
+    for rep in 1..=3 {
+        let before_db = dir.path().join(format!("before-{rep}.db"));
+        let after_db = dir.path().join(format!("after-{rep}.db"));
+        std::fs::copy(&template, &before_db).unwrap();
+        std::fs::copy(&template, &after_db).unwrap();
+
+        let t_before = {
+            let mut c = Connection::open(&before_db).unwrap();
+            let start = std::time::Instant::now();
+            old_correlated_prune(&mut c, now);
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+
+        let t_after = {
+            let s = Store::open_file(&after_db).unwrap();
+            let start = std::time::Instant::now();
+            s.prune(now).unwrap();
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+
+        let (b_runs, b_events, b_feed) = snapshot_ids(&before_db);
+        let (a_runs, a_events, a_feed) = snapshot_ids(&after_db);
+        assert_eq!(a_runs, b_runs);
+        assert_eq!(a_events, b_events);
+        assert_eq!(a_feed, b_feed);
+        assert_eq!(a_runs.len(), 200);
+        assert_eq!(a_events.len(), 400);
+        assert_eq!(a_feed, 0);
+
+        let speedup = t_before / t_after.max(0.001);
+        println!("BEFORE_MS_RUN{rep}={t_before:.2} AFTER_MS_RUN{rep}={t_after:.2} SPEEDUP_RUN{rep}={speedup:.1}x");
+        assert!(
+            t_after < 100.0,
+            "PRUNE_MS_RUN{rep}={t_after:.2} exceeded 100 ms"
+        );
+    }
+
+    // Verify EXPLAIN QUERY PLAN for tokens_since and new indexes on the live schema.
+    let s = Store::open_file(&template).unwrap();
+    let c = s.conn.lock().unwrap();
+    let global_eqp = eqp_lines(
+        &c,
+        "SELECT COALESCE(SUM(tokens_in+tokens_out),0) FROM runs WHERE created_at>=1000000",
+    );
+    let user_eqp = eqp_lines(
+        &c,
+        "SELECT COALESCE(SUM(tokens_in+tokens_out),0) FROM runs WHERE user_id='qa-user-a' AND created_at>=1000000",
+    );
+    let prune_eqp = eqp_lines(
+        &c,
+        &format!(
+            "SELECT id FROM (SELECT id, state, RANK() OVER (PARTITION BY user_id ORDER BY created_at DESC) - 1 AS newer_count FROM runs) WHERE state NOT IN {ACTIVE} AND newer_count >= 200"
+        ),
+    );
+    let feed_created_eqp = eqp_lines(&c, "DELETE FROM feed_items WHERE created_at<100");
+    let feed_approval_eqp = eqp_lines(
+        &c,
+        "SELECT id, body_json FROM feed_items WHERE user_id='qa-user-a' AND approval_id='ap-1' LIMIT 1",
+    );
+    println!("EQP_AGENTS_TOKENS_GLOBAL={global_eqp:?}");
+    println!("EQP_AGENTS_TOKENS_USER={user_eqp:?}");
+    println!("EQP_AGENTS_PRUNE={prune_eqp:?}");
+    println!("EQP_AGENTS_FEED_CREATED={feed_created_eqp:?}");
+    println!("EQP_AGENTS_FEED_APPROVAL={feed_approval_eqp:?}");
+
+    assert!(
+        global_eqp.iter().any(|l| l.contains("COVERING INDEX")),
+        "global tokens_since must use covering index: {global_eqp:?}"
+    );
+    assert!(
+        !global_eqp.iter().any(|l| l.contains("SCAN runs")),
+        "global tokens_since must not scan runs: {global_eqp:?}"
+    );
+    assert!(
+        user_eqp.iter().any(|l| l.contains("COVERING INDEX")),
+        "per-user tokens_since must use covering index: {user_eqp:?}"
+    );
+    assert!(
+        !user_eqp.iter().any(|l| l.contains("SCAN runs")),
+        "per-user tokens_since must not scan runs: {user_eqp:?}"
+    );
+    assert!(
+        !prune_eqp.iter().any(|l| l.contains("TEMP B-TREE")),
+        "prune query must not use TEMP B-TREE: {prune_eqp:?}"
+    );
+}
