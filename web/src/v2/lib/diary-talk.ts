@@ -18,7 +18,8 @@ const MARKER = /^\s*<!--\s*xid:([0-9a-fA-F-]+)\s*-->\s*$/;
 const TIME = /^#{2,3} (\d{1,2}:\d{2})(?:\s*[—–-]\s*(.*?))?\s*$/;
 const ADDED = /^Added [A-Z][a-z]+ \d{1,2}, \d{4}$/;
 const ME = '**Me:**';
-const HIS = ['**Assistant:**', '**Claude:**', '**Novie:**'];
+const OLD_HIS = ['**Assistant:**', '**Claude:**'];
+const NOVIE = '**Novie:**';
 /** Old days have a part of the day where new ones have the time. It is shown as it stands; no time is made up for it. */
 const PART = /^### (?:Morning|Noon|Afternoon|Evening|Night)(?:\s*[—–-].*)?\s*$/i;
 
@@ -34,15 +35,24 @@ export function plainEntryText(text: string): string {
 export function readDay(text: string): DayEntry[] {
   const out: DayEntry[] = [];
   let time: string | null = null, topic = '', added: string | null = null;
-  let part: 'page' | 'me' | 'his' = 'page';
-  let page: string[] = [], me: string[] = [], his: string[] = [], block: string[] = [], old = false;
+  let part: 'page' | 'talk' = 'page';
+  let page: string[] = [], me: string[] = [], rest: string[] = [], block: string[] = [];
   const flush = (xid: string | null) => {
     const free = page.join('\n').trim();
     if (free) out.push({ kind: 'page', xid: null, time, topic, added, words: free, summary: '', block: '' });
-    // One space after the label and the empty line under his words are the file's; every other blank is his.
-    const words = me.join('\n').replace(/\n$/, ''), summary = his.join('\n').trim();
-    if (part !== 'page' && (words.trim() || summary || xid)) out.push({ kind: 'talk', xid, time, topic, added, words: plainEntryText(words), summary: plainEntryText(summary), block: xid && !old ? block.join('\n').trim() : '' });
-    page = []; me = []; his = []; block = []; part = 'page'; old = false;
+    if (part === 'talk') {
+      // A release before `**Novie:**` did not escape that line in his words, and always wrote an older label:
+      // split on the first `**Assistant:**`/`**Claude:**`, falling back to `**Novie:**` only when neither is present.
+      const legacy = rest.findIndex((l) => OLD_HIS.some((h) => l.startsWith(h)));
+      const at = legacy >= 0 ? legacy : rest.findIndex((l) => l.startsWith(NOVIE));
+      const label = at >= 0 ? (legacy >= 0 ? OLD_HIS.find((h) => rest[at]!.startsWith(h))! : NOVIE) : null;
+      const old = label === '**Claude:**';
+      // One space after the label and the empty line under his words are the file's; every other blank is his.
+      const words = (at >= 0 ? [...me, ...rest.slice(0, at)] : [...me, ...rest]).join('\n').replace(/\n$/, '');
+      const summary = label ? [rest[at]!.slice(label.length).trimStart(), ...rest.slice(at + 1)].join('\n').trim() : '';
+      if (words.trim() || summary || xid) out.push({ kind: 'talk', xid, time, topic, added, words: plainEntryText(words), summary: plainEntryText(summary), block: xid && !old ? block.join('\n').trim() : '' });
+    }
+    page = []; me = []; rest = []; block = []; part = 'page';
   };
   const lines = text.split('\n');
   /** Any heading with his label right under it is one of the file's own (his own headings are escaped in there). */
@@ -55,11 +65,9 @@ export function readDay(text: string): DayEntry[] {
     if (head) { flush(null); time = head[1]!; topic = head[2] ?? ''; added = ADDED.test(topic) ? dateInText(topic) : null; if (added) topic = ''; continue; }
     if (PART.test(line) || (/^### \S/.test(line) && heads(i))) { flush(null); time = null; added = null; topic = line.slice(4).trim(); continue; }
     if (/^#{1,2} /.test(line) && dateInText(line)) { flush(null); time = null; topic = ''; added = null; continue; }
-    if (line.startsWith(ME)) { flush(null); part = 'me'; me.push(line.slice(ME.length).replace(/^[ \t]/, '')); block.push(raw); continue; }
-    if (part !== 'page') block.push(raw);
-    const label = part === 'me' ? HIS.find((l) => line.startsWith(l)) : undefined;
-    if (label) { part = 'his'; old = label === '**Claude:**'; his.push(line.slice(label.length).trimStart()); continue; }
-    (part === 'me' ? me : part === 'his' ? his : page).push(line);
+    if (line.startsWith(ME)) { flush(null); part = 'talk'; me.push(line.slice(ME.length).replace(/^[ \t]/, '')); block.push(raw); continue; }
+    if (part === 'talk') { block.push(raw); rest.push(line); continue; }
+    page.push(line);
   }
   flush(null);
   return out;
