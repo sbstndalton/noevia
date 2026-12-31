@@ -19,6 +19,7 @@ pub mod attention;
 pub mod cost_model;
 pub mod decide_speak;
 pub mod decider;
+pub mod duet_task_contract;
 pub mod gate_adapter;
 pub mod handover;
 pub mod memory_identity;
