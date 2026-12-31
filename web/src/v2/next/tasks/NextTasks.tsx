@@ -377,7 +377,7 @@ function Inside({ id, her, tab, store, state, versions }: { id: string; her: Nov
             )}</p>
           )}
           {asks && <Asked task={it} store={store} lost={state.lost} />}
-          {/* When turning versions on against a real door, verify once that /api/novie-tab/made?made=<id> still serves older-version files. */}
+          {/* When turning versions on against a real door, verify once that the made-file route still serves older-version files. */}
           {state.versionsOn && (
             <TaskVersionsSection
               taskId={id}
