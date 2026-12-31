@@ -189,7 +189,7 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
 .nxt-em[data-state="done"] { color: var(--text-muted); }
 .nxt-line { margin: 0 0 12px; text-shadow: var(--nx-text-halo); }
 .nxt-later { margin: 0 0 12px; color: var(--text-muted); font-size: 0.875rem; text-shadow: var(--nx-text-halo); }
-.nxt-no-line { width: 100%; max-width: var(--prose-max); margin: 0 auto 8px; padding-inline: 16px; }
+.nxt-no-line { margin: 0; padding: 0 10px 4px; color: var(--text-muted); font-size: 0.875rem; line-height: 1.4; }
 .nxt-line-why { margin: 2px 0 6px; color: var(--text-muted); font-size: 0.875rem; line-height: 1.4; }
 .nxt-acts {
   display: flex;

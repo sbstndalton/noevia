@@ -83,3 +83,26 @@ test('Sky wiring passes active task row step and only he presses Done on ready t
     tab.close();
   });
 });
+
+test('no-waiting-line note sits inside frosted .nx-box so it cannot overlap scrolled cards (tasks-small.png)', async () => {
+  await withDom(server, answers(), async (d) => {
+    const m = madeUp();
+    m.its.add('Compare two backup plans');
+    m.hers.is('Compare two backup plans', 'working');
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const { NextTasks } = await d.ssr('/src/v2/next/tasks/NextTasks.tsx');
+    const tab = new NovieTab('u1', m.deps);
+    await tab.open();
+    await tick(20);
+    await d.mount(d.React.createElement(NextTasks, { tab }));
+    await settle(d);
+    await d.setValue(d.q('textarea'), 'Find a quiet train to the coast in March');
+    await d.click(d.q('[data-task-send]'));
+    await settle(d);
+    const note = d.q('[data-task-no-line]');
+    const box = d.q('.nx-box[data-task-box="new"]');
+    assert.ok(note, 'no-line note is still shown honestly');
+    assert.ok(box && box.contains(note), 'no-line note must render inside .nx-box, never floating over scrolled cards');
+    tab.close();
+  });
+});

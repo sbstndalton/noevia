@@ -1,7 +1,7 @@
 // Tasks in the new front end (concept port of noevia.html v61: `board`, `row`, `inside`):
 // concept markup, sizes, glass cards, state washes and multi-column desktop grid connected to the real store.
 // Logic for questions, cards, Stop and data stays untouched in data/novie-tasks.ts and surfaces/NovieTasks.tsx.
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Chip } from './Chip';
 import { asksNow, asksToRun, findTasks, groupOf, type NovieTasksStore, type Task, type TaskHelp, type TaskLineQueue, type TaskRow, type TasksState, type TaskStep, type TaskTold } from '../../data/novie-tasks';
 import { realFileDeps, type FileDeps } from '../../data/novie-files';
@@ -114,12 +114,26 @@ export function NextTasks({ id, tab: given, fileDeps, hearDeps }: { id?: string;
               {it && id && <AskAboveBox key={id} state={her.card && her.card.task !== id ? { ...her, card: null } : her} tab={tab} stop={it.can.stop ? { off: store.busy('stop', id) || it.stopping, under: store.busy('stop', id) || it.stopping, go: () => store.stop(id), why: state.why[id] && state.why[id] !== 'line_full' ? t(`novie.task.why.${state.why[id]}`) : null } : null} />}
               {it && id
               ? <Foot key={id} it={it} id={id} cardHere={her.card?.task === id} tab={tab} store={store} state={state} bags={bags} hearDeps={hearDeps} t={t} />
-              : <>
-                {state.why[''] === 'one_at_a_time' && !state.line && <p className="nxt-later nxt-no-line" data-task-no-line="">{t('nextTasks.noLine')}</p>}
-                {state.why[''] === 'line_full' && <p role="alert" className="nxt-later nxt-no-line" data-task-line-full="">{t('nextTasks.line.full', { max: String(state.line?.max ?? 20) })}</p>}
-                {state.line && state.list?.rows.some((r) => r.state === 'working') && !state.why[''] && <p className="nxt-later nxt-no-line" data-task-adds-line="">{t('nextTasks.line.adds')}</p>}
-                <NextTaskBox floor tab={tab} store={store} state={state.why[''] === 'line_full' ? { ...state, why: Object.fromEntries(Object.entries(state.why).filter(([k]) => k !== '')) } : state} name="" mode="add" placeholder={t('nextTasks.add')} busy={store.busy('add')} bags={bags} hearDeps={hearDeps} send={(text, files, onRefuseFiles) => store.add(text, files, onRefuseFiles)} />
-              </>}</div>}
+              : <NextTaskBox
+                floor
+                tab={tab}
+                store={store}
+                state={state.why[''] === 'line_full' ? { ...state, why: Object.fromEntries(Object.entries(state.why).filter(([k]) => k !== '')) } : state}
+                name=""
+                mode="add"
+                placeholder={t('nextTasks.add')}
+                busy={store.busy('add')}
+                bags={bags}
+                hearDeps={hearDeps}
+                aboveNotes={
+                  <>
+                    {state.why[''] === 'one_at_a_time' && !state.line && <p className="nxt-no-line" data-task-no-line="">{t('nextTasks.noLine')}</p>}
+                    {state.why[''] === 'line_full' && <p role="alert" className="nxt-no-line" data-task-line-full="">{t('nextTasks.line.full', { max: String(state.line?.max ?? 20) })}</p>}
+                    {state.line && state.list?.rows.some((r) => r.state === 'working') && !state.why[''] && <p className="nxt-no-line" data-task-adds-line="">{t('nextTasks.line.adds')}</p>}
+                  </>
+                }
+                send={(text, files, onRefuseFiles) => store.add(text, files, onRefuseFiles)}
+              />}</div>}
           </>
           : <Closed her={her} tab={tab} state={state} />}
       </div>
@@ -535,10 +549,10 @@ const HEAR_WHY_KEY = {
 const clockOf = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** Tasks box with speaking enabled wherever `novieHears` is on, and files enabled only when `GET /tasks` advertises `files` (never during `tell`). */
-function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, cardHere = false, hidden = false, floor, maxBytes, busy, bags, hearDeps, send }: {
+function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, cardHere = false, hidden = false, floor, maxBytes, busy, bags, hearDeps, aboveNotes, send }: {
   tab: NovieTab; store: NovieTasksStore; state: TasksState; name: string; mode: 'add' | 'reply' | 'answer' | 'tell';
   placeholder: string; asks?: number | null; cardHere?: boolean; hidden?: boolean; floor?: boolean; maxBytes?: number; busy: boolean;
-  bags: TaskFileBags; hearDeps?: HearDeps; send: (text: string, files?: string[], onRefuseFiles?: (spent: boolean) => void) => void;
+  bags: TaskFileBags; hearDeps?: HearDeps; aboveNotes?: ReactNode; send: (text: string, files?: string[], onRefuseFiles?: (spent: boolean) => void) => void;
 }) {
   const t = useT();
   const locale = t.locale;
@@ -572,6 +586,7 @@ function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, 
 
   const above = (
     <>
+      {aboveNotes}
       {mayHear && (
         <>
           <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
