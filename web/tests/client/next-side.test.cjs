@@ -375,3 +375,20 @@ test('round1 items 3 & 11: SettingsSideBody searches keywords & admin switches, 
   assert.equal(checkItem3(placesSrc.replace('useServerSwitches(isAdmin)', '{ list: [] }')), false, 'planted fault: missing admin switch search must fail');
   assert.equal(checkItem11(barSrc.replace('closeSettingsPage();', "window.location.hash = '#/chat';"), cssSrc), false, 'planted fault: history-pushing Back must fail');
 });
+
+test('round1 items 10 & 6: NovieThingsRailRows gated on !locked; non-Novie agents accounts keep Agents, Tasks, Channels, Sessions + planted faults', () => {
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+
+  const checkItem10 = (s) => /\{!locked && <NovieThingsRailRows onNavigate=\{\(\) => onGo\?\.\(\)\} \/>\}/.test(s);
+  const checkItem6 = (ps, bs) => /id="agents" to="#\/agents"/.test(ps)
+    && /id="agents-tasks" icon="tasks" to="#\/agents\/tasks"/.test(ps)
+    && /<AgentsRecentSessions/.test(ps)
+    && /places\.agents \? \['novie' as const\] : \[\]/.test(bs)
+    && /case 'novie': return hers \? t\('shell\.mode\.novie'\) : surfaceLabel\(t, 'agents'\);/.test(bs);
+
+  assert.equal(checkItem10(placesSrc), true, 'NovieThingsRailRows renders only while unlocked');
+  assert.equal(checkItem6(placesSrc, barSrc), true, 'Non-Novie agents accounts retain Agents, Tasks, Channels, Sessions');
+  assert.equal(checkItem10(placesSrc.replace('{!locked && <NovieThingsRailRows', '{<NovieThingsRailRows')), false, 'planted fault: ungated NovieThingsRailRows must fail');
+  assert.equal(checkItem6(placesSrc, barSrc.replace(" : places.agents ? ['novie' as const] : []", ' : []')), false, 'planted fault: hiding Agents switcher icon must fail');
+});

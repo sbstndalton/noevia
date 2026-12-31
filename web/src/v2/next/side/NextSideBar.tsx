@@ -49,11 +49,11 @@ const PLACE_HASH: Record<Exclude<SidePlace, 'settings' | 'search'>, string> = {
 };
 const hashFor = (id: Exclude<SidePlace, 'settings' | 'search'>, hers: boolean): string => (id === 'code' && hers ? '#/agents/more/code' : PLACE_HASH[id]);
 
-export function placeHeading(place: SidePlace, t: ReturnType<typeof useT>): string {
+export function placeHeading(place: SidePlace, t: ReturnType<typeof useT>, hers = true): string {
   switch (place) {
     case 'diary': return surfaceLabel(t, 'diary');
     case 'chat': return t('next.bar.chat');
-    case 'novie': return t('shell.mode.novie');
+    case 'novie': return hers ? t('shell.mode.novie') : surfaceLabel(t, 'agents');
     case 'tasks': return t('next.bar.tasks');
     case 'code': return surfaceLabel(t, 'code');
     case 'settings': return t('common.settings');
@@ -79,7 +79,7 @@ export function NextSideBar({
   const t = useT();
   const session = useContext(SessionContext);
   const place = sidePlaceOf(page, sub, app, hers);
-  const heading = placeHeading(place, t);
+  const heading = placeHeading(place, t, hers);
   const [query, setQuery] = useState('');
   const [entering, setEntering] = useState(false);
   const prevPlace = useRef<SidePlace>(place);
@@ -112,7 +112,7 @@ export function NextSideBar({
   const switcherPlaces: Exclude<SidePlace, 'settings' | 'search'>[] = [
     'diary',
     'chat',
-    ...(hers ? ['novie' as const, 'tasks' as const] : []),
+    ...(hers ? ['novie' as const, 'tasks' as const] : places.agents ? ['novie' as const] : []),
     ...(places.code !== false ? ['code' as const] : []),
   ];
 
@@ -159,8 +159,8 @@ export function NextSideBar({
         {!phone && (
           <div className="nx-side-places" role="navigation" aria-label={t('shell.nav.main')}>
             {switcherPlaces.map((id) => {
-              const icon = PLACE_ICON[id];
-              const label = placeHeading(id, t);
+              const icon = id === 'novie' && !hers ? 'tasks' : PLACE_ICON[id];
+              const label = placeHeading(id, t, hers);
               const count =
                 id === 'tasks' && !locked && typeof tasksCount === 'number' && tasksCount > 0
                   ? tasksCount

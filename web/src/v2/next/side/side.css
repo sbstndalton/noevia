@@ -397,6 +397,19 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   color: var(--text);
 }
 
+/* Open Novie Things rows inside NovieSideBody (item 10): calm glass style, >= 44 px tall. */
+.nx-side-shell .nt-thing-rail-row {
+  min-height: 44px;
+  border-color: transparent;
+  border-radius: var(--nx-radius-chip);
+  padding: 6px 10px;
+}
+.nx-side-shell .nt-thing-rail-row[data-active] {
+  border-color: transparent;
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+}
+
 /* Task counts: small round badge pill as in the bar. Yellow only for needs, green only for ready, 0 = not rendered. */
 .nx-side-shell .nx-line > .nx-side-count {
   flex: 0 0 auto;

@@ -44,7 +44,7 @@ export function HerLines(props: HerLinesProps) {
 export function HerMenu({ menu, lines }: { menu: PhoneMenuState; lines: HerLinesProps }) {
   const t = useT();
   const place = sidePlaceOf(lines.page, lines.sub, lines.app, lines.hers);
-  const label = placeHeading(place, t);
+  const label = placeHeading(place, t, lines.hers);
   return (
     <div className="nx-menu" data-open={menu.open ? 'true' : undefined} data-next-menu="" data-side-place={place}>
       <div ref={menu.shade} className="nx-menu-veil" aria-hidden="true" onClick={() => menu.show(false)} />

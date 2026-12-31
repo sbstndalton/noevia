@@ -33,7 +33,9 @@ import { isFeaturePlace, switchesFor } from '../../lib/feature-places';
 import { adminKeywords, searchSettingsPages, SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, SETTINGS_KEYWORDS, withLocalWords, type AppearanceGroup, type SettingsGroupId, type SettingsPageName } from '../../lib/settings-search';
 import { useIsMobile } from '../../lib/use-mobile';
 import { CodeList } from '../../shell/CodeList';
+import { RECENT_RUNS, useRecentRuns } from '../../shell/agent-recent';
 import { useSubroute, type Surface } from '../../shell/routes';
+import { NovieThingsRailRows } from '../../surfaces/NovieThings';
 import { TASKS_SUB } from '../../shell/nav-list';
 import { selectSettingsPage, settingsSlug } from '../../shell/settings-nav';
 import { herState } from '../her-state';
@@ -313,6 +315,9 @@ export function ChatSideBody({ hers, page, sub, app, places, apps, query, onGo }
           <span className="nx-side-label">{allProjects ? t('rail.agent.showLessSessions') : t('shell.workspaces.noviesPlace.showMore')}</span>
         </button>
       )}
+      {!hers && places.agents && matchesQuery(surfaceLabel(t, 'agents'), query, t.locale) && (
+        <Row id="agents" to="#/agents" lit={page === 'agents' && !sub[0]} onGo={onGo}>{surfaceLabel(t, 'agents')}</Row>
+      )}
       {places.spaces && matchesQuery(surfaceLabel(t, 'spaces'), query, t.locale) && (
         <Row id="spaces" to="#/spaces" lit={on('spaces')} onGo={onGo}>{surfaceLabel(t, 'spaces')}</Row>
       )}
@@ -373,8 +378,49 @@ function UnlockedHerFoot() {
   return <div className="nx-menu-foot" data-next-menu-foot=""><b>{t(her)}</b></div>;
 }
 
-/** Novie place: Our talk, earlier talks, Channels, What she made, Her screen, Her place, What she's been doing (log), What opens her.
- *  LOCKED: ONLY names of places, NEVER channel names, talk titles, passkey counts, Live badge, or mood/state footer. */
+function AgentsRecentSessions({ activeRun, query, onGo }: { activeRun: string | null; query: string; onGo?: () => void }) {
+  const t = useT();
+  const recent = useRecentRuns();
+  const [showAll, setShowAll] = useState(false);
+  const filtered = useMemo(() => (recent ?? []).filter((r) => matchesQuery(r.title, query, t.locale)), [recent, query, t.locale]);
+  if (filtered.length === 0) return null;
+  const searching = Boolean(query.trim());
+  const visible = showAll || searching ? filtered : filtered.slice(0, RECENT_RUNS);
+  const hasMore = !searching && filtered.length > RECENT_RUNS;
+  return (
+    <section aria-label={t('rail.agent.sessions')} data-agent-recent="" data-agent-sessions="">
+      <h2 className="nx-cat">{t('rail.agent.sessions')}</h2>
+      {visible.map((r) => (
+        <Row
+          key={r.id}
+          id={`run:${r.id}`}
+          to={`#/agents/tasks/${encodeURIComponent(r.id)}`}
+          lit={activeRun === r.id}
+          small={r.createdAt ? shortAge(r.createdAt) : undefined}
+          onGo={onGo}
+        >
+          {r.title}
+        </Row>
+      ))}
+      {hasMore && (
+        <button
+          type="button"
+          className="nx-line nx-side-line nx-side-more"
+          data-next-line="sessions-more"
+          aria-expanded={showAll}
+          onClick={() => setShowAll((v) => !v)}
+        >
+          <span className="nx-side-lead" aria-hidden="true" />
+          <span className="nx-side-label">{showAll ? t('rail.agent.showLessSessions') : t('rail.agent.showAllSessions')}</span>
+        </button>
+      )}
+    </section>
+  );
+}
+
+/** Novie place: Our talk, open Things (NovieThingsRailRows), earlier talks, Channels, What she made, Her screen, Her place, What opens her.
+ *  Non-Novie agents accounts (!hers && places.agents): Tasks, Channels, Recent sessions (item 6).
+ *  LOCKED: ONLY names of places, NEVER channel names, talk titles, open things, passkey counts, Live badge, or mood/state footer. */
 export function NovieSideBody({ hers, locked, page, sub, app, places, query, onGo }: SidePlacesProps) {
   const t = useT();
   const { keys } = useHer();
@@ -382,11 +428,17 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
   const keep = (label: string) => matchesQuery(label, query, t.locale);
 
   if (!hers) {
+    if (!places.agents) return <div data-side-body="novie" />;
+    const activeChannel = page === 'agents' && sub[0] === 'channels' ? (sub[1] ?? '').toLowerCase() : null;
+    const activeRun = page === 'agents' && sub[0] === 'tasks' && sub[1] ? sub[1] : null;
     return (
-      <div data-side-body="novie">
-        {places.agents && keep(surfaceLabel(t, 'agents')) && (
-          <Row id="agents" to="#/agents" lit={page === 'agents'} onGo={onGo}>{surfaceLabel(t, 'agents')}</Row>
+      <div data-side-body="agents">
+        {keep(t('rail.agent.tasks')) && (
+          <Row id="agents-tasks" icon="tasks" to="#/agents/tasks" lit={page === 'agents' && sub[0] === 'tasks' && !activeRun} onGo={onGo}>{t('rail.agent.tasks')}</Row>
         )}
+        <h2 className="nx-cat">{t('next.menu.channels')}</h2>
+        <UnlockedChannels open={activeChannel} query={query} onGo={onGo} />
+        <AgentsRecentSessions activeRun={activeRun} query={query} onGo={onGo} />
       </div>
     );
   }
@@ -396,6 +448,7 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
       {keep(t('rail.hers.talk')) && (
         <Row id="our-talk" icon="chat" to="#/agents" lit={page === 'agents' && sub.length === 0} onGo={onGo}>{t('rail.hers.talk')}</Row>
       )}
+      {!locked && <NovieThingsRailRows onNavigate={() => onGo?.()} />}
       {!locked && <UnlockedEarlierTalks query={query} onGo={onGo} />}
       {keep(t('next.menu.earlierTalks')) && (
         <Row id="earlier" to={more('earlier')} lit={at === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
