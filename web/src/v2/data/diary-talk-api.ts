@@ -11,7 +11,7 @@ export type WordsAnswer =
   /** Nobody can say. The same id may be sent again at any time. */
   | { kind: 'unsure'; code: string };
 
-export interface TalkEvent { type: string; text?: string; part?: string; code?: string; reason?: string; by?: string; queued?: boolean; shortened?: boolean; edited?: boolean }
+export interface TalkEvent { type: string; text?: string; part?: string; code?: string; reason?: string; by?: string; queued?: boolean; shortened?: boolean; edited?: boolean; xid?: string }
 export interface AnswerRequest { exchangeId: string; entryDay: string; entryTime: string; message: string;
   /** Only listens to what runs, or gets what is finished; it never starts anything. */
   follow?: true }
@@ -23,6 +23,8 @@ export interface TalkApi {
   /** Throws `Refused` when the server says no before the first word; any other end without `done` is a broken line. */
   answer(m: AnswerRequest, signal: AbortSignal): AsyncGenerator<TalkEvent>;
   stop(m: { exchangeId: string; entryDay: string }): Promise<boolean>;
+  /** He is writing on: the next answer waits for him a little. */
+  typing(): Promise<void>;
   /** `all`: false when older ones of a long day may be missing here. */
   records(day: string): Promise<{ rows: unknown[]; all: boolean }>;
   text(day: string): Promise<string>;
@@ -92,6 +94,7 @@ export const talkApi: TalkApi = {
     if (!r.ok) throw new Refused(r.status, await codeOf(r));
     return (await r.json().catch(() => null) as { stopped?: unknown } | null)?.stopped === true;
   },
+  async typing() { await post('/api/chat', { spaceId: 'diary', save: 'words-first', typing: true }).catch(() => undefined); },
   async records(day) {
     const whole = await post('/api/chat', { spaceId: 'diary', save: 'words-first', entryDay: day, read: true });
     // Locked, too many requests, or the engine is being set up: the old address still gives the newest hundred.

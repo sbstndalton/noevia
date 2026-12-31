@@ -12,7 +12,7 @@ const hook = read('src/v2/data/use-chat.ts');
 test('a failed history load makes the bottom composer inert, so a typed message cannot be lost', () => {
   // The context meter and the composer (with its attachments, tools and mode chips) sit together inside the inert wrapper.
   // #311: a chat too long to save more of is blocked the same way.
-  assert.match(chat, /<div inert=\{chat\.historyFailed \|\| chat\.tooLong\}[^>]*>\s*<ContextMeter state=\{context\} \/><Composer onSend=\{send\} streaming=\{chat\.streaming\}[^\n]*\/>\s*<\/div>/);
+  assert.match(chat, /<div inert=\{chat\.historyFailed \|\| chat\.tooLong\}[^>]*>\s*<ContextMeter state=\{context\}[^>]*\/>\s*<Composer[^>]*onSend=\{send\} streaming=\{chat\.streaming\}[^\n]*\/>\s*<\/div>/);
 });
 
 test('the error that says why stays above the composer while the history has failed', () => {

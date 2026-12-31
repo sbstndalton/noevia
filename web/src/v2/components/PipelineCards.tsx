@@ -83,17 +83,19 @@ const PLAN_NAME = {
   goal: 'projects.pipe.goal', context: 'projects.plan.context', constraints: 'projects.pipe.rules', investigation: 'projects.plan.investigation', steps: 'projects.plan.steps', capabilities: 'projects.plan.capabilities',
   approval_boundaries: 'projects.plan.boundaries', verification: 'projects.plan.verification', completion: 'projects.plan.completion', non_goals: 'projects.plan.nonGoals',
 } as const satisfies Record<PlanField, string>;
+/** The plain name of a plan's field, or null for one this page doesn't know. */
+export const planFieldName = (name: string): (typeof PLAN_NAME)[PlanField] | null => (Object.hasOwn(PLAN_NAME, name) ? PLAN_NAME[name as PlanField] : null);
 /** A plan, every field of it, in full and as plain text. */
 export function PlanBody({ parts }: { parts: readonly PlanPart[] }) {
   const t = useT();
   const shown = (part: PlanPart, text: string) => showDirectionControls(part.field === 'capabilities' && KNOWN_ACTIONS.has(text as CodeAction) ? actionLabel(text as CodeAction) : text);
   return (
     <>
-      {parts.map((p) => {
+      {parts.map((p, at) => {
         const name = p.field ? t(PLAN_NAME[p.field]) : showDirectionControls(p.name);
         const items = p.items.map((x, i) => <li key={i} className="whitespace-pre-wrap break-words">{shown(p, x.text)}{x.doneWhen && <span className="block text-xs text-fg-muted">{t('projects.pipe.doneWhen', { text: showDirectionControls(x.doneWhen) })}</span>}</li>);
         return (
-          <div key={p.name} data-plan-field={p.name} className="flex min-w-0 flex-col gap-0.5">
+          <div key={`${at} ${p.name}`} data-plan-field={p.name} className="flex min-w-0 flex-col gap-0.5">
             {p.list ? <><p className="font-medium">{name}</p>{p.field === 'steps' ? <ol className="flex list-decimal flex-col gap-1 pl-5">{items}</ol> : <ul className="flex list-disc flex-col gap-0.5 pl-5">{items}</ul>}</>
               : <p className="whitespace-pre-wrap break-words"><strong className="font-medium">{name}</strong> {p.items.map((x) => shown(p, x.text)).join('')}</p>}
           </div>

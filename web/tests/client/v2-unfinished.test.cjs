@@ -114,7 +114,7 @@ test('rail, mobile tabs and route use the same visibility rules, and a hidden de
   const shell = read('shell', 'AppShell.tsx');
   assert.match(shell, /resolveSurface\(urlSurface, facts\)/);
   assert.match(read('shell', 'CommandPalette.tsx'), /filter\(\(id\) => surfaceVisible\(id, facts\)\)/, 'the search palette offers only the places this person can open');
-  assert.match(shell, /PHONE_TABS\.find\(\(m\) => m\.mode === mode\)!\)\.filter\(\(m\) => surfaceVisible\(m\.surface, facts\) \|\| \(keepsPlace && m\.mode === AGENT_MODE\)\)/);
+  assert.match(shell, /code: canOpenCode, diary: surfaceVisible\('diary', facts\)/, 'the bar and the menus get the same facts (nav-list.ts; its tests: v2-nav-list)');
   assert.match(shell, /window\.location\.replace\('#\/chat'\)/);
 });
 
@@ -396,12 +396,13 @@ test('parseAutotune reads the classic job shape: models, steps under phases, oth
 });
 
 test('Auto-tune status words: passed = Finished, interrupted = Interrupted; another model\'s job is not shown as this one', () => {
-  const src = read('surfaces', 'Engine.tsx');
-  assert.match(src, /job\.status === 'passed'[^?]*\? t\('engine\.tune\.finished'\)/);
-  assert.match(src, /'interrupted' \? t\('engine\.tune\.interrupted'\)/);
-  assert.match(src, /m\.model === model \|\| m\.base === model/);
-  assert.match(src, /engine\.tune\.otherModel/);
-  assert.match(src, /<RealAutoTune key=\{model\}/, 'a late model change re-reads');
+  const engineSrc = read('surfaces', 'Engine.tsx');
+  const tuneSrc = read('surfaces', 'EngineAutoTune.tsx');
+  assert.match(tuneSrc, /status === 'passed'[\s\S]*?t\('engine\.tune\.finished'\)/);
+  assert.match(tuneSrc, /'interrupted'[\s\S]*?t\('engine\.tune\.interrupted'\)/);
+  assert.match(tuneSrc, /m\.model === model \|\| m\.base === model/);
+  assert.match(tuneSrc, /engine\.tune\.otherModel/);
+  assert.match(engineSrc, /<RealAutoTune key=\{model\}/, 'a late model change re-reads');
 });
 
 test('a failed poll keeps the last good data and retries; an access error does not retry', () => {
@@ -413,11 +414,12 @@ test('a failed poll keeps the last good data and retries; an access error does n
   assert.match(poll, /code === 401 \|\| code === 403\) return/, 'an access error does not retry');
 });
 
-test('Cancel download is disabled while a cancel is in flight; job errors go through plainError; Diary clears its error per month', () => {
+test('Cancel download is disabled while a cancel is in flight; job errors go through plainError or plain copy; Diary clears its error per month', () => {
   const src = read('surfaces', 'Engine.tsx');
+  const tuneSrc = read('surfaces', 'EngineAutoTune.tsx');
   assert.match(src, /disabled=\{cancelling !== null\}/);
-  assert.match(src, /plainError\(new Error\(j\.error\)/);
-  assert.match(src, /plainError\(new Error\(job\.error\)/);
+  assert.match(src, /plainError\(new Error\(j\.error\)|t\(downloadErrorKey\(j\.error\)\)/);
+  assert.match(tuneSrc, /t\('engine\.tune\.problem'\)/);
   assert.match(read('surfaces', 'Diary.tsx'), /setDays\(null\);\s*setMonthError\(''\);/, 'a month change clears only the month error, not the month-list error');
 });
 

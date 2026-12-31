@@ -147,6 +147,20 @@ test('Settings > Agent: where the server reports no agent, no sentence stands ab
   });
 });
 
+test('Settings > Agent: where the tab is Novie, this is the way to the tasks of Noevia\'s own agents; elsewhere there is no such row', async () => {
+  for (const [novieTab, status] of [[true, 404], [true, 200], [false, 200]]) {
+    const handler = (p) => (p === '/api/features' ? { flags: { agents: true, novieTab }, features: [] } : p.startsWith('/api/agents/') ? { runs: [], items: [] } : json({ schemaVersion: 1, available: true, state: 'idle', recent: [] }, status));
+    await withDom(server, { role: 'admin', handler }, async (d) => {
+      (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      const { AgentPane } = await d.ssr('/src/v2/shell/AgentPane.tsx'), { AgentsAvailabilityOverride: Said } = await d.ssr('/src/v2/data/agents-availability.tsx'), E = d.React.createElement;
+      await d.mount(E(Said, { value: { available: true, settled: true } }, E(AgentPane)));
+      if (!novieTab) { await d.waitFor(() => d.q('[data-agent-hint]')); await d.settle(200); assert.equal(!!d.q('[data-agent-earlier]'), false, 'no such row without Novie'); return; }
+      await d.click(await d.waitFor(() => d.q('[data-agent-earlier]'), { what: `the way there (${status})` }));
+      assert.equal(d.w.location.hash, '#/agents/tasks');
+    });
+  }
+});
+
 test('every class the Markdown renderer writes has a style in this app', () => {
   const css = read('src/v2/markdown.css');
   // md-h only names a heading; its look comes from h2 to h6.

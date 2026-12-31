@@ -22,7 +22,7 @@ const NOTE = 'The good day and the forgotten meal are probably the same thing: h
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 async function madeUpModel(t) {
-  const m = { fail: false };
+  const m = { fail: false, note: NOTE, notes: [] }; // `notes`: what each note was asked for with
   const server = http.createServer(async (req, res) => {
     let raw = ''; for await (const c of req) raw += c;
     const say = (body, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
@@ -30,7 +30,8 @@ async function madeUpModel(t) {
     const body = JSON.parse(raw);
     if (req.url.endsWith('/embeddings')) return say({ data: [].concat(body.input).map((text, index) => ({ index, embedding: [...crypto.createHash('sha512').update(text).digest()].map((b) => b / 255) })) });
     if (m.fail) return say({ error: 'made-up failure' }, 400);
-    const text = body.messages.at(-1).content.startsWith('A person wrote in their diary, and') ? NOTE : ANSWER;
+    const last = body.messages.at(-1).content, noted = last.startsWith('A person wrote in their diary, and'), text = noted ? m.note : ANSWER;
+    if (noted) m.notes.push(last);
     if (!body.stream) return say({ choices: [{ message: { content: text }, finish_reason: 'stop' }] });
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     for (const piece of text.match(/.{1,12}/gs)) res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: piece } }] })}\n\n`);
@@ -41,7 +42,7 @@ async function madeUpModel(t) {
 }
 async function freePort() { const s = http.createServer(); s.listen(0, '127.0.0.1'); await once(s, 'listening'); const { port } = s.address(); s.close(); await once(s, 'close'); return port; }
 
-const SKIP = { skip: PYTHON ? false : 'DIARY_SERVICE_PYTHON is not set', timeout: 110_000 };
+const SKIP = { skip: PYTHON ? false : 'DIARY_SERVICE_PYTHON is not set', timeout: 170_000 };
 const shape = (r) => r.events.filter((e) => !['status', 'delta', 'answer'].includes(e.type)).map((e) => e.part || e.type);
 
 /** The app's half and the service with the switches as they are live, for one made-up account on `storage`. */
@@ -117,10 +118,23 @@ for (const way of WAYS) test(`the Diary talk, from the app to the file and back,
   const files = fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
   assert.deepEqual(files.filter((f) => !f.startsWith(path.join(workspace.dir, 'diary-conversations') + path.sep) && fs.readFileSync(f).includes(ANSWER)), []);
   assert.equal(said().includes(ANSWER), false);
-  // Six at the same moment: every one is saved once, whatever the service had to refuse in between.
+  // There is nothing worth a note: an answer like any other, the record is finished, and the Diary has his words alone.
+  const quiet = crypto.randomUUID(); model.note = 'NO NOTE'; assert.deepEqual(shape(await ask({ exchangeId: quiet, entryDay, entryTime, message: 'rain all day' })), ['words', 'answered', 'summary', 'done']); model.note = NOTE;
+  const record = async (id) => (await ask({ entryDay, read: true })).refused.body.exchanges.find((e) => e.id === id);
+  assert.deepEqual([(await record(quiet)).summary, model.notes.filter((n) => n.includes('rain all day')).length], [{ state: 'saved', text: '', edited: false, none: true }, 1]);
+  assert.equal((await get(`/api/day?month=${month}`)).body.log.split(`**Me:** rain all day\n\n**Assistant:** \n\n<!-- xid:${quiet} -->`).length, 2);
+  // Six at the same moment: every one is saved once, whatever the service had to refuse in between. One is answered at once, the others wait for one answer together.
   const many = await Promise.all([1, 2, 3, 4, 5, 6].map(async (n) => { const id = crypto.randomUUID(); return [n, id, await ask({ exchangeId: id, entryDay, entryTime, message: `at once ${n}` })]; }));
-  assert.deepEqual(many.map(([, , r]) => shape(r)), many.map(() => ['words', 'answered', 'summary', 'done']), JSON.stringify(many.map(([, , r]) => r.events.at(-2))));
+  const alone = many.filter(([, , r]) => shape(r).includes('answered')), waited = many.filter((x) => !alone.includes(x));
+  assert.deepEqual([alone.map(([, , r]) => shape(r)), waited.map(([, , r]) => shape(r)), waited.length > 1], [alone.map(() => ['words', 'answered', 'summary', 'done']), waited.map(() => ['words', 'waiting', 'done']), true], JSON.stringify(many.map(([, , r]) => r.events.at(-2))));
+  let rows = []; for (let i = 0; i < 160; i++) { rows = await Promise.all(waited.map(([, id]) => record(id))); if (rows.every((e) => e.answer.state === 'with' || e.summary.state === 'saved')) break; await sleep(500); }
+  // The one that has the answer for the most of them, and what its note was made from.
+  const of = (e) => rows.filter((o) => o.answer.state === 'with' && o.answer.id === e.id), lead = rows.filter((e) => e.answer.state === 'complete').sort((a, b) => of(b).length - of(a).length)[0];
+  assert.ok(lead && of(lead).length > 0 && rows.every((e) => e.answer.state === 'complete' || rows.some((o) => o.id === e.answer.id && o.answer.state === 'complete')), JSON.stringify(rows.map((e) => [e.id, e.answer, e.summary])));
+  const together = [...of(lead), lead], told = model.notes.find((n) => n.includes(`> ${lead.message}`));
+  assert.ok(told && together.every((e) => told.includes(`> ${e.message}`)) && told.includes(`[Message ${together.length} of ${together.length}, written `), `THE NOTE KNOWS ONLY SOME OF THEM\n${(told || '').slice(-900)}`);
   const after = (await get(`/api/day?month=${month}`)).body.log; assert.deepEqual(many.map(([n]) => after.split(`at once ${n}\n`).length), many.map(() => 2));
+  for (const e of rows) assert.equal(after.includes(`**Me:** ${e.message}\n\n**Assistant:** ${NOTE}\n\n<!-- xid:${e.id} -->`), e.answer.state === 'complete', 'one note for each answer, under its newest message');
   // Taken off the list: the page of before reads his words and the summaries from the file, and the old way of writing goes on.
   process.env.NOEVIA_DIARY_TALK = OTHER; assert.equal((await ask({ entryDay, read: true })).refused.body.code, 'off');
   const old = (await get(`/api/day?month=${month}`)).body.log; assert.equal(old, after); assert.ok(old.includes(`**Me:** ${texts[0]}\n\n**Assistant:** ${NOTE}`));

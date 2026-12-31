@@ -104,7 +104,7 @@ impl Harness {
             .header("content-length", body.len().to_string())
             .header(
                 "cookie",
-                format!("cowork_session={SESSION}; cowork_csrf={CSRF}"),
+                format!("__Host-noevia_session={SESSION}; __Host-noevia_csrf={CSRF}"),
             );
         if method != "GET" {
             request = request

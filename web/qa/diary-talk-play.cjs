@@ -18,9 +18,11 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
  *   {busy:promise} until then the model works for somebody else, said again and again; with {fail:{code:'busyModel'}} it never gets free. {recordSays:false}: the record doesn't say so while it lasts; {every:ms} how often it is said; {taken:code|''} the status said once the model has taken the request;
  *   {summary:'…'|null} null: it fails; {cut:'words'|'saved'|'answer'} the line breaks before the words are saved (and they are lost with it), right after them, or in the middle of the answer;
  *   {hold:{words,answer,summary}} promises to wait for.
+ * What is sent while an answer is being written waits, as on the server (core/server/diary-mailbox.cjs): saved, its line ends, and once it has been quiet for `quiet` ms
+ * the newest of them is answered for all. A step with {again:true} beside `fail`: the server says that it tries again by itself.
  */
-function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = {}, slow = 0 } = {}) {
-  const st = { first, why, wordsRoute, days, records: new Map(), next: [], asked: [], writes: [], refuseReads: null, slow };
+function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = {}, slow = 0, quiet = 60 } = {}) {
+  const st = { typing: 0, first, why, wordsRoute, days, records: new Map(), next: [], asked: [], writes: [], refuseReads: null, slow };
   const runs = new Map();
   const entry = (id) => { for (const day of Object.keys(st.days)) { const e = st.days[day].find((x) => x.xid === id); if (e) return e; } return null; };
   const fileOf = (day) => {
@@ -32,11 +34,40 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
 
   const rows = (day) => structuredClone([...st.records.values()].filter((r) => r.day === day));
 
-  function start(b, step) {
+  const waiting = () => [...st.records.values()].filter((r) => r.answer.state === 'waiting').sort((a, b) => a.startedAt - b.startedAt);
+  const answering = () => [...runs].some(([id, r]) => !r.done && !r.answered && st.records.get(id)?.answer.state === 'running');
+  let begins = [], timer = null, last = 0;
+  /** The next answer, for all that wait. */
+  function next() {
+    clearTimeout(timer);
+    if (answering() || !waiting().length) return;
+    timer = setTimeout(() => {
+      if (answering()) return;
+      const all = waiting(), lead = all.at(-1);
+      if (!lead) return;
+      for (const r of all) if (r !== lead) r.answer = { state: 'waiting', with: lead.id };
+      lead.answer = { state: 'none' };
+      start({ exchangeId: lead.id, entryDay: lead.day, entryTime: lead.entryTime, message: lead.message }, st.next.shift() ?? {}, all.filter((r) => r !== lead));
+      for (const tell of begins.splice(0)) tell();
+    }, waiting().length > 1 ? quiet : 0);
+    timer.unref?.();
+  }
+  function put(b) {
+    last = Math.max(last + 1, Date.now());
+    st.records.set(b.exchangeId, { id: b.exchangeId, day: b.entryDay, kind: 'capture', save: 'words-first', state: 'waiting', message: b.message, entryTime: b.entryTime, startedAt: st.records.get(b.exchangeId)?.startedAt ?? last, words: { state: 'saved' }, answer: { state: 'waiting' }, summary: { state: 'none' }, content: '' });
+    if (!entry(b.exchangeId)) {
+      const on = b.entryTime.slice(0, 10);
+      (st.days[b.entryDay] ??= []).push({ xid: b.exchangeId, time: b.entryTime.slice(11, 16), added: on === b.entryDay ? null : on, me: b.message, assistant: '' });
+      st.writes.push({ id: b.exchangeId, day: b.entryDay, me: b.message });
+    }
+    next();
+  }
+
+  function start(b, step, others = []) {
     const run = { events: [], done: false, cut: null, wake: [], stop: false, stopped: null };
     run.stopped = new Promise((r) => { run.end = () => { run.stop = true; r(); }; });
     const say = (ev) => { run.events.push(ev); for (const w of run.wake.splice(0)) w(); };
-    const rec = st.records.get(b.exchangeId) ?? { id: b.exchangeId, day: b.entryDay, kind: 'capture', save: 'words-first', message: b.message, entryTime: b.entryTime, startedAt: Date.now(), words: { state: 'pending' }, answer: { state: 'none' }, summary: { state: 'none' }, content: '' };
+    const rec = st.records.get(b.exchangeId) ?? { id: b.exchangeId, day: b.entryDay, kind: 'capture', save: 'words-first', message: b.message, entryTime: b.entryTime, startedAt: (last = Math.max(last + 1, Date.now())), words: { state: 'pending' }, answer: { state: 'none' }, summary: { state: 'none' }, content: '' };
     runs.set(b.exchangeId, run);
     /** The words never got into the file: the server finds out at a later step. */
     const never = () => { st.days[rec.day] = (st.days[rec.day] ?? []).filter((e) => e.xid !== rec.id); st.writes = st.writes.filter((w) => w.id !== rec.id); rec.words = { state: 'failed', code: 'notSaved' }; if (rec.answer.state === 'running') rec.answer = { state: 'failed', code: 'notSaved' }; };
@@ -60,7 +91,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
       if (rec.answer.state !== 'complete') {
         rec.answer = { state: 'running' }; rec.content = '';
         // The words as they stand in the file now, and the talk before them from the records.
-        st.asked.push({ id: rec.id, words: entry(rec.id)?.me ?? rec.message, history: [...st.records.values()].filter((r) => r.id !== rec.id && r.day === rec.day && r.answer.state === 'complete').slice(-8).map((r) => r.message) });
+        st.asked.push({ id: rec.id, ...(others.length ? { with: others.map((r) => r.id) } : {}), words: entry(rec.id)?.me ?? rec.message, history: [...st.records.values()].filter((r) => r.id !== rec.id && r.day === rec.day && r.answer.state === 'complete').slice(-8).map((r) => r.message) });
         if (step.notSaved === 'answer') { never(); say({ type: 'answer_failed', code: 'notSaved', text: 'x' }); return; }
         if (step.busy) {
           let free = false; void Promise.resolve(step.busy).then(() => { free = true; });
@@ -70,7 +101,7 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
           if (step.taken !== undefined && !run.stop) say({ type: 'status', ...(step.taken ? { code: step.taken } : {}) });
         }
         if (hold.answer) await Promise.race([hold.answer, run.stopped]);
-        if (step.fail && !run.stop) { rec.answer = { state: 'failed', ...step.fail }; say({ type: 'answer_failed', text: 'x', ...step.fail }); return; }
+        if (step.fail && !run.stop) { for (const r of others) r.answer = { state: 'waiting' }; rec.answer = { state: 'failed', ...step.fail, ...(step.again ? { again: true } : {}) }; say({ type: 'answer_failed', text: 'x', ...step.fail }); return; }
         const answer = step.answer ?? 'That is a made-up answer.\n\nIt has two parts.';
         for (const part of answer.match(/\s*\S+/g) ?? []) {
           if (run.stop) break;
@@ -79,18 +110,20 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
           await Promise.race([pause(st.slow), run.stopped]);
         }
         if (hold.rest) await Promise.race([hold.rest, run.stopped]);
-        if (run.stop) { rec.answer = { state: 'stopped', code: 'stopped' }; say({ type: 'answer_failed', code: 'stopped', text: 'x' }); return; }
+        if (run.stop) { for (const r of [...others, rec]) r.answer = { state: 'stopped', code: 'stopped' }; say({ type: 'answer_failed', code: 'stopped', text: 'x' }); return; }
         if (!rec.content.trim()) { rec.answer = { state: 'failed', code: 'modelFailed', reason: 'empty_answer' }; say({ type: 'answer_failed', code: 'modelFailed', reason: 'empty_answer', text: 'x' }); return; }
+        for (const r of others) { r.answer = { state: 'with', id: rec.id }; r.state = 'complete'; }
         rec.answer = { state: 'complete', by: 'companion', shortened: step.shortened === true };
       } else say({ type: 'answer', text: rec.content });
       say({ type: 'answered', by: 'companion', shortened: rec.answer.shortened });
+      run.answered = true; next();
       rec.summary = { state: 'running' };
       if (hold.summary) await hold.summary;
       if (step.notSaved === 'summary') { never(); rec.summary = { state: 'none' }; say({ type: 'words_failed', xid: rec.id, code: 'notSaved', text: 'x' }); return; }
       if (step.summary === null) { rec.summary = { state: 'failed', code: 'summaryFailed' }; say({ type: 'summary_failed', code: 'summaryFailed', text: 'x' }); return; }
       finish(rec.id, step.summary ?? 'The hour keeps him up, not the year: by nine, half of what looked due at three no longer mattered, and nothing had been done in between.');
       say({ type: 'saved', part: 'summary', xid: rec.id, text: rec.summary.text, edited: false });
-    })().catch(() => undefined).finally(() => { if (rec.state === 'running') rec.state = rec.answer.state === 'complete' ? 'complete' : 'failed'; if (run.cut === null) say({ type: 'done' }); run.done = true; for (const w of run.wake.splice(0)) w(); });
+    })().catch(() => undefined).finally(() => { if (rec.state === 'running') rec.state = rec.answer.state === 'complete' ? 'complete' : 'failed'; if (run.cut === null) say({ type: 'done' }); run.done = true; if (rec.answer.state !== 'failed') next(); for (const w of run.wake.splice(0)) w(); });
     return run;
   }
   /** The summary comes: into the file, under his words. */
@@ -120,9 +153,21 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
       if (b.read && st.refuseWhole) return { status: st.refuseWhole, json: { error: 'x' } };
       if (b.read) return st.refuseReads || st.refuseRecords ? { status: st.refuseReads || st.refuseRecords, json: { error: 'x' } } : { status: 200, json: { exchanges: rows(b.entryDay) } };
       if (b.stop) { const run = runs.get(b.exchangeId); const on = !!run && !run.done; if (on) run.end(); return { status: 200, json: { stopped: on } }; }
+      if (b.typing) { st.typing += 1; return { status: 200, json: { ok: true } }; }
       if (!st.first) return { status: 409, json: { code: st.why } };
       const on = runs.get(b.exchangeId);
       if (on && !on.done) return { events: follow(on, true) };
+      const held = st.records.get(b.exchangeId);
+      if (b.follow && held?.answer.state === 'waiting') return { events: (async function* () {
+        yield { type: 'waiting', xid: held.id };
+        if (!held.answer.with) await new Promise((r) => { begins.push(r); });
+        if (held.answer.with || held.answer.state === 'with') { yield { type: 'with', xid: held.answer.with ?? held.answer.id }; yield { type: 'done' }; } else yield* follow(runs.get(held.id), true);
+      })() };
+      if (b.follow && held?.answer.state === 'with') return { events: (async function* () { yield { type: 'with', xid: held.answer.id }; yield { type: 'done' }; })() };
+      if (!b.follow && answering() && (!held || ['none', 'waiting', 'stopped', 'failed'].includes(held.answer.state)) && !st.next[0]?.refuse) {
+        put(b);
+        return { events: (async function* () { yield { type: 'saved', part: 'words', xid: b.exchangeId, queued: false }; yield { type: 'waiting', xid: b.exchangeId }; yield { type: 'done' }; })() };
+      }
       if (b.follow && st.records.get(b.exchangeId)?.answer.state !== 'complete') return { events: (async function* () { yield { type: 'idle' }; yield { type: 'done' }; })() };
       const step = st.next.shift() ?? {};
       if (step.busyMs) step.busy = pause(step.busyMs); // over the wire, where no promise fits
@@ -130,7 +175,11 @@ function play({ first = true, why = 'serviceTooOld', wordsRoute = false, days = 
       const rec = st.records.get(b.exchangeId);
       if (rec && rec.message !== b.message) return { status: 409, json: { code: 'differentText' } };
       if (rec?.summary.state === 'saved' && rec.words.state !== 'failed') return { events: (async function* () { yield { type: 'saved', part: 'words', xid: rec.id, queued: false }; yield { type: 'answer', text: rec.content }; yield { type: 'answered', by: 'companion', shortened: false }; yield { type: 'saved', part: 'summary', xid: rec.id, text: rec.summary.text }; yield { type: 'done' }; })() };
-      return { events: follow(start(b, step)) };
+      // Asked again while others wait: one answer for all of them, under the newest (diary-mailbox.cjs take).
+      const others = rec && ['failed', 'stopped'].includes(rec.answer.state) ? waiting() : [];
+      if (others.some((r) => r.startedAt > rec.startedAt)) { st.next.unshift(step); put(b); return { events: (async function* () { yield { type: 'saved', part: 'words', xid: rec.id, queued: false }; yield { type: 'waiting', xid: rec.id }; yield { type: 'done' }; })() }; }
+      for (const r of others) r.answer = { state: 'waiting', with: rec.id };
+      return { events: follow(start(b, step, others)) };
     }
     let m;
     if (st.refuseReads && method === 'GET' && /^\/api\/diary\/(today|exchanges)/.test(url)) return { status: st.refuseReads, json: { error: 'x' } };

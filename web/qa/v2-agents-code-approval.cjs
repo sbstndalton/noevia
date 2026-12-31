@@ -3,7 +3,7 @@
 // Checks: what is whole can be allowed once its end was in view, what is not can only be declined, a finished change is accepted in Code; nothing sticks out, 44 px for a finger.
 //   npm run build && QA_SHOTS=<dir> node qa/v2-agents-code-approval.cjs
 'use strict';
-const { steady } = require('./steady.cjs');
+const { steady, pressed } = require('./steady.cjs');
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -29,8 +29,11 @@ const CASES = {
   long: { ...base, action: 'execute_command', title: 'Move the recipes', kind: 'execute', command: Array.from({ length: 160 }, (_, i) => `mv recipes/old-${i + 1}.md recipes/${['spring', 'summer', 'autumn', 'winter'][i % 4]}/`).join('\n') },
   missing: { ...base, action: 'edit_file', title: 'Edit two files', paths: ['src/a.ts', 'src/b.ts'], diff: { path: 'src/a.ts', oldText: 'one\n', newText: 'two\n' } },
   finished: { ...base, action: 'review_change', title: 'Accept', kind: 'review', arguments: { branch: 'task/translate', baseSha: 'a1', headSha: 'b2' } },
-  plan: { ...base, action: 'approve_plan', title: 'Approve the plan', kind: 'plan', arguments: { goal: 'x' }, plan: { goal: 'Find recipes by what is in the kitchen', context: ['Recipes are text files'], constraints: ['Keep the old search working'], investigation: ['How ingredients are written'], steps: [{ n: 1, do: 'Add a search by ingredient', done_when: 'Typing "leek" finds the soup' }], capabilities: ['read_repository', 'edit_file'], approval_boundaries: ['Installing a new library'], verification: ['The search tests pass'], completion: 'The search box finds recipes by ingredient', non_goals: ['Shopping lists'] } },
+  plan: { ...base, action: 'approve_plan', title: 'Approve the plan', kind: 'plan', arguments: { planHash: '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', goal: 'Find recipes by what is in the kitchen', steps: ['Add a search by ingredient'] }, plan: { goal: 'Find recipes by what is in the kitchen', context: ['Recipes are text files'], constraints: ['Keep the old search working'], investigation: ['How ingredients are written'], steps: [{ n: 1, do: 'Add a search by ingredient', done_when: 'Typing "leek" finds the soup' }], capabilities: ['read_repository', 'edit_file'], approval_boundaries: ['Installing a new library'], verification: ['The search tests pass'], completion: 'The search box finds recipes by ingredient', non_goals: ['Shopping lists'] } },
 };
+
+// A request that says more than its plan: a field it lacks, another goal, a step more, and one long text.
+CASES.planMore = { ...CASES.plan, arguments: { ...CASES.plan.arguments, goal: 'Find recipes by what is in the kitchen, and remove the old ones', steps: ['Add a search by ingredient', 'Empty the recycle bin'], budget: Array.from({ length: 120 }, (_, i) => `Row ${i + 1}: ${'one more thing '.repeat(4)}`).join('\n') } };
 
 (async () => {
   const server = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(PORT)], { env: { ...process.env, QA_DIST: DIST, QA_CODE: '1', AGENTS_BACKEND: '1', QA_AGENT_STATES: '1' }, stdio: 'ignore' });
@@ -76,11 +79,21 @@ const CASES = {
 
       await open('edit'); await end(); await shot('edit');
       check((await card.locator('[data-line="del"]').count()) === 2 && /replace_all/.test(await card.innerText()), `${at} edit: the removed lines and the rest of the call are there`);
-      await (await steady(allows.first())).click(); await p.waitForTimeout(200);
+      await pressed(allows.first()); await p.waitForTimeout(200);
       check(JSON.stringify(sent) === JSON.stringify([{ decision: 'approve', approvalId: 'ap-edit' }]), `${at} edit: the answer names the question on screen (${JSON.stringify(sent)})`);
 
       await open('plan'); await end(); await shot('plan');
       check((await card.locator('[data-plan-field]').count()) === 10 && (await allows.count()) === 1 && await allows.first().isEnabled(), `${at} plan: ten fields, and it can be approved`);
+      check((await card.locator('[data-plan-beside]').count()) === 0 && (await card.locator('details').count()) === 1, `${at} plan: its request only repeats it, and that is folded`);
+      await open('planMore'); await shot('plan-more');
+      const beside = card.locator('[data-plan-beside] [data-beside]');
+      check(JSON.stringify(await beside.evaluateAll((all) => all.map((x) => x.dataset.beside))) === '["goal","steps","budget"]' && (await card.locator('[data-beside="budget"] [data-line]').count()) === 120 && (await card.locator('details [data-beside]').count()) === 0 && (await card.locator('[data-beside="steps"] ol li').count()) === 2, `${at} more than the plan: it stands open under it, every line, and the steps as a list`);
+      await card.locator('[data-request-start]').evaluate((e) => e.scrollIntoView({ block: 'center' })); await p.waitForTimeout(700);
+      check(await allows.first().isDisabled(), `${at} more than the plan: from its start it cannot be approved`);
+      await card.locator('[data-plan-beside]').evaluate((e) => e.scrollIntoView({ block: 'start' })); await p.waitForTimeout(500); await shot('plan-more-beside');
+      check(await card.evaluate((e) => { const one = (x) => getComputedStyle(x).color, warns = document.createElement('i'); warns.className = 'text-warning'; e.append(warns); const is = one(warns); warns.remove(); return one(e.querySelector('[data-beside-says]')) === is && one(e.querySelector('[data-beside] .code-head')) !== is; }) && !/^(goal|steps)$/m.test(await card.locator('[data-plan-beside]').innerText()), `${at} more than the plan: that is said in the warning colour, and a field that is known by its plain name`);
+      check(await allows.first().isDisabled(), `${at} more than the plan: nor where the rest begins`);
+      await end(); await shot('plan-more-end'); check(await allows.first().isEnabled(), `${at} more than the plan: after its end was in view it can`);
 
       await open('pi'); await end(); await shot('pi');
       check((await card.locator('[data-action-change]').count()) === 2 && (await card.locator('[data-line="del"]').count()) === 2 && (await card.locator('[data-line="add"]').count()) === 2 && (await allows.count()) === 2 && !/oldText/.test(await card.innerText()), `${at} pi: an edit that stands only in the call is read as lines, both pieces`);

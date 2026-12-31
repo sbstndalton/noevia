@@ -144,6 +144,8 @@ services:
     restart: unless-stopped
     ports:
       - "${COWORK_PORT:-127.0.0.1:8021}:8021"
+      # Only with NOEVIA_NOVIE_DOOR=1, and only on the private line to her machine:
+      # - "<private address of this server>:8098:8098"
     environment:
       COWORK_DECISION_URL: ${COWORK_DECISION_URL:-}
       COWORK_DECISION_MODEL: ${COWORK_DECISION_MODEL:-}
@@ -279,7 +281,9 @@ services:
       NOEVIA_DIARY_PERSISTENT_GRANT: ${NOEVIA_DIARY_PERSISTENT_GRANT:-}
       NOEVIA_DIARY_BACKGROUND_JOBS: ${NOEVIA_DIARY_BACKGROUND_JOBS:-}
       NOEVIA_DIARY_TALK: ${NOEVIA_DIARY_TALK:-}
-      # Host-locked session/CSRF cookie transition switch (default on; 0 disables legacy names and clears them).
+      # One account is shown the new page, in a browser session (default nobody; next_page.rs):
+      NOEVIA_NEXT_PAGE_ACCOUNT: ${NOEVIA_NEXT_PAGE_ACCOUNT:-}
+      # Old cowork_* cookie names: unset = off on https-only installs, on with any http:// address; 1 = both; 0 = off.
       NOEVIA_OLD_COOKIE_NAMES: ${NOEVIA_OLD_COOKIE_NAMES:-}
       # Owner-account loop (default-off; requires Rust web-supervisor and a dedicated named volume
       # outside UI_DATA_DIR and excluded from offsite backups, writable by the web UID in every profile):
@@ -304,11 +308,26 @@ services:
       # NOEVIA_NOVIE_TAB_DOOR: "<user>@<private address>:<port>"
       # NOEVIA_NOVIE_TAB_KEY_FILE: /run/novie-door/key
       # NOEVIA_NOVIE_TAB_HOST_KEY_FILE: /run/novie-door/host
+      # Tasks for her that Noevia keeps (default OFF; docs/novie-tab.md, "Her tasks"):
+      # NOEVIA_NOVIE_TASKS: "1"
       # Speaking into her box, too (needs a listening service on your own machine; without this, no microphone anywhere):
       # NOEVIA_NOVIE_HEAR: "1"
       # NOEVIA_NOVIE_HEAR_AT: "<another user>@<private address>:<port>"
       # NOEVIA_NOVIE_HEAR_KEY_FILE: /run/novie-hear/key
       # NOEVIA_NOVIE_HEAR_HOST_KEY_FILE: /run/novie-hear/host
+      # Novie reads one account's projects, on a listener of its own that is never published to a proxy
+      # (default OFF; docs/novie-door-into-noevia.md):
+      # NOEVIA_NOVIE_DOOR: "1"
+      # NOEVIA_NOVIE_DOOR_ACCOUNT: "<account id>"
+      # NOEVIA_NOVIE_DOOR_BIND: "auto:8098"
+      # NOEVIA_NOVIE_DOOR_CLIENT: "<private address of her machine>"
+      # NOEVIA_NOVIE_DOOR_CERT_FILE: /run/novie-reads/server.pem
+      # NOEVIA_NOVIE_DOOR_KEY_FILE: /run/novie-reads/server.key
+      # NOEVIA_NOVIE_DOOR_HER_KEY_FILE: /run/novie-reads/her-key.pem
+      # Connect Gmail for the same account as NOEVIA_NOVIE_TAB_ACCOUNT (default OFF; docs/mail-connect.md):
+      # NOEVIA_MAIL_SOCKET: /run/mail-server/control.sock
+      # Who may try what is new, from a switch in Settings, Appearance (default nobody; try_new.rs):
+      # NOEVIA_TRY_NEW_ACCOUNTS: "<account id>,<account id>"
       # What a running answer is doing, for a page that comes back to it (default OFF; live_state.rs):
       # NOEVIA_LIVE_STATUS: "1"
       PROJECT_SOURCE_LIMIT: ${PROJECT_SOURCE_LIMIT:-}

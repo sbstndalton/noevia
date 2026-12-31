@@ -48,6 +48,7 @@ from . import corpus as fmt
 from . import corpus_write_native as native_write
 from .config import Config
 from .journal import Journal, JournalEntry
+from .read_again import TIME
 from .storage import CorpusBackend
 from . import tenant_writer
 
@@ -224,13 +225,26 @@ MAX_APPLY_ATTEMPTS = 20
 TRANSIENT_RETRY_COOLDOWN_S = 30.0
 
 
+class StorageUnread(CorpusError):
+    """A document or a listing could not be read, so nobody can say what the Diary holds there: never an empty or shorter text."""
+
+    def __init__(self):
+        super().__init__("The Diary's storage could not be read")
+
+
+def _kind(exc) -> str:
+    """For the log: kinds of errors and a status. Their messages name addresses, and with them dates."""
+    from .streaming import describe_failure
+    return describe_failure(exc)
+
+
 def is_transient_failure(exc: Optional[BaseException]) -> bool:
     """True for storage/network outages that may succeed later.
 
     Such errors never count towards quarantine: an outage of any length must
     not retire a user's exchange. Covers StorageUnavailable (an OSError),
     OSError/ConnectionError/TimeoutError, httpx transport errors and HTTP
-    5xx/429 responses surfaced via raise_for_status().
+    5xx/423/425/429 responses surfaced via raise_for_status().
     """
     seen = 0
     while exc is not None and seen < 8:
@@ -245,7 +259,7 @@ def is_transient_failure(exc: Optional[BaseException]) -> bool:
                 return True
             if isinstance(exc, httpx.HTTPStatusError):
                 code = exc.response.status_code if exc.response is not None else 0
-                return code == 429 or code >= 500
+                return code in (423, 425, 429) or code >= 500
         exc = exc.__cause__ or exc.__context__
         seen += 1
     return False
@@ -256,6 +270,7 @@ class CorpusStore:
         # D5: the tenant writer lock (shared with the Rust process for a writer tenant), then the
         # store's RLock. app.py sets .tenant on tenant states.
         self._write_lock = tenant_writer.TenantWriteLock()
+        self._seen_in: Dict[str, date] = {}  # entries, by the day they were last found on
         self._corpus_write_impl = native_write.implementation()
         self.closed = False
         self.cfg = cfg
@@ -491,7 +506,7 @@ class CorpusStore:
         try:
             monthly_entries = self.backend.list_dir(self._join(self.monthly_prefix))
         except Exception as exc:  # noqa: BLE001
-            log.warning("month listing failed (degrading to empty): %s", exc)
+            log.warning("month listing failed: %s", _kind(exc))
             if errors is not None:
                 errors.append(exc)
             monthly_entries = []
@@ -546,7 +561,10 @@ class CorpusStore:
         daily, then monthly. Editor files without a date heading get a
         synthesized ``# YYYY-MM-DD`` heading so the web ``splitDays()`` parses them.
         """
-        docs = self.discover_documents(year=year, month=month)
+        errors: list = []
+        docs = self.discover_documents(year=year, month=month, errors=errors)
+        if errors:
+            raise StorageUnread() from errors[0]
         if not docs:
             return ""
         texts = self._read_many([doc.path for doc in docs])
@@ -577,7 +595,7 @@ class CorpusStore:
                         for block in blocks:
                             per_day.setdefault(d_num, []).append((kind_order["monthly"], block))
         except Exception as exc:  # noqa: BLE001
-            log.warning("month read failed (degrading to partial/empty): %s", exc)
+            raise StorageUnread() from exc  # never a month that is shorter than it is
 
         parts: List[str] = list(preamble_parts)
         for d_num in sorted(per_day):
@@ -594,7 +612,10 @@ class CorpusStore:
         """Read files in order. Remote backends that declare concurrent_reads fetch
         several at once: a month of daily files was up to 31 sequential round trips.
         A failed read is returned in place so callers keep their partial-read policy."""
+        again = TIME.get()
+
         def one(path):
+            TIME.set(again)  # one time for all reads of the request
             try:
                 return self.backend.get_text(path)[0]
             except Exception as exc:  # noqa: BLE001
@@ -611,10 +632,10 @@ class CorpusStore:
         with ThreadPoolExecutor(max_workers=min(workers, len(paths))) as pool:
             return list(pool.map(one, paths))
 
-    def list_months(self) -> List[dict]:
+    def list_months(self, errors: Optional[list] = None) -> List[dict]:
         """Months that actually have a corpus file (editor, daily, or monthly), oldest first."""
         by_ym: Dict[Tuple[int, int], dict] = {}
-        for doc in self.discover_documents():
+        for doc in self.discover_documents(errors=errors):
             key = (doc.year, doc.month)
             if key not in by_ym:
                 if doc.kind == "monthly":
@@ -756,10 +777,15 @@ class CorpusStore:
                 return {"queued": False, "hash": fmt.exchange_hash(current, xid), "day": day.isoformat()}
             return None
 
+        unread = False
+
         def seen() -> Optional[dict]:
+            nonlocal unread
+            unread = False
             try:
                 return standing()
             except Exception as exc:  # noqa: BLE001 - away: the journal keeps the words
+                unread = True
                 log.warning("the day's file cannot be read (%s)", type(exc).__name__)
                 return None
 
@@ -795,7 +821,8 @@ class CorpusStore:
         here = seen()
         if here:
             return here
-        if self.is_waiting(xid):
+        # Just written, and the storage doesn't show the file yet: saved, but not seen in it. That is never "not saved".
+        if self.is_waiting(xid) or unread and self.journal.exchange_state(xid) == "written":
             return {"queued": True, "hash": None, "day": day.isoformat()}
         raise CorpusError("The entry could not be saved")
 
@@ -843,12 +870,12 @@ class CorpusStore:
             if self.is_waiting(xid) or self.journal.unapplied_exchange_edit(xid) is not None:
                 raise CorpusError("The entry still waits for the storage")
         errors: list = []
-        found = self._find_document_with_xid(xid, month, errors)
+        found = self._find_with_text(xid, month, errors)
         if found is None:
             if errors:
                 raise CorpusError("The Diary could not be searched") from errors[0]
             return None
-        current, _ = self.backend.get_text(found[0])
+        current = found[2]
         block = fmt.exchange_text(current, xid)
         if block is None:
             raise CorpusError("The entry is malformed")
@@ -961,10 +988,19 @@ class CorpusStore:
         """
         if month is not None and not MONTH_ID_RE.fullmatch(month):
             raise ValueError("month must be YYYY-MM")
-        found = self._find_document_with_xid(xid, month)
+        errors: list = []
+        found = self._find_with_text(xid, month, errors)
+        if found is None and errors:
+            raise StorageUnread() from errors[0]
         if found is None:
             raise CorpusError(f"no corpus document contains exchange {xid}")
-        original, _ = self.backend.get_text(found[0])
+        base = base_hash.strip().lower() if base_hash is not None else None
+        if base is not None and fmt.exchange_hash(found[2], xid) != base:
+            # The entry stands in more than one document, and the one he has before him is another: that one is meant.
+            found = self._find_with_text(xid, month or found[1].strftime("%Y-%m"), fits=base) or found
+        original = found[2]
+        if fmt.exchange_text(original, xid) is None:  # asked here, whichever implementation writes
+            raise CorpusError("The entry cannot be edited safely: malformed or missing block")
         if self._corpus_write_impl == "rust":
             inspected = native_write.transform("inspect_edit", current=original, xid=xid,
                                                new_me=new_me, new_assistant=new_claude)
@@ -1008,6 +1044,9 @@ class CorpusStore:
         payload = {"xid": xid, "new_me": new_me, "new_claude": new_claude}
         if month:
             payload["month"] = month
+        if base is not None:
+            # The very document whose text was compared: if it cannot be read in a moment, no other copy is written instead.
+            payload.update(document=found[0], base=base)
         jid = self.journal.enqueue("exchange_edit", payload)
         self.apply_pending()
         if self.journal.is_quarantined(jid):
@@ -1015,7 +1054,7 @@ class CorpusStore:
             raise CorpusError("The entry cannot be edited safely: malformed or missing block")
         if not self.journal.is_saved(jid):
             raise CorpusError("Correction is queued but could not be saved yet. It will retry when storage is available.")
-        path, day = found
+        path, day = found[:2]
         return path, day.isoformat(), edited_hash
 
     def _documents_for_month(
@@ -1029,43 +1068,84 @@ class CorpusStore:
     def _find_document_with_xid(
         self, xid: str, month: Optional[str] = None, errors: Optional[list] = None
     ) -> Optional[Tuple[str, date]]:
-        """Newest-first scan for the document containing an exchange marker.
+        found = self._find_with_text(xid, month, errors)
+        return found and found[:2]
+
+    def _find_with_text(
+        self, xid: str, month: Optional[str] = None, errors: Optional[list] = None, fits: Optional[str] = None
+    ) -> Optional[Tuple[str, date, str]]:
+        """The document containing an exchange marker, and its text as it was just read: where the entry was last,
+        else a newest-first scan. `fits`: only the copy with this hash, looked for in all of the month.
 
         Edits overwhelmingly target recent entries, so months are walked in
         reverse; without a month hint this remains O(months) GETs — acceptable
-        for an explicit, human-initiated action. Returns (path, owning day).
+        for an explicit, human-initiated action. Returns (path, owning day, text).
         """
+        if fits is None:
+            here = self._where_it_was(xid, month)
+            if here is not None:
+                return here
+            self._seen_in.pop(xid, None)
         if month:
             candidates = self._documents_for_month(month, errors)
         else:
             candidates = []
-            for m in reversed(self.list_months()):
+            for m in reversed(self.list_months(errors)):
                 docs = self._documents_for_month(m["id"], errors)
                 candidates.extend(reversed(docs))
         for path, day in candidates:
             try:
                 text, _ = self.backend.get_text(path)
             except Exception as exc:  # noqa: BLE001 — unreachable doc: keep scanning
-                log.warning("edit discovery: read failed for %s: %s", path, exc)
+                log.warning("a document could not be read while an entry was looked for: %s", _kind(exc))
                 if errors is not None:
                     errors.append(exc)
                 continue
             if text and fmt.has_marker(text, xid):
-                return path, day
+                if fits is not None and fmt.exchange_hash(text, xid) != fits:
+                    continue
+                self._seen_in[xid] = day
+                while len(self._seen_in) > 500:
+                    self._seen_in.pop(next(iter(self._seen_in)))
+                return path, day, text
+        return None
+
+    def _where_it_was(self, xid: str, month: Optional[str]) -> Optional[Tuple[str, date, str]]:
+        """The entry in the documents of the day it was written for, or was last seen on: two or three reads instead of a
+        whole month. In the order in which all of the Diary reads a day (his own page of it first), for an entry may stand
+        in two of them. None when it isn't there (moved, deleted) or that cannot be told; then the whole month says."""
+        written = self.journal.exchange_day(xid)
+        days = [date.fromisoformat(written)] if written else []
+        if xid in self._seen_in:
+            days.append(self._seen_in[xid])
+        for day in dict.fromkeys(days):
+            if month and day.strftime("%Y-%m") != month:
+                continue
+            for path in dict.fromkeys((self.editor_path(day), self.daily_path(day), self.month_path(day))):
+                try:
+                    text, _ = self.backend.get_text(path)
+                except Exception:  # noqa: BLE001 - the scan reads it again and says what is wrong
+                    return None
+                if text and fmt.has_marker(text, xid):
+                    # A month's file belongs to the first of it, as the scan says too (_documents_for_month).
+                    return path, day.replace(day=1) if path == self.month_path(day) else day, text
         return None
 
     def _apply_exchange_edit(self, entry: JournalEntry) -> None:
         p = entry.payload
         xid = p["xid"]
         scan_errors: list = []
-        found = self._find_document_with_xid(xid, p.get("month"), scan_errors)
+        if p.get("document") and fmt.has_marker(self.backend.get_text(p["document"])[0] or "", xid):
+            found = p["document"], None  # an entry may stand in two; this one was meant
+        else:  # it was moved while the edit waited: then only the text he had before him is meant
+            found = self._find_with_text(xid, p.get("month"), scan_errors, fits=p.get("base"))
         if found is None:
             if scan_errors:  # storage trouble during the scan: may succeed later
                 raise CorpusError(
                     f"no corpus document contains exchange {xid} (scan incomplete)"
                 ) from scan_errors[0]
             raise PermanentApplyError(f"no corpus document contains exchange {xid}")
-        target, day = found
+        target = found[0]
         self.journal.mark_dirty(target)
 
         def mutate(current: Optional[str]) -> Tuple[Optional[str], bool]:
@@ -1076,6 +1156,8 @@ class CorpusStore:
                 if noted is None:
                     raise PermanentApplyError("The entry cannot be edited safely: malformed or missing block")
                 return noted, noted != current
+            if fmt.exchange_text(current, xid) is None:
+                raise PermanentApplyError("The entry cannot be edited safely: malformed or missing block")
             if self._corpus_write_impl == "rust":
                 result = native_write.transform("apply_edit", current=current, xid=xid,
                                                 new_me=p["new_me"], new_assistant=p["new_claude"])
@@ -1182,7 +1264,7 @@ class CorpusStore:
                     self.journal.quarantine(entry.id, f"quarantined: {exc}")
                     self._quarantine_dependents(entry, quarantined_this_pass)
                 else:
-                    log.error("journal entry %s failed: %s", entry.id, exc)
+                    log.error("journal entry %s failed: %s", entry.id, _kind(exc))
                     self.journal.mark_failed(entry.id, str(exc))
                     if is_transient_failure(exc):
                         self._transient_until = self._clock() + TRANSIENT_RETRY_COOLDOWN_S
@@ -1302,18 +1384,21 @@ class CorpusStore:
 
         With include_markers=True the hidden xid markers are kept so the UI can
         key edit affordances to specific exchanges — never used for model context,
-        which must stay free of markers.
+        which must stay free of markers. Raises StorageUnread when any part of it cannot be read.
         """
         from .corpus_parse import parse
 
         kind_order = {"editor": 0, "daily": 1, "monthly": 2}
+        errors: list = []
         docs = sorted(
             (
-                doc for doc in self.discover_documents(year=day.year, month=day.month)
+                doc for doc in self.discover_documents(year=day.year, month=day.month, errors=errors)
                 if doc.day == day.day or doc.day is None
             ),
             key=lambda doc: (kind_order[doc.kind], doc.path),
         )
+        if errors:
+            raise StorageUnread() from errors[0]
         if not docs:
             return ""
         texts = self._read_many([doc.path for doc in docs])
@@ -1324,8 +1409,7 @@ class CorpusStore:
 
         for doc, raw in zip(docs, texts):
             if isinstance(raw, Exception):
-                log.warning("day-text read failed (degrading to partial/empty): %s", raw)
-                continue
+                raise StorageUnread() from raw  # never a day that is shorter than it is
             if not raw:
                 continue
             parsed_any = True
@@ -1371,13 +1455,13 @@ class CorpusStore:
         return text
 
     def get_standing_sections_text(self, max_chars: Optional[int] = None) -> str:
+        """Raises StorageUnread when the index is there but cannot be read."""
         if not self.index_enabled:
             return ""
         try:
             index_text, _ = self.read_index()
         except Exception as exc:  # noqa: BLE001
-            log.warning("index read failed (degrading to empty): %s", exc)
-            index_text = None
+            raise StorageUnread() from exc
         idx = fmt.parse_index(index_text)
         out = fmt.IndexFile(
             preamble=idx.preamble, month_links=idx.month_links, sections=idx.sections

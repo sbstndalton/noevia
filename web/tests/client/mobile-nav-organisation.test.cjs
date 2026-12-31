@@ -20,7 +20,7 @@ test('the mobile bottom bar is Agents, Chat, Code, Diary and Settings, one defin
 test("the phone's menu draws the same mode list as the computer's second menu", () => {
   const menu = read('v2/shell/PhoneMenu.tsx');
   assert.match(menu, /<RailPrimary mode=\{mode\}/);
-  assert.match(menu, /<RailList mode=\{mode\}[^>]*rail=\{rail\}/);
+  assert.match(menu, /<RailList [^>]*mode=\{mode\}[^>]*rail=\{rail\}/);
   assert.doesNotMatch(appShell, /RailSections|SheetContent side="left"/);
 });
 

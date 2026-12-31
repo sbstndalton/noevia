@@ -830,22 +830,23 @@ mod tests {
             Ok((dir, db, App::new(cfg)))
         };
 
-        let make_req =
-            |method: &str, signed: bool| -> Result<Request<Body>, Box<dyn std::error::Error>> {
-                let mut b = Request::builder()
-                    .method(method)
-                    .uri(TICK)
-                    .header("origin", "https://noevia.example.test");
-                if signed {
-                    b = b
+        let make_req = |method: &str,
+                        signed: bool|
+         -> Result<Request<Body>, Box<dyn std::error::Error>> {
+            let mut b = Request::builder()
+                .method(method)
+                .uri(TICK)
+                .header("origin", "https://noevia.example.test");
+            if signed {
+                b = b
                         .header(
                             "cookie",
-                            "cowork_session=synth-tick-session; cowork_csrf=synth-tick-csrf",
+                            "__Host-noevia_session=synth-tick-session; __Host-noevia_csrf=synth-tick-csrf",
                         )
                         .header("x-csrf-token", "synth-tick-csrf");
-                }
-                Ok(b.body(Body::empty())?)
-            };
+            }
+            Ok(b.body(Body::empty())?)
+        };
 
         // 1. Feature flag OFF (default): unauthenticated -> 401; authenticated admin -> 404.
         let (_dir_off, _db_off, app_off) = make_app(false)?;
@@ -951,7 +952,7 @@ mod tests {
             .header("origin", "https://noevia.example.test")
             .header(
                 "cookie",
-                "cowork_session=synth-mismatch-session; cowork_csrf=synth-mismatch-csrf",
+                "__Host-noevia_session=synth-mismatch-session; __Host-noevia_csrf=synth-mismatch-csrf",
             )
             .header("x-csrf-token", "synth-mismatch-csrf")
             .body(Body::empty())?;

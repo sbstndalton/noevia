@@ -225,10 +225,12 @@ test('pi: an edit without its texts, all or one, has no Allow; what it did send 
   assert.equal(questionWords(odd).approve, 'Allow once');
 });
 
-test('how far a plan goes on is counted by its own lines, not by the call beside it', async () => {
+test('how far a plan goes on is counted by its own lines, and by what the call says beyond it', async () => {
   const { actionLines } = await model();
   const plan = { goal: 'One\ntwo', steps: [{ n: 1, do: 'a', done_when: 'b' }, { n: 2, do: 'c' }], non_goals: ['d'] };
-  assert.equal(actionLines(ask({ action: 'approve_plan', command: '', arguments: { goal: 'x' }, plan })), 2 + 1 + 3 + 1 + 1);
+  assert.equal(actionLines(ask({ action: 'approve_plan', kind: 'plan', title: 'Approve the plan', command: '', arguments: { goal: 'One\ntwo', steps: ['a', 'c'] }, plan })), 2 + 1 + 3 + 1 + 1);
+  assert.equal(actionLines(ask({ action: 'approve_plan', kind: 'plan', title: 'Approve the plan', command: '', arguments: { goal: 'x\ny' }, plan })), 2 + 1 + 3 + 1 + 1 + 3, 'and by what the call says beyond it, with its name');
+  assert.equal(actionLines(ask({ action: 'approve_plan', kind: 'plan', title: 'Approve the plan', command: '', arguments: { goal: 'One\ntwo', steps: ['c', 'a'] }, plan })), 2 + 1 + 3 + 1 + 1 + 3, 'steps in another order: a line each, and their name');
   assert.ok(actionLines(ask({ action: 'approve_plan', command: '', plan: { ...plan, steps: Array.from({ length: 50 }, (_, i) => ({ n: i, do: 'a', done_when: 'b' })) } })) > 100);
 });
 

@@ -295,6 +295,20 @@ test('a summary that is missing is named, and appears when the server has made u
   });
 });
 
+test('there is no note, and that is an answer: nothing stands there, no failure is claimed, nothing is asked again; also after a reload and beside one that failed', async () => {
+  const p = play(), making = gate();
+  p.st.next.push({ summary: '', hold: { summary: making.wait } }, { summary: null });
+  await diary(p, async (t) => {
+    const quiet = () => [t.qa('[data-summary-failed]').length, t.qa('[data-summary-fold]').length, t.qa('[data-summary]').length, t.qa('.dt-quiet').length];
+    await t.write('Rain all day. Read a bit.'); await t.waitFor(() => t.answers()[0]?.includes('It has two parts.') && t.q('.dt-quiet'), { what: 'the note being made' });
+    making.open(); await t.waitFor(() => p.st.records.get(t.sent()[0].exchangeId).state === 'complete' && !t.q('.dt-quiet'), { what: 'the end' }); await t.settle(60);
+    assert.deepEqual(quiet(), [0, 0, 0, 0], 'A FAILURE, OR AN EMPTY NOTE, STANDS UNDER HIS WORDS'); assert.ok(t.answers()[0].includes('That is a made-up answer.'), 'the whole answer stays');
+    const looked = t.requests.length; await t.settle(400); assert.equal(t.requests.length, looked, 'the page waits for nothing any more');
+    p.st.records.get(t.sent()[0].exchangeId).summary.none = true; await t.reload(); await t.waitFor(() => t.answers()[0]?.includes('It has two parts.')); await t.settle(60); assert.deepEqual(quiet(), [0, 0, 0, 0]);
+    await t.write('Another one.'); await t.waitFor(() => t.q('[data-summary-failed]'), { what: 'a real failure is still named' }); assert.equal(t.qa('[data-summary-failed]').length, 1); assert.equal(t.sent().length, 2);
+  }).finally(making.open);
+});
+
 test('a past day: whole answers, "Summary" only where there is none, a topic and a later addition named; writing on it on purpose', async () => {
   const today = localDay(), before = shift(today, -1);
   const id = (n) => `00000000-0000-4000-8000-00000000000${n}`;

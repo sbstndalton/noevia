@@ -377,10 +377,10 @@ test('the server refuses with the Diary lock, a read, a start or an answer: that
   await openCode(server, { flags: { codeHarness: true }, task: 't1', routes: (rel, m, b) => { if (/approve$/.test(rel)) shut = true; return shut && /\/code/.test(rel) ? locked() : asks.routes(rel, m, b); } }, async (d) => {
     await d.click(d.button('Allow once'));
     await d.settle(100);
-    assert.match(d.q('[role="alert"]').textContent, LOCKED);
+    assert.match(d.q('[role="alert"]:not(:empty)').textContent, LOCKED);
     shut = false;
     await d.settle(200);
-    assert.ok(!d.q('[role="alert"]'), 'over: nothing says locked any more');
+    assert.ok(!d.q('[role="alert"]:not(:empty)'), 'over: nothing says locked any more');
   });
 });
 

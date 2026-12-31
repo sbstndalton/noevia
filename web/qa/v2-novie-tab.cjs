@@ -8,7 +8,7 @@
 // - her question while he reads further up
 // - without the switch nothing of it: no name, no request. No word of a chat in the browser's stores, no request elsewhere, no script of hers
 'use strict';
-const { steady } = require('./steady.cjs');
+const { steady, pressed } = require('./steady.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -98,7 +98,8 @@ async function walk(browser, size, scheme) {
     if (!page.url().endsWith('#/agents')) await page.goto(`${base}/#/agents`);
     await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20000 });
     await page.waitForTimeout(400);
-    check(await page.locator('.nt-middle button').count() === 1 && await page.locator('.nt-stop button').count() === 1, `${at}: locked: one button, and below it what stops the old tasks`);
+    await page.locator('[data-novie-password]').waitFor({ timeout: 15000 }).catch(() => {}); // it comes once her door has said that it knows passwords; the check below says if it doesn't
+    check(JSON.stringify(await page.locator('.nt-middle button').evaluateAll((all) => all.map((b) => (b.hasAttribute('data-novie-unlock') ? 'passkey' : b.hasAttribute('data-novie-password') ? 'password' : b.textContent)))) === '["passkey","password"]' && await page.locator('.nt-stop button').count() === 1, `${at}: locked: the passkey first, then the password, and below them what stops the old tasks`);
     check(await page.locator('[data-novie-first]').isVisible(), `${at}: the sentence about the finger, before the first use`);
     if (!size.touch) check(/Novie/.test(await page.locator(size.phone ? '[data-phone-tab="agent"]' : '.slim-item').first().innerText()), `${at}: the tab is called Novie`);
     check(await page.locator('.second-menu, main [data-menu-button]').count() === 0, `${at}: locked: no menu`);
@@ -140,7 +141,7 @@ async function walk(browser, size, scheme) {
     await answered(1);
     check(/All good here\./.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: small talk gets an answer`);
     await say('#tool What is my lemon tree called?');
-    await page.getByText('Using: memory').waitFor({ timeout: 8000 });
+    await page.locator('[data-novie-now]', { hasText: 'Looking into her memory' }).waitFor({ timeout: 8000 });
     await shot('3-uses');
     await answered(2);
     await say('#foreign show me');
@@ -161,7 +162,7 @@ async function walk(browser, size, scheme) {
     await fits('question');
     await shot('5-question');
     const before = (await door(base)).touches;
-    await (await steady(page.locator('[data-novie-allow]'))).click();
+    await pressed(page.locator('[data-novie-allow]'));
     await answered(4);
     check((await door(base)).touches === before + 1, `${at}: allowed with a touch of its own`);
     check(/You allowed it, this once\./.test(await page.locator('.nt').innerText()) && /The folder is gone/.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: and it ran`);
@@ -195,14 +196,14 @@ async function walk(browser, size, scheme) {
     const words = await page.evaluate(() => [localStorage, sessionStorage].map((s) => JSON.stringify(s)).join('') + document.title + location.href + document.cookie);
     check(!words.includes(WORD) && !words.includes('lemon') && !words.includes('noevia_novie_pass'), `${at}: nothing of it in the browser's stores`);
     await page.reload();
-    await page.getByText('Still answering.').waitFor({ timeout: 15000 });
+    await page.locator('[data-novie-now]', { hasText: /^Answering · \d+:\d\d · thinking$/ }).waitFor({ timeout: 15000 }); // what her door says
     check(await page.locator('[data-novie-him]').count() === 6, `${at}: a reload finds the chat and the running answer again`, await page.locator('[data-novie-him]').count());
     await page.locator('[data-novie-stop]').click();
     await answered(6);
     check(/word12/.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: Stop, and what she had said is there`);
     check(!(await page.locator('[data-novie-first]').count()), `${at}: no second sentence`);
 
-    await door(base, { wakes: new Date().setHours(5, 0, 0, 0), novie: 'asleep' });
+    await door(base, { wakes: new Date().setHours(29, 0, 0, 0) /* five in the morning, and still to come */, novie: 'asleep' });
     await say('#asleep good night');
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     if (size.phone) check(await page.locator('.nt-bar small').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${at}: the bar says it whole`);
@@ -238,7 +239,7 @@ async function walk(browser, size, scheme) {
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     await page.reload();
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 15000 });
-    check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.getByText('Still answering.').count()), `${at}: found again, she still sleeps`);
+    check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.locator('[data-novie-now]', { hasText: /nswering|hinking/ }).count()), `${at}: found again, she still sleeps`);
     await page.locator('[data-novie-stop]').click();
     await answered(10);
     await door(base, { novie: 'awake' });
@@ -253,7 +254,7 @@ async function walk(browser, size, scheme) {
     await answered(11);
     await say('#fail-kept #quiet');
     await page.locator('[data-novie-failed="kept"]').waitFor({ timeout: 8000 });
-    check(/She has your message/.test(await page.locator('[data-novie-failed="kept"]').innerText()) && await box.inputValue() === '', `${at}: kept: she has it, and the box is empty`);
+    check(/^Novie has your message and answers it as soon as she is back\.$/.test((await page.locator('[data-novie-failed="kept"]').innerText()).trim()) && await box.inputValue() === '', `${at}: kept: she has it, and the box is empty`);
     await fits('kept');
     await shot('17-kept');
     await page.waitForTimeout(4500);
@@ -524,7 +525,7 @@ async function writesFirst(browser) {
       await page.waitForTimeout(300);
       const read = await state(page, 'first bud');
       check(!read.dot && read.menu === 0 && read.below < 48 && await seen() === 1, `${at}: it was before him, so the dot is gone and her door knows`, { read, seen: await seen() });
-      check(/^(Today|Yesterday), /.test(await page.evaluate(() => document.querySelector('[data-novie-began]').previousElementSibling?.textContent ?? '')), `${at}: when that was stands above it`);
+      check(/^(Today|Yesterday), /.test(await page.evaluate(() => document.querySelector('[data-novie-began]').closest('[data-novie-message]').previousElementSibling?.textContent ?? '')), `${at}: when that was stands above it`);
       await page.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-1-read.png`) });
 
       // He reads further up.
@@ -669,7 +670,7 @@ async function turned(browser) {
       await page.setViewportSize({ width: w, height: h });
       await page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
     }
-    // Seen is what stands there now. Read to the end, then something changes: the end has to be in view again.
+    // Seen is this text as it runs now. Read to the end, then it runs another way: the end has to be in view again. A page that is only lower takes nothing back.
     const row = () => page.evaluate(() => { const e = document.querySelector('[data-novie-end]').getBoundingClientRect(), f = document.querySelector('.nt-foot').getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return { on: !document.querySelector('[data-novie-allow]').disabled, more: !!document.querySelector('[data-novie-more]'), inView: e.bottom <= f.top + 2 && e.top >= v.top - 1 && e.bottom <= v.bottom + 1 && (document.querySelector('[data-request-start]')?.getBoundingClientRect().top ?? v.top) >= v.top - 1 }; });
     const settled = async (what, want) => { await page.waitForTimeout(1300); const now = await row(); check(now.on === now.inView && now.more === !now.inView && (want === undefined || now.on === want), `seen, then ${what}: as it stands there`, now); };
     const read = async () => { await all(); check(await allow.isEnabled(), 'seen: all of it read, it can be allowed'); };
@@ -692,7 +693,7 @@ async function turned(browser) {
     await read(); await up();
     await letters('22px'); await settled('larger letters', false);
     await read();
-    await page.setViewportSize({ width: 844, height: 300 }); await settled('the keyboard');
+    await page.setViewportSize({ width: 844, height: 300 }); await page.waitForTimeout(1300); { const now = await row(); check(now.on && !now.more, 'seen, then the keyboard: that takes nothing back', now); }
     await page.setViewportSize({ width: 390, height: 844 }); await letters('');
     await page.locator('[data-novie-deny]').tap(); n += 1;
     await page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
@@ -705,9 +706,17 @@ async function turned(browser) {
       await page.evaluate(() => { window.qaSeen.length = 0; });
       await change(); await settled(`${what}, and it fits`, true);
       const was = await page.evaluate(() => window.qaSeen);
+      if (/keyboard/.test(what)) { check(was.length === 0, `seen, then ${what}: on all the time`, was); continue; }
       check(was.every(([x]) => x !== 'more') && was.at(-1)?.[0] === 'on' && was.at(-1)[1] - was.at(-2)[1] >= 140, `seen, then ${what}, and it fits: off until it has stood still, no flicker`, was);
     }
-    await page.locator('[data-novie-deny]').tap();
+    // He has read it, and then writes to her: the keyboard comes and his box grows. What he has read stays read, and one press allows it, once.
+    await letters(''); await settled('smaller letters again', true); await page.setViewportSize({ width: 393, height: 852 }); await settled('another width, and it fits', true);
+    await page.evaluate(() => { window.qaSeen.length = 0; }); await box.focus();
+    for (const [what, change] of [['the keyboard comes', () => openKeyboard(page, 369)], ['his box grows', () => box.fill('one\ntwo\nthree\nfour')], ['his box is empty', () => box.fill('')], ['the keyboard goes', () => openKeyboard(page, 0)]]) {
+      await change(); await page.waitForTimeout(700); const now = await row(), was = await page.evaluate(() => window.qaSeen);
+      check(now.on && !now.more && was.length === 0, `he has read it, then ${what}: it can still be allowed, all the time`, { now, was });
+    }
+    await page.waitForTimeout(700); await allow.tap(); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 10000 }).then(() => check(true, 'and one press allows it'), () => check(false, 'and one press allows it'));
     // The keyboard is open when her long question comes. As on an iPhone it only takes room from what he sees, and the page hears of it through the visual viewport: a smaller
     // window would switch the low view on as well, and with the height alone the tab bar would stay. "It goes on below" is the page's own way to the answers, so they have to be
     // there afterwards. Looked at where they stand: a press by the script scrolls to them first.

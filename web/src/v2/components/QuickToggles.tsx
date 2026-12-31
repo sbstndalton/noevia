@@ -26,7 +26,7 @@ function TogglePill({ label, hint, on, expanded, controls, onChange, compact, pl
       onClick={() => onChange(!on)}
       className={cn(
         'inline-flex shrink-0 items-center gap-2 rounded-full text-fg-muted transition-colors duration-instant hover:bg-hover hover:text-fg',
-        compact ? 'min-h-touch px-3 text-sm' : 'h-8 px-3 text-xs',
+        compact ? 'min-h-touch px-3 text-sm' : 'h-line-8 px-3 text-xs',
         expanded && 'bg-selected text-fg',
       )}
     >

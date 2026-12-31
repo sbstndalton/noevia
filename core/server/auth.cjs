@@ -15,10 +15,19 @@ const CSRF_COOKIE = '__Host-noevia_csrf';
 const LEGACY_SESSION_COOKIE = 'cowork_session';
 const LEGACY_CSRF_COOKIE = 'cowork_csrf';
 
+/** true for '1', false for '0', null when unset or empty. */
 function parseOldCookieNames(raw) {
-  if (raw === undefined || raw === '' || raw === '1') return true;
+  if (raw === undefined || raw === '') return null;
+  if (raw === '1') return true;
   if (raw === '0') return false;
   throw new Error('NOEVIA_OLD_COOKIE_NAMES must be unset, 0 or 1');
+}
+
+/** Left unset, the old names are needed unless every own address known is https:// (a browser takes
+ *  no __Host- cookie over plain http). Same rule as server-auth's old_cookie_names_needed. */
+function oldCookieNamesNeeded(addresses) {
+  const known = addresses.map((a) => String(a || '').trim().toLowerCase());
+  return known.some((a) => a.startsWith('http://')) || !known.some((a) => a.startsWith('https://'));
 }
 
 function cookieState(req, wanted, refuseDuplicates) {
@@ -386,7 +395,11 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
       disabled: !!row.disabled_at, diaryEnabled: !!feature?.diary_enabled, onboarded: !!(feature?.onboarded ?? 1) };
   }
 
-  const oldCookieNames = parseOldCookieNames(process.env.NOEVIA_OLD_COOKIE_NAMES);
+  // Settled once at start, like the front.
+  const oldCookieNames = parseOldCookieNames(process.env.NOEVIA_OLD_COOKIE_NAMES) ?? oldCookieNamesNeeded([
+    publicOrigin, ...additionalOrigins, ...previousOrigins,
+    setting('public_origin_admin') || publicOrigin || setting('public_origin'),
+  ]);
 
   function authenticate(req) {
     const picked = readAuthCookie(req, SESSION_COOKIE, LEGACY_SESSION_COOKIE, oldCookieNames);
@@ -452,7 +465,7 @@ function createAuth({ dataDir, publicOrigin, rpId, legacyToken = '', legacyCompa
     get previousOrigins() { refreshOrigin(); return [...previousOrigins]; },
     /** WebAuthn related origins, served at /.well-known/webauthn on the passkey name's host. */
     relatedOrigins: () => passkeyOrigins(),
-    userCount, authenticate, csrfValid, originValid, publicUser,
+    userCount, authenticate, csrfValid, originValid, publicUser, oldCookieNames,
     // Exposed for the tool permission gate (step 16): every write tool call is
     // recorded here, so "what did the model actually do on my behalf" is
     // answerable from the same log as logins and storage changes.

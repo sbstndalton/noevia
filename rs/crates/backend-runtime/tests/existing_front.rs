@@ -235,6 +235,9 @@ async fn original_front_auth_history_and_native_execution_share_one_transcript(
         .get("cookie")
         .and_then(Value::as_str)
         .ok_or("cookie")?;
+    // Recorded under the old names; this install is https://.
+    let cookie = cookie.replace("cowork_", "__Host-noevia_");
+    let cookie = cookie.as_str();
     let csrf = credentials
         .get("csrf")
         .and_then(Value::as_str)
@@ -285,6 +288,7 @@ async fn original_front_auth_history_and_native_execution_share_one_transcript(
     let public = client
         .get(format!("http://{address}/api/chats/chat1/history"))
         .header("cookie", cookie)
+        .header("sec-fetch-site", "same-origin")
         .send()
         .await?;
     assert_eq!(public.status(), 200);
@@ -298,6 +302,7 @@ async fn original_front_auth_history_and_native_execution_share_one_transcript(
             "http://{address}/api/projects/project1/sources/text?name=note.md"
         ))
         .header("cookie", cookie)
+        .header("sec-fetch-site", "same-origin")
         .send()
         .await?;
     assert_eq!(source.status(), 200);
@@ -346,6 +351,7 @@ async fn original_front_auth_history_and_native_execution_share_one_transcript(
     let workspace = client
         .get(format!("http://{address}/api/workspace"))
         .header("cookie", cookie)
+        .header("sec-fetch-site", "same-origin")
         .send()
         .await?;
     assert_eq!(workspace.status(), 200);
@@ -358,6 +364,7 @@ async fn original_front_auth_history_and_native_execution_share_one_transcript(
             "http://{address}/api/chats/search?q=existing%20question"
         ))
         .header("cookie", cookie)
+        .header("sec-fetch-site", "same-origin")
         .send()
         .await?;
     assert_eq!(search.status(), 200);
@@ -554,10 +561,14 @@ async fn native_workspace_claims_original_root_only_for_live_administrator(
             .and_then(|v| v.pointer("/input/cookie"))
             .and_then(Value::as_str)
             .ok_or("cookie")?;
+        // Recorded under the old names; this install is https://.
+        let cookie = cookie.replace("cowork_", "__Host-noevia_");
+        let cookie = cookie.as_str();
         let client = reqwest::Client::builder().no_proxy().build()?;
         let reply = client
             .get(format!("http://{address}/api/workspace"))
             .header("cookie", cookie)
+            .header("sec-fetch-site", "same-origin")
             .send()
             .await?;
         assert_eq!(reply.status().as_u16(), if admin { 200 } else { 503 });
