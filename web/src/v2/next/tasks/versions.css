@@ -82,6 +82,19 @@
   padding: 0;
   list-style: none;
 }
+.nxv-list > li {
+  max-width: 100%;
+  min-width: 0;
+}
+html[data-front="next"] .nxv-list .nx-chip {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--tap, 44px);
+  padding-block: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
 
 .nxv-view {
   display: flex;
