@@ -2260,3 +2260,460 @@ async fn mcp_secrets_stderr_probe_child() {
     eprintln!("debug-check: {req:?}");
     println!("{CHILD_OK_MARKER}:mcp_secrets_stderr_probe_child");
 }
+
+// ── BE Round 1 L39: hung/oversized MCP bounds & sibling isolation via tool_runner::run ──
+
+#[derive(Default)]
+struct RunnerBoundStats {
+    bytes_written: AtomicUsize,
+    deletes: AtomicUsize,
+    delete_notify: Notify,
+    hung_calls: AtomicUsize,
+    hung_notify: Notify,
+}
+
+async fn start_bound_stub_mcp(
+    tools: Vec<Value>,
+    stream_limit_bytes: usize,
+) -> (String, Arc<RunnerBoundStats>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stats = Arc::new(RunnerBoundStats::default());
+    let stats_bg = Arc::clone(&stats);
+    let task = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let tools = tools.clone();
+            let stats = Arc::clone(&stats_bg);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let head_end = loop {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+                let method = head.split_whitespace().next().unwrap_or("");
+                let content_len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len().saturating_sub(head_end) < content_len {
+                    let Ok(n) = stream.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                if method == "DELETE" {
+                    stats.deletes.fetch_add(1, Ordering::SeqCst);
+                    stats.delete_notify.notify_waiters();
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = stream.shutdown().await;
+                    return;
+                }
+                let raw_body = &buf[head_end..head_end.saturating_add(content_len).min(buf.len())];
+                let req_json: Value = serde_json::from_slice(raw_body).unwrap_or(Value::Null);
+                let rpc = req_json["method"].as_str().unwrap_or("");
+                let id = req_json.get("id").cloned().unwrap_or(json!(1));
+                match rpc {
+                    "initialize" => {
+                        let body = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "protocolVersion": "2025-06-18",
+                                "capabilities": {},
+                                "serverInfo": {"name": "qa-bound", "version": "1"}
+                            }
+                        })
+                        .to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nmcp-session-id: qa-bound-sess\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    }
+                    "notifications/initialized" => {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                        let _ = stream.shutdown().await;
+                    }
+                    "tools/list" => {
+                        let body =
+                            json!({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})
+                                .to_string();
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    }
+                    "tools/call" => {
+                        let name = req_json["params"]["name"].as_str().unwrap_or("");
+                        match name {
+                            "qa_oversized" => {
+                                let prefix = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000000\r\nConnection: close\r\n\r\n{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\""
+                                );
+                                if stream.write_all(prefix.as_bytes()).await.is_err() {
+                                    return;
+                                }
+                                let chunk = vec![b'z'; 64 * 1024];
+                                let mut sent = 0usize;
+                                while sent < stream_limit_bytes {
+                                    if stream.write_all(&chunk).await.is_err() {
+                                        break;
+                                    }
+                                    sent += chunk.len();
+                                    stats.bytes_written.fetch_add(chunk.len(), Ordering::SeqCst);
+                                    tokio::task::yield_now().await;
+                                }
+                                let _ = stream.shutdown().await;
+                            }
+                            "qa_large_ok" => {
+                                let big_text = "m".repeat(128 * 1024);
+                                let body = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {"content": [{"type": "text", "text": big_text}]}
+                                })
+                                .to_string();
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(resp.as_bytes()).await;
+                                let _ = stream.shutdown().await;
+                            }
+                            "qa_hung" => {
+                                stats.hung_calls.fetch_add(1, Ordering::SeqCst);
+                                stats.hung_notify.notify_waiters();
+                                let mut drain = [0u8; 256];
+                                while matches!(stream.read(&mut drain).await, Ok(n) if n > 0) {}
+                            }
+                            _ => {
+                                let body = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {"content": [{"type": "text", "text": "sibling-fast-ok"}]}
+                                })
+                                .to_string();
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(resp.as_bytes()).await;
+                                let _ = stream.shutdown().await;
+                            }
+                        }
+                    }
+                    _ => {
+                        let _ = stream
+                            .write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{addr}/mcp"), stats, task)
+}
+
+#[tokio::test]
+async fn tool_runner_oversized_and_large_replies_are_bounded_and_siblings_isolated() {
+    let (url, stats, task) = start_bound_stub_mcp(
+        vec![
+            tool_def("qa_oversized", Some(true)),
+            tool_def("qa_large_ok", Some(true)),
+            tool_def("qa_fast", Some(true)),
+        ],
+        24 * 1024 * 1024,
+    )
+    .await;
+    let w = McpWorld::new(&format!("bound|{url}|none"), &[]).await;
+    let tok = w.turn(A, CHAT).await;
+    let fence = || {
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok.clone(),
+            approved_at: None,
+        })
+    };
+
+    // 1. Oversized reply (> 8 MiB streaming, lying 100 MB Content-Length) is refused early.
+    let x1 = w.exchange();
+    let e1 = tokio::time::timeout(
+        Duration::from_secs(20),
+        tool_runner::run(w.call(
+            A,
+            w.tool("qa_oversized", json!({}), Some("bound"), &x1),
+            fence(),
+            false,
+            Arc::new(|| false),
+        )),
+    )
+    .await
+    .expect("oversized reply must abort cleanly")
+    .unwrap();
+    let Ran::Done {
+        text: t1,
+        failed: f1,
+        not_run: nr1,
+    } = e1.ran
+    else {
+        panic!("expected Done, got {:?}", e1.ran);
+    };
+    assert!(
+        !f1 && !nr1 && e1.count,
+        "oracle parity: ERROR calling returns failed=false, not_run=false, count=true: {t1}"
+    );
+    assert_eq!(
+        t1,
+        "ERROR calling qa_oversized: MCP: response body exceeded the 8 MB limit"
+    );
+    let wrote = stats.bytes_written.load(Ordering::SeqCst);
+    assert!(
+        wrote < 16 * 1024 * 1024,
+        "client must abort early instead of reading 24 MiB (server wrote {wrote} bytes)"
+    );
+
+    // 2. Large-but-under-8-MiB reply (128 KiB) is reduced to TOOL_RESULT_CAP (8000) by tool_runner.
+    let x2 = w.exchange();
+    let e2 = tool_runner::run(w.call(
+        A,
+        w.tool("qa_large_ok", json!({}), Some("bound"), &x2),
+        fence(),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .unwrap();
+    let Ran::Done {
+        text: t2,
+        failed: f2,
+        not_run: nr2,
+    } = e2.ran
+    else {
+        panic!("expected Done, got {:?}", e2.ran);
+    };
+    assert!(!f2 && !nr2, "{t2}");
+    assert!(t2.contains("[truncated:"), "expected truncation note: {t2}");
+    assert!(
+        t2.len() < 8500,
+        "expected reduced tool output near TOOL_RESULT_CAP, got {} bytes",
+        t2.len()
+    );
+
+    // 3. Sibling tool on the same server stays unaffected and succeeds immediately.
+    let x3 = w.exchange();
+    let e3 = tool_runner::run(w.call(
+        A,
+        w.tool("qa_fast", json!({}), Some("bound"), &x3),
+        fence(),
+        false,
+        Arc::new(|| false),
+    ))
+    .await
+    .unwrap();
+    let Ran::Done {
+        text: t3,
+        failed: f3,
+        not_run: nr3,
+    } = e3.ran
+    else {
+        panic!("expected Done, got {:?}", e3.ran);
+    };
+    assert!(!f3 && !nr3);
+    assert_eq!(t3, "sibling-fast-ok");
+
+    // All three sessions received DELETE close.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = stats.delete_notify.notified();
+            if stats.deletes.load(Ordering::SeqCst) >= 3 {
+                return;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("expected 3 DELETE session closes");
+    task.abort();
+}
+
+#[tokio::test]
+async fn tool_runner_hung_tools_call_times_out_within_bound_and_siblings_isolated() {
+    let (url, stats, task) = start_bound_stub_mcp(
+        vec![
+            tool_def("qa_hung", Some(true)),
+            tool_def("qa_fast", Some(true)),
+        ],
+        0,
+    )
+    .await;
+    let w = Arc::new(McpWorld::new(&format!("hang|{url}|none"), &[]).await);
+    let tok = w.turn(A, CHAT).await;
+    let fence = || {
+        Some(TurnFence {
+            chat: CHAT.into(),
+            token: tok.clone(),
+            approved_at: None,
+        })
+    };
+
+    let w_hung = Arc::clone(&w);
+    let tok_hung = tok.clone();
+    let x_hung = w.exchange();
+    let started = std::time::Instant::now();
+    let hung_task = tokio::spawn(async move {
+        tokio::time::timeout(
+            Duration::from_secs(75),
+            tool_runner::run(w_hung.call(
+                A,
+                w_hung.tool("qa_hung", json!({}), Some("hang"), &x_hung),
+                Some(TurnFence {
+                    chat: CHAT.into(),
+                    token: tok_hung,
+                    approved_at: None,
+                }),
+                false,
+                Arc::new(|| false),
+            )),
+        )
+        .await
+        .expect("hung tools/call must time out within CALL_DEADLINE + CLOSE_DEADLINE")
+        .unwrap()
+    });
+
+    // Wait until the stub is actively holding `qa_hung`.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = stats.hung_notify.notified();
+            if stats.hung_calls.load(Ordering::SeqCst) >= 1 {
+                return;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("stub must receive qa_hung");
+
+    // Sibling tool on the SAME server completes immediately while `qa_hung` is stalled.
+    let sib_start = std::time::Instant::now();
+    let x_sib = w.exchange();
+    let e_sib = tokio::time::timeout(
+        Duration::from_secs(5),
+        tool_runner::run(w.call(
+            A,
+            w.tool("qa_fast", json!({}), Some("hang"), &x_sib),
+            fence(),
+            false,
+            Arc::new(|| false),
+        )),
+    )
+    .await
+    .expect("sibling tool must not wait on hung sibling")
+    .unwrap();
+    let Ran::Done {
+        text: t_sib,
+        failed: f_sib,
+        not_run: nr_sib,
+    } = e_sib.ran
+    else {
+        panic!("expected Done, got {:?}", e_sib.ran);
+    };
+    assert!(!f_sib && !nr_sib);
+    assert_eq!(t_sib, "sibling-fast-ok");
+    assert!(sib_start.elapsed() < Duration::from_secs(5));
+
+    // Await the hung call timing out cleanly at CALL_DEADLINE (60s).
+    let e_hung = hung_task.await.unwrap();
+    let took = started.elapsed();
+    let Ran::Done {
+        text: t_hung,
+        failed: f_hung,
+        not_run: nr_hung,
+    } = e_hung.ran
+    else {
+        panic!("expected Done, got {:?}", e_hung.ran);
+    };
+    assert!(
+        !f_hung && !nr_hung && e_hung.count,
+        "oracle parity: ERROR calling returns failed=false, not_run=false, count=true: {t_hung}"
+    );
+    assert_eq!(t_hung, "ERROR calling qa_hung: This operation was aborted");
+    assert!(
+        took >= Duration::from_secs(58) && took < Duration::from_secs(75),
+        "expected timeout near CALL_DEADLINE (60s), got {took:?}"
+    );
+
+    // Wait for both sessions (sibling + timed-out hung call) to be closed via DELETE.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = stats.delete_notify.notified();
+            if stats.deletes.load(Ordering::SeqCst) >= 2 {
+                return;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("expected 2 DELETE session closes (sibling + timed-out call)");
+
+    // Post-timeout call to the same server succeeds immediately (no rate-limit poisoning).
+    let x_after = w.exchange();
+    let e_after = tokio::time::timeout(
+        Duration::from_secs(5),
+        tool_runner::run(w.call(
+            A,
+            w.tool("qa_fast", json!({}), Some("hang"), &x_after),
+            fence(),
+            false,
+            Arc::new(|| false),
+        )),
+    )
+    .await
+    .expect("post-timeout call must succeed promptly")
+    .unwrap();
+    let Ran::Done {
+        text: t_after,
+        failed: f_after,
+        not_run: nr_after,
+    } = e_after.ran
+    else {
+        panic!("expected Done, got {:?}", e_after.ran);
+    };
+    assert!(!f_after && !nr_after);
+    assert_eq!(t_after, "sibling-fast-ok");
+    task.abort();
+}
