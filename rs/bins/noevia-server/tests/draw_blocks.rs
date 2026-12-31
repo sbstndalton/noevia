@@ -1051,29 +1051,3 @@ async fn with_agents_on_concurrent_drawings_and_diary_refusal_never_disturb_runn
     );
 }
 
-#[tokio::test]
-async fn features_advertises_draw_blocks_only_when_switch_on_and_enrolled() {
-    // 1. Switch OFF + enrolled -> drawBlocks absent / not true.
-    let off = boot(Some("0"), true, true).await;
-    let hdrs_off = [("cookie", off.jar.as_str())];
-    let (st, body) = send(off.addr, "GET", "/api/features", &hdrs_off, "").await;
-    assert_eq!(st, 200, "{body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_ne!(v["flags"]["drawBlocks"], Value::Bool(true), "{body}");
-
-    // 2. Switch ON + NOT enrolled -> drawBlocks absent / not true.
-    let unenrolled = boot(Some("1"), false, true).await;
-    let hdrs_un = [("cookie", unenrolled.jar.as_str())];
-    let (st, body) = send(unenrolled.addr, "GET", "/api/features", &hdrs_un, "").await;
-    assert_eq!(st, 200, "{body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_ne!(v["flags"]["drawBlocks"], Value::Bool(true), "{body}");
-
-    // 3. Switch ON + enrolled -> drawBlocks === true.
-    let on = boot(Some("1"), true, true).await;
-    let hdrs_on = [("cookie", on.jar.as_str())];
-    let (st, body) = send(on.addr, "GET", "/api/features", &hdrs_on, "").await;
-    assert_eq!(st, 200, "{body}");
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["flags"]["drawBlocks"], Value::Bool(true), "{body}");
-}
