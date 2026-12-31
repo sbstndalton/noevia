@@ -47,11 +47,21 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const at = useRef({ p: 0, v: 0, to: 0 as 0 | 1, frame: 0 });
+  const layoutRef = useRef<{ side: -1 | 1; panelWidth: number }>({ side: 1, panelWidth: 0 });
   const back = useRef<HTMLElement | null>(null);
+
+  const fallbackWidth = () => Math.min(288, Math.max(1, window.innerWidth - 72));
+  const currentWidth = () => (layoutRef.current.panelWidth > 0 ? layoutRef.current.panelWidth : fallbackWidth());
+  const refreshLayout = useCallback(() => {
+    const dirEl = page.current ?? shell.current;
+    if (dirEl) layoutRef.current.side = getComputedStyle(dirEl).direction === 'rtl' ? -1 : 1;
+    const w = panel.current?.offsetWidth ?? 0;
+    if (w > 0) layoutRef.current.panelWidth = w;
+  }, []);
 
   const place = useCallback((p: number) => {
     at.current.p = p;
-    const side = page.current && getComputedStyle(page.current).direction === 'rtl' ? -1 : 1;
+    const side = layoutRef.current.side;
     shell.current?.toggleAttribute('data-menu-out', p > 0);
     if (over) {
       const between = p > 0 && p < 1;
@@ -61,7 +71,7 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
       if (page.current) page.current.style.opacity = between && !prefersReducedMotion() ? String(1 - p) : '';
       return;
     }
-    if (page.current) page.current.style.transform = p > 0 ? `translateX(${side * p * (panel.current?.offsetWidth ?? 0)}px)` : '';
+    if (page.current) page.current.style.transform = p > 0 ? `translateX(${side * p * currentWidth()}px)` : '';
     if (panel.current) {
       panel.current.style.transform = p > 0 && p < 1 ? `translateX(${side * (p - 1) * 56}px)` : '';
       panel.current.style.opacity = p > 0 && p < 1 ? String(0.25 + p * 0.75) : '';
@@ -78,6 +88,7 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
     // In view before the focus moves into it (the effect below): something hidden cannot take the focus.
     if (to) shell.current?.setAttribute('data-menu-out', '');
     setOpen(to === 1);
+    refreshLayout();
     // Over the page the stylesheet moves it (next/frame.css), from wherever the finger left it.
     if (over || prefersReducedMotion() || (to === now.p && !speed)) { place(to); return; }
     let last = 0;
@@ -147,7 +158,7 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
   useEffect(() => {
     const root = shell.current;
     if (!enabled || !root) return undefined;
-    let drag: { id: number; x: number; y: number; from: number; side: number; on: boolean; points: { t: number; x: number }[]; target: EventTarget | null } | null = null;
+    let drag: { id: number; x: number; y: number; from: number; side: -1 | 1; on: boolean; points: { t: number; x: number }[]; target: EventTarget | null } | null = null;
 
     const move = (e: TouchEvent) => {
       const t = drag && [...e.touches].find((q) => q.identifier === drag!.id);
@@ -162,24 +173,27 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
         drag.on = true;
         drag.x = t.clientX;
         drag.from = at.current.p;
+        setMounted(true);
       }
       e.preventDefault();
       drag.points.push({ t: e.timeStamp, x: t.clientX * drag.side });
       if (drag.points.length > 30) drag.points.shift();
-      place(follow(drag.from + ((t.clientX - drag.x) * drag.side) / Math.max(1, panel.current?.offsetWidth ?? 1)));
+      place(follow(drag.from + ((t.clientX - drag.x) * drag.side) / Math.max(1, currentWidth())));
     };
     const end = (e: TouchEvent) => {
       const was = drag;
       release();
       if (!was?.on) return;
-      const width = Math.max(1, panel.current?.offsetWidth ?? 1);
-      const speed = e.type === 'touchcancel' ? 0 : speedAt(was.points, e.timeStamp);
+      if (e.type === 'touchcancel') { go(at.current.to); return; }
+      const width = Math.max(1, currentWidth());
+      const speed = speedAt(was.points, e.timeStamp);
       go(restsOpen(at.current.p, speed, width) ? 1 : 0, speed / width);
     };
     // A page that redraws (a reply being written) can drop the element under the finger; its touches then no longer pass through the shell.
     const lostMove = (e: Event) => { if (!(drag?.target as Node | null)?.isConnected) move(e as TouchEvent); };
     const lostEnd = (e: Event) => { if (!(drag?.target as Node | null)?.isConnected) end(e as TouchEvent); };
     const release = () => {
+      root.removeEventListener('touchmove', move);
       drag?.target?.removeEventListener('touchmove', lostMove);
       drag?.target?.removeEventListener('touchend', lostEnd);
       drag?.target?.removeEventListener('touchcancel', lostEnd);
@@ -189,18 +203,24 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
       if (drag) return;
       const t = e.touches[0];
       if (e.touches.length !== 1 || !(e.target instanceof Element)) return;
-      if (t.clientX < SYSTEM_EDGE || t.clientX > window.innerWidth - SYSTEM_EDGE) return;
+      const side: -1 | 1 = getComputedStyle(root).direction === 'rtl' ? -1 : 1;
+      if (at.current.p === 0) {
+        if (t.clientX < SYSTEM_EDGE || t.clientX > window.innerWidth - SYSTEM_EDGE) return;
+      } else if (side === 1 ? t.clientX < SYSTEM_EDGE : t.clientX > window.innerWidth - SYSTEM_EDGE) {
+        return;
+      }
       if (selecting() || ownsSideways(e.target, root)) return;
-      setMounted(true);
-      drag = { id: t.identifier, x: t.clientX, y: t.clientY, from: 0, side: getComputedStyle(root).direction === 'rtl' ? -1 : 1, on: false, points: [{ t: e.timeStamp, x: t.clientX }], target: e.target };
+      layoutRef.current.side = side;
+      if (panel.current && panel.current.offsetWidth > 0) layoutRef.current.panelWidth = panel.current.offsetWidth;
+      drag = { id: t.identifier, x: t.clientX, y: t.clientY, from: 0, side, on: false, points: [{ t: e.timeStamp, x: t.clientX }], target: e.target };
       drag.points[0].x *= drag.side;
+      // Not passive only while a candidate drag is active: normal scrolling stays unblocked when idle.
+      root.addEventListener('touchmove', move, { passive: false });
       e.target.addEventListener('touchmove', lostMove, { passive: false });
       e.target.addEventListener('touchend', lostEnd);
       e.target.addEventListener('touchcancel', lostEnd);
     };
     root.addEventListener('touchstart', start, { passive: true });
-    // Not passive: a swipe that is ours must not scroll the page as well.
-    root.addEventListener('touchmove', move, { passive: false });
     root.addEventListener('touchend', end);
     root.addEventListener('touchcancel', end);
     return () => {
@@ -212,13 +232,19 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
     };
   }, [enabled, go, place]);
 
-  // A new width (the phone turned, larger text) moves a page that is resting beside the open menu.
+  // A new width (the phone turned, larger text) refreshes cached metrics and moves a page that is resting beside the open menu.
   useEffect(() => {
-    if (!open || !panel.current || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(() => { if (at.current.p === 1) place(1); });
-    ro.observe(panel.current);
+    const el = panel.current;
+    if (!mounted || !el) return undefined;
+    if (layoutRef.current.panelWidth <= 0) refreshLayout();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => {
+      refreshLayout();
+      if (at.current.p === 1) place(1);
+    });
+    ro.observe(el);
     return () => ro.disconnect();
-  }, [open, place]);
+  }, [mounted, open, place, refreshLayout]);
 
   return { open, mounted, show, shell, page, panel, shade };
 }

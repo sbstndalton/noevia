@@ -16,6 +16,8 @@ import '../../../i18n/common';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../menu.css';
+import '../../alive/drop-menu.css';
+import { EmptyHonest } from '../EmptyHonest';
 import { AllSheMade } from './AllSheMade';
 
 const OUTPUTS_LIMIT = 24;
@@ -148,9 +150,13 @@ export function NextMadePage() {
           )}
 
           {agentsFailed && (
-            <div className="nx-unknown" role="alert" data-next-made="error">
-              <p className="nx-row-title m-0">{t('nextMenu.made.unknown')}</p>
-              <div className="nx-actions">
+            <EmptyHonest
+              kind="unreachable"
+              surface="made-old-agents"
+              role="alert"
+              rootProps={{ 'data-next-made': 'error' }}
+              message={t('nextMenu.made.unknown')}
+              action={(
                 <button
                   type="button"
                   className="nx-btn"
@@ -159,14 +165,17 @@ export function NextMadePage() {
                 >
                   {t('nextMenu.made.retry')}
                 </button>
-              </div>
-            </div>
+              )}
+            />
           )}
 
           {agentsOff && (
-            <p className="nx-not-yet" data-next-made="unavailable">
-              {t('nextMenu.made.unavailable')}
-            </p>
+            <EmptyHonest
+              kind="unreachable"
+              surface="made-old-agents"
+              rootProps={{ 'data-next-made': 'unavailable' }}
+              message={t('nextMenu.made.unavailable')}
+            />
           )}
 
           {(agentsLoading || (!agentsOff && !agentsFailed && outputsState.loading)) && (
@@ -176,9 +185,13 @@ export function NextMadePage() {
           )}
 
           {!agentsOff && !agentsFailed && !outputsState.loading && outputsState.error && (
-            <div className="nx-unknown" role="alert" data-next-made="error">
-              <p className="nx-row-title m-0">{t('nextMenu.made.unknown')}</p>
-              <div className="nx-actions">
+            <EmptyHonest
+              kind="unreachable"
+              surface="made-old-agents"
+              role="alert"
+              rootProps={{ 'data-next-made': 'error' }}
+              message={t('nextMenu.made.unknown')}
+              action={(
                 <button
                   type="button"
                   className="nx-btn"
@@ -187,8 +200,8 @@ export function NextMadePage() {
                 >
                   {t('nextMenu.made.retry')}
                 </button>
-              </div>
-            </div>
+              )}
+            />
           )}
 
           {!agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length > 0 && (

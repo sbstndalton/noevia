@@ -103,7 +103,7 @@ export function renamedHash(hash: string): string | null {
 }
 
 /** What to do about the address this page was opened with. */
-export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean; /** The next front end's page (../front.ts): its own address is a place to stay. */ next?: boolean } = {}): EntryAction {
+export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean; /** Keep `/ui-v2.html` when returning to Today's Noevia after a root cutover. */ keepLegacy?: boolean; /** The next front end's page (../front.ts): its own address is a place to stay. */ next?: boolean } = {}): EntryAction {
   const search = loc.search ?? '';
   const typed = typeof loc.hash === 'string' && loc.hash !== '#' ? loc.hash : '';
   if (isDevicePath(loc.pathname)) return { kind: 'device', code: codeFromSearch(search) };
@@ -113,7 +113,7 @@ export function entryAction(loc: EntryLocation, opts: { servedAtRoot?: boolean; 
   const hash = renamed ?? typed;
 
   // This page's own addresses. They are kept as they are, unless the hash used the old name: then only the hash changes.
-  if (loc.pathname === '/' || loc.pathname === '' || (loc.pathname === '/ui-v2.html' && !opts.servedAtRoot) || (opts.next && NEXT_PATHS.includes(loc.pathname))) {
+  if (loc.pathname === '/' || loc.pathname === '' || (loc.pathname === '/ui-v2.html' && (!opts.servedAtRoot || opts.keepLegacy)) || (opts.next && NEXT_PATHS.includes(loc.pathname))) {
     return renamed === null ? { kind: 'keep' } : { kind: 'replace', url: `${loc.pathname || '/'}${search}${renamed}` };
   }
   if (loc.pathname === '/ui-v2.html') return to(hash);
