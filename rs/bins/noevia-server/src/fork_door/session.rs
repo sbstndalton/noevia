@@ -6,8 +6,8 @@
 use super::headers::{classify_upstream_set_cookie, UpstreamCookieAction};
 use super::settings::{
     note, sign_door_assertion, Settings, CONNECT_TIMEOUT, DOOR_AUTH_FIRST_RETRY_MS,
-    DOOR_AUTH_RETRY_MS, IDLE_CONN_TTL, POOL_MAX_CONNS, T3_DOOR_SESSION_PATH, T3_SIGNOUT_TIMEOUT,
-    UPSTREAM_HOST,
+    DOOR_AUTH_RETRY_MS, GLOBAL_POOL_MAX_IDLE, IDLE_CONN_TTL, POOL_MAX_CONNS, T3_DOOR_SESSION_PATH,
+    T3_SIGNOUT_TIMEOUT, UPSTREAM_HOST,
 };
 use super::wire::{open_http_conn, EofTrackBody, PooledConn};
 use super::{random_token, State};
@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::sync::watch;
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::AbortHandle;
 use tokio::time::timeout;
 use zeroize::Zeroizing;
@@ -126,15 +126,22 @@ impl DoorAuthClock {
 // LiveSet: single lock + `closed` flag guarding tasks, SSH drivers, & idle pool
 // ---------------------------------------------------------------------------
 
+struct IdleConn {
+    conn: PooledConn,
+    // Drop order: `conn` aborts its SSH driver before `_global_permit` is released.
+    _global_permit: OwnedSemaphorePermit,
+}
+
 struct LiveInner {
     closed: bool,
     next_id: u64,
     tasks: HashMap<u64, AbortHandle>,
-    idle: Vec<PooledConn>,
+    idle: Vec<IdleConn>,
 }
 
 pub struct LiveSet {
     inner: Mutex<LiveInner>,
+    global_idle_pool: Arc<Semaphore>,
 }
 
 pub struct LiveToken {
@@ -151,7 +158,7 @@ impl Drop for LiveToken {
 }
 
 impl LiveSet {
-    pub fn new() -> Arc<Self> {
+    pub fn new(global_idle_pool: Arc<Semaphore>) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(LiveInner {
                 closed: false,
@@ -159,6 +166,7 @@ impl LiveSet {
                 tasks: HashMap::new(),
                 idle: Vec::new(),
             }),
+            global_idle_pool,
         })
     }
 
@@ -193,7 +201,7 @@ impl LiveSet {
     pub fn reap_idle(&self, ttl: Duration) {
         if let Ok(mut inner) = self.inner.lock() {
             let now = Instant::now();
-            inner.idle.retain(|c| !c.sender.is_closed() && now.duration_since(c.last_used) < ttl);
+            inner.idle.retain(|c| !c.conn.sender.is_closed() && now.duration_since(c.conn.last_used) < ttl);
         }
     }
 
@@ -203,26 +211,30 @@ impl LiveSet {
         if inner.closed { return None; }
         let now = Instant::now();
         while let Some(c) = inner.idle.pop() {
-            if !c.sender.is_closed() && now.duration_since(c.last_used) < IDLE_CONN_TTL {
+            if !c.conn.sender.is_closed() && now.duration_since(c.conn.last_used) < IDLE_CONN_TTL {
                 let id = inner.next_id;
                 inner.next_id = inner.next_id.wrapping_add(1);
-                inner.tasks.insert(id, c.driver_abort());
-                return Some((c, LiveToken { set: Arc::clone(self), id }));
+                inner.tasks.insert(id, c.conn.driver_abort());
+                return Some((c.conn, LiveToken { set: Arc::clone(self), id }));
             }
         }
         None
     }
 
-    /// Returns `conn` to the idle pool ONLY if the session is still open and under cap.
+    /// Returns `conn` to the idle pool ONLY if the session is still open and under both the
+    /// per-session cap and the global idle pool cap across all sessions.
     pub fn put_idle(&self, mut conn: PooledConn) -> bool {
         let Ok(mut inner) = self.inner.lock() else { return false; };
         let now = Instant::now();
-        inner.idle.retain(|c| !c.sender.is_closed() && now.duration_since(c.last_used) < IDLE_CONN_TTL);
+        inner.idle.retain(|c| !c.conn.sender.is_closed() && now.duration_since(c.conn.last_used) < IDLE_CONN_TTL);
         if inner.closed || conn.sender.is_closed() || inner.idle.len() >= POOL_MAX_CONNS {
             return false;
         }
+        let Ok(global_permit) = Arc::clone(&self.global_idle_pool).try_acquire_owned() else {
+            return false;
+        };
         conn.last_used = now;
-        inner.idle.push(conn);
+        inner.idle.push(IdleConn { conn, _global_permit: global_permit });
         true
     }
 
@@ -278,7 +290,7 @@ impl DoorSession {
             expires_at_ms,
             revoked: Arc::new(AtomicBool::new(false)),
             revoke_tx,
-            live: LiveSet::new(),
+            live: LiveSet::new(Arc::clone(&state.global_idle_pool)),
             upstream_cookies: Mutex::new(HashMap::new()),
             auth_clock: DoorAuthClock::new(),
             signout_sent: AtomicBool::new(false),
@@ -303,7 +315,7 @@ impl DoorSession {
             expires_at_ms: identity::now_ms() + 60_000,
             revoked: Arc::new(AtomicBool::new(false)),
             revoke_tx,
-            live: LiveSet::new(),
+            live: LiveSet::new(Arc::new(Semaphore::new(GLOBAL_POOL_MAX_IDLE))),
             upstream_cookies: Mutex::new(HashMap::new()),
             auth_clock: DoorAuthClock::new(),
             signout_sent: AtomicBool::new(false),

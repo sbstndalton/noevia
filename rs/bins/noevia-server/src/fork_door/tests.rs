@@ -856,7 +856,7 @@ async fn watcher_hard_cuts_stalled_reader_stalled_writer_and_hanging_db() {
 
 #[tokio::test]
 async fn live_set_refuses_new_work_after_cut_under_same_lock() {
-    let live = LiveSet::new();
+    let live = LiveSet::new(Arc::new(tokio::sync::Semaphore::new(settings::GLOBAL_POOL_MAX_IDLE)));
     let t1 = egress::spawn_in_context(async { std::future::pending::<()>().await });
     let _tok1 = live.register_task(t1.abort_handle()).unwrap();
     let mut stored = false;
@@ -1358,8 +1358,12 @@ fn desktop_ticket_ttl_60s_single_use_purpose_and_supersede() {
 #[test]
 fn http_slot_limits_keep_headroom_below_tasks_max() {
     assert_eq!(settings::HTTP_MAX_OPEN, 10);
+    assert_eq!(settings::SSE_MAX_OPEN, 4);
+    assert!(settings::SSE_MAX_OPEN > 0 && settings::SSE_MAX_OPEN < settings::HTTP_MAX_OPEN);
+    assert_eq!(settings::GLOBAL_POOL_MAX_IDLE, 6);
     assert_eq!(settings::HTTP_MAX_QUEUE, 160);
     assert_eq!(settings::HTTP_MAX_ADMITTED, settings::HTTP_MAX_OPEN + settings::HTTP_MAX_QUEUE);
+    assert_eq!(settings::HTTP_QUEUE_TIMEOUT, Duration::from_secs(15));
     assert_eq!(settings::WS_MAX_OPEN, 8);
     assert_eq!(settings::TOO_MANY_RETRY_AFTER, "2");
     // At ~4 tasks per SSH session on the remote door slice, max active HTTP + WS stays < 128.
@@ -1370,7 +1374,54 @@ fn http_slot_limits_keep_headroom_below_tasks_max() {
     let st = State::new();
     assert_eq!(st.http_slots.available_permits(), settings::HTTP_MAX_OPEN);
     assert_eq!(st.http_admitted.available_permits(), settings::HTTP_MAX_ADMITTED);
+    assert_eq!(st.sse_slots.available_permits(), settings::SSE_MAX_OPEN);
+    assert_eq!(st.global_idle_pool.available_permits(), settings::GLOBAL_POOL_MAX_IDLE);
     assert_eq!(st.ws_slots.available_permits(), settings::WS_MAX_OPEN);
+}
+
+#[tokio::test]
+async fn global_idle_pool_caps_across_multiple_sessions() {
+    let st = Arc::new(State::new());
+    let s1 = LiveSet::new(Arc::clone(&st.global_idle_pool));
+    let s2 = LiveSet::new(Arc::clone(&st.global_idle_pool));
+    let s3 = LiveSet::new(Arc::clone(&st.global_idle_pool));
+    let mut _peers = Vec::new();
+
+    for _ in 0..3 {
+        let (c, peer) = wire::PooledConn::mock_for_test().await.unwrap();
+        assert!(s1.put_idle(c), "s1 should park up to 3 conns");
+        _peers.push(peer);
+    }
+    for _ in 0..3 {
+        let (c, peer) = wire::PooledConn::mock_for_test().await.unwrap();
+        assert!(s2.put_idle(c), "s2 should park up to 3 conns (total=6)");
+        _peers.push(peer);
+    }
+    assert_eq!(st.global_idle_pool.available_permits(), 0);
+
+    // A 3rd session MUST be refused once GLOBAL_POOL_MAX_IDLE is reached (not 6 * 16 = 96).
+    let (extra, extra_peer) = wire::PooledConn::mock_for_test().await.unwrap();
+    assert!(!s3.put_idle(extra), "global idle cap must reject 7th idle conn across sessions");
+    assert_eq!(st.global_idle_pool.available_permits(), 0);
+    drop(extra_peer);
+
+    // Taking one idle conn out of s2 frees its global idle slot immediately.
+    let (taken, tok) = s2.take_idle_registered().expect("s2 should yield an idle conn");
+    assert_eq!(st.global_idle_pool.available_permits(), 1);
+    let (replacement, rep_peer) = wire::PooledConn::mock_for_test().await.unwrap();
+    assert!(s3.put_idle(replacement), "s3 should park once global slot frees");
+    assert_eq!(st.global_idle_pool.available_permits(), 0);
+    _peers.push(rep_peer);
+    drop(tok);
+    drop(taken);
+
+    // Draining sessions releases all global idle permits cleanly.
+    for h in s1.close_and_drain() { h.abort(); }
+    assert_eq!(st.global_idle_pool.available_permits(), 3);
+    for h in s2.close_and_drain() { h.abort(); }
+    assert_eq!(st.global_idle_pool.available_permits(), 5);
+    for h in s3.close_and_drain() { h.abort(); }
+    assert_eq!(st.global_idle_pool.available_permits(), settings::GLOBAL_POOL_MAX_IDLE);
 }
 
 #[tokio::test]

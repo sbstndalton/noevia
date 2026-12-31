@@ -3698,15 +3698,17 @@ while True:
     let state = f.app.fork_door.as_ref().unwrap();
     assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
     assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);
+    assert_eq!(state.sse_slots.available_permits(), fork_door::SSE_MAX_OPEN);
+    assert_eq!(state.global_idle_pool.available_permits(), fork_door::GLOBAL_POOL_MAX_IDLE);
     assert_eq!(state.ws_slots.available_permits(), fork_door::WS_MAX_OPEN);
 
     let dc = mint_and_exchange(&f.app, "owner-sess", "owner-csrf").await;
 
-    // 1. Burst of 16 concurrent HTTP requests (> HTTP_MAX_OPEN=10) must queue cleanly, cap
-    //    simultaneous SSH sessions strictly at <= HTTP_MAX_OPEN, and return 200 for every request.
-    let burst = fork_door::HTTP_MAX_OPEN + 6;
-    let mut joins = Vec::with_capacity(burst);
-    for i in 0..burst {
+    // 1. Hardcoded burst of 16 concurrent HTTP requests (> HTTP_MAX_OPEN=10) must queue cleanly,
+    //    cap simultaneous SSH sessions strictly in 2..=10, and return 200 for every request.
+    const BURST: usize = 16;
+    let mut joins = Vec::with_capacity(BURST);
+    for i in 0..BURST {
         let app = Arc::clone(&f.app);
         let dc_c = dc.clone();
         joins.push(tokio::spawn(async move {
@@ -3734,7 +3736,7 @@ while True:
         assert_eq!(body.as_ref(), b"ok");
     }
     let spawns = std::fs::read_to_string(&spawns_file).unwrap().lines().count();
-    assert!(spawns > 0 && spawns < burst, "expected SSH reuse across burst (spawns={spawns}, burst={burst})");
+    assert!(spawns > 0 && spawns < BURST, "expected SSH reuse across burst (spawns={spawns}, burst={BURST})");
     let mut cur = 0usize;
     let mut max_active = 0usize;
     for line in std::fs::read_to_string(&events_file).unwrap().lines() {
@@ -3747,20 +3749,31 @@ while True:
     }
     assert_eq!(cur, 0);
     assert!(
-        max_active <= fork_door::HTTP_MAX_OPEN,
-        "max_active {max_active} exceeded HTTP_MAX_OPEN {}",
-        fork_door::HTTP_MAX_OPEN
+        (2..=10).contains(&max_active),
+        "expected concurrent active SSH in 2..=10, got {max_active}"
     );
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
     assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);
 
-    // 2. Saturated admission queue returns 429 + Retry-After (never 502) and spawns zero SSH.
+    // 2. Saturated admission queue returns 429 + Retry-After + exact static Content-Type/body
+    //    (never 502, zero leaked queue/slot counts) and spawns zero SSH.
     let spawns_before_429 = std::fs::read_to_string(&spawns_file).unwrap().lines().count();
     let held_admit = Arc::clone(&state.http_admitted)
         .try_acquire_many_owned(fork_door::HTTP_MAX_ADMITTED as u32)
         .unwrap();
-    for accept in ["text/html", "application/json"] {
+    for (accept, want_ct, want_body) in [
+        (
+            "text/html",
+            "text/html; charset=utf-8",
+            "<!doctype html><meta charset=utf-8><title>Too many connections.</title><h1>Too many connections.</h1>",
+        ),
+        (
+            "application/json",
+            "application/json; charset=utf-8",
+            r#"{"down_since":null,"error":"Too many connections."}"#,
+        ),
+    ] {
         let res = send(
             &f.app,
             home_peer(),
@@ -3781,10 +3794,17 @@ while True:
             Some(fork_door::TOO_MANY_RETRY_AFTER),
             "{accept}"
         );
+        assert_eq!(
+            res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some(want_ct),
+            "{accept}"
+        );
         assert_eq!(res.headers().get(header::CACHE_CONTROL).unwrap(), "no-store", "{accept}");
         assert_eq!(res.headers().get(header::X_FRAME_OPTIONS).unwrap(), "DENY", "{accept}");
         assert!(res.headers().get(header::CONTENT_SECURITY_POLICY).is_some(), "{accept}");
         assert!(res.headers().get(header::SET_COOKIE).is_none(), "{accept}");
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(std::str::from_utf8(&body).unwrap(), want_body, "{accept}");
     }
     assert_eq!(
         std::fs::read_to_string(&spawns_file).unwrap().lines().count(),
@@ -3848,13 +3868,80 @@ while True:
     assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
     assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);
 
-    // 5. SSE client drop releases BOTH http_slots and http_admitted.
-    let sse = send(
+    // 5. SSE sub-cap (4): 5th SSE stream returns 429 + Retry-After: 2 (both with and without
+    //    Accept: text/event-stream) while normal non-SSE HTTP requests still succeed; dropping all
+    //    SSE bodies restores http_slots, http_admitted, and sse_slots.
+    let mut sse_bodies = Vec::new();
+    for i in 0..4 {
+        let sse = send(
+            &f.app,
+            home_peer(),
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("/hold-sse/{i}"))
+                .header(header::HOST, DOOR_HOST)
+                .header(header::ACCEPT, "text/event-stream")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, format!("{}={dc}", fork_door::DOOR_COOKIE))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(sse.status(), StatusCode::OK, "sse {i}");
+        let mut sse_body = sse.into_body();
+        assert!(sse_body.frame().await.is_some(), "sse {i} first frame");
+        sse_bodies.push(sse_body);
+    }
+    assert_eq!(state.sse_slots.available_permits(), 0);
+    assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN - 4);
+    assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED - 4);
+
+    // 5th SSE with Accept: text/event-stream fails closed immediately with 429 (zero SSH spawn).
+    let spawns_before_sse_429 = std::fs::read_to_string(&spawns_file).unwrap().lines().count();
+    for accept in [Some("text/event-stream"), None] {
+        let mut rb = Request::builder()
+            .method(Method::GET)
+            .uri("/hold-sse/overflow")
+            .header(header::HOST, DOOR_HOST)
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, format!("{}={dc}", fork_door::DOOR_COOKIE));
+        if let Some(a) = accept {
+            rb = rb.header(header::ACCEPT, a);
+        }
+        let res = send(&f.app, home_peer(), rb.body(Body::empty()).unwrap()).await;
+        assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS, "sse overflow {accept:?}");
+        assert_eq!(
+            res.headers().get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()),
+            Some(fork_door::TOO_MANY_RETRY_AFTER),
+            "sse overflow {accept:?}"
+        );
+        assert_eq!(
+            res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8"),
+            "sse overflow {accept:?}"
+        );
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            "<!doctype html><meta charset=utf-8><title>Too many connections.</title><h1>Too many connections.</h1>",
+            "sse overflow {accept:?}"
+        );
+        if accept.is_some() {
+            assert_eq!(
+                std::fs::read_to_string(&spawns_file).unwrap().lines().count(),
+                spawns_before_sse_429,
+                "pre-flight SSE 429 must not spawn SSH"
+            );
+        }
+    }
+
+    // Normal non-SSE HTTP request MUST still succeed while all 4 SSE slots are held!
+    let normal_during_sse = send(
         &f.app,
         home_peer(),
         Request::builder()
             .method(Method::GET)
-            .uri("/hold-sse")
+            .uri("/during-sse")
             .header(header::HOST, DOOR_HOST)
             .header("sec-fetch-site", "same-origin")
             .header(header::COOKIE, format!("{}={dc}", fork_door::DOOR_COOKIE))
@@ -3862,20 +3949,40 @@ while True:
             .unwrap(),
     )
     .await;
-    assert_eq!(sse.status(), StatusCode::OK);
-    let mut sse_body = sse.into_body();
-    assert!(sse_body.frame().await.is_some());
-    assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN - 1);
-    assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED - 1);
-    drop(sse_body);
+    assert_eq!(normal_during_sse.status(), StatusCode::OK);
+    assert_eq!(normal_during_sse.into_body().collect().await.unwrap().to_bytes().as_ref(), b"ok");
+
+    drop(sse_bodies);
     tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(state.sse_slots.available_permits(), fork_door::SSE_MAX_OPEN);
     assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
     assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);
 
-    // 6. WS saturation returns 429 + Retry-After (never 502) and leaves HTTP permits untouched.
+    // 6. WS saturation returns 429 + Retry-After (never 502) and leaves HTTP permits untouched;
+    //    strangers / bad cookies / bad origins still get identical bare 404 (no WS oracle).
     let held_ws = Arc::clone(&state.ws_slots)
         .try_acquire_many_owned(fork_door::WS_MAX_OPEN as u32)
         .unwrap();
+    for (cookie, origin, what) in [
+        (String::new(), DOOR_ORIGIN, "no cookie ws while saturated"),
+        (format!("{}=bad", fork_door::DOOR_COOKIE), DOOR_ORIGIN, "bad cookie ws while saturated"),
+        (format!("{}={dc}", fork_door::DOOR_COOKIE), "https://evil.example", "bad origin ws while saturated"),
+    ] {
+        let mut rb = Request::builder()
+            .method(Method::GET)
+            .uri("/ws")
+            .header(header::HOST, DOOR_HOST)
+            .header(header::ORIGIN, origin)
+            .header(header::CONNECTION, "upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+        if !cookie.is_empty() {
+            rb = rb.header(header::COOKIE, cookie);
+        }
+        let res = send(&f.app, home_peer(), rb.body(Body::empty()).unwrap()).await;
+        assert_bare_not_found(res, what).await;
+    }
     let ws_429 = send(
         &f.app,
         home_peer(),
@@ -3897,6 +4004,15 @@ while True:
     assert_eq!(
         ws_429.headers().get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()),
         Some(fork_door::TOO_MANY_RETRY_AFTER)
+    );
+    assert_eq!(
+        ws_429.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    let ws_body = ws_429.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        std::str::from_utf8(&ws_body).unwrap(),
+        "<!doctype html><meta charset=utf-8><title>Too many connections.</title><h1>Too many connections.</h1>"
     );
     assert_eq!(state.http_slots.available_permits(), fork_door::HTTP_MAX_OPEN);
     assert_eq!(state.http_admitted.available_permits(), fork_door::HTTP_MAX_ADMITTED);

@@ -146,6 +146,17 @@ pub struct PooledConn {
 
 impl PooledConn {
     pub fn driver_abort(&self) -> tokio::task::AbortHandle { self.driver.clone() }
+
+    #[cfg(test)]
+    pub(super) async fn mock_for_test() -> Result<(Self, tokio::io::DuplexStream), hyper::Error> {
+        let (client, server) = tokio::io::duplex(1024);
+        let (sender, conn) = egress::http1_handshake_io(hyper_util::rt::TokioIo::new(client)).await?;
+        let driver = egress::spawn_in_context(async move { let _ = conn.with_upgrades().await; });
+        Ok((
+            Self { sender, driver: driver.abort_handle(), last_used: Instant::now() },
+            server,
+        ))
+    }
 }
 
 impl Drop for PooledConn {
@@ -267,7 +278,22 @@ fn method_allowed(m: &Method) -> bool {
 }
 
 fn is_sse(h: &HeaderMap) -> bool {
-    h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/event-stream"))
+    h.get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.trim_start().to_ascii_lowercase().starts_with("text/event-stream"))
+}
+
+fn req_wants_sse(h: &HeaderMap) -> bool {
+    h.get_all(header::ACCEPT).iter().any(|v| {
+        v.to_str().is_ok_and(|s| {
+            s.split(',').next().is_some_and(|first| {
+                first
+                    .split(';')
+                    .next()
+                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("text/event-stream"))
+            })
+        })
+    })
 }
 
 fn upstream_says_close(h: &HeaderMap) -> bool {
@@ -469,7 +495,23 @@ pub async fn serve_proxied(
         let on_upgrade = hyper::upgrade::on(&mut req);
         return relay_ws(settings, state, session, req, on_upgrade, permit, req_path, json_reply, since).await;
     }
+    let mut sse_permit = if req_wants_sse(req.headers()) {
+        match Arc::clone(&state.sse_slots).try_acquire_owned() {
+            Ok(p) => Some(p),
+            Err(_) => {
+                if session.revoked.load(Ordering::Acquire) || session.live.is_closed() {
+                    return not_found_response();
+                }
+                return too_many_connections_response(json_reply);
+            }
+        }
+    } else {
+        None
+    };
     let Ok(slot) = acquire_http_slot(state, HTTP_QUEUE_TIMEOUT).await else {
+        if session.revoked.load(Ordering::Acquire) || session.live.is_closed() {
+            return not_found_response();
+        }
         return too_many_connections_response(json_reply);
     };
     let (pooled, _tok, res, req_done) = match send_upstream(
@@ -489,12 +531,30 @@ pub async fn serve_proxied(
         note("http", reason, since);
         return plain_down_response(StatusCode::BAD_GATEWAY, "Unsafe response refused.", None, json_reply);
     }
-    let reusable = !says_close && !is_sse(&rparts.headers);
-    stream_http_response(session, rparts, incoming, pooled, slot, reusable, req_done, since)
+    let sse = is_sse(&rparts.headers);
+    if sse {
+        if sse_permit.is_none() {
+            match Arc::clone(&state.sse_slots).try_acquire_owned() {
+                Ok(p) => sse_permit = Some(p),
+                Err(_) => {
+                    drop(incoming);
+                    drop(pooled);
+                    if session.revoked.load(Ordering::Acquire) || session.live.is_closed() {
+                        return not_found_response();
+                    }
+                    return too_many_connections_response(json_reply);
+                }
+            }
+        }
+    } else {
+        sse_permit = None;
+    }
+    let reusable = !says_close && !sse;
+    stream_http_response(session, rparts, incoming, pooled, slot, sse_permit, reusable, req_done, since)
 }
 
 /// ONE shared body pump for HTTP, SSE, `Connection: close`, and non-101 WS responses.
-/// Holds BOTH `pooled` AND `slot` INSIDE the pump until EOF / client disconnect / timeout.
+/// Holds `pooled`, `sse_slot` (when SSE), AND `slot` INSIDE the pump until EOF / client disconnect / timeout.
 #[allow(clippy::too_many_arguments)]
 fn stream_http_response(
     session: Arc<DoorSession>,
@@ -502,6 +562,7 @@ fn stream_http_response(
     mut incoming: hyper::body::Incoming,
     pooled: PooledConn,
     slot: HttpSlotGuard,
+    sse_slot: Option<OwnedSemaphorePermit>,
     reusable: bool,
     req_done: Arc<AtomicBool>,
     since: Instant,
@@ -510,8 +571,10 @@ fn stream_http_response(
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(16);
     let sess_c = Arc::clone(&session);
     let pump = egress::spawn_in_context(async move {
-        let mut conn = Some(pooled);
+        // Drop order (reverse): `conn` aborts its driver BEFORE releasing `_sse_slot` and `_slot`.
         let _slot = slot;
+        let _sse_slot = sse_slot;
+        let mut conn = Some(pooled);
         let outcome = loop {
             let next = if sse {
                 tokio::select! {
