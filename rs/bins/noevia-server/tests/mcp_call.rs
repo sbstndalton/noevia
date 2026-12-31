@@ -623,3 +623,354 @@ async fn node_hands_a_tool_call_to_the_real_front() {
         j(r#"{"name":"one","arguments":{"q":"qa é"}}"#)
     );
 }
+
+// ── BE Round 1 L39: hung/oversized MCP tool server bounds & sibling isolation ──
+
+async fn store_call_with_timeout(
+    addr: std::net::SocketAddr,
+    body: &str,
+    limit: Duration,
+) -> (u16, serde_json::Value) {
+    use tokio::io::AsyncReadExt;
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(
+        format!(
+            "POST /v1/mcp/call HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{}: {STORE_TOKEN}\r\n\r\n{body}",
+            body.len(),
+            noevia_server::project_store::TOKEN_HEADER
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut out = Vec::new();
+    tokio::time::timeout(limit, s.read_to_end(&mut out))
+        .await
+        .expect("POST /v1/mcp/call must finish within bound")
+        .unwrap();
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let status = text[9..12].parse().unwrap();
+    let resp_body = text.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    (
+        status,
+        serde_json::from_str(resp_body).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[derive(Default)]
+struct BoundedServerStats {
+    bytes_written: std::sync::atomic::AtomicUsize,
+    deletes: std::sync::atomic::AtomicUsize,
+    init_seen: tokio::sync::Notify,
+    init_count: std::sync::atomic::AtomicUsize,
+    call_count: std::sync::atomic::AtomicUsize,
+    delete_notify: tokio::sync::Notify,
+}
+
+async fn wait_deletes(stats: &BoundedServerStats, want: usize) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = stats.delete_notify.notified();
+            if stats.deletes.load(std::sync::atomic::Ordering::SeqCst) >= want {
+                return;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "expected at least {want} DELETE close(s), got {}",
+            stats.deletes.load(std::sync::atomic::Ordering::SeqCst)
+        )
+    });
+}
+
+async fn start_bounded_mcp_server(
+    hang_init: bool,
+    stream_limit_bytes: usize,
+) -> (String, std::sync::Arc<BoundedServerStats>) {
+    use std::sync::atomic::Ordering;
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stats = std::sync::Arc::new(BoundedServerStats::default());
+    let stats_bg = std::sync::Arc::clone(&stats);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let stats = std::sync::Arc::clone(&stats_bg);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let head_end = loop {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
+                let verb = head.split_whitespace().next().unwrap_or("");
+                let content_len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                while buf.len().saturating_sub(head_end) < content_len {
+                    let Ok(n) = socket.read(&mut tmp).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                if verb == "DELETE" {
+                    stats.deletes.fetch_add(1, Ordering::SeqCst);
+                    stats.delete_notify.notify_waiters();
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
+                let raw_body = &buf[head_end..head_end.saturating_add(content_len).min(buf.len())];
+                let req: serde_json::Value =
+                    serde_json::from_slice(raw_body).unwrap_or(serde_json::Value::Null);
+                let rpc = req["method"].as_str().unwrap_or("");
+                let id = req["id"].clone();
+                if rpc == "initialize" {
+                    stats.init_count.fetch_add(1, Ordering::SeqCst);
+                    stats.init_seen.notify_waiters();
+                    if hang_init {
+                        let mut drain = [0u8; 256];
+                        while matches!(socket.read(&mut drain).await, Ok(n) if n > 0) {}
+                        return;
+                    }
+                    let msg = format!(
+                        r#"{{"jsonrpc":"2.0","id":{id},"result":{{"protocolVersion":"2025-06-18","serverInfo":{{"name":"bounded-qa"}}}}}}"#
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nmcp-session-id: bounded-sess\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+                        msg.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
+                if rpc == "notifications/initialized" {
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let _ = socket.shutdown().await;
+                    return;
+                }
+                if rpc == "tools/call" {
+                    stats.call_count.fetch_add(1, Ordering::SeqCst);
+                    let name = req["params"]["name"].as_str().unwrap_or("");
+                    match name {
+                        "big_json" | "big_500" => {
+                            let status = if name == "big_500" {
+                                "500 Internal Server Error"
+                            } else {
+                                "200 OK"
+                            };
+                            let prefix = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 100000000\r\nConnection: close\r\n\r\n{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\""
+                            );
+                            if socket.write_all(prefix.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            let chunk = vec![b'a'; 64 * 1024];
+                            let mut sent = 0usize;
+                            while sent < stream_limit_bytes {
+                                if socket.write_all(&chunk).await.is_err() {
+                                    break;
+                                }
+                                sent += chunk.len();
+                                stats.bytes_written.fetch_add(chunk.len(), Ordering::SeqCst);
+                                tokio::task::yield_now().await;
+                            }
+                            let _ = socket.shutdown().await;
+                        }
+                        "big_sse" => {
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100000000\r\nConnection: close\r\n\r\n";
+                            if socket.write_all(head.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            let payload = "x".repeat(64 * 1024);
+                            let line = format!(
+                                "data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":\"{payload}\"}}\n\n"
+                            );
+                            let mut sent = 0usize;
+                            while sent < stream_limit_bytes {
+                                if socket.write_all(line.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                                sent += line.len();
+                                stats.bytes_written.fetch_add(line.len(), Ordering::SeqCst);
+                                tokio::task::yield_now().await;
+                            }
+                            let _ = socket.shutdown().await;
+                        }
+                        _ => {
+                            let msg = format!(
+                                r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"sibling-ok"}}]}}}}"#
+                            );
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}",
+                                msg.len()
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                            let _ = socket.shutdown().await;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{addr}/mcp"), stats)
+}
+
+#[tokio::test]
+async fn oversized_tool_reply_is_refused_without_buffering_past_cap_and_siblings_succeed() {
+    use std::sync::atomic::Ordering;
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let (url, stats) = start_bounded_mcp_server(false, 24 * 1024 * 1024).await;
+    let f = front_env(
+        d.path(),
+        true,
+        &[
+            ("MCP_SERVERS", format!("open|{url}|none")),
+            ("NOEVIA_RUST_MCP_CALLS", "1".into()),
+        ],
+    )
+    .await;
+
+    for tool in ["big_json", "big_sse", "big_500"] {
+        let before = stats.bytes_written.load(Ordering::SeqCst);
+        let body = format!(
+            r#"{{"server":"open","name":"{tool}","arguments":{{}},"user":"{A}","write":false}}"#
+        );
+        let (st, resp) = store_call_with_timeout(f.store, &body, Duration::from_secs(20)).await;
+        let wrote = stats.bytes_written.load(Ordering::SeqCst) - before;
+        assert_eq!(st, 200, "{tool}: {resp}");
+        assert_eq!(resp["reduce"], false, "{tool}: {resp}");
+        let expected = if tool == "big_500" {
+            format!("ERROR calling {tool}: tool call failed (HTTP 500)")
+        } else {
+            format!("ERROR calling {tool}: MCP: response body exceeded the 8 MB limit")
+        };
+        assert_eq!(resp["text"].as_str(), Some(expected.as_str()), "{tool}");
+        assert!(
+            wrote < 16 * 1024 * 1024,
+            "{tool}: client must abort early instead of reading 24 MiB (server wrote {wrote} bytes)"
+        );
+    }
+
+    wait_deletes(&stats, 3).await;
+
+    // A sibling tool on the same server stays unaffected and succeeds immediately (no backoff poisoning).
+    let sibling =
+        format!(r#"{{"server":"open","name":"fast","arguments":{{}},"user":"{A}","write":false}}"#);
+    let started = std::time::Instant::now();
+    let (st, resp) = store_call_with_timeout(f.store, &sibling, Duration::from_secs(5)).await;
+    assert_eq!(
+        (st, resp),
+        (200, j(r#"{"text":"sibling-ok","reduce":true}"#))
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn hung_initialize_times_out_within_rpc_deadline_and_sibling_server_completes() {
+    use std::sync::atomic::Ordering;
+    let d = tempfile::tempdir().unwrap();
+    seed(d.path());
+    let (hung_url, hung_stats) = start_bounded_mcp_server(true, 0).await;
+    let (fast_url, fast_stats) = start_bounded_mcp_server(false, 0).await;
+    let f = front_env(
+        d.path(),
+        true,
+        &[
+            (
+                "MCP_SERVERS",
+                format!("hung|{hung_url}|none,fast|{fast_url}|none"),
+            ),
+            ("NOEVIA_RUST_MCP_CALLS", "1".into()),
+        ],
+    )
+    .await;
+
+    let hung_body = format!(
+        r#"{{"server":"hung","name":"hang_init","arguments":{{}},"user":"{A}","write":false}}"#
+    );
+    let fast_body = format!(
+        r#"{{"server":"fast","name":"sibling","arguments":{{}},"user":"{A}","write":false}}"#
+    );
+    let store_addr = f.store;
+    let started = std::time::Instant::now();
+    let hung_task = tokio::spawn(async move {
+        store_call_with_timeout(store_addr, &hung_body, Duration::from_secs(45)).await
+    });
+
+    // Wait until the hung server is actively holding `initialize`.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let notified = hung_stats.init_seen.notified();
+            if hung_stats.init_count.load(Ordering::SeqCst) >= 1 {
+                return;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("hung server must receive initialize");
+
+    // Sibling server completes immediately while `hung` is stuck.
+    let sib_start = std::time::Instant::now();
+    let (sib_st, sib_resp) =
+        store_call_with_timeout(f.store, &fast_body, Duration::from_secs(5)).await;
+    assert_eq!(
+        (sib_st, sib_resp),
+        (200, j(r#"{"text":"sibling-ok","reduce":true}"#))
+    );
+    assert!(sib_start.elapsed() < Duration::from_secs(5));
+    assert_eq!(fast_stats.call_count.load(Ordering::SeqCst), 1);
+
+    let (st, resp) = hung_task.await.unwrap();
+    let took = started.elapsed();
+    assert_eq!(st, 200, "{resp}");
+    assert_eq!(resp["reduce"], false);
+    assert_eq!(
+        resp["text"].as_str(),
+        Some("ERROR calling hang_init: This operation was aborted")
+    );
+    assert_eq!(
+        hung_stats.call_count.load(Ordering::SeqCst),
+        0,
+        "tools/call must never be sent after hung initialize"
+    );
+    assert!(
+        took >= Duration::from_secs(28) && took < Duration::from_secs(45),
+        "expected timeout near RPC_DEADLINE (30s), got {took:?}"
+    );
+}

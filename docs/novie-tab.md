@@ -53,7 +53,10 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 
 | Route under `/api/novie-tab` | Does |
 |---|---|
+| `GET /log?before=` | Her live log, 100 lines a page: how many talks with him run now, and for each line when, how it ended and her own words, if she wrote any. No line says how long it took, and what she does by herself comes only when it is over and she wrote words for it. `log` in `status` is another number when what is shown has changed. Nothing here or there tells of her private time: an older door still sends lines about it, a newer one leaves out the lengths beside it, and the answer is the same as without them. The page never says that she is quiet, and shows nothing of the engine: that moves with whatever she does |
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
+| `GET /choices` | How much she thinks: the level that is set, the levels there are, where it counts. `null` when her door can't tell |
+| `POST /choose` | `thinking`: one of those levels. The answer is what is set then |
 | `POST /unlock` | `begin`, `answer`, `lock` |
 | `POST /send` | His message; the answer is an event stream like the ordinary chat's |
 | `POST /stop`, `POST /approval` | Stop; `deny`, or `begin` and `answer` for `once` |
@@ -145,7 +148,7 @@ one that came back stands in the list like any other. The notice says that it ma
 "That wasn't me" is counted as answered only when `status` has said that the password is gone; after a reload before that it is told again.
 
 **What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and the password itself. The page
-doesn't offer them then, and says why, with the button for the passkey. "Allow once" is one of them too, except while `status` says
+doesn't offer them then, and says why, with the button for the passkey. Her live log is none of them: a password gets all of it, as a passkey does, so the page says nothing about it. "Allow once" is one of them too, except while `status` says
 `"once_touch": false`: then a page opened with the password allows as any other does. Whoever adds the Diary to her page asks `password.mayDiary()` and
 shows `NeedsPasskey` with `diary`. When he changes over on the same page, the session before that is closed.
 
@@ -228,6 +231,19 @@ history; until then the words stay in sight. A hint can't be taken back by itsel
 A hint has at most 4 KB, because `added` tells other devices no more than that: over it there is no "Tell Novie now", the page
 says so while he writes, and it can wait as a message. One that something else has sent and that is known only in part says so.
 `steer` in `status` says whether her door can do this. Without it there is no "Tell Novie now"; what he sends waits.
+
+## How much she thinks
+
+A small word at the message box says which level is set. It opens the thinking slider of the model menu, with one dot for each level her door names (`web/src/v2/data/novie-level.ts`,
+`surfaces/NovieLevel.tsx`). Which level is set is what her door answered last, never what was pressed: while a choice is on its way the page says so, and when the door sets another level or refuses, that
+is shown and said. When no answer comes, the page asks what is set. A level without a word in this version keeps the name the door gave it.
+
+- It counts from his next message, for this talk (`holds` `talk`) or for her everywhere. An answer she is giving keeps its level. Where she then reads the whole talk again (`rereads`), the page says it before he
+  chooses. A message he sends right after a choice waits until that has arrived, five seconds at most.
+- `choice` in `status` counts his choices, on whichever page. When it changes, or another talk is open, the page asks `choices` again; also when the menu opens, because another model has other levels.
+- An older door has no `choice`: then nothing of this is shown, and it isn't asked. With fewer than two levels there is the word without a button.
+- On a narrow page the level has a row with the buttons. While the view is low (a phone's keyboard, a small phone on its side) or a new device asks, that row is needed and the level isn't there.
+- Which model she runs on is in the door's answer too. The app passes it on to no page.
 
 ## When an answer fails, and what she is doing
 
@@ -399,4 +415,4 @@ Under the account's Diary lock he can still speak: like her door, the listening 
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-add-device.cjs` with two browsers; `v2-novie-password.cjs` with one that knows no passkeys). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.
+browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-level.cjs` for how much she thinks; `v2-novie-add-device.cjs` with two browsers; `v2-novie-password.cjs` with one that knows no passkeys). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

@@ -108,6 +108,7 @@ jobs:
               - 'release/versions.lock'
             assembly:
               - 'deploy/**'
+              - 'packages/**'
               - 'build/**'
               - 'release/**'
               - 'web/**'
@@ -924,6 +925,7 @@ jobs:
             -v "$PWD/rs/contracts/novie-door/tasks-79-sample.json:/rs/contracts/novie-door/tasks-79-sample.json:ro" \
             -v "$PWD/rs/crates/server-projects/src/config.rs:/rs/crates/server-projects/src/config.rs:ro" \
             -v "$PWD/THIRD_PARTY_NOTICES.md:/THIRD_PARTY_NOTICES.md:ro" \
+            -v "$PWD/packages/noevia-look:/packages/noevia-look:ro" \
             -w /app "$NODE_IMAGE" sh -c "$run" 2>&1 | tee "$RUNNER_TEMP/shard.log"
           test "${PIPESTATUS[0]}" = 0
           grep -E '^# (tests|pass|fail|skipped|cancelled)' "$RUNNER_TEMP/shard.log"

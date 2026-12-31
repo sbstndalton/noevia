@@ -2717,7 +2717,7 @@ test('how often she is asked: every few seconds while she does something elsewhe
     await asks(10); let was = looks(); await tab.back(); assert.equal(looks(), was + 1, 'he comes back to the app, on another page');
     now += 5000; const hers = tab.subscribe(() => {}); was = looks(); await tab.back(); assert.equal(looks(), was, 'her own page asks by itself'); hers();
     const away = tab.subscribe(() => {});
-    assert.equal(await asks(120), 6, 'she is awake');
+    assert.equal(await asks(120), 24, 'she is awake (open talk checks every 5 s for screen cards)');
     m.she.doing = { kind: 'elsewhere', words: null, done: null, of: null, since: null };
     await tab.open();
     assert.equal(await asks(60), 12, 'she is busy elsewhere');
@@ -3446,7 +3446,7 @@ test('the shell shows her page only behind the switch, and asks her routes nothi
   const users = walk(root).filter((f) => /\.tsx?$/.test(f) && /api\/novie-tab|data\/novie-tab/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(root, f)).sort();
   // The pages of the new front end are hers too: they take her tab as it is, and none of them talks to her door by itself.
   const next = users.filter((f) => f.startsWith('v2/next/')); for (const f of next) assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /api\/novie-tab|\bfetch\(/, f);
-  assert.deepEqual(users.filter((f) => !next.includes(f)), ['v2/data/novie-asks.ts', 'v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-mood.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/lib/dots/draw-client.ts', 'v2/lib/dots/draw-hook.ts', 'v2/lib/dots/steps.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NovieDots.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieTasks.tsx', 'v2/surfaces/NovieWords.tsx', 'v2/surfaces/OurTasks.tsx']);
+  assert.deepEqual(users.filter((f) => !next.includes(f)), ['v2/data/novie-asks.ts', 'v2/data/novie-files.ts', 'v2/data/novie-made.ts', 'v2/data/novie-mood.ts', 'v2/data/novie-screen-card.ts', 'v2/data/novie-tab.ts', 'v2/data/novie-things.ts', 'v2/lib/dots/draw-client.ts', 'v2/lib/dots/draw-hook.ts', 'v2/lib/dots/steps.ts', 'v2/surfaces/NovieChat.tsx', 'v2/surfaces/NovieDots.tsx', 'v2/surfaces/NoviePassword.tsx', 'v2/surfaces/NoviePictures.tsx', 'v2/surfaces/NovieTasks.tsx', 'v2/surfaces/NovieWords.tsx', 'v2/surfaces/OurTasks.tsx']);
 });
 
 /** She writes first: the words stand in the history, and the status names the newest. */

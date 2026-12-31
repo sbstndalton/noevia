@@ -95,7 +95,8 @@ def world(tmp_path, monkeypatch):
         yield tmp_path / 'state'
     finally:
         states = {id(state): state for state in (owned_state, *owned_tenants.values())}
-        _close_fixture_resources(*(lambda state=state: appmod._close_state(state)
+        _close_fixture_resources(_wait_for_reindex,
+                                 *(lambda state=state: appmod._close_state(state)
                                    for state in states.values()),
                                  owned_tenants.clear, ta._reset_for_tests)
 
@@ -117,6 +118,17 @@ def signed(user, method, path, extra=None, query=b'', ts=None):
 
 def index_db(state_dir, uid):
     return sqlite3.connect(state_dir / 'users' / uid / 'managed-index.db')
+
+
+def _wait_for_reindex(timeout=10):
+    """Join recovery re-index threads (services#256) and assert they finished."""
+    with appmod._tenant_lock:
+        states = list(appmod._tenant_states.values())
+    for st in states:
+        thread = getattr(st, 'reindexing', None)
+        if thread is not None and thread.ident is not None:
+            thread.join(timeout)
+            assert not thread.is_alive(), 'diary-recovery-reindex did not finish'
 
 
 def seed(state_dir, python):
@@ -141,6 +153,7 @@ def seed(state_dir, python):
     finally:
         _close_fixture_resources(monthly.close)
     assert python.get('/api/storage-status', headers=signed(MONTHLY, 'GET', '/api/storage-status')).status_code == 200
+    _wait_for_reindex()  # defensive no-op unless storage-status triggers recovery
 
 
 class Recording(rust_forward.ForwardMiddleware):
@@ -307,6 +320,7 @@ def test_parity_table_python_vs_rust(both, world):
     for case in CASES:
         modes.python()
         p = request(client, case)
+        _wait_for_reindex()
         settled(world, DAILY, MONTHLY)
         modes.rust()
         Recording.served = []
@@ -344,6 +358,7 @@ def test_deleted_pending_and_broken_tenants_stay_with_python(both, world):
     victim = OTHER
     modes.python()
     assert client.get('/api/months', headers=signed(victim, 'GET', '/api/months')).status_code == 200
+    _wait_for_reindex()
     modes.rust()
     Recording.served = []
     assert client.get('/api/months', headers=signed(victim, 'GET', '/api/months')).status_code == 200
@@ -358,6 +373,7 @@ def test_deleted_pending_and_broken_tenants_stay_with_python(both, world):
     Recording.served = []
     client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months'))
     assert Recording.served == [False]
+    _wait_for_reindex()
     (world / 'users' / MONTHLY / 'managed-diary.active').write_text(OTHER)
     appmod._tenant_states.clear()
     modes.python()
@@ -372,6 +388,7 @@ def test_deleted_pending_and_broken_tenants_stay_with_python(both, world):
 def test_future_stamped_replays_are_refused_across_rust_death_and_restart(both):
     client, modes = both
     client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months'))  # Python recovers the tenant
+    _wait_for_reindex()
     future = signed(DAILY, 'GET', '/api/months', ts=int(time.time()) + 30)
     Recording.served = []
     assert client.get('/api/months', headers=future).status_code == 200
@@ -395,6 +412,7 @@ def test_future_stamped_replays_are_refused_across_rust_death_and_restart(both):
 def test_decline_then_replay_is_refused_in_both_directions(both, world):
     client, modes = both
     client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months'))
+    _wait_for_reindex()
     # Served by Rust, then pending journal work appears (Rust would decline): the replay is refused.
     first = signed(DAILY, 'GET', '/api/months')
     Recording.served = []
@@ -423,6 +441,7 @@ def test_concurrent_in_flight_requests_during_a_switch_are_each_served_once(both
     import httpx
     client, modes = both
     client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months'))
+    _wait_for_reindex()
     requests = [signed(DAILY, 'GET', '/api/months') for _ in range(24)]
     Recording.served = []
 
@@ -490,6 +509,7 @@ def test_dirty_state_first_read_is_served_and_recovered_by_python(both, world, m
     first = client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months', {'X-Noevia-Diary-Recovered': '1'}))
     assert first.status_code == 200 and Recording.served == [False]
     # Recovery clears the marks in the background, after the first answer.
+    _wait_for_reindex()
     until = time.monotonic() + 20
     while time.monotonic() < until:
         with index_db(world, DAILY) as db:

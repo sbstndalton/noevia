@@ -1,0 +1,9 @@
+/* Colour bindings for the dotted planet logo SVG (from next/frame.css). */
+.nx-logo { display: block; flex: none; }
+.nx-logo-body { fill: var(--nx-logo-0); }
+.nx-logo-blush { fill: var(--nx-logo-1); }
+.nx-logo-ring { fill: var(--accent); }
+.nx-logo-line { fill: none; stroke: var(--accent); stroke-opacity: 0.3; }
+.nx-lit-working { fill: var(--text); }
+.nx-lit-needs { fill: var(--warning); }
+.nx-lit-ready { fill: var(--success); }

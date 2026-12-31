@@ -12,6 +12,8 @@ export { COUNT, MAX_TASKS, SWARM, TAIL, type TaskItem, type TaskState };
 const TAU = Math.PI * 2;
 /** Where the dust begins in every list. Only dust is ever lent. */
 const DUST = PICTURE + HORIZON;
+/** Seconds of sky drift between redraws of the cached dust/horizon layer (dust moves at most 0.85 px/s, settles within 0.78s < 1.0s). */
+const DUST_STEP = 1.0;
 /** A light and its tail. */
 export const LIGHT = 9;
 const smooth = (t: number): number => { const z = clamp(t, 0, 1); return z * z * (3 - 2 * z); };
@@ -38,6 +40,9 @@ export const MOTION = {
   drifts: 60, // s for which lights that only wait drift at full pace in the next face, after they have come or changed
   settles: 4, // the last of those, in which they ease down to the idle pace
   idleRest: 300, // 5 more minutes of slow drift without use, then rest still (0 frames) until touch or real change
+  quietRest: 45, // s after which quiet Saturn slows down softly and stands still (0 frames)
+  quietEase: 4, // s of soft ease-down before standing still
+  quietWake: 1, // s of soft ease-in when waking from rest
   dim: 0.12, // no dot is ever fainter than this but one that goes out, and none right behind a word is brighter
   fewer: 0.58, // so many of the picture's dots step back where the talk lies over it
   under: 0.36, // and the others lose so much of their brightness
@@ -59,6 +64,8 @@ export class NoeviaDots {
   private vx = new Float32Array(COUNT); private vy = new Float32Array(COUNT); private a = new Float32Array(COUNT); private s = new Float32Array(COUNT);
   private tx = new Float32Array(COUNT); private ty = new Float32Array(COUNT); private ta = new Float32Array(COUNT); private ts = new Float32Array(COUNT); private wait = new Float32Array(COUNT);
   private slot = Uint16Array.from({ length: PICTURE }, (_, i) => i);
+  private drawOrder = Uint16Array.from({ length: PICTURE }, (_, i) => i);
+  private drawOrderDirty = false;
   /** Where each dot of dust lives: [across, down (0 to 1 beside the picture, 1 to 2 below it), brightness, size]. */
   private lives: [number, number, number, number][] = [];
   /** 1 for dust that is lent to a light. */
@@ -92,6 +99,8 @@ export class NoeviaDots {
   private dustSky = -Infinity;
   private dustCount = 0;
   private dustShown = false;
+  private dustSettled = false;
+  private dustHadFar = false;
   private dirtyRect: [number, number, number, number] | null = null;
   private frost: (HTMLCanvasElement | null)[] = [null, null, null, null];
   private halo: (HTMLCanvasElement | null)[] = [null, null, null, null];
@@ -109,6 +118,9 @@ export class NoeviaDots {
   /** For so many seconds more what only waits for him drifts at full pace, then idleLeft more seconds at slow drift before resting still. */
   private drift = 0;
   private idleLeft = 0;
+  private quietLeft = MOTION.quietRest;
+  private quietAge = MOTION.quietWake;
+  private waitTimer = 0;
   /** When the talk last went over it. With a finger on it as well, thirty drawings a second are enough: scrolling comes first. */
   private scrolled = -Infinity;
   /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second drops softness, then points, then sky pace, once each. */
@@ -142,6 +154,7 @@ export class NoeviaDots {
     const r = rng(7);
     for (let i = 0; i < FIELD; i++) this.lives.push([r(), i % 5 < 3 ? Math.pow(r(), 0.9) : 1 + r(), 0.16 + r() * 0.3, 0.9 + r() * 0.7]);
     document.addEventListener('visibilitychange', this.turned);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('keydown', this.nudged, { passive: true });
   }
 
   /** The page's own colours; nothing is mixed here. */
@@ -215,9 +228,21 @@ export class NoeviaDots {
     if (emptied && !document.hidden) this.safely(() => { this.words.look(); this.follow(0); this.draw(); }); // another size empties a canvas: not one picture without the dots
   }
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
-  over(): void { this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.wake(); }
+  over(): void {
+    this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now();
+    if (!this.waits && !this.taskList.some((k) => k.crew.length > 0)) {
+      if (this.quietLeft <= 0) this.quietAge = 0;
+      this.quietLeft = MOTION.quietRest;
+    }
+    this.wake();
+  }
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. Keeps in-flight waves, fading lights, and known state for quick returning switches (< 1.5 s). */
-  leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.last = 0; this.finger = null; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
+  leaveOff(): void {
+    this.away = true; this.leftAt = performance.now(); this.last = 0; this.finger = null;
+    if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0;
+    if (this.waitTimer && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') window.clearTimeout(this.waitTimer);
+    this.waitTimer = 0;
+  }
 
   private ensureDotSprites(): void {
     const d = this.dpr || 1;
@@ -243,7 +268,7 @@ export class NoeviaDots {
   wipe(): void {
     this.pen.setTransform(1, 0, 0, 1, 0, 0); this.pen.clearRect(0, 0, this.back.width, this.back.height);
     if (this.dustPen && this.dustCanvas) { this.dustPen.setTransform(1, 0, 0, 1, 0, 0); this.dustPen.clearRect(0, 0, this.dustCanvas.width, this.dustCanvas.height); }
-    this.dustShown = false; this.dirtyRect = null; this.dustDirty = true;
+    this.dustShown = false; this.dustSettled = false; this.dustHadFar = false; this.dirtyRect = null; this.dustDirty = true;
   }
 
   private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w, drop = this.concept ? 6 : FITS.line; return s.y + s.h - drop - l[0] * hill((k - l[1]) / l[2]); }
@@ -261,7 +286,7 @@ export class NoeviaDots {
       this.ts[i] = clamp(o.s, 0.5, maxSize);
       this.picColour[i] = o.c === 1 ? 1 : 0;
     }
-    const needSky = all || this.dustDirty || Math.abs(this.sky - this.dustSky) >= 0.2;
+    const needSky = all || this.dustDirty || Math.abs(this.sky - this.dustSky) >= DUST_STEP;
     if (needSky) {
       for (let k = 0; k < HORIZON; k++) { const i = PICTURE + k, x = sx + ((k + 0.5) / HORIZON) * sw; this.tx[i] = clamp(x, 3, this.W - 3); this.ty[i] = clamp(this.horizon(x), 3, this.H - 3); this.ta[i] = 0.2 + 0.5 * hill(((k + 0.5) / HORIZON) * 2 - 1); this.ts[i] = 1.4; }
       for (let k = 0; k < FIELD; k++) if (!this.lent[DUST + k]) this.rest(DUST + k, k);
@@ -275,6 +300,7 @@ export class NoeviaDots {
     }
     // Nothing may leave the page: a dot off the screen is a dot taken away.
     if (needSky || this.waits || this.taskList.length) {
+      this.dustSettled = false;
       for (let i = PICTURE; i < COUNT; i++) { this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3); }
     }
   }
@@ -318,6 +344,7 @@ export class NoeviaDots {
     for (let k = 0; k < PICTURE; k++) { const o = this.spot(next, k); U[k] = this.cx + o.u * this.R; V[k] = this.cy + o.v * this.R; }
     const to = order((i) => U[i], (i) => V[i]);
     for (let k = 0; k < PICTURE; k++) this.slot[from[k]] = to[k];
+    this.drawOrderDirty = true;
     this.aim();
     if (!this.away) { if (this.reduced) { this.fade = 0.25; this.jump(); } else this.leave(MOTION.sweep); } // reduced motion: nothing travels, the picture dims, changes, and comes back
     this.wake();
@@ -326,6 +353,7 @@ export class NoeviaDots {
   private leave(sweep: number): void {
     if (this.reduced) return this.jump();
     this.hurry = 1.5;
+    this.dustSettled = false;
     for (let i = 0; i < COUNT; i++) {
       const dx = this.tx[i] - this.x[i], dy = this.ty[i] - this.y[i]; if (dx * dx + dy * dy < 9) continue;
       this.wait[i] = sweep * clamp((this.x[i] - this.stage.x) / this.stage.w, 0, 1); this.vx[i] += -dy * MOTION.arc; this.vy[i] += dx * MOTION.arc;
@@ -354,7 +382,7 @@ export class NoeviaDots {
   /** At their places at once, without a way. */
   private stand(crew: readonly number[]): void { for (const i of crew) { this.x[i] = this.tx[i]; this.y[i] = this.ty[i]; this.a[i] = this.ta[i]; this.s[i] = this.ts[i]; this.vx[i] = this.vy[i] = this.wait[i] = 0; } }
   /** Dust again, somewhere else. */
-  private free(i: number): void { this.lent[i] = 0; this.dotColour[i] = 0; this.rest(i, i - DUST); this.stand([i]); this.a[i] = MOTION.dim; }
+  private free(i: number): void { this.lent[i] = 0; this.dotColour[i] = 0; this.rest(i, i - DUST); this.stand([i]); this.a[i] = MOTION.dim; this.dustSettled = false; this.dustDirty = true; }
   /** What is on its way out, and every colour that runs, is gone at once. */
   private putOut(): void { this.waves = []; for (const g of this.going.splice(0)) this.free(g.i); }
   /** A light goes out where it is; only then its dots are dust again. */
@@ -477,6 +505,7 @@ export class NoeviaDots {
     const now = performance.now(), p = this.finger, ms = p ? now - p.at : Infinity, sec = Math.max(8, ms) / 1000;
     if (tap) this.waves.push({ x, y, t: 0, flow: false });
     this.finger = { x, y, vx: p && ms < 120 ? clamp((x - p.x) / sec, -900, 900) : 0, vy: p && ms < 120 ? clamp((y - p.y) / sec, -900, 900) : 0, at: now, gone: tap };
+    this.dustSettled = false; this.dustDirty = true;
     this.hurry = Math.max(this.hurry, 1); this.stir(); this.wake();
   }
   /** It is gone. The dots go back. */
@@ -491,38 +520,77 @@ export class NoeviaDots {
   }
 
   // ---- Loop ----
-  private wake(): void { if (!this.raf && this.started && !this.away && this.stamps && !document.hidden) this.raf = requestAnimationFrame(this.frame); }
-  /** Something came or changed, or he is there: the lights drift at full pace for a minute again, then slow drift for five more. */
-  private stir(): void { this.drift = MOTION.drifts; this.idleLeft = MOTION.idleRest; }
+  private wake(): void {
+    if (this.waitTimer && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') { window.clearTimeout(this.waitTimer); this.waitTimer = 0; }
+    if (!this.raf && this.started && !this.away && this.stamps && !document.hidden) this.raf = requestAnimationFrame(this.frame);
+  }
+  private waitThenWake(ms: number): void {
+    if (this.raf || this.waitTimer || !this.started || this.away || !this.stamps || document.hidden) return;
+    if (ms > 12 && typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      this.waitTimer = window.setTimeout(() => { this.waitTimer = 0; this.wake(); }, Math.floor(ms));
+    } else {
+      this.raf = requestAnimationFrame(this.frame);
+    }
+  }
+  /** Something came or changed, or he is there: the lights drift at full pace for a minute again, then slow drift for five more; quiet Saturn wakes softly for 45 s. */
+  private stir(): void {
+    if (this.quietLeft <= 0) this.quietAge = 0;
+    this.drift = MOTION.drifts; this.idleLeft = MOTION.idleRest; this.quietLeft = MOTION.quietRest;
+  }
+  private nudged = (): void => { if (!this.concept || this.reduced || this.still) return; if (this.started && !this.away && !document.hidden) { this.stir(); this.wake(); } };
   /** For a change of `working` or `reduced`. */
   go(): void { this.wake(); }
   private turned = (): void => { this.last = 0; this.wake(); };
   private frame = (now: number): void => this.safely(() => this.next(now));
-  private safely(draws: () => void): void { try { draws(); } catch (error) { document.removeEventListener('visibilitychange', this.turned); this.leaveOff(); this.broken(error); } }
+  private safely(draws: () => void): void {
+    try { draws(); } catch (error) {
+      document.removeEventListener('visibilitychange', this.turned);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') window.removeEventListener('keydown', this.nudged);
+      this.leaveOff(); this.broken(error);
+    }
+  }
   private next(now: number): void {
     this.raf = 0; if (document.hidden || this.away) return;
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
     const active = !this.reduced && !this.still && this.working && !!this.picture.move && !(this.gentle && this.tired), lights = !!this.waits || this.taskList.some((k) => k.crew.length > 0);
-    // What is worked at goes on at full pace. On the next face: 60 s full drift, then 5 min slow drift (~8-10 fps), then rest still (0 frames) until touch/change.
-    const works = active || this.taskList.some((k) => k.state === 'working' && k.crew.length > 0), rests = this.concept && !works && this.drift <= 0, idle = rests && this.idleLeft > 0 && !this.reduced && !this.still, stopped = rests && this.idleLeft <= 0, live = active || (!this.reduced && !this.still && (lights || idle) && !stopped);
+    const workingTask = this.taskList.some((k) => k.state === 'working' && k.crew.length > 0);
+    const quietPlanet = this.concept && active && this.picture.planet === true && !workingTask;
+    const hasMoment = this.waves.length > 0 || this.going.length > 0 || !!this.star || !!this.finger || this.hurry > 0 || this.fade < 1;
+    const quietStopped = quietPlanet && this.quietLeft <= 0 && !hasMoment;
+    // What is worked at goes on at full pace. On the next face: quiet Saturn (with no working task) rests after 45 s (0 frames); lights drift 60 s full, 5 min slow, then rest.
+    const works = (active && !quietPlanet) || workingTask;
+    const rests = this.concept && !works && !quietPlanet && this.drift <= 0;
+    const idle = rests && this.idleLeft > 0 && !this.reduced && !this.still, stopped = quietStopped || (rests && this.idleLeft <= 0);
+    const live = (active && !quietStopped) || (!this.reduced && !this.still && (lights || idle) && !stopped);
     const skyTarget = idle ? MOTION.idleFps : this.concept && !this.skySlow ? MOTION.calmFps : MOTION.skyFps;
-    const quietTurn = active && this.picture.planet === true && !lights && !this.waves.length && !this.going.length && !this.star && !this.finger && this.hurry <= 0 && this.fade >= 1;
+    const quietTurn = quietPlanet && !hasMoment && !quietStopped;
     const targetFps = quietTurn ? (this.W <= 820 ? MOTION.skyFps : 24) : (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps);
-    const quietFpsTol = quietTurn ? 1 : 4;
-    if (calm && this.last && gap < 1000 / targetFps - quietFpsTol) { this.raf = requestAnimationFrame(this.frame); return; }
+    const quietFpsTol = quietTurn ? 6 : 4;
+    const minGap = 1000 / targetFps;
+    if (calm && this.last && gap < minGap - quietFpsTol) {
+      if (quietTurn || idle) this.waitThenWake(minGap - gap - 2);
+      else this.raf = requestAnimationFrame(this.frame);
+      return;
+    }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
-    if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; if (quietTurn) this.span = this.shown = 0; else this.pace(gap); }
+    if (quietPlanet && !quietStopped && this.quietAge < MOTION.quietWake) this.quietAge = Math.min(MOTION.quietWake, this.quietAge + dt);
+    const quietEase = quietPlanet ? Math.min(smooth(this.quietLeft / MOTION.quietEase), smooth(this.quietAge / MOTION.quietWake)) : 1;
+    if (active && !quietStopped) { this.clock += (this.gentle ? dt * MOTION.gentle : dt) * quietEase; if (quietTurn) this.span = this.shown = 0; else this.pace(gap); }
     else if (this.concept && live && !idle && !this.skySlow) { this.pace(gap); }
     this.words.look();
-    if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - Math.min(1, gap / 1000)); else if (live) this.drift -= dt;
-    if (live) { const ease = idle ? MOTION.idlePace : this.concept ? MOTION.idlePace + (1 - MOTION.idlePace) * clamp(this.drift / MOTION.settles, 0, 1) : 1; this.sky += dt * (active ? 1 : MOTION.skyPace) * ease; this.aim(!active || lights); }
+    if (quietPlanet) { if (!hasMoment) this.quietLeft = Math.max(0, this.quietLeft - dt); }
+    else if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - Math.min(1, gap / 1000)); else if (live) this.drift -= dt;
+    if (live) { const ease = quietPlanet ? quietEase : idle ? MOTION.idlePace : this.concept ? MOTION.idlePace + (1 - MOTION.idlePace) * clamp(this.drift / MOTION.settles, 0, 1) : 1; this.sky += dt * (active ? 1 : MOTION.skyPace) * ease; this.aim(!active || lights); }
     // They stand, and something else is drawn (he scrolls): out of the way of words they go as ever, not at once.
     else if (lights && stopped && !this.reduced && !this.still) this.aim();
     // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
     else if (!this.still && (this.waits || this.taskList.length)) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
-    const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
-    if (live || busy || this.waves.length || this.going.length || this.fade < 1) this.wake(); else this.last = this.hurry = 0;
+    const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; if (follows) this.dustDirty = true; this.draw();
+    if (live || busy || this.waves.length || this.going.length || this.fade < 1) {
+      if ((quietTurn || idle) && !busy) this.waitThenWake(minGap - (performance.now() - now) - 8);
+      else this.wake();
+    } else this.last = this.hurry = 0;
   }
   private pace(gap: number): void {
     if (gap > 1000) return; // it was away
@@ -543,11 +611,21 @@ export class NoeviaDots {
   }
   /** Follows the place where the words begin. */
   private follow(dt: number): boolean {
-    const s = this.stage, to = this.words.begin(s.y, s.x, s.x + s.w) ?? s.y + s.h + 100;
-    if (this.cover === null || this.reduced) { this.cover = to; return false; }
-    this.cover += (to - this.cover) * (1 - Math.exp(-14 * dt));
-    if (Math.abs(to - this.cover) >= 0.5) return true;
-    this.cover = to; return false;
+    const s = this.stage, to = this.words.begin(s.y, s.x, s.x + s.w) ?? s.y + s.h + 100, prev = this.cover;
+    if (prev === null || this.reduced) {
+      this.cover = to;
+      if (prev !== to) this.dustDirty = true;
+      return false;
+    }
+    const next = prev + (to - prev) * (1 - Math.exp(-14 * dt));
+    if (Math.abs(to - next) >= 0.5) {
+      this.cover = next;
+      if (next !== prev) this.dustDirty = true;
+      return true;
+    }
+    this.cover = to;
+    if (to !== prev) this.dustDirty = true;
+    return false;
   }
   private move(dt: number): boolean {
     let busy = false; const F = this.finger; if (F) { busy = true; if (F.gone || performance.now() - F.at > MOTION.rests) this.finger = null; }
@@ -555,12 +633,17 @@ export class NoeviaDots {
     const eLight = Math.exp(-MOTION.light * dt), eSpeed = Math.exp(-MOTION.speed * dt), eDust = Math.exp(-MOTION.dust * dt);
     const eA = 1 - Math.exp(-7 * dt), eS = 1 - Math.exp(-4 * dt);
     const maxW = this.W - 3, maxH = this.H - 3;
-    for (let i = 0; i < COUNT; i++) {
+    const perturbed = !!F || this.waves.length > 0 || this.going.length > 0;
+    if (perturbed) this.dustSettled = false;
+    const skipDust = !perturbed && this.dustSettled && this.dustShown && !this.dustDirty && this.picture.planet === true && !this.waits && !this.taskList.length && this.hurry <= 0 && this.fade >= 1 && Math.abs(this.sky - this.dustSky) < DUST_STEP;
+    const limit = skipDust ? PICTURE : COUNT;
+    let dustBusy = false, dustFar = false;
+    for (let i = 0; i < limit; i++) {
       if (F) {
         const ux = this.x[i] - F.x, uy = this.y[i] - F.y, l = Math.hypot(ux, uy);
         if (l < MOTION.finger) { const f = (1 - l / MOTION.finger) * (0.7 + 0.6 * ((i * 0.618034) % 1)), z = l || 1; this.vx[i] += ((ux / z) * 2600 * f + F.vx * 9 * f) * dt; this.vy[i] += ((uy / z) * 2600 * f + F.vy * 9 * f) * dt; }
       }
-      if (this.wait[i] > 0) { this.wait[i] -= dt; busy = true; continue; }
+      if (this.wait[i] > 0) { this.wait[i] -= dt; busy = true; if (i >= PICTURE) dustBusy = dustFar = true; continue; }
       const isLent = this.lent[i] === 1;
       const w = isLent ? MOTION.light : i < DUST ? MOTION.speed : MOTION.dust;
       const e = isLent ? eLight : i < DUST ? eSpeed : eDust;
@@ -568,6 +651,25 @@ export class NoeviaDots {
       const dx = d; d = this.y[i] - this.ty[i]; q = (this.vy[i] + w * d) * dt; this.y[i] = clamp(this.ty[i] + (d + q) * e, 3, maxH); this.vy[i] = (this.vy[i] - w * q) * e;
       this.a[i] += (this.ta[i] - this.a[i]) * eA; this.s[i] += (this.ts[i] - this.s[i]) * eS;
       if (Math.abs(dx) + Math.abs(d) > 1.5 || Math.abs(this.ta[i] - this.a[i]) > 0.06) busy = true;
+      if (i >= PICTURE && !perturbed) {
+        const dp = Math.abs(this.tx[i] - this.x[i]) + Math.abs(this.ty[i] - this.y[i]);
+        const dv = Math.abs(this.vx[i]) + Math.abs(this.vy[i]);
+        const da = Math.abs(this.ta[i] - this.a[i]);
+        const ds = Math.abs(this.ts[i] - this.s[i]);
+        if (dp > 0.25 || dv > 1 || da > 0.01 || ds > 0.02) {
+          dustBusy = true;
+          if (dp > 1.5 || dv > 5 || da > 0.03 || ds > 0.05) dustFar = true;
+        }
+      }
+    }
+    if (!skipDust && !perturbed) {
+      if (dustBusy) {
+        this.dustSettled = false;
+        if (dustFar) { this.dustDirty = true; this.dustHadFar = true; }
+      } else if (!this.dustSettled) {
+        this.dustSettled = true;
+        if (this.dustHadFar) { this.dustDirty = true; this.dustHadFar = false; }
+      }
     }
     for (const k of this.taskList) {
       if (k.state === 'working' || k.merged || !k.crew.length) continue;
@@ -582,7 +684,7 @@ export class NoeviaDots {
     for (const g of this.going) { g.t += dt; const z = clamp(g.t / MOTION.goes, 0, 1); this.a[g.i] = this.ta[g.i] = g.a * (1 - z) * (1 - z); if (g.head) this.s[g.i] = this.ts[g.i] = 4 + 1.5 * z; if (z >= 1) { this.free(g.i); busy = true; } } // one more drawing, as dust
     this.going = this.going.filter((g) => g.t < MOTION.goes);
     for (const v of this.waves) v.t += dt; this.waves = this.waves.filter((v) => v.t < (v.life ?? (v.flow ? MOTION.flow : MOTION.ring).life));
-    if (this.concept && !this.reduced && !this.still && this.working && this.picture.planet === true && !this.lens.some((b) => b.sheet)) {
+    if (this.concept && !this.reduced && !this.still && this.working && this.picture.planet === true && this.quietLeft > MOTION.quietEase && !this.lens.some((b) => b.sheet)) {
       if (this.star) {
         this.star.t += dt;
         this.star.x += this.star.vx * dt;
@@ -695,6 +797,44 @@ export class NoeviaDots {
     }
     return drawn;
   }
+  private drawDustSprites(pen: CanvasRenderingContext2D, cover: number, hasLens: boolean): number {
+    const sp0 = this.dotSprites[0]!, quiet = this.quietBuf; quiet.length = 0;
+    const d = this.dpr, { words, dust, lensMinX, lensMaxX, lensMinY, lensMaxY } = this;
+    const maxW = this.W - 2, maxH = this.H - 2, frost0 = this.frost[0], st = this.stats;
+    let lastAlpha = -1, drawn = 0;
+    pen.setTransform(1, 0, 0, 1, 0, 0);
+    pen.clearRect(0, 0, this.dustCanvas!.width, this.dustCanvas!.height);
+    for (let i = PICTURE; i < COUNT; i++) {
+      let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i];
+      if (y > cover - 26 && i < DUST) {
+        const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1;
+        y = Math.min(y + smooth(z) * (part - 0.5) * 110, Math.max(y, this.floor - 4));
+        a *= 1 - 0.55 * smooth(z);
+      }
+      x = clamp(x, 2, maxW); y = clamp(y, 2, maxH); a = Math.max(MOTION.dim, Math.min(1, a));
+      const dx = x * d, dy = y * d;
+      const m = hasLens && x > lensMinX && x < lensMaxX && y > lensMinY && y < lensMaxY ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
+      if (m && frost0) {
+        const z = (m.thick ? 20 : 9) * d, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
+        if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
+        pen.drawImage(frost0, dx - z / 2, dy - z / 2, z, z);
+      } else if (words.behind(x, y)) {
+        if (dust === null) continue;
+        quiet.push(dx, dy, Math.min(s, 1.75) * d);
+      } else {
+        const sz = Math.max(1, Math.min(18, Math.round(s * d)));
+        if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
+        pen.drawImage(sp0[sz - 1]!, Math.round(dx - sz / 2), Math.round(dy - sz / 2));
+      }
+      drawn++; if (a < st.faintest) st.faintest = a;
+    }
+    if (quiet.length && dust !== null) {
+      pen.globalAlpha = MOTION.dim; pen.fillStyle = dust; pen.beginPath();
+      for (let i = 0; i < quiet.length; i += 3) { const qz = quiet[i + 2] * 0.89; pen.rect(quiet[i] - qz / 2, quiet[i + 1] - qz / 2, qz, qz); }
+      pen.fill();
+    }
+    return drawn;
+  }
   private draw(): void {
     const d = this.dpr, { pen, stamps, stats: st, words } = this, cover = this.cover ?? Infinity;
     const leaves = this.leavesSet; leaves.clear();
@@ -714,10 +854,8 @@ export class NoeviaDots {
     let drawn = 0;
     if (canSplit && this.dustPen && this.dustCanvas) {
       this.ensureDotSprites();
-      if (this.dustDirty || !this.dustShown || Math.abs(this.sky - this.dustSky) >= 0.2) {
-        this.dustPen.setTransform(d, 0, 0, d, 0, 0);
-        this.dustPen.clearRect(0, 0, this.W, this.H);
-        this.dustCount = this.drawDotSlice(this.dustPen, PICTURE, COUNT, cover, hasLens, false, false, false, false);
+      if (this.dustDirty || !this.dustShown || Math.abs(this.sky - this.dustSky) >= DUST_STEP) {
+        this.dustCount = this.drawDustSprites(this.dustPen, cover, hasLens);
         this.dustSky = this.sky;
         this.dustDirty = false;
         this.dustShown = true;
@@ -728,11 +866,34 @@ export class NoeviaDots {
       const sp0 = this.dotSprites[0]!, sp1 = this.dotSprites[1]!, quiet = this.quietBuf; quiet.length = 0;
       const { dust } = this, hasL = hasLens, maxW = this.W - 2, maxH = this.H - 2;
       const { lensMinX, lensMaxX, lensMinY, lensMaxY } = this;
+      if (this.drawOrderDirty) {
+        const ord = this.drawOrder, inv = new Uint16Array(PICTURE);
+        for (let i = 0; i < PICTURE; i++) inv[this.slot[i]!] = i;
+        for (let k = 0; k < PICTURE; k++) ord[k] = inv[k]!;
+        this.drawOrderDirty = false;
+      }
+      const ord = this.drawOrder;
       let lastAlpha = -1, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (let i = 0; i < PICTURE; i++) {
+      for (let idx = 0; idx < PICTURE; idx++) {
+        const i = ord[idx]!;
         let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i];
-        if (y > cover - 26) { const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1; a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z; }
+        const col = this.picColour[i] === 1 ? 1 : 0;
+        const n = idx + 1 < PICTURE ? ord[idx + 1]! : -1;
+        const pair = n >= 0 && Math.abs(this.x[n] - x) < 0.02 && Math.abs(this.y[n] - y) < 0.02 && Math.abs(this.s[n] - s) < 0.02 && (this.picColour[n] === 1 ? 1 : 0) === col;
+        let a2 = 0;
+        if (y > cover - 26) {
+          const z = clamp((y - cover + 26) / 70, 0, 1);
+          const part = (i * 0.618034) % 1;
+          a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z;
+          if (pair) {
+            const part2 = (n * 0.618034) % 1;
+            a2 = this.a[n] * (part2 > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z);
+          }
+        } else if (pair) {
+          a2 = this.a[n];
+        }
         x = clamp(x, 2, maxW); y = clamp(y, 2, maxH); a = Math.max(MOTION.dim, Math.min(1, a));
+        const minA = pair ? Math.min(a, (a2 = Math.max(MOTION.dim, Math.min(1, a2)))) : a;
         const dx = x * d, dy = y * d, pad = Math.max(s + 4, 12) * d;
         if (dx - pad < x0) x0 = dx - pad;
         if (dx + pad > x1) x1 = dx + pad;
@@ -740,7 +901,7 @@ export class NoeviaDots {
         if (dy + pad > y1) y1 = dy + pad;
         const m = hasL && x > lensMinX && x < lensMaxX && y > lensMinY && y < lensMaxY ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
         if (m) {
-          const baseIndex = this.picColour[i] === 1 ? 1 : 0, frostStamp = this.frost[baseIndex];
+          const frostStamp = this.frost[col];
           if (frostStamp) {
             const z = (m.thick ? 20 : 9) * d, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
             if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
@@ -749,15 +910,16 @@ export class NoeviaDots {
           }
         }
         if (words.behind(x, y)) {
-          if (dust === null) continue;
+          if (dust === null) { if (pair) idx++; continue; }
           quiet.push(dx, dy, Math.min(s, 1.75) * d);
         } else {
           const sz = Math.max(1, Math.min(18, Math.round(s * d)));
-          const spr = (this.picColour[i] === 1 ? sp1 : sp0)[sz - 1]!;
-          if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
+          const spr = (col === 1 ? sp1 : sp0)[sz - 1]!;
+          const da = pair ? 1 - (1 - a) * (1 - a2) : a;
+          if (da !== lastAlpha) { pen.globalAlpha = da; lastAlpha = da; }
           pen.drawImage(spr, Math.round(dx - sz / 2), Math.round(dy - sz / 2));
         }
-        drawn++; if (a < st.faintest) st.faintest = a;
+        drawn += pair ? 2 : 1; if (minA < st.faintest) st.faintest = minA; if (pair) idx++;
       }
       if (quiet.length && dust !== null) {
         pen.globalAlpha = MOTION.dim; pen.fillStyle = dust; pen.beginPath();

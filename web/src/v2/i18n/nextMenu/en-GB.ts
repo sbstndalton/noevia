@@ -113,6 +113,8 @@ export const EN_GB_NEXTMENU = {
   "nextMenu.opens.rowPassword": "A password where no passkey works",
   "nextMenu.opens.rowOpen": "What is open now, and close all others",
   "nextMenu.opens.back": "What opens her",
+  "nextMenu.place.memoryHeading": "Memory",
+  "nextMenu.place.memoryLabel": "Memory {percent}% full",
   "nextMenu.chatList.today": "Today",
   "nextMenu.chatList.yesterday": "Yesterday",
   "nextMenu.chatList.earlier": "Earlier",

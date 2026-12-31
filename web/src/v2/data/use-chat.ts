@@ -4,6 +4,7 @@ import { chatTurnRunning, decideRoute, decideToolApproval, fetchChatHistoryRevis
 import { storablePin } from '../../shared/skill-pin-store';
 import type { SkillPin } from '../../shared/api-contract';
 import { editBase, rerunBase } from '../../shared/applied-writes';
+import { failedReply } from '../../shared/failure-copy';
 import { canRetry } from '../lib/reply-retry';
 import { t as sharedT } from '../../shared/i18n';
 import '../i18n/chat';
@@ -32,6 +33,7 @@ import {
   keptTurnOf,
   patchChatStreamReply,
   releaseChatViewer,
+  replaceChatStreamMessages,
   retainChatViewer,
   takeSavedCopy,
   saveShown,
@@ -267,12 +269,26 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       if ((kept?.unsaved || kept?.finished) && !kept.elsewhere && (hasChatStream(chatId) || loadedFor.current === chatId)) {
         // noevia#4497: the server said that the stopped reply was not saved, and it never turned up: the copy here is the only one.
         // The same for a finished reply: the server adds it only while its message is the chat's last, and another device wrote on.
-        if (!hasChatStream(chatId)) setMessages(keepShownReply);
+        if (hasChatStream(chatId)) {
+          const shown = getChatStreamMessages(chatId);
+          if (shown) replaceChatStreamMessages(chatId, keepShownReply(shown));
+        } else setMessages(keepShownReply);
         clearKeptTurn(chatId);
         persistLocal(chatId, currentMessages());
         return;
       }
-      if (!hasChatStream(chatId)) {
+      if (hasChatStream(chatId)) {
+        // A kept turn cut early while this page stayed open waited as "Still writing this reply";
+        // if he stopped it himself, leave what was shown as stopped; only otherwise show an honest failure.
+        const shown = getChatStreamMessages(chatId);
+        if (shown?.some((m) => m.keptRunning)) {
+          replaceChatStreamMessages(chatId, kept?.ended
+            ? keepShownReply(shown)
+            : shown.map((m) => (m.keptRunning
+              ? failedReply({ ...m, keptRunning: undefined, processingStatus: undefined }, t('chat.generationFailed'))
+              : m)));
+        }
+      } else {
         setMessages((prev) => (kept?.unanswered
           ? prev.map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, interrupted: true } : m))
           : prev.filter((m) => !m.keptRunning)));
@@ -368,8 +384,14 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
       if (save === 'saved' || !keptReplyMissing(history, kept)) showSavedKept(history, rev, kept, moved);
       else if (Date.now() < until) { await new Promise((resolve) => window.setTimeout(resolve, STEER_SAVE_POLL_MS)); continue; }
       else if (save === 'pending') return;
-      // The save failed: what this page has of the reply goes with the steer. A live stream's copy is already in the chat.
-      else if (!hasChatStream(chatId)) setMessages(save === 'failed' ? keepShownReply : (prev) => prev.filter((m) => !m.keptRunning));
+      // The save failed: what this page has of the reply goes with the steer.
+      else {
+        const dropOrKeep = save === 'failed' ? keepShownReply : (prev: Message[]) => prev.filter((m) => !m.keptRunning);
+        if (hasChatStream(chatId)) {
+          const shown = getChatStreamMessages(chatId);
+          if (shown) replaceChatStreamMessages(chatId, dropOrKeep(shown));
+        } else setMessages(dropOrKeep);
+      }
       clearKeptTurn(chatId);
       return;
     }

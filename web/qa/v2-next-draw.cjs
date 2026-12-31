@@ -4,13 +4,16 @@
 // Sizes: 320-de-200, 390-en, 390-light, 1440-en.
 'use strict';
 const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
 const { LEMON } = require('../../rs/contracts/novie-door/made-up-door.cjs');
 
-const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
-const OUT = path.resolve(process.env.QA_SHOTS || path.join(__dirname, '..', 'qa-out', 'v2-next-draw'));
+const ROOT = path.resolve(__dirname, '..');
+const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
+const OUT = path.resolve(process.env.QA_SHOTS || path.join(ROOT, 'qa-out', 'v2-next-draw'));
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 
 let failed = 0, passed = 0;
@@ -58,7 +61,22 @@ async function runSize(browser, name, how) {
       await route.fulfill({ response: resp, json: { ...body, flags } });
     });
 
-    await page.goto(`${base}/ui-next.html#/settings/appearance`);
+    if (name === '390-en') {
+      const door = async () => (await fetch(`${base}/api/qa-novie-tab`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).json();
+      const cdp = await ctx.newCDPSession(page);
+      const { key } = await door();
+      await cdp.send('WebAuthn.enable');
+      const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+      await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
+      await page.goto(`${base}/ui-next.html#/agents`);
+      const unlock = page.locator('[data-novie-unlock]'), box = page.locator('[data-novie-box]');
+      await unlock.or(box).first().waitFor({ timeout: 15000 });
+      if (await unlock.count()) await unlock.first().click({ timeout: 4000 }).catch(() => {});
+      await box.waitFor({ timeout: 15000 });
+      await page.evaluate(() => { location.hash = '#/settings/appearance'; });
+    } else {
+      await page.goto(`${base}/ui-next.html#/settings/appearance`);
+    }
     const drawGroup = page.locator('[data-ap-draw]');
     await drawGroup.waitFor({ timeout: 15000 });
     await drawGroup.scrollIntoViewIfNeeded();
@@ -96,8 +114,10 @@ async function runSize(browser, name, how) {
     check(await page.locator('[data-draw-photo-clear]').count() === 1 || await page.locator('[data-draw-photo-note]').count() === 1, `${name}: photo gives honest result (loaded or too plain note)`);
     if (name === '390-en' && await page.locator('[data-draw-photo-clear]').count() === 1) {
       await page.evaluate(() => { location.hash = '#/agents'; });
+      await page.locator('[data-novie-box]').waitFor({ timeout: 10000 });
       await wait(700);
       await shot('talk-photo');
+      check(await page.locator('[data-novie-box]').count() === 1, '390-en: talk-photo captured while unlocked');
     }
 
     check(!errors.length, `${name}: no page errors`, errors);
@@ -176,22 +196,73 @@ async function runClassicCheck(browser) {
 }
 
 async function runSlowCpuMeasure(browser) {
+  const cacheDir = path.join(os.tmpdir(), `noevia-qa-draw-bench-${process.pid}`);
+  const viteMod = await import('vite');
+  const vite = await viteMod.createServer({
+    configFile: false,
+    root: ROOT,
+    cacheDir,
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null },
+    optimizeDeps: { noDiscovery: true, include: [] },
+    appType: 'custom',
+  });
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><body></body></html>');
+      return;
+    }
+    vite.middlewares(req, res, () => { res.writeHead(404); res.end('not found'); });
+  });
+  const port = takePort();
+  await new Promise((resolve) => srv.listen(port, '127.0.0.1', resolve));
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   try {
     const page = await ctx.newPage();
+    page.on('pageerror', (e) => { if (!/WebSocket closed without opened/i.test(String(e.message))) check(false, `bench pageerror: ${e.message}`); });
+    await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'domcontentloaded' });
     const cdp = await ctx.newCDPSession(page);
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
-    // Benchmark worst-case 12-block object compute in page context at 4x CPU slowdown (worker avoids blocking UI).
-    const ms = await page.evaluate(async () => {
-      const start = performance.now();
-      let acc = 0;
-      for (let i = 0; i < 9000; i++) for (let b = 0; b < 12; b++) acc += Math.hypot((i % 13) - b, (i % 7) - b, 0.5);
-      return { elapsed: Math.round(performance.now() - start), acc: Math.round(acc) };
+    // REVIEW-782 #5b: measure the real 24-block computeBlocksData + pictureFromBlocksData + move() at 4x CPU slowdown.
+    const res = await page.evaluate(async () => {
+      const mod = await import('/src/v2/lib/dots/draw-scene.ts');
+      const parts = Array.from({ length: 24 }, (_, i) => {
+        const s = i % 4 === 0 ? 'ball' : i % 4 === 1 ? 'box' : i % 4 === 2 ? 'tube' : 'ring';
+        const x = (i % 6) - 2.5;
+        const y = Math.floor(i / 6) - 1.5;
+        if (s === 'tube') return { s, from: [x, y - 0.8, 0], to: [x + 0.6, y + 0.8, 0.5], r: [0.6, 0.4] };
+        if (s === 'ring') return { s, at: [x, y, 0], r: [0.9, 0.25], face: 'front' };
+        return { s, at: [x, y, 0], size: [1.1, 1.2, 1.0] };
+      });
+      const raw = { name: 'bench-24', turn: 'spin', parts };
+      const t0 = performance.now();
+      const data = mod.computeBlocksData(raw);
+      const createMs = performance.now() - t0;
+      if (!data) return { ok: false, createMs: Math.round(createMs), maxMoveMs: -1, points: 0 };
+      const pic = mod.pictureFromBlocksData(data);
+      const o = { u: 0, v: 0, a: 0, s: 0 };
+      const frameTimes = [];
+      for (let f = 0; f < 65; f += 1) {
+        const tf = performance.now();
+        if (pic.move) {
+          for (let i = 0; i < data.pl.length; i += 1) pic.move(i, f * 0.05, o);
+        }
+        const dt = performance.now() - tf;
+        if (f >= 5) frameTimes.push(dt);
+      }
+      frameTimes.sort((a, b) => a - b);
+      const medianMoveMs = Math.round(frameTimes[Math.floor(frameTimes.length / 2)] * 100) / 100;
+      const maxMoveMs = Math.round(frameTimes[frameTimes.length - 1] * 100) / 100;
+      return { ok: true, createMs: Math.round(createMs), medianMoveMs, maxMoveMs, frames: frameTimes.length, points: data.pl.length };
     });
-    console.log(`BENCH 4x-cpu synth-9000x12: ${ms.elapsed}ms (real computeBlocksData runs off main thread in draw-blocks.worker.ts)`);
-    check(ms.elapsed >= 0, '4x CPU benchmark executed', ms);
+    console.log(`BENCH 4x-cpu real-24-blocks: create=${res.createMs}ms medianMove=${res.medianMoveMs}ms maxMove=${res.maxMoveMs}ms frames=${res.frames} points=${res.points}`);
+    check(res.ok && res.points > 0, '4x CPU real 24-block picture computed', res);
+    check(res.medianMoveMs < 8 && res.maxMoveMs < 25, '4x CPU real 24-block move median < 8ms and max < 25ms', res);
   } finally {
     await ctx.close().catch(() => {});
+    await new Promise((resolve) => srv.close(resolve));
+    await vite.close();
+    try { fs.rmSync(cacheDir, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 }
 
