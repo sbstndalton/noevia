@@ -594,6 +594,7 @@ html[data-front="next"] [data-next-chat] .dock > * {
 html[data-front="next"] [data-next-chat] .nxr-composer > .composer {
   display: flex;
   flex-direction: column;
+  flex-wrap: nowrap;
   gap: 2px;
   max-height: max(calc(var(--tap) + 14px), calc(var(--visible-viewport-height, 100dvh) - 156px));
   overflow-y: auto;
@@ -676,10 +677,16 @@ html[data-front="next"] [data-next-chat] .nxr-end {
   max-width: 100%;
   margin-inline-start: auto;
 }
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row {
+  position: sticky;
+  bottom: 0;
+  flex: none;
+  border-radius: var(--nx-radius-box-chip);
+  background: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
+}
 html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
   position: sticky;
   bottom: 0;
-  z-index: 2;
   border-radius: var(--nx-radius-box-chip);
   background: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
 }
