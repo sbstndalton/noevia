@@ -248,10 +248,12 @@ pub fn is_safe_code_id(raw: &str) -> bool {
 
 /// Parses and strictly allowlists the upstream Code-box response into title-free
 /// `{ source, id, state, since, seq }` rows. Any `title` or extra field is discarded.
-pub fn parse_and_sanitize_upstream_body(bytes: &[u8]) -> Result<CodeLightsLiveResponse, ()> {
-    let parsed: UpstreamLightsPayload = serde_json::from_slice(bytes).map_err(|_| ())?;
+pub fn parse_and_sanitize_upstream_body(
+    bytes: &[u8],
+) -> Result<CodeLightsLiveResponse, &'static str> {
+    let parsed: UpstreamLightsPayload = serde_json::from_slice(bytes).map_err(|_| "invalid_json")?;
     if !is_safe_code_id(&parsed.environment_id) {
-        return Err(());
+        return Err("invalid_environment_id");
     }
 
     let mut seen = HashSet::new();
