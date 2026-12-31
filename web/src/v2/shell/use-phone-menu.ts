@@ -58,6 +58,7 @@ export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
       shell.current?.toggleAttribute('data-menu-drag', between);
       if (panel.current) panel.current.style.transform = between ? `translateX(${side * (p - 1) * 112}%)` : '';
       if (shade.current) shade.current.style.opacity = between ? `calc(var(--nx-veil-on) * ${p})` : '';
+      if (page.current) page.current.style.opacity = between && !prefersReducedMotion() ? String(1 - p) : '';
       return;
     }
     if (page.current) page.current.style.transform = p > 0 ? `translateX(${side * p * (panel.current?.offsetWidth ?? 0)}px)` : '';

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import '../next/rooms/settings.css';
 import {
   Archive, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
   Mail, MessageSquare, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, User, Users, Workflow,

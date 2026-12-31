@@ -90,32 +90,65 @@ html[data-front="next"] .nx-seg-item:active:not(:disabled) {
   transform: scale(0.97);
 }
 
+/* Tactile press & hover transitions on task rows and side bar rows (never on Allow cards or armed buttons). */
+html[data-front="next"] :is(.nxt-row, .nx-side-shell .nx-line, .nx-place):not(:disabled, [data-armed], [data-approval], [data-novie-ask]) {
+  transition: transform var(--nx-dur-chip, 120ms), background-color var(--nx-dur-chip, 120ms), color var(--nx-dur-chip, 120ms);
+}
+html[data-front="next"] .nxt-row:active:not(:disabled, [data-armed], [data-approval], [data-novie-ask]) {
+  transform: scale(0.99);
+}
+html[data-front="next"] :is(.nx-side-shell .nx-line, .nx-place):active:not(:disabled, [data-armed], [data-approval], [data-novie-ask]) {
+  transform: scale(0.985);
+}
+
+/* Settings accordion panel & section reveal (quiet <= 200 ms, <= 4 px). */
+html[data-front="next"] .ap-panel:not([hidden]) {
+  animation: nx-alive-panel-in var(--nx-dur-in, 200ms) cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes nx-alive-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+html[data-front="next"] [data-settings-page] .sbody > [data-settings-section] {
+  animation: nx-alive-page-in var(--nx-dur-in, 200ms) var(--nx-ease-in, cubic-bezier(0.2, 0, 0, 1));
+}
+
 /* Reduced motion (OS setting OR app setting): turn all movement off cleanly. */
 @media (prefers-reduced-motion: reduce) {
   html[data-front="next"] .nx-alive-wash::after,
   html[data-front="next"] .nx-alive-msg-in,
   html[data-front="next"] .nx-alive-page-in,
-  html[data-front="next"] .nx-alive-status-in {
+  html[data-front="next"] .nx-alive-status-in,
+  html[data-front="next"] .ap-panel:not([hidden]),
+  html[data-front="next"] [data-settings-page] .sbody > [data-settings-section] {
     animation: none;
   }
   html[data-front="next"] .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready),
-  html[data-front="next"] .nx-seg-item {
+  html[data-front="next"] .nx-seg-item,
+  html[data-front="next"] :is(.nxt-row, .nx-side-shell .nx-line, .nx-place) {
     transition: none;
   }
-  html[data-front="next"] .nx-seg-item:active:not(:disabled) {
+  html[data-front="next"] .nx-seg-item:active:not(:disabled),
+  html[data-front="next"] :is(.nxt-row, .nx-side-shell .nx-line, .nx-place):active:not(:disabled) {
     transform: none;
   }
 }
 html[data-front="next"][data-motion="reduce"] .nx-alive-wash::after,
 html[data-front="next"][data-motion="reduce"] .nx-alive-msg-in,
 html[data-front="next"][data-motion="reduce"] .nx-alive-page-in,
-html[data-front="next"][data-motion="reduce"] .nx-alive-status-in {
+html[data-front="next"][data-motion="reduce"] .nx-alive-status-in,
+html[data-front="next"][data-motion="reduce"] .ap-panel:not([hidden]),
+html[data-front="next"][data-motion="reduce"] [data-settings-page] .sbody > [data-settings-section] {
   animation: none;
 }
 html[data-front="next"][data-motion="reduce"] .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready),
-html[data-front="next"][data-motion="reduce"] .nx-seg-item {
+html[data-front="next"][data-motion="reduce"] .nx-seg-item,
+html[data-front="next"][data-motion="reduce"] :is(.nxt-row, .nx-side-shell .nx-line, .nx-place) {
   transition: none;
 }
-html[data-front="next"][data-motion="reduce"] .nx-seg-item:active:not(:disabled) {
+html[data-front="next"][data-motion="reduce"] .nx-seg-item:active:not(:disabled),
+html[data-front="next"][data-motion="reduce"] :is(.nxt-row, .nx-side-shell .nx-line, .nx-place):active:not(:disabled) {
   transform: none;
 }

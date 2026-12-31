@@ -2,6 +2,8 @@
    next/look.css and tokens.css (nx-); here is what this page has alone (nxc-). Every rule stands under the mark of that front end, so today's page never sees one. */
 /* The ground. The dots lie behind everything on it (lib/dots). */
 html[data-front="next"] .nt { position: relative; isolation: isolate; background: none; --text-prose--line-height: 1.45 }
+/* In the next front end her state stands in the header: an empty .nt-sky must not push the talk 40 px below --start. */
+html[data-front="next"] .nt > .nt-sky:empty { min-height: 0 }
 /* #page: 680 px of words on a phone, 720 on a computer; they begin over the lowest quarter of the picture (--start), also while she asks, so nothing jumps. */
 html[data-front="next"] .nt > .nt-scroll > .nt-col { gap: 14px; max-width: none; padding: var(--start, 14px) max(16px, calc((100% - 680px) / 2)) 16px; font-size: 1rem; line-height: 1.45 }
 @media (min-width: 900px) { html[data-front="next"] .nt > .nt-scroll > .nt-col { padding-inline: max(24px, calc((100% - 720px) / 2)) } }
@@ -43,7 +45,7 @@ html[data-front="next"] .nt-foot-run > .nt-box.nx-box { width: calc(100% - 20px)
 /* Where there is no room for a few words beside the buttons (German on a small phone), the buttons stand below them. */
 html[data-front="next"] .nx-box .composer { flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 0; border: 0; border-radius: 0 }
 html[data-front="next"] .nx-box .composer:not([data-tall]) > textarea { flex: 1 1 8.5rem; min-width: 8.5rem }
-html[data-front="next"] .nx-box .composer > textarea { padding: 10px; line-height: 1.5 }
+html[data-front="next"] .nx-box .composer > textarea { padding: 10px; line-height: 1.45 }
 html[data-front="next"] .nx-box .composer > textarea::placeholder { overflow: hidden; color: var(--nx-placeholder); opacity: 1; text-overflow: ellipsis; white-space: nowrap }
 html[data-front="next"] .nx-box .composer > .comp-row { flex: 0 1 auto; max-width: 100%; margin-inline-start: auto }
 html[data-front="next"] .nx-box .nx-chip-main { background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow) }
@@ -71,8 +73,10 @@ html[data-front="next"] .nxc-ask > p > button { min-height: 32px; text-align: st
 html[data-front="next"] .nxc-ask > p > button::after { content: ' \203A' }
 @media (pointer: coarse) { html[data-front="next"] .nxc-ask > p > button { min-height: 44px } }
 html[data-front="next"] .nxc-ask > b { display: block; margin: 3px 0 8px; font-weight: 600; overflow-wrap: anywhere; text-shadow: var(--nx-text-glow) }
+html[data-front="next"] .nxc-ask .nx-ask-acts { margin: 0 }
 html[data-front="next"] .nxc-ask .nx-actions { gap: 8px; margin: 0 }
-html[data-front="next"] .nxc-ask .nx-chip { height: auto; max-width: 100%; padding-block: 8px; white-space: normal; overflow-wrap: anywhere; text-align: start }
+html[data-front="next"] .nxc-ask .nx-chip { height: auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start }
+html[data-front="next"] .nxc-ask .nx-chip:not(.nx-chip-quiet) { padding: 10px 14px; line-height: 1.25 }
 html[data-front="next"] .nxc-ask ul { margin: 0 0 8px; padding-inline-start: 18px; list-style: disc; overflow-wrap: anywhere }
 html[data-front="next"] .nxc-sign { width: 14px; height: 14px; fill: currentColor }
 html[data-front="next"] .nxc-tools .nxc-sign { display: none }

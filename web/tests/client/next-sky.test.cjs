@@ -363,6 +363,8 @@ test('behind the phone\'s open sheet every dot is a little soft and none is brig
     assert.ok(under.every((d) => d.a <= most && d.s >= 4 && d.s <= 16), JSON.stringify([Math.max(...under.map((d) => d.a)), Math.max(...under.map((d) => d.s))])); assert.ok(under.some((d) => d.stamp === e.frost[2]), 'the yellow light is still yellow');
     // Asleep or nobody can tell: one drawing is asked for all the same, both ways.
     e.still = true; look(); e.through([]); assert.ok(made.raf, 'it draws once when the sheet goes'); const after = look(); assert.ok(after.some(halo) && after.some((d) => !soft.has(d.stamp))); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.ok(made.raf, 'and once when it comes'); assert.equal(look().length, engine.COUNT);
+    // The same box, a sheet or not: that alone is a change.
+    e.through([{ x: 0, y: 0, w: 1e5, h: 1e5 }]); look(); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.ok(made.raf); look(); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.equal(made.raf, null, 'and the same once more is none');
     e.softOff = true; e.through([]); look(); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.equal(look().filter((d) => soft.has(d.stamp)).length, 0, 'a slow device draws them as ever: the canvas is dim by itself');
     assert.equal(e.check().min, engine.COUNT); assert.equal(e.check().max, engine.COUNT);
   } finally {

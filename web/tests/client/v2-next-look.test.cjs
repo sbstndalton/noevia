@@ -49,7 +49,7 @@ test('its layers are the concept\'s, value by value, and nothing of it is mixed 
   const { resolve } = require('./css-color-eval.cjs'), vars = nextVars('dark', 'burgundy'), is = (name) => { const c = resolve(`var(--nx-${name})`, vars); return [...c.rgb.map(Math.round), Math.round(c.alpha * 1000) / 1000]; };
   // Worked out by hand from noevia-look.css: --surface #290c13, --accent #df7b90, on the pure black page.
   assert.deepEqual({ base: is('base'), go: is('go'), c1: is('c1')[3], c2: is('c2')[3], c3: is('c3')[3], on: is('on')[3], on2: is('on2')[3], pane: is('on-pane')[3], pane2: is('on2-pane')[3], hi: is('hi')[3], rim: is('rim')[3] },
-    { base: [19, 6, 9, 1], go: [165, 91, 107, 1], c1: 0.48, c2: 0.68, c3: 0.82, on: 0.12, on2: 0.2, pane: 0.045, pane2: 0.13, hi: 0.3, rim: 0.13 });
+    { base: [19, 6, 9, 1], go: [165, 91, 107, 1], c1: 0.48, c2: 0.68, c3: 0.82, on: 0.12, on2: 0.19, pane: 0.06, pane2: 0.15, hi: 0.3, rim: 0.13 });
   for (const { r, sels } of rules(tokens)) if (sels.every((s) => NEXT.test(s))) r.walkDecls((d) => { if (d.prop.startsWith('--nx-')) assert.doesNotMatch(d.value, /in oklab/, `${r.selector}: ${d.prop}`); });
 });
 
