@@ -517,7 +517,7 @@ mod stop_budget_tests {
     #[test]
     fn front_stop_deadline_covers_drain_plus_cleanup_and_shell_matches() {
         assert!(FRONT_STOP_DEADLINE >= FRONT_DRAIN + Duration::from_millis(1_500));
-        let shell = include_str!("../../../build/web-supervisor.sh");
+        let shell = include_str!("../../../../build/web-supervisor.sh");
         assert!(
             !shell.contains("SECONDS + 5"),
             "build/web-supervisor.sh must not use integer-truncated SECONDS + 5"
@@ -542,7 +542,7 @@ mod stop_budget_tests {
             eprintln!("skip - bash not available");
             return;
         }
-        let shell = include_str!("../../../build/web-supervisor.sh");
+        let shell = include_str!("../../../../build/web-supervisor.sh");
         let (_, after_head) = shell
             .split_once("\nstop() {\n")
             .unwrap_or_else(|| unreachable!("stop() definition missing in build/web-supervisor.sh"));
