@@ -34,7 +34,7 @@ function legacySourceFor(name) {
   return SERVERS.nc;
 }
 
-function world(t, { storage = () => PLAIN, noFolder = false, kiwixUrl = 'http://kiwix:8080', resolveHost = async (h) => (h === 'cloud.example' ? [] : ['8.8.8.8']) } = {}) {
+function world(t, { storage = () => PLAIN, noFolder = false, kiwixUrl = 'http://kiwix:8080', resolveHost = async (h) => (h === 'cloud.example' ? ['93.184.216.34'] : ['8.8.8.8']) } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-place-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const markedAtCall = [];
@@ -142,7 +142,7 @@ test('the chat is marked before the call runs, and tools that leave this server 
 
 test('a public server whose address resolves to a home IP or fails to resolve marks the chat at call time', async (t) => {
   let answer = ['8.8.8.8'];
-  const w = world(t, { resolveHost: async (h) => (h === 'cloud.example' ? [] : answer) });
+  const w = world(t, { resolveHost: async (h) => (h === 'cloud.example' ? ['93.184.216.34'] : answer) });
   assert.equal((await w.run('tavily_search', { query: 'Papers/Diary' })).text, 'result');
   assert.equal(w.marked(), false);
   assert.equal((await w.run('ext_pub_query', { q: 'Papers/Diary' })).text, 'result');
@@ -155,6 +155,17 @@ test('a public server whose address resolves to a home IP or fails to resolve ma
   const w2 = world(t, { resolveHost: async () => ['192.168.1.9'] }); // host-hygiene: allow private-ipv4 -- RFC 1918 synthetic test vector
   await w2.run('tavily_search', { query: 'x' });
   assert.equal(w2.marked(), true, 'rebinding to a home IP must mark');
+
+  const wActiveDnsFail = world(t, { resolveHost: async (h) => (h === 'cloud.example' ? [] : ['8.8.8.8']) });
+  await wActiveDnsFail.run('tavily_search', { query: 'x' });
+  assert.equal(wActiveDnsFail.marked(), true, 'active storage DNS failure must mark');
+
+  const wFormerNx = world(t, {
+    storage: () => table.storages.formerEverywhere,
+    resolveHost: async (h) => (h === 'cloud.example' ? ['93.184.216.34'] : h === 'other.example' ? [] : ['8.8.8.8']),
+  });
+  await wFormerNx.run('tavily_search', { query: 'x' });
+  assert.equal(wFormerNx.marked(), false, 'expired former storage host NXDOMAIN must not mark');
 });
 
 test('harmless own tools do not mark chats, and project file tools do', async (t) => {

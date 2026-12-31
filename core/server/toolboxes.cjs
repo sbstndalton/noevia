@@ -503,7 +503,7 @@ function createToolboxes({
       }
       return { serverId: typeof serverId === 'string' ? serverId : '', auth: '', directory: false, url: '', fileAccess: 'sees_files' };
     };
-    if (specialistTools && name === specialistTools.NAME && specialistTools.appliesTo(project) && !(typeof route === 'string' && route)) {
+    if (specialistTools && name === specialistTools.NAME && specialistTools.appliesTo(project) && !(options?.routes instanceof Map && options.routes.has(name))) {
       return { builtin: 'specialist-page-save' };
     }
     if (typeof route === 'string' && route) return mcpServer(route);

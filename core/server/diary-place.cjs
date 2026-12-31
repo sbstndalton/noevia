@@ -8,6 +8,7 @@
 // and are held to core/contracts/diary-place.v1.vectors.json.
 
 const dns = require('node:dns');
+const net = require('node:net');
 const SOURCE_TABLE = require('../contracts/diary-tool-sources.v1.json');
 const FILE_ACCESS_VALUES = new Set(['sees_files', 'public']);
 const LOOKUP_TIMEOUT_MS = 5000;
@@ -93,6 +94,7 @@ function addressPublicAndNotStorage(url, storage, { resolvedIps = null, storageI
   let decision;
   try { decision = wasmLoader().ssrfUrl(url, { mode: 'fetch' }); } catch { return false; }
   if (!decision || !decision.ok) return false;
+  if (Array.isArray(storageIps) && storageIps.length === 0) return false;
 
   if (Array.isArray(resolvedIps) && resolvedIps.length > 0) {
     try {
@@ -134,7 +136,7 @@ function classifySource(name, source, storage, opts = {}) {
   }
 
   // In-process internal server (`noevia`, auth === 'internal'): decide by explicit internal-tool -> box table.
-  if (source.auth === 'internal') {
+  if (source.auth === 'internal' && source.serverId === 'noevia') {
     const boxId = typeof name === 'string' && Object.hasOwn(SOURCE_TABLE.internalTools, name) ? SOURCE_TABLE.internalTools[name] : null;
     const box = boxId && Object.hasOwn(SOURCE_TABLE.shippedBoxes, boxId) ? SOURCE_TABLE.shippedBoxes[boxId] : null;
     return box && box.kind === 'public' ? 'public' : 'sees_files';
@@ -145,6 +147,7 @@ function classifySource(name, source, storage, opts = {}) {
   const shipped = id && Object.hasOwn(SOURCE_TABLE.shippedServers, id) ? SOURCE_TABLE.shippedServers[id] : null;
   if (!shipped || shipped.kind !== 'public') return 'sees_files';
   if (shipped.checkAddress && !addressPublicAndNotStorage(source.url, storage, opts)) return 'sees_files';
+  if (shipped.checkNotStorageHost && !notStorageHost(source.url, storage)) return 'sees_files';
   return 'public';
 }
 
@@ -224,13 +227,24 @@ async function touchesDiaryPlaceAsync(name, rawArgs, storage, opts = {}) {
   const url = opts.source && typeof opts.source.url === 'string' ? opts.source.url : '';
   const targetHost = hostKey(url);
   if (!targetHost) return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps: [] });
+  const activeHost = hostKey(at && at.baseUrl);
+  if (!activeHost) return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps: [], storageIps: [] });
   const storedHosts = [...storageHosts(at)];
-  if (!at || !storedHosts.length || storedHosts.includes(targetHost)) {
-    return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps: [] });
+  if (!storedHosts.length || storedHosts.includes(targetHost)) {
+    return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps: [], storageIps: [] });
   }
-  const resolvedIps = await resolveWithTimeout(targetHost, opts.resolve);
-  const storageIpLists = await Promise.all(storedHosts.map((h) => resolveWithTimeout(h, opts.resolve)));
-  const storageIps = storageIpLists.flat();
+  const resolveHostOrIp = async (h) => (net.isIP(h) ? [h] : resolveWithTimeout(h, opts.resolve));
+  const activeIps = await resolveHostOrIp(activeHost);
+  if (!activeIps.length) {
+    // Active storage DNS failure: fail closed to sees_files instead of skipping the storage-IP check.
+    return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps: [], storageIps: [] });
+  }
+  const formerHosts = storedHosts.filter((h) => h !== activeHost);
+  const [resolvedIps, ...formerIpLists] = await Promise.all([
+    resolveWithTimeout(targetHost, opts.resolve),
+    ...formerHosts.map((h) => resolveHostOrIp(h)),
+  ]);
+  const storageIps = [...activeIps, ...formerIpLists.flat()];
   return touchesDiaryPlace(name, rawArgs, () => at, { ...opts, resolvedIps, storageIps });
 }
 

@@ -202,9 +202,11 @@ pub fn address_public_and_not_storage(
     let Ok(accepted) = ssrf_policy::check_url(url, ssrf_policy::Mode::Fetch, false) else {
         return false;
     };
-    let blocked_ips: Option<HashSet<String>> = storage_ips
-        .filter(|ips| !ips.is_empty())
-        .map(|ips| ips.iter().map(|ip| ip.to_ascii_lowercase()).collect());
+    let blocked_ips: Option<HashSet<String>> = match storage_ips {
+        Some([]) => return false,
+        Some(ips) => Some(ips.iter().map(|ip| ip.to_ascii_lowercase()).collect()),
+        None => None,
+    };
 
     if let Some(ips) = resolved_ips.filter(|ips| !ips.is_empty()) {
         if !ssrf_policy::addresses_public(ips) {
@@ -292,7 +294,7 @@ pub fn classify_source(
     }
 
     // In-process internal server (`noevia`, auth == "internal"): decided by explicit internal-tool -> box table.
-    if src.auth.as_deref() == Some("internal") {
+    if src.auth.as_deref() == Some("internal") && src.server_id.as_deref() == Some("noevia") {
         let Some(box_id) = table.internal_tools.get(name) else {
             return FileAccess::SeesFiles;
         };
@@ -319,6 +321,10 @@ pub fn classify_source(
             resolved_ips,
             storage_ips,
         )
+    {
+        return FileAccess::SeesFiles;
+    }
+    if entry.check_not_storage_host && !not_storage_host(src.url.as_deref().unwrap_or(""), storage)
     {
         return FileAccess::SeesFiles;
     }
@@ -501,14 +507,31 @@ pub async fn touched(
     let Some(at) = storage.as_ref() else {
         return touches_with_source(name, args, storage, source, Some(&[]), None);
     };
-    let stored_hosts = storage_hosts(at);
+    let Some(active_host) = host_key(&at.base_url) else {
+        return touches_with_source(name, args, storage, source, Some(&[]), Some(&[]));
+    };
+    let mut stored_hosts = storage_hosts(at);
     if stored_hosts.is_empty() || stored_hosts.contains(&target_host) {
-        return touches_with_source(name, args, storage, source, Some(&[]), None);
+        return touches_with_source(name, args, storage, source, Some(&[]), Some(&[]));
+    }
+    let active_ips = if active_host.parse::<std::net::IpAddr>().is_ok() {
+        vec![active_host.clone()]
+    } else {
+        resolve_with_deadline(&active_host).await
+    };
+    if active_ips.is_empty() {
+        // Active storage DNS failure: fail closed to sees_files instead of skipping the storage-IP check.
+        return touches_with_source(name, args, storage, source, Some(&[]), Some(&[]));
     }
     let resolved_ips = resolve_with_deadline(&target_host).await;
-    let mut storage_ips = Vec::new();
+    stored_hosts.remove(&active_host);
+    let mut storage_ips = active_ips;
     for h in stored_hosts {
-        storage_ips.extend(resolve_with_deadline(&h).await);
+        if h.parse::<std::net::IpAddr>().is_ok() {
+            storage_ips.push(h);
+        } else {
+            storage_ips.extend(resolve_with_deadline(&h).await);
+        }
     }
     touches_with_source(
         name,

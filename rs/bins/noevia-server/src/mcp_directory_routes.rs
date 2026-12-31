@@ -11,6 +11,7 @@
 //! - `POST   /api/admin/mcp-directory/custom`           add any server by its address
 //! - `PUT    /api/admin/mcp-directory/{id}/keys`        replace the shared key (checked first)
 //! - `PUT    /api/admin/mcp-directory/{id}/oauth-client` a hand-registered app
+//! - `PUT    /api/admin/mcp-directory/{id}/file-access`  set fileAccess (sees_files|public)
 //! - `DELETE /api/admin/mcp-directory/{id}`
 //!
 //! A candidate server is probed and its tools listed **by this front** (`mcp_egress::list_tools`:
