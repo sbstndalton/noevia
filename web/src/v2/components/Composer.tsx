@@ -427,7 +427,7 @@ function NextPlusMenuWithTools({
       aria-expanded={menuOpen}
       className="icon-btn nxr-plus"
     >
-      <Plus className="i" strokeWidth={1.8} />
+      <span aria-hidden="true" className="nxr-plus-glyph">+</span>
       {active && <span aria-hidden="true" className="nxr-plus-dot" />}
     </button>
   );

@@ -89,5 +89,5 @@ export function useSettledRoute<S extends string>(want: SettledRoute<S>, enabled
   }, [enabled, want.pageKey, want.pageSurface, want.hash, shown]);
 
   if (!enabled) return { route: want, pending: false };
-  return { route: shown, pending };
+  return { route: shown, pending: pending || !sameRoute(shown, want) };
 }
