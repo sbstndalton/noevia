@@ -229,7 +229,7 @@ SCENES.planet = ((): Scene => {
       const q = beads[bi]!, f = (q[2] + t * 0.03) % 1, th = f < 0.9 ? (f / 0.9 - 0.5) * Math.PI : (0.5 + (f - 0.9) / 0.1) * Math.PI, a = q[1] * Math.sin(th), b = q[1] * Math.cos(th);
       const x = q[0] * P[0] + a * M[0] + b * D[0], y = q[0] * P[1] + a * M[1] + b * D[1], z = q[0] * P[2] + b * D[2];
       const ou = x * SAT, ov = y * SAT; o.u = ou; o.v = ov;
-      const u = x * ct - y * st, v = x * st + y * ct, w = Math.hypot(ou / RING.a, ov / RING.b);
+      const u = x * ct - y * st, v = x * st + y * ct, w = Math.hypot((u * SAT) / RING.a, (v * SAT) / RING.b);
       prevT = t; prevBead = bi; prevU = ou; prevV = ov; prevBlush = false; prevC = undefined;
       if (z < 0.06 || (v > 0 && w > 0.72 && w < 1.12)) { o.a = prevA = 0; o.s = prevS = 2.9; return; }
       const day = Math.pow(clamp((x * L[0] + y * L[1] + z * L[2]) * 1.3 + 0.12, 0, 1), 0.8), d = -q[0] / LP; let shade = 1;

@@ -94,6 +94,8 @@ export class NoeviaDots {
   private dustSky = -Infinity;
   private dustCount = 0;
   private dustShown = false;
+  private dustSettled = false;
+  private dustHadFar = false;
   private dirtyRect: [number, number, number, number] | null = null;
   private frost: (HTMLCanvasElement | null)[] = [null, null, null, null];
   private halo: (HTMLCanvasElement | null)[] = [null, null, null, null];
@@ -245,7 +247,7 @@ export class NoeviaDots {
   wipe(): void {
     this.pen.setTransform(1, 0, 0, 1, 0, 0); this.pen.clearRect(0, 0, this.back.width, this.back.height);
     if (this.dustPen && this.dustCanvas) { this.dustPen.setTransform(1, 0, 0, 1, 0, 0); this.dustPen.clearRect(0, 0, this.dustCanvas.width, this.dustCanvas.height); }
-    this.dustShown = false; this.dirtyRect = null; this.dustDirty = true;
+    this.dustShown = false; this.dustSettled = false; this.dustHadFar = false; this.dirtyRect = null; this.dustDirty = true;
   }
 
   private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w, drop = this.concept ? 6 : FITS.line; return s.y + s.h - drop - l[0] * hill((k - l[1]) / l[2]); }
@@ -277,6 +279,7 @@ export class NoeviaDots {
     }
     // Nothing may leave the page: a dot off the screen is a dot taken away.
     if (needSky || this.waits || this.taskList.length) {
+      this.dustSettled = false;
       for (let i = PICTURE; i < COUNT; i++) { this.tx[i] = clamp(this.tx[i], 3, this.W - 3); this.ty[i] = clamp(this.ty[i], 3, this.H - 3); }
     }
   }
@@ -328,6 +331,7 @@ export class NoeviaDots {
   private leave(sweep: number): void {
     if (this.reduced) return this.jump();
     this.hurry = 1.5;
+    this.dustSettled = false;
     for (let i = 0; i < COUNT; i++) {
       const dx = this.tx[i] - this.x[i], dy = this.ty[i] - this.y[i]; if (dx * dx + dy * dy < 9) continue;
       this.wait[i] = sweep * clamp((this.x[i] - this.stage.x) / this.stage.w, 0, 1); this.vx[i] += -dy * MOTION.arc; this.vy[i] += dx * MOTION.arc;
@@ -356,7 +360,7 @@ export class NoeviaDots {
   /** At their places at once, without a way. */
   private stand(crew: readonly number[]): void { for (const i of crew) { this.x[i] = this.tx[i]; this.y[i] = this.ty[i]; this.a[i] = this.ta[i]; this.s[i] = this.ts[i]; this.vx[i] = this.vy[i] = this.wait[i] = 0; } }
   /** Dust again, somewhere else. */
-  private free(i: number): void { this.lent[i] = 0; this.dotColour[i] = 0; this.rest(i, i - DUST); this.stand([i]); this.a[i] = MOTION.dim; }
+  private free(i: number): void { this.lent[i] = 0; this.dotColour[i] = 0; this.rest(i, i - DUST); this.stand([i]); this.a[i] = MOTION.dim; this.dustSettled = false; this.dustDirty = true; }
   /** What is on its way out, and every colour that runs, is gone at once. */
   private putOut(): void { this.waves = []; for (const g of this.going.splice(0)) this.free(g.i); }
   /** A light goes out where it is; only then its dots are dust again. */
@@ -479,6 +483,7 @@ export class NoeviaDots {
     const now = performance.now(), p = this.finger, ms = p ? now - p.at : Infinity, sec = Math.max(8, ms) / 1000;
     if (tap) this.waves.push({ x, y, t: 0, flow: false });
     this.finger = { x, y, vx: p && ms < 120 ? clamp((x - p.x) / sec, -900, 900) : 0, vy: p && ms < 120 ? clamp((y - p.y) / sec, -900, 900) : 0, at: now, gone: tap };
+    this.dustSettled = false; this.dustDirty = true;
     this.hurry = Math.max(this.hurry, 1); this.stir(); this.wake();
   }
   /** It is gone. The dots go back. */
@@ -545,11 +550,21 @@ export class NoeviaDots {
   }
   /** Follows the place where the words begin. */
   private follow(dt: number): boolean {
-    const s = this.stage, to = this.words.begin(s.y, s.x, s.x + s.w) ?? s.y + s.h + 100;
-    if (this.cover === null || this.reduced) { this.cover = to; return false; }
-    this.cover += (to - this.cover) * (1 - Math.exp(-14 * dt));
-    if (Math.abs(to - this.cover) >= 0.5) return true;
-    this.cover = to; return false;
+    const s = this.stage, to = this.words.begin(s.y, s.x, s.x + s.w) ?? s.y + s.h + 100, prev = this.cover;
+    if (prev === null || this.reduced) {
+      this.cover = to;
+      if (prev !== to) this.dustDirty = true;
+      return false;
+    }
+    const next = prev + (to - prev) * (1 - Math.exp(-14 * dt));
+    if (Math.abs(to - next) >= 0.5) {
+      this.cover = next;
+      if (next !== prev) this.dustDirty = true;
+      return true;
+    }
+    this.cover = to;
+    if (to !== prev) this.dustDirty = true;
+    return false;
   }
   private move(dt: number): boolean {
     let busy = false; const F = this.finger; if (F) { busy = true; if (F.gone || performance.now() - F.at > MOTION.rests) this.finger = null; }
@@ -557,13 +572,17 @@ export class NoeviaDots {
     const eLight = Math.exp(-MOTION.light * dt), eSpeed = Math.exp(-MOTION.speed * dt), eDust = Math.exp(-MOTION.dust * dt);
     const eA = 1 - Math.exp(-7 * dt), eS = 1 - Math.exp(-4 * dt);
     const maxW = this.W - 3, maxH = this.H - 3;
-    const limit = !F && this.dustShown && !this.dustDirty && this.picture.planet === true && !this.waits && !this.taskList.length && !this.waves.length && !this.going.length && this.hurry <= 0 && this.fade >= 1 && Math.abs(this.sky - this.dustSky) < DUST_STEP ? PICTURE : COUNT;
+    const perturbed = !!F || this.waves.length > 0 || this.going.length > 0;
+    if (perturbed) this.dustSettled = false;
+    const skipDust = !perturbed && this.dustSettled && this.dustShown && !this.dustDirty && this.picture.planet === true && !this.waits && !this.taskList.length && this.hurry <= 0 && this.fade >= 1 && Math.abs(this.sky - this.dustSky) < DUST_STEP;
+    const limit = skipDust ? PICTURE : COUNT;
+    let dustBusy = false, dustFar = false;
     for (let i = 0; i < limit; i++) {
       if (F) {
         const ux = this.x[i] - F.x, uy = this.y[i] - F.y, l = Math.hypot(ux, uy);
         if (l < MOTION.finger) { const f = (1 - l / MOTION.finger) * (0.7 + 0.6 * ((i * 0.618034) % 1)), z = l || 1; this.vx[i] += ((ux / z) * 2600 * f + F.vx * 9 * f) * dt; this.vy[i] += ((uy / z) * 2600 * f + F.vy * 9 * f) * dt; }
       }
-      if (this.wait[i] > 0) { this.wait[i] -= dt; busy = true; continue; }
+      if (this.wait[i] > 0) { this.wait[i] -= dt; busy = true; if (i >= PICTURE) dustBusy = dustFar = true; continue; }
       const isLent = this.lent[i] === 1;
       const w = isLent ? MOTION.light : i < DUST ? MOTION.speed : MOTION.dust;
       const e = isLent ? eLight : i < DUST ? eSpeed : eDust;
@@ -571,6 +590,25 @@ export class NoeviaDots {
       const dx = d; d = this.y[i] - this.ty[i]; q = (this.vy[i] + w * d) * dt; this.y[i] = clamp(this.ty[i] + (d + q) * e, 3, maxH); this.vy[i] = (this.vy[i] - w * q) * e;
       this.a[i] += (this.ta[i] - this.a[i]) * eA; this.s[i] += (this.ts[i] - this.s[i]) * eS;
       if (Math.abs(dx) + Math.abs(d) > 1.5 || Math.abs(this.ta[i] - this.a[i]) > 0.06) busy = true;
+      if (i >= PICTURE && !perturbed) {
+        const dp = Math.abs(this.tx[i] - this.x[i]) + Math.abs(this.ty[i] - this.y[i]);
+        const dv = Math.abs(this.vx[i]) + Math.abs(this.vy[i]);
+        const da = Math.abs(this.ta[i] - this.a[i]);
+        const ds = Math.abs(this.ts[i] - this.s[i]);
+        if (dp > 0.25 || dv > 1 || da > 0.01 || ds > 0.02) {
+          dustBusy = true;
+          if (dp > 1 || dv > 3 || da > 0.03 || ds > 0.05) dustFar = true;
+        }
+      }
+    }
+    if (!skipDust && !perturbed) {
+      if (dustBusy) {
+        this.dustSettled = false;
+        if (dustFar) { this.dustDirty = true; this.dustHadFar = true; }
+      } else if (!this.dustSettled) {
+        this.dustSettled = true;
+        if (this.dustHadFar) { this.dustDirty = true; this.dustHadFar = false; }
+      }
     }
     for (const k of this.taskList) {
       if (k.state === 'working' || k.merged || !k.crew.length) continue;
@@ -795,12 +833,10 @@ export class NoeviaDots {
         if (m) {
           const frostStamp = this.frost[col];
           if (frostStamp) {
-            const z = (m.thick ? 20 : 9) * d;
-            const ma1 = Math.min(1, m.thick ? a * 2 : a * 0.95);
-            const ma = pair ? 1 - (1 - ma1) * (1 - Math.min(1, m.thick ? a2 * 2 : a2 * 0.95)) : ma1;
+            const z = (m.thick ? 20 : 9) * d, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
             if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
             pen.drawImage(frostStamp, dx - z / 2, dy - z / 2, z, z);
-            drawn += pair ? 2 : 1; if (minA < st.faintest) st.faintest = minA; if (pair) i++; continue;
+            drawn++; if (a < st.faintest) st.faintest = a; continue;
           }
         }
         if (words.behind(x, y)) {
