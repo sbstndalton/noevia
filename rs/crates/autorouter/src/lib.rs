@@ -27,6 +27,7 @@ pub mod mode_switch;
 pub mod npu_tool_gate;
 pub mod route_table;
 pub mod shadow;
+pub mod t3_bridge_allowlist;
 pub mod task_offer;
 pub mod telemetry;
 pub mod tick;
