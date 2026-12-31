@@ -21,17 +21,40 @@
   min-height: 1.75rem;
 }
 
+[data-screen-model-selector][data-header-line="true"] > [data-chat-provider-model-picker="true"]::after {
+  content: '';
+  display: inline-block;
+  flex-shrink: 0;
+  width: 0.4375rem;
+  height: 0.4375rem;
+  margin-inline-start: 0.125rem;
+  border-inline-end: 1.5px solid currentColor;
+  border-block-end: 1.5px solid currentColor;
+  transform: translateY(-0.1rem) rotate(45deg);
+}
+
 [data-screen-model-selector][data-header-line="true"] > [data-chat-provider-model-picker="true"]:hover:not(:disabled) {
   background: var(--hover);
   border-color: var(--border);
 }
 
 [data-screen-model-selector] > .screen-model-status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-muted);
   font-size: 0.8125rem;
   font-weight: 500;
   line-height: 1.25;
   white-space: nowrap;
+}
+
+[data-screen-model-selector] > .screen-model-error {
+  min-width: 0;
+  color: var(--danger);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.25;
 }
 
 [data-screen-model-selector] > [data-chat-provider-model-picker="true"] {
@@ -66,7 +89,10 @@
 }
 
 [data-screen-model-selector] > [data-chat-provider-model-picker="true"]:disabled {
-  opacity: 0.55;
+  background: var(--field);
+  border-style: dashed;
+  border-color: var(--border-strong);
+  color: var(--text);
   cursor: not-allowed;
 }
 
@@ -170,8 +196,9 @@
 }
 
 [data-screen-model-selector] [data-model-picker-content] button:disabled {
-  color: var(--text-subtle);
-  opacity: 0.6;
+  background: var(--field);
+  border: 1px dashed var(--border-strong);
+  color: var(--text);
   cursor: not-allowed;
 }
 
@@ -286,7 +313,18 @@
     outline-offset: 2px;
   }
 
+  [data-screen-model-selector] > [data-chat-provider-model-picker="true"]:disabled,
+  [data-screen-model-selector][data-header-line="true"] > [data-chat-provider-model-picker="true"]:disabled {
+    border: 1px dashed GrayText;
+    background: Canvas;
+    color: GrayText;
+  }
+
   [data-screen-model-selector] > .screen-model-status {
+    color: CanvasText;
+  }
+
+  [data-screen-model-selector] > .screen-model-error {
     color: CanvasText;
   }
 
@@ -320,9 +358,9 @@
   }
 
   [data-screen-model-selector] [data-model-picker-content] button:disabled {
-    border-color: GrayText;
+    border: 1px dashed GrayText;
+    background: Canvas;
     color: GrayText;
-    opacity: 1;
   }
 
   [data-screen-model-selector] [data-trait],

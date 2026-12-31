@@ -8,6 +8,7 @@
 import type { InstalledModel, Project, Provider } from '../../shared/types';
 import type { ProviderStatusEntry } from '../../shared/providers-api';
 import type { CliProvider } from '../../shared/cli-providers-api';
+import { safeLocal } from '../../shared/safe-storage';
 import { isChatModelRow } from '../../shared/model-kind';
 import { modelDisplayName } from '../../shared/model-display-name';
 import {
@@ -47,7 +48,8 @@ export const T3_MODEL_SELECTOR_STORAGE_KEY = 'noevia.v2.t3ModelSelector';
 export const T3_MODEL_SELECTOR_EVENT = 'noevia:t3-model-selector-changed';
 
 export const STANDARD_EFFORTS: readonly EffortChoice[] = Object.freeze([
-  Object.freeze({ id: 'low', label: 'Low', isDefault: true }),
+  Object.freeze({ id: 'default', label: 'Auto', isDefault: true }),
+  Object.freeze({ id: 'low', label: 'Low' }),
   Object.freeze({ id: 'high', label: 'High' }),
 ]);
 
@@ -86,7 +88,7 @@ export function isT3ModelSelectorEnabled(): boolean {
       : null;
     if (hashQuery === '1' || hashQuery === 'true') return true;
     if (hashQuery === '0' || hashQuery === 'false') return false;
-    return window.localStorage.getItem(T3_MODEL_SELECTOR_STORAGE_KEY) === '1';
+    return safeLocal.get(T3_MODEL_SELECTOR_STORAGE_KEY) === '1';
   } catch {
     return false;
   }
@@ -95,8 +97,8 @@ export function isT3ModelSelectorEnabled(): boolean {
 export function setT3ModelSelectorEnabled(enabled: boolean): void {
   if (typeof window === 'undefined') return;
   try {
-    if (enabled) window.localStorage.setItem(T3_MODEL_SELECTOR_STORAGE_KEY, '1');
-    else window.localStorage.removeItem(T3_MODEL_SELECTOR_STORAGE_KEY);
+    if (enabled) safeLocal.set(T3_MODEL_SELECTOR_STORAGE_KEY, '1');
+    else safeLocal.remove(T3_MODEL_SELECTOR_STORAGE_KEY);
   } catch {
     // storage may be unavailable in restricted contexts
   }
@@ -310,8 +312,7 @@ export function selectedIdFromChatChoice(
       }
       return `${CLOUD_MODEL_PREFIX}${choice.model}`;
     }
-    const candidate = `${HOME_MODEL_PREFIX}${choice.model}`;
-    return homeNameById.has(candidate) ? candidate : candidate;
+    return `${HOME_MODEL_PREFIX}${choice.model}`;
   }
   if (project && project.routing === 'manual' && project.model) {
     if (isCloudModel(project.model)) return `${CLOUD_MODEL_PREFIX}${project.model}`;

@@ -448,3 +448,96 @@ test('ChatScreenModelSelector enforces feature flags and owner gate before fetch
     assert.match(d.q('[data-chat-provider-model-picker="true"]').getAttribute('aria-label'), /Writing…/, 'statusText preserved in aria-label');
   });
 });
+
+test('readOnlyFree disables picker with zero no-op clicks, and effort changes preserve manual project models + reset to default', async () => {
+  // 1. readOnlyFree (!project && !chatModel): trigger and options are disabled, zero effort editor.
+  const roCase = catalogHandler();
+  await withDom(server, { role: 'admin', handler: roCase.handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+    const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    await d.mount(
+      d.React.createElement(
+        SessionContext.Provider,
+        { value: { user: { id: 'u1', username: 'owner', displayName: 'Owner', role: 'admin', diaryEnabled: false }, logout: async () => {}, setDiaryEnabled: () => {} } },
+        d.React.createElement(WorkspaceProvider, null,
+          d.React.createElement(ModelPicker, { useT3Picker: true })),
+      ),
+    );
+    await d.waitFor(() => d.q('[data-chat-provider-model-picker="true"]'), { what: 'readOnlyFree trigger' });
+    await d.settle(150);
+    const trigger = d.q('[data-chat-provider-model-picker="true"]');
+    assert.equal(trigger.disabled, true, 'readOnlyFree trigger must be disabled');
+    assert.match(trigger.getAttribute('aria-label') || '', /read-only/i, 'readOnlyFree aria-label notes read-only');
+    assert.equal(d.q('input[data-effort-level]'), null, 'readOnlyFree renders no effort editor');
+    const putCalls = roCase.puts.filter((p) => p.path === '/api/reasoning-settings');
+    assert.equal(putCalls.length, 0, 'readOnlyFree sends zero reasoning-settings writes');
+  });
+
+  // 2. Manual local project + chatModel.choice === null: effort changes preserve routing=manual & model, and support resetting to default.
+  const localProject = { id: 'p-local', name: 'LocalProj', routing: 'manual', model: 'Synth-Think-35B', provider: 'default' };
+  const localCase = catalogHandler({ project: localProject });
+  await withDom(server, { role: 'admin', handler: localCase.handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+    const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    const chosen = [];
+    await d.mount(
+      d.React.createElement(
+        SessionContext.Provider,
+        { value: { user: { id: 'u1', username: 'owner', displayName: 'Owner', role: 'admin', diaryEnabled: false }, logout: async () => {}, setDiaryEnabled: () => {} } },
+        d.React.createElement(WorkspaceProvider, null,
+          d.React.createElement(ModelPicker, {
+            useT3Picker: true,
+            project: localProject,
+            chatModel: { choice: null, onChoose: (c) => chosen.push(c) },
+          })),
+      ),
+    );
+    await d.waitFor(() => d.q('input[data-effort-level][value="high"]'), { what: 'local manual project effort radios' });
+    await d.click(d.q('input[data-effort-level][value="high"]'));
+    assert.deepEqual(chosen.at(-1), { routing: 'manual', model: 'Synth-Think-35B', effort: 'high' });
+
+    const defaultRadio = d.q('input[data-effort-level][value="default"]');
+    assert.ok(defaultRadio, 'Auto/default effort radio is offered for reset');
+    await d.click(defaultRadio);
+    assert.deepEqual(chosen.at(-1), { routing: 'manual', model: 'Synth-Think-35B', effort: 'default' });
+  });
+
+  // 3. Manual cloud project + chatModel.choice === null: effort change preserves manual cloud model & source (never AUTO_CHOICE).
+  const cloudProject = { id: 'p-cloud', name: 'CloudProj', routing: 'manual', model: 'alpha-think', provider: 'prov-alpha' };
+  const cloudCase = catalogHandler({ project: cloudProject });
+  await withDom(server, { role: 'admin', handler: cloudCase.handler }, async (d) => {
+    (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+    (await d.ssr('/src/shared/model-reads.ts')).invalidateModelReads();
+    const { ModelPicker } = await d.ssr('/src/v2/components/ModelPicker.tsx');
+    const { WorkspaceProvider } = await d.ssr('/src/v2/data/workspace.tsx');
+    const { SessionContext } = await d.ssr('/src/v2/data/session.tsx');
+    const chosen = [];
+    await d.mount(
+      d.React.createElement(
+        SessionContext.Provider,
+        { value: { user: { id: 'u1', username: 'owner', displayName: 'Owner', role: 'admin', diaryEnabled: false }, logout: async () => {}, setDiaryEnabled: () => {} } },
+        d.React.createElement(WorkspaceProvider, null,
+          d.React.createElement(ModelPicker, {
+            useT3Picker: true,
+            project: cloudProject,
+            chatModel: { choice: null, onChoose: (c) => chosen.push(c) },
+          })),
+      ),
+    );
+    await d.waitFor(() => d.q('input[data-effort-level][value="high"]'), { what: 'cloud manual project effort radios' });
+    await d.click(d.q('input[data-effort-level][value="high"]'));
+    assert.equal(chosen.at(-1).routing, 'manual', 'cloud manual project must not be overwritten with auto');
+    assert.equal(chosen.at(-1).model, 'alpha-think', 'cloud manual project model preserved');
+    assert.equal(chosen.at(-1).effort, 'high', 'effort updated');
+  });
+
+  // 4. Direct localStorage is forbidden (must route through safeLocal).
+  const catalogSrc = fs.readFileSync(path.join(WEB_SRC_V2, 'lib', 'screen-model-catalog.ts'), 'utf8');
+  assert.doesNotMatch(catalogSrc, /\blocalStorage\b/, 'screen-model-catalog.ts must use safeLocal instead of direct localStorage');
+});

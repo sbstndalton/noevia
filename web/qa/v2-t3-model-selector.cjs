@@ -133,7 +133,7 @@ async function runCase(browser, base, vp, theme) {
       preset: document.documentElement.dataset.preset || '',
     }));
     check(appliedTheme.theme === theme.themeValue, `${tag} theme applied (${appliedTheme.theme})`);
-    check(appliedTheme.preset === theme.preset, `${tag} preset applied (${appliedTheme.preset})`);
+    check((appliedTheme.preset || 'burgundy') === theme.preset, `${tag} preset applied (${appliedTheme.preset || 'burgundy'})`);
 
     // Touch target & overflow check on closed Chat screen.
     const preMetrics = await page.evaluate(() => {

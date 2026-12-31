@@ -17,7 +17,9 @@ import type { InstalledModel, Project, Provider } from '../../shared/types';
 import { SessionContext } from '../data/session';
 import { useFeature } from '../data/features';
 import { useWorkspace } from '../data/workspace';
-import { AUTO_CHOICE, type ChatEffort, type ChatModelChoice } from '../lib/chat-model-choice';
+import { AUTO_CHOICE, sourceChoice, type ChatEffort, type ChatModelChoice } from '../lib/chat-model-choice';
+import { activeProviderId, modelSource } from '../lib/model-pick';
+import { plainError } from '../lib/errors';
 import { ProviderModelPicker, type ModelSelection } from './model-selector';
 import {
   chatChoiceFromSelectedId,
@@ -58,8 +60,10 @@ export interface ScreenModelSelectorProps<S extends ScreenScope = ScreenScope> {
   className?: string;
   /** Optional callback whenever the resolved adapter updates (useful for translating saved chat/project choices). */
   onAdapterChange?: (adapter: ScreenModelAdapterResult<S>) => void;
-  /** Optional callback receiving the gated live provider list (never invoked for Diary or closed cloud gates). */
-  onProvidersChange?: (providers: readonly Provider[]) => void;
+  /** Optional callback receiving the gated live provider list and status (never invoked for Diary or closed cloud gates). */
+  onProvidersChange?: (providers: readonly Provider[], providerStatus: readonly ProviderStatusEntry[]) => void;
+  /** Optional inline save error text surfaced cleanly beside the picker. */
+  errorText?: string | null;
 }
 
 interface LiveCatalogState {
@@ -173,6 +177,7 @@ export function ScreenModelSelector<S extends ScreenScope>({
   className,
   onAdapterChange,
   onProvidersChange,
+  errorText,
 }: ScreenModelSelectorProps<S>) {
   const session = useContext(SessionContext);
   const aiPane = useFeature('aiPane');
@@ -197,12 +202,16 @@ export function ScreenModelSelector<S extends ScreenScope>({
   useEffect(() => {
     if (!onProvidersChange) return;
     if (scope === 'diary' || !isOwner || !effectiveCloud || effectiveAllAtHome) {
-      onProvidersChange([]);
+      onProvidersChange([], []);
       return;
     }
     const list = catalogOverride ? catalogOverride.providers : live.providers;
-    onProvidersChange(Array.isArray(list) ? list : []);
-  }, [onProvidersChange, scope, isOwner, effectiveCloud, effectiveAllAtHome, catalogOverride, live.providers]);
+    const statusList = catalogOverride ? catalogOverride.providerStatus : live.providerStatus;
+    onProvidersChange(
+      Array.isArray(list) ? list : [],
+      Array.isArray(statusList) ? statusList : [],
+    );
+  }, [onProvidersChange, scope, isOwner, effectiveCloud, effectiveAllAtHome, catalogOverride, live.providers, live.providerStatus]);
 
   const adapter = useMemo(
     () => createScreenModelAdapter(scope, {
@@ -287,6 +296,8 @@ export function ScreenModelSelector<S extends ScreenScope>({
 
   const resolvedSettingLabel = settingLabel
     ?? (scope === 'diary' ? 'Diary home model' : statusText ? `${statusText} — Model` : 'Model');
+  // Avoid flashing "Model unavailable" before the live installed-models read settles.
+  const effectiveSelectedModelId = (!catalogOverride && !live.loaded) ? null : selectedModelId;
 
   return (
     <div
@@ -305,13 +316,18 @@ export function ScreenModelSelector<S extends ScreenScope>({
       <ProviderModelPicker
         models={adapter.models}
         allowAuto={adapter.allowAuto}
-        selectedModelId={selectedModelId}
+        selectedModelId={effectiveSelectedModelId}
         onSelect={handleSelect}
         settingLabel={resolvedSettingLabel}
         disabled={disabled}
         effort={effort}
         onEffortChange={onEffortChange}
       />
+      {errorText && (
+        <span role="alert" data-model-save-error="" className="screen-model-error">
+          {errorText}
+        </span>
+      )}
     </div>
   );
 }
@@ -337,12 +353,16 @@ export function ChatScreenModelSelector({
   catalogOverride?: Omit<ScreenCatalogInput, 'allAtHome' | 'cloudEnabled' | 'projectDefault'>;
 }) {
   const { refresh } = useWorkspace();
+  const readOnlyFree = !project && !chatModel;
   const [adapter, setAdapter] = useState<ScreenModelAdapterResult<'chat'> | null>(null);
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [providerStatus, setProviderStatus] = useState<ProviderStatusEntry[]>([]);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-  const handleProvidersChange = useCallback((next: readonly Provider[]) => {
+  const handleProvidersChange = useCallback((next: readonly Provider[], nextStatus: readonly ProviderStatusEntry[]) => {
     setProviders(next.length ? [...next] : []);
+    setProviderStatus(nextStatus.length ? [...nextStatus] : []);
   }, []);
 
   const currentEffort: ChatEffort | null = (chatModel?.choice?.effort ?? (project?.reasoningEffort as ChatEffort | undefined) ?? null);
@@ -357,7 +377,8 @@ export function ChatScreenModelSelector({
   }, [adapter, chatModel?.choice, project]);
 
   const handleSelect = useCallback((selection: ModelSelection<'chat'>) => {
-    if (!adapter) return;
+    if (!adapter || readOnlyFree) return;
+    setSaveError(null);
     const nextId = selection.modelId;
     if (chatModel) {
       const nextChoice = chatChoiceFromSelectedId(
@@ -380,23 +401,42 @@ export function ChatScreenModelSelector({
       );
       void saveProjectConfig(project.id, patch)
         .then(() => refresh())
-        .catch(() => undefined)
+        .catch((err) => setSaveError(plainError(err, 'Could not save model setting.')))
         .finally(() => setSaving(false));
     }
-  }, [adapter, chatModel, currentEffort, project, providers, refresh, saving]);
+  }, [adapter, chatModel, currentEffort, project, providers, readOnlyFree, refresh, saving]);
 
   const handleEffortChange = useCallback((nextEffort: string) => {
+    if (readOnlyFree) return;
+    setSaveError(null);
     const level: ChatEffort = nextEffort === 'low' || nextEffort === 'high' ? nextEffort : 'default';
     if (chatModel) {
-      const base = chatModel.choice ?? AUTO_CHOICE;
-      chatModel.onChoose({ ...base, effort: level });
+      let next: ChatModelChoice;
+      if (chatModel.choice) {
+        next = { ...chatModel.choice, effort: level };
+      } else if (project && project.routing === 'manual' && project.model) {
+        const projProvId = activeProviderId(project, providers);
+        const projProv = providers.find((x) => x.id === projProvId);
+        const projSource = modelSource(projProv);
+        if (projSource === 'local') {
+          next = { routing: 'manual', model: project.model, effort: level };
+        } else {
+          const projSrc = projProv?.chatSource || providerStatus.find((s) => s.id === projProvId)?.chatSource;
+          next = projSrc
+            ? sourceChoice(projSrc, project.model, level)
+            : { routing: 'manual', model: project.model, effort: level };
+        }
+      } else {
+        next = { ...AUTO_CHOICE, effort: level };
+      }
+      chatModel.onChoose(next);
       return;
     }
     if (project && !saving) {
       setSaving(true);
       void saveProjectConfig(project.id, { reasoningEffort: level === 'default' ? null : level })
         .then(() => refresh())
-        .catch(() => undefined)
+        .catch((err) => setSaveError(plainError(err, 'Could not save thinking effort.')))
         .finally(() => setSaving(false));
       return;
     }
@@ -404,26 +444,31 @@ export function ChatScreenModelSelector({
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ default: level }),
-    }).then(() => invalidateReasoningSettings()).catch(() => undefined);
-  }, [chatModel, project, refresh, saving]);
+    }).then((r) => {
+      if (!r.ok) throw new Error('Could not save thinking effort.');
+      invalidateReasoningSettings();
+    }).catch((err) => setSaveError(plainError(err, 'Could not save thinking effort.')));
+  }, [chatModel, project, providerStatus, providers, readOnlyFree, refresh, saving]);
 
   return (
     <ScreenModelSelector
       scope="chat"
       selectedModelId={selectedModelId}
       onSelect={handleSelect}
+      settingLabel={readOnlyFree ? (statusText ? `${statusText} — Default model (read-only)` : 'Default model (read-only)') : undefined}
       statusText={statusText}
       headerLine={headerLine}
-      effort={currentEffort === 'low' || currentEffort === 'high' ? currentEffort : null}
-      onEffortChange={handleEffortChange}
+      effort={currentEffort === 'low' || currentEffort === 'high' || currentEffort === 'default' ? currentEffort : 'default'}
+      onEffortChange={readOnlyFree ? undefined : handleEffortChange}
       allAtHome={allAtHome}
       cloudEnabled={cloudEnabled}
       projectDefault={Boolean(project && !chatModel)}
-      disabled={saving}
+      disabled={saving || readOnlyFree}
       catalogOverride={catalogOverride}
       className={className}
       onAdapterChange={setAdapter}
       onProvidersChange={handleProvidersChange}
+      errorText={saveError}
     />
   );
 }
