@@ -4,6 +4,13 @@
 .nd-title { text-wrap: balance; overflow-wrap: anywhere }
 .nd-top > .nx-actions { margin-block: 0 var(--sp-2) }
 :is(.nd-top, .nd-under) [aria-current] { background: var(--nx-on2); color: var(--text) }
+/* The word stays there to be measured (DiaryTop.tsx). */
+.nd-ways [data-diary-find] { position: relative }
+.nd-ways [data-diary-find="sign"] > span { position: absolute; visibility: hidden; pointer-events: none }
+@media (max-width: 374px) {
+  html[data-front="next"] .nd-ways { gap: 4px }
+  html[data-front="next"] .nd-ways > .nx-btn { padding-inline: 7px; font-size: 0.875rem }
+}
 .nd-under { display: flex; flex-direction: column; gap: var(--sp-4) }
 .nd-turn[data-open] { transform: rotate(90deg) }
 /* The foot has no ground of its own (tokens.css). So the talk ends above it and never runs on beneath, where nothing would cover it. */
