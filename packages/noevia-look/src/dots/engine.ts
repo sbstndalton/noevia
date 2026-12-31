@@ -229,7 +229,7 @@ export class NoeviaDots {
   }
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
   over(): void {
-    this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now();
+    this.dustDirty = true; if (!this.still && !this.reduced) this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now();
     if (!this.waits && !this.taskList.some((k) => k.crew.length > 0)) {
       if (this.quietLeft <= 0) this.quietAge = 0;
       this.quietLeft = MOTION.quietRest;
@@ -612,7 +612,7 @@ export class NoeviaDots {
   /** Follows the place where the words begin. */
   private follow(dt: number): boolean {
     const s = this.stage, to = this.words.begin(s.y, s.x, s.x + s.w) ?? s.y + s.h + 100, prev = this.cover;
-    if (prev === null || this.reduced) {
+    if (prev === null || this.reduced || this.still) {
       this.cover = to;
       if (prev !== to) this.dustDirty = true;
       return false;
