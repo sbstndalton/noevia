@@ -77,6 +77,7 @@ import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
 import '../i18n/chat';
 import '../i18n/nextChat';
+import '../i18n/shell';
 import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';

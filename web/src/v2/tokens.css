@@ -628,7 +628,7 @@
 .composer .send.stop.stop { background-color: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
 /* The glow behind Send: a small light at the button, inside the message box, still. One light at a time: an approval has it first (amber, at the shield), then what you
    wrote, otherwise it is dark. Never behind Stop. The fade is the drawn one (reach 101px), measured from it. */
-:root:not([data-front="next"]):not([data-ambient="off"]):not(:has([data-approval="open"])) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
+:root:not([data-ambient="off"]):not(:has([data-approval="open"])) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
   background-image: radial-gradient(circle var(--send-reach, 101px) at right 30px bottom 28px, var(--send-glow) 0%, color-mix(in oklab, var(--send-glow) 100%, transparent) 20%, color-mix(in oklab, var(--send-glow) 74%, transparent) 30%, color-mix(in oklab, var(--send-glow) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow) 22%, transparent) 55%, color-mix(in oklab, var(--send-glow) 7%, transparent) 70%, transparent 100%);
 }
 

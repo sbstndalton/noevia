@@ -9,6 +9,7 @@ import type { ToolCallView } from '../../../shared/types';
 import { Sky, type SkyPicture } from '../Sky';
 import { SkyRoom } from '../sky-room';
 import '../menu/menu.css';
+import './model-chat.css';
 
 type ChatScene = Exclude<SkyPicture, 'moon' | 'last'>;
 
