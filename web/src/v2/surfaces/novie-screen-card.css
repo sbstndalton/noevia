@@ -26,7 +26,22 @@
 /* In /next quiet talk (.nx-shot), let only the frosted strip link ("Open") receive taps; the picture stays view-only. */
 .nsc-card.nx-shot {
   position: relative;
-  margin: 8px 0 16px;
+  margin: 4px 0 16px;
+}
+
+.nsc-card.nx-shot .nsc-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--nx-shot-h, clamp(118px, 19dvh, 210px));
+  max-height: var(--nx-shot-h, clamp(118px, 19dvh, 210px));
+  aspect-ratio: auto;
+  background: var(--nx-base, var(--surface));
+}
+
+.nsc-card.nx-shot .nsc-frame > div {
+  width: 100%;
+  height: 100%;
 }
 
 .nsc-frame {
@@ -60,7 +75,7 @@
 }
 
 @media (max-width: 390px) {
-  .nsc-card:not(.nx-shot) {
+  html:not([data-front="next"]) .nsc-card:not(.nx-shot) {
     border-radius: var(--radius-md, 10px);
   }
 }
