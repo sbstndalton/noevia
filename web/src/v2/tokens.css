@@ -3673,7 +3673,7 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
     z-index: calc(var(--z-overlay) + 1);
   }
   html[data-front="next"] [data-slot="dialog-content"][data-settings-modal] {
-    inset: 0 0 0 246px !important;
+    inset: 0 0 0 calc(var(--nx-side-active-w, 252px) + 10px) !important;
     --tw-translate-x: 0px !important;
     --tw-translate-y: 0px !important;
     translate: 0 0 !important;

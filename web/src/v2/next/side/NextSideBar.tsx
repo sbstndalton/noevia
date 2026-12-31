@@ -113,12 +113,17 @@ export function NextSideBar({
   const scrollRef = useRef<HTMLDivElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
 
-  // Sync desktop slim rail class & custom width onto the parent <aside data-next-side>.
+  // Sync desktop slim rail class, custom width, and --nx-side-active-w (consumed by Settings modal inset in tokens.css).
   useLayoutEffect(() => {
-    if (phone) return undefined;
+    if (phone) {
+      document.documentElement.style.removeProperty('--nx-side-active-w');
+      return undefined;
+    }
     const aside = shellRef.current?.closest<HTMLElement>('[data-next-side]');
     if (!aside) return undefined;
     aside.classList.toggle('nx-side-slim', slim);
+    const activeW = slim ? '60px' : `${sideWidth}px`;
+    document.documentElement.style.setProperty('--nx-side-active-w', activeW);
     if (slim) {
       aside.dataset.sideSlim = 'true';
       aside.style.removeProperty('--nx-side-w');
@@ -126,7 +131,9 @@ export function NextSideBar({
       delete aside.dataset.sideSlim;
       aside.style.setProperty('--nx-side-w', `${sideWidth}px`);
     }
-    return undefined;
+    return () => {
+      document.documentElement.style.removeProperty('--nx-side-active-w');
+    };
   }, [phone, slim, sideWidth]);
 
   useEffect(() => {
@@ -178,7 +185,9 @@ export function NextSideBar({
     handle.setPointerCapture(e.pointerId);
     const onMove = (ev: PointerEvent) => {
       latest = clampSideWidth(startW + (ev.clientX - startX));
-      aside.style.setProperty('--nx-side-w', `${latest}px`);
+      const w = `${latest}px`;
+      aside.style.setProperty('--nx-side-w', w);
+      document.documentElement.style.setProperty('--nx-side-active-w', w);
     };
     const onUp = () => {
       handle.removeEventListener('pointermove', onMove);

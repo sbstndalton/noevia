@@ -124,7 +124,7 @@ export interface ChannelTypeGroup<T extends ChannelLike = ChannelLike> {
 }
 
 const DIARY_CHANNEL_NAME_RE = /(?:^|[-_./\s:])diary(?:$|[-_./\s:])/i;
-const DIARY_TAG_RE = /^(?:\[diary\]|(?:type|kind)\s*:\s*diary\b)/i;
+const DIARY_TAG_RE = /(?:\[diary\]|(?:^|\s)(?:type|kind)\s*:\s*diary\b)/i;
 const EXPLICIT_TAG_RE = /^(?:\[(code|tasks?|chat|novie|general)\]|(?:type|kind)\s*:\s*(code|tasks?|chat|novie|general)\b)/i;
 
 const EXPLICIT_TYPE_MAP: Record<string, ChannelWorkType> = {

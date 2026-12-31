@@ -2,7 +2,7 @@
 // Chromium QA suite for Stage 2 SB-1, SB-2, SB-3 (massive sidebar overhaul + channels per type).
 // Checks:
 // - Dark trueBlack AND Paper Light (matcha light) at 1440x900 desktop, 390x844 phone sheet, 320x568 de-DE 200%
-// - Desktop sidebar width 264 px, compact header (< 132 px), compact desktop footer (<= 56 px)
+// - Desktop sidebar default width 252 px, slim 60 px, resizer 216–360 px, compact footer (<= 56 px)
 // - >= 7:1 body contrast & >= 4.5:1 note contrast
 // - 0 horizontal overflow, 0 clipped text/buttons
 // - >= 44 px desktop / >= 48 px phone touch targets
@@ -372,6 +372,34 @@ async function runDesktop(browser) {
         check(align !== null && align.diff <= 2, 'zero ghost-gutter: iconless Settings row aligns flush with .nx-cat', align);
         check(align !== null && align.chevCount >= 5 && align.subCount >= 3, 'Settings sidebar shows v44 group subtitles and trailing chevrons', align);
         check(align !== null && align.maxW === '900px', 'desktop Settings widens to 900px at >= 1300px viewport', align);
+
+        // Blocking #1: Settings modal MUST NEVER overlap the sidebar across default (252px), resized (320px+), and slim (60px) modes!
+        const checkModalClear = async (label) => {
+          const r = await page.evaluate(() => {
+            const side = document.querySelector('[data-next-side]');
+            const modal = document.querySelector('[data-slot="dialog-content"][data-settings-modal]');
+            const gear = document.querySelector('[data-next-side] [data-next-line="settings"]');
+            if (!side || !modal) return null;
+            const sr = side.getBoundingClientRect();
+            const mr = modal.getBoundingClientRect();
+            const gr = gear?.getBoundingClientRect();
+            return {
+              sideW: Math.round(sr.width),
+              sideRight: Math.round(sr.right),
+              modalLeft: Math.round(mr.left),
+              gearRight: gr ? Math.round(gr.right) : null,
+              gap: Math.round(mr.left - sr.right),
+            };
+          });
+          check(
+            r !== null && r.modalLeft >= r.sideRight - 1 && (r.gearRight === null || r.modalLeft >= r.gearRight - 1),
+            `desktop Settings clears sidebar cleanly (${label})`,
+            r,
+          );
+          return r;
+        };
+        await checkModalClear('default 252px');
+
         await page.screenshot({ path: path.join(OUT, 'desktop-settings-trueblack.png') });
         await page.evaluate(() => {
           document.documentElement.dataset.theme = 'light';
@@ -384,6 +412,26 @@ async function runDesktop(browser) {
           document.documentElement.dataset.preset = 'burgundy';
         });
         await page.waitForTimeout(200);
+
+        // Drag-resize to 324px via keyboard End/ArrowRight on resizer, verify Settings clears resized sidebar.
+        const resizer = page.locator('[data-side-resizer]');
+        await resizer.focus();
+        for (let i = 0; i < 6; i += 1) await page.keyboard.press('ArrowRight');
+        await page.waitForTimeout(150);
+        const resizedR = await checkModalClear('resized 324px');
+        check(resizedR !== null && resizedR.sideW >= 320, 'keyboard resizer widens sidebar to >= 320px', resizedR);
+
+        // Slim 60px mode: verify Settings pulls in flush beside the 60px slim rail (no 176px empty gap!).
+        await page.locator('[data-side-fold]').click();
+        await page.waitForTimeout(200);
+        const slimR = await checkModalClear('slim 60px');
+        check(slimR !== null && slimR.sideW === 60 && slimR.gap <= 12, 'Settings pulls flush beside 60px slim rail with no wide gap', slimR);
+
+        // Restore expanded 252px width before continuing 0px shift sweep.
+        await page.locator('[data-side-fold]').click();
+        await page.waitForTimeout(150);
+        await page.locator('[data-side-resizer]').dblclick();
+        await page.waitForTimeout(150);
       }
     }
     const baseSample = samples[0];
@@ -427,10 +475,16 @@ async function runPhoneAnd320(browser) {
       const small = rows.filter((e) => e.getBoundingClientRect().height < 47.5).map((e) => `${e.dataset.nextLine || e.className}:${Math.round(e.getBoundingClientRect().height)}`);
       const overflow = document.documentElement.scrollWidth - window.innerWidth;
       const groups = panel.querySelectorAll('[data-channel-type]').length;
-      return { small, overflow, groups, hasDiaryLeak: panel.innerText.includes('daily-diary') || panel.innerText.includes('private-notes') };
+      const avatar = panel.querySelector('.nx-side-foot .nx-side-account-avatar');
+      const acctName = panel.querySelector('.nx-side-foot .nx-side-account-name');
+      const avatarCenterDiff = avatar && acctName
+        ? Math.abs((avatar.getBoundingClientRect().left + avatar.getBoundingClientRect().width / 2) - (acctName.getBoundingClientRect().left + acctName.getBoundingClientRect().width / 2))
+        : null;
+      return { small, overflow, groups, avatarCenterDiff, hasDiaryLeak: panel.innerText.includes('daily-diary') || panel.innerText.includes('private-notes') };
     });
     check(phoneMetrics.overflow <= 0, 'phone 390x844 sheet has 0 horizontal overflow', phoneMetrics.overflow);
     check(phoneMetrics.small.length === 0, 'phone 390x844 sheet targets are >= 48 px tall', phoneMetrics.small);
+    check(phoneMetrics.avatarCenterDiff !== null && phoneMetrics.avatarCenterDiff <= 2, 'phone 390x844 footer avatar centered over account label (<= 2 px)', phoneMetrics.avatarCenterDiff);
     check(phoneMetrics.groups === 5 && !phoneMetrics.hasDiaryLeak, 'phone sheet shows 5 channel groups and 0 Diary leaks', phoneMetrics);
     await page.screenshot({ path: path.join(OUT, 'phone-sheet-novie-trueblack.png') });
 
@@ -453,8 +507,17 @@ async function runPhoneAnd320(browser) {
     await p320.waitForTimeout(250);
     await p320.locator('[data-menu-button]').click();
     await p320.waitForTimeout(400);
-    const overflow320 = await p320.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    check(overflow320 <= 0, '320x568 de-DE 200% phone sheet has 0 horizontal overflow', overflow320);
+    const overflow320 = await p320.evaluate(() => {
+      const panel = document.querySelector('.nx-menu-panel');
+      const avatar = panel?.querySelector('.nx-side-foot .nx-side-account-avatar');
+      const acctName = panel?.querySelector('.nx-side-foot .nx-side-account-name');
+      const avatarCenterDiff = avatar && acctName
+        ? Math.abs((avatar.getBoundingClientRect().left + avatar.getBoundingClientRect().width / 2) - (acctName.getBoundingClientRect().left + acctName.getBoundingClientRect().width / 2))
+        : null;
+      return { overflow: document.documentElement.scrollWidth - window.innerWidth, avatarCenterDiff };
+    });
+    check(overflow320.overflow <= 0, '320x568 de-DE 200% phone sheet has 0 horizontal overflow', overflow320.overflow);
+    check(overflow320.avatarCenterDiff !== null && overflow320.avatarCenterDiff <= 2, '320x568 de-DE 200% footer avatar centered over account label (<= 2 px)', overflow320.avatarCenterDiff);
     await p320.screenshot({ path: path.join(OUT, 'phone-320-de-200-sheet.png') });
   } finally {
     child.kill();

@@ -61,7 +61,7 @@ html[data-front="next"] [data-shell="phone"]:is(:has(.nx-menu[data-next-menu][da
 }
 html[data-front="next"][data-motion="reduce"] [data-shell="phone"] > .phone-page { transition: none; }
 
-/* Computer: 236 px beside the page, living frosted glass (backdrop-filter lives in tokens.css). */
+/* Computer: 252 px default (resizable 216–360 px, slim 60 px) beside the page, living frosted glass (backdrop-filter lives in tokens.css). */
 html[data-front="next"] .nx-bar.nx-side[data-next-side] {
   width: var(--nx-side-w, 252px);
   min-width: var(--nx-side-w, 252px);
@@ -508,11 +508,6 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   padding-bottom: 6px;
 }
 
-/* Phone: list begins right under the search field; >= 48 px touch targets. */
-[data-shell="phone"] :is(.nx-side-line, .nx-line, .nx-side-foot-btn, .nx-side-search, .nx-side-back, .nx-side-brand) {
-  min-height: 48px;
-}
-
 /* Quiet divider where a redundant place-name heading was removed. */
 .nx-side-sep {
   margin: 8px 10px 6px;
@@ -891,9 +886,6 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   overflow-wrap: break-word;
   line-height: 1.25;
 }
-[data-shell="phone"] .nx-side-stop-line .nav-i {
-  min-height: 48px;
-}
 .nx-side-stop-line .nav-i > .i {
   width: 18px;
   height: 18px;
@@ -1053,7 +1045,9 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   color: var(--text);
 }
 [data-shell="phone"] .nx-side-foot .nx-side-lead {
-  width: 20px;
+  display: grid;
+  place-items: center;
+  min-width: 20px;
   min-height: 20px;
 }
 [data-shell="phone"] .nx-side-shell .nx-side-foot :is(span.nx-side-label, .nx-side-account-name, .nx-side-util-label) {
