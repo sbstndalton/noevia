@@ -185,7 +185,7 @@ async function inspect(page, phone) {
     return {
       over, small, logoShown, hasGround: !!ground, skyScene, skyWorks, skyAsks, hasSky, suggestCount,
       composerW: compRect ? Math.round(compRect.width) : 0, composerBgImage, edgeDiff, sameRow, hasQuietRow,
-      headerTitleH: Math.round(headerTitleH), headerSub, novieHerInHeader, moreBtn, contextMeterShown,
+      headerTitleH: Math.round(headerTitleH), headerSub, novieHerInHeader, moreBtn, composeBtn, plusStyle, replyLineHeight, contextMeterShown,
       actsW: actsBox ? Math.round(actsBox.width) : -1,
       replyActsW: replyActsBox ? Math.round(replyActsBox.width) : -1,
       sendOpacity, footBg, apInfo, stopInsideBox, saturnOffset,
