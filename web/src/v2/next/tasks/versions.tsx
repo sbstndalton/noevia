@@ -12,20 +12,12 @@ import {
 } from './versions-model';
 import { useVersionsT } from './versions-i18n';
 import { useTooSoon } from '../chat/too-soon';
-import { formatSize } from '../../i18n/format';
+import { formatDateTime, formatSize } from '../../i18n/format';
 import { useT } from '../../i18n';
 import '../../i18n/novie';
 import { LOOKS, type MadeState } from '../../data/novie-made';
 import { plain } from '../../surfaces/NovieTasks';
 import './versions.css';
-
-const formatTime = (ms: number, locale: string): string => {
-  try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
-  }
-};
 
 export interface TaskVersionsSectionProps {
   taskId: string;
@@ -207,7 +199,7 @@ export function TaskVersionsSection({
   const cardSubtitle = (v: TaskVersionSummary): string => {
     if (!over) return vt('nextVersions.before');
     if (v.summary) return plain(v.summary);
-    return `${vt('nextVersions.version', { n: String(v.version) })} · ${formatTime(v.at, vt.locale)}`;
+    return `${vt('nextVersions.version', { n: String(v.version) })} · ${formatDateTime(v.at, vt.locale)}`;
   };
 
   return (
@@ -245,7 +237,7 @@ export function TaskVersionsSection({
               >
                 {v.summary
                   ? vt('nextVersions.version', { n: String(v.version) })
-                  : `${vt('nextVersions.version', { n: String(v.version) })} · ${formatTime(v.at, vt.locale)}`}
+                  : `${vt('nextVersions.version', { n: String(v.version) })} · ${formatDateTime(v.at, vt.locale)}`}
               </Chip>
             </li>
           ))}
