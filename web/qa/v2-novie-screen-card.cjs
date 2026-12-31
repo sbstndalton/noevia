@@ -143,7 +143,6 @@ async function runSize(browser, cfg) {
     await ctx.addInitScript((scheme) => {
       try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify(scheme === 'light' ? 'light' : 'dark')); } catch {}
     }, cfg.scheme);
-    await addPasskey(ctx, page, base);
     await page.goto(`${base}/ui-next.html#/agents`, { waitUntil: 'domcontentloaded' });
     await signIn(page);
     if (cfg.fontScale) {
@@ -155,24 +154,17 @@ async function runSize(browser, cfg) {
     const activeTheme = await page.evaluate(() => document.documentElement.dataset.theme);
     check(activeTheme === cfg.scheme, `${cfg.name}: active theme matches ${cfg.scheme}`, { activeTheme });
 
-    // 0. Ensure genuinely locked (virtual WebAuthn can auto-unlock on sign-in), then verify neither card nor "Live" stands
-    // on the page even if door has screenCard: true.
-    await page.locator('[data-novie-unlock], [data-novie-box]').first().waitFor({ timeout: 15000 });
-    if (await page.locator('[data-novie-box]').count()) {
-      await page.evaluate(() => fetch('/api/novie-tab/unlock', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ step: 'lock' }),
-      }));
-      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-      await page.locator('[data-novie-unlock]').waitFor({ timeout: 15000 });
-    }
+    // 0. Before adding the virtual passkey (so sign-in cannot auto-unlock), verify genuinely locked state shows
+    // neither card nor "Live" even when the door reports screenCard: true.
+    await page.locator('[data-novie-unlock]').waitFor({ timeout: 15000 });
     await door(base, { screenCard: true });
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await page.waitForTimeout(400);
     const lockedCount = await page.locator('[data-novie-screen-card], [data-novie-screen-card-open]').count();
-    check(lockedCount === 0, `${cfg.name}: card and Live absent while locked`, { lockedCount });
+    const tabState = await page.evaluate(() => document.querySelector('[data-novie-tab]')?.getAttribute('data-novie-tab'));
+    check(tabState === 'locked' && lockedCount === 0, `${cfg.name}: card and Live absent while locked`, { tabState, lockedCount });
     await door(base, { screenCard: null });
+    await addPasskey(ctx, page, base);
     await unlockIfLocked(page);
     await page.locator('[data-novie-box]').waitFor({ timeout: 15000 });
 
