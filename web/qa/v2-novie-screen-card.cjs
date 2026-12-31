@@ -14,7 +14,7 @@ const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; conso
 async function stub() {
   const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
-    env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'novies-place', QA_NOVIE_TAB: '1', QA_TRY_NEW: '1' },
+    env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_WORKSPACES: 'novies-place', QA_NOVIE_TAB: '1', QA_TRY_NEW: '1', QA_NEXT: '1' },
     stdio: 'ignore',
   });
   const base = `http://localhost:${port}`;
@@ -79,7 +79,7 @@ async function runSize(browser, cfg) {
     });
     if (cfg.locale) await ctx.addInitScript((loc) => { try { localStorage.setItem('noevia.v2.locale', loc); } catch {} }, cfg.locale);
     await addPasskey(ctx, page, base);
-    await page.goto(`${base}/ui-v2.html?front=next#/agents`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${base}/ui-next.html#/agents`, { waitUntil: 'domcontentloaded' });
     await signIn(page);
     await unlockIfLocked(page);
 
@@ -101,7 +101,7 @@ async function runSize(browser, cfg) {
     check(await page.locator('[data-novie-screen-card] canvas, [data-still]').count() === 0, `${cfg.name}: no canvas or still after card goes`);
 
     // 4. Her place: memory_percent absent draws nothing; present draws meter; German 200% fits.
-    await page.goto(`${base}/ui-v2.html?front=next#/workspace/novies-place`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${base}/ui-next.html#/workspace/novies-place`, { waitUntil: 'domcontentloaded' });
     await page.locator('.nx-place-head').waitFor({ timeout: 10000 });
     check(await page.locator('[data-next-memory-percent]').count() === 0, `${cfg.name}: memory percent absent when door omits it`);
 
