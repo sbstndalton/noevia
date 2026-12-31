@@ -5006,6 +5006,7 @@ async fn channels_update(svc: Arc<Service>, user: String, id: String, body: Body
     Ok(ok(json!({ "channel": channel_json(&ch) })))
 }
 
+#[cfg(test)]
 pub(crate) async fn channels_delete(
     data_dir: Option<std::path::PathBuf>,
     svc: Arc<Service>,
