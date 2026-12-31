@@ -160,7 +160,9 @@ async function runSize(browser, cfg) {
     await page.waitForTimeout(300);
     check(await page.locator('[data-novie-screen-card], [data-novie-screen-card-open]').count() === 0, `${cfg.name}: card and Live absent while locked`);
     await door(base, { screenCard: null });
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await unlockIfLocked(page);
+    await page.locator('[data-novie-screen-card]').waitFor({ state: 'detached', timeout: 8000 }).catch(() => {});
 
     // 1. Default: neither card nor memory percent shown.
     check(await page.locator('[data-novie-screen-card]').count() === 0, `${cfg.name}: card absent by default`);
