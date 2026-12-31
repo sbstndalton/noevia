@@ -999,6 +999,8 @@ class CorpusStore:
             # The entry stands in more than one document, and the one he has before him is another: that one is meant.
             found = self._find_with_text(xid, month or found[1].strftime("%Y-%m"), fits=base) or found
         original = found[2]
+        if fmt.exchange_text(original, xid) is None:  # asked here, whichever implementation writes
+            raise CorpusError("The entry cannot be edited safely: malformed or missing block")
         if self._corpus_write_impl == "rust":
             inspected = native_write.transform("inspect_edit", current=original, xid=xid,
                                                new_me=new_me, new_assistant=new_claude)
@@ -1154,6 +1156,8 @@ class CorpusStore:
                 if noted is None:
                     raise PermanentApplyError("The entry cannot be edited safely: malformed or missing block")
                 return noted, noted != current
+            if fmt.exchange_text(current, xid) is None:
+                raise PermanentApplyError("The entry cannot be edited safely: malformed or missing block")
             if self._corpus_write_impl == "rust":
                 result = native_write.transform("apply_edit", current=current, xid=xid,
                                                 new_me=p["new_me"], new_assistant=p["new_claude"])

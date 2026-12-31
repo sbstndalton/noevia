@@ -92,7 +92,7 @@ if (!fs.existsSync(path.join(process.env.QA_DIST, 'index.html'))) die(`QA_DIST h
 
 // Long ones start first, so none of them is left running by itself at the end (90 seconds and more on the build host, Dec 25, 2026, longest first).
 // A script missing here only starts later.
-const LONG = ['client tests', 'v2-settings-visible', 'v2-settings-controls-phone', 'v2-settings-controls-computer', 'v2-logo-styles', 'v2-overlays-l47', 'v2-themes', 'v2-novie-tab', 'v2-genui-cards', 'v2-soft-fonts', 'v2-phone-send-tap', 'v2-soft-light', 'v2-settings-consolidation', 'v2-sign-ins-give'];
+const LONG = ['client tests', 'v2-next', 'v2-next-small', 'v2-next-wide', 'v2-novie-question', 'v2-settings-visible', 'v2-settings-controls-phone', 'v2-settings-controls-computer', 'v2-logo-styles', 'v2-overlays-l47', 'v2-themes', 'v2-novie-tab', 'v2-genui-cards', 'v2-soft-fonts', 'v2-phone-send-tap', 'v2-soft-light', 'v2-settings-consolidation', 'v2-sign-ins-give'];
 const place = (n) => { const i = LONG.indexOf(n.replace(/\.cjs$/, '')); return i < 0 ? LONG.length : i; };
 toRun.sort((a, b) => place(a) - place(b));
 // The folder is emptied first, so it has to be one of ours (or empty): a wrong path must not cost anybody their files.

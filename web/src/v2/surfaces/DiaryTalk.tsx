@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { ArrowDown, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, MoreHorizontal, RotateCcw } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Composer } from '../components/Composer';
+import { DiaryBox } from '../next/diary/DiaryBox';
+import { tellDiaryDay } from '../next/diary/open';
 import { ReplyProse } from '../components/ReplyProse';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
 import { ScrollArea } from '../components/ui/scroll-area';
@@ -35,12 +37,15 @@ const at = (day: string) => new Date(`${day}T12:00:00`);
 
 /** A day of the Diary as a conversation (owner, Dec 26, 2026): his words as he wrote them, the whole answer under them, the box at the bottom; read back later it looks the same.
  *  The day's file has his words and a summary of each answer. The summary is shown here only where no whole answer is kept, and is called one. */
-export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay, onCalendar, onPage }: {
+export function DiaryTalk({ userId, day, today, evening, offers, top, under, onDay, onNewDay, onCalendar, onPage }: {
   userId: string; day: string; today: string;
   /** The day before, whose talk goes on in this one: shown above it for as long as the page stays open. */
   evening: string | null;
   /** Unsaved writing of other pages of the Diary, offered back. */
   offers?: ReactNode;
+  /** The new front's own top, in place of the two day buttons, and what stands under the day there (next/diary). */
+  top?: ReactNode;
+  under?: (talk: Talk, state: TalkState) => ReactNode;
   onDay: (day: string) => void;
   /** Midnight has passed: this is today now. */
   onNewDay: (today: string, evening: string | null) => void;
@@ -64,7 +69,10 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
   const view = useRef<HTMLDivElement>(null);
   const end = useRef(true), last = useRef({ top: 0, height: 0 });
   const [below, setBelow] = useState(false);
-  const pin = useCallback(() => { const el = view.current; if (el && end.current) { el.scrollTop = el.scrollHeight; last.current = { top: el.scrollTop, height: el.scrollHeight }; } }, []);
+  // The new front's top is the first thing to see on a day without a word; a talk is opened at its end.
+  const blank = useRef(false);
+  blank.current = !!top && !evening && state.turns.length === 0;
+  const pin = useCallback(() => { const el = view.current; if (el && end.current && !blank.current) { el.scrollTop = el.scrollHeight; last.current = { top: el.scrollTop, height: el.scrollHeight }; } }, []);
   const foot = useRunFoot(pin);
   const onScroll = () => {
     const el = view.current;
@@ -75,8 +83,11 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
     last.current = { top: el.scrollTop, height: el.scrollHeight };
     setBelow(!end.current);
   };
-  useLayoutEffect(() => { end.current = true; setBelow(false); pin(); }, [day, pin]);
+  useLayoutEffect(() => { end.current = true; setBelow(false); if (blank.current && view.current) view.current.scrollTop = 0; pin(); }, [day, pin]);
   useLayoutEffect(pin, [state.turns, pin]);
+  // In the new front the moon behind the page has to know what scrolls (next/Sky).
+  const over = !!top;
+  useLayoutEffect(() => { view.current?.toggleAttribute('data-sky-scroll', over); }, [over]);
 
   /** Words belong to the day in which he presses send. True: the page moves on to the new day. */
   const turnOver = (words: string | null): boolean => {
@@ -113,6 +124,9 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
     window.addEventListener('beforeunload', warn);
     return () => { window.removeEventListener('beforeunload', warn); };
   }, [typed]);
+  // For the list of days in the new front's side bar: only that this day has something now, or nothing any more.
+  const has = state.turns.some((x) => x.wordsState === 'saved');
+  useEffect(() => { if (state.ready && !state.readFailed) tellDiaryDay(day, has); }, [day, has, state.ready, state.readFailed]);
   const toBox = (words: string) => { draft.setText(draft.text.trim() ? `${draft.text}\n\n${words}` : words); setGoOn(day); box.current?.focus(); };
   const newest = state.turns[state.turns.length - 1];
   const said = newest && state.fresh.has(newest.id) ? (newest.answerState === 'complete' ? t('diary.talk.sr.answered') : newest.wordsState === 'saved' && newest.answerState === 'running' ? t('diary.talk.saved') : '') : '';
@@ -126,30 +140,31 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
   const empty = !evening && state.ready && state.turns.length === 0;
 
   return (
-    <SurfaceLayout bare runs ownHeading calm title={isMobile ? heading : t('diary.title')} actions={isMobile ? calendar : undefined}>
+    <SurfaceLayout bare runs ownHeading calm title={isMobile && !top ? heading : t('diary.title')} actions={isMobile && !top ? calendar : undefined}>
       <section className="relative flex min-h-0 flex-1 flex-col" data-diary-talk={day} aria-label={t('diary.talk.aria', { day: formatLongDay(at(day), true, t.locale) })}>
-        <h1 className="sr-only">{t('diary.title')}</h1>
-        {!isMobile && <header className="dt-head">{heading}<span>{calendar}</span></header>}
+        {!top && <h1 className="sr-only">{t('diary.title')}</h1>}
+        {!isMobile && !top && <header className="dt-head">{heading}<span>{calendar}</span></header>}
         <p role="status" className="sr-only">{said}</p>
         <div className="relative flex min-h-0 flex-1 flex-col">
           <ScrollArea className="run-talk flex-1" viewportRef={view} onViewportScroll={onScroll}>
             <div className="thread">
-              <nav className="dt-steps" aria-label={t('diary.talk.days')}>
+              {top ?? <nav className="dt-steps" aria-label={t('diary.talk.days')}>
                 <Button variant="ghost" size="sm" data-day-before="" onClick={() => onDay(shiftDay(day, -1))}><ChevronLeft /> {name(shiftDay(day, -1))}</Button>
                 {!isToday && <Button variant="ghost" size="sm" data-day-after="" onClick={() => onDay(shiftDay(day, 1))}>{name(shiftDay(day, 1))} <ChevronRight /></Button>}
-              </nav>
+              </nav>}
               {offers}
               <DiaryWaiting userId={userId} shown={evening ? [day, evening] : [day]} today={today} onOpen={onDay} />
               {state.readFailed && <div role="alert" className="dt-note"><p>{t(state.ready || state.turns.length > 0 ? 'diary.talk.readOld' : 'diary.talk.readFailed')}</p><Button size="sm" variant="outline" onClick={() => void talk.read()}>{t('common.tryAgain')}</Button></div>}
               {!state.readFailed && state.answersMissing && state.turns.length > 0 && <div role="status" className="dt-note" data-answers-missing=""><p>{t('diary.talk.answersMissing')}</p><Button size="sm" variant="outline" onClick={() => void talk.read()}>{t('common.tryAgain')}</Button></div>}
               {!state.ready && !state.readFailed && state.turns.length === 0 && <p role="status" className="dt-quiet">{t('diary.talk.opening')}</p>}
               {empty && (isToday
-                ? <div className="dt-hello"><h2 className="display">{t('diary.talk.hello')}</h2><p>{t('diary.talk.helloMore')}</p></div>
+                ? <div className="dt-hello">{!top && <h2 className="display">{t('diary.talk.hello')}</h2>}<p>{t('diary.talk.helloMore')}</p></div>
                 : <p className="dt-quiet">{t('diary.talk.nothing')}</p>)}
               {evening && <Evening day={evening} next={day} userId={userId} onPage={onPage} toBox={toBox} onGrow={pin} />}
               {state.turns.map((turn) => <Row key={turn.id} turn={turn} fresh={state.fresh.has(turn.id)} day={day} userId={userId} talk={talk} state={state} onPage={onPage} toBox={toBox} onGrow={pin} />)}
               {state.deleted && <p role="status" className="dt-quiet" data-entry-gone="">{t('diary.talk.entryGone')}</p>}
               {state.ready && <Lost userId={userId} day={day} ids={state.turns.map((x) => x.id)} />}
+              {under?.(talk, state)}
             </div>
           </ScrollArea>
           {below && (
@@ -166,7 +181,8 @@ export function DiaryTalk({ userId, day, today, evening, offers, onDay, onNewDay
               <div>
                 {state.stopFailed && <p role="alert" className="dt-quiet">{t('diary.talk.stopFailed')}</p>}
                 <p className="dt-who">{t('diary.talk.who')}</p>
-                <Composer exact showModel={false} placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} sendWhileStreaming onStop={() => void talk.stop()} />
+                {top ? <DiaryBox placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} onStop={() => void talk.stop()} />
+                  : <Composer exact showModel={false} placeholder={isToday ? t('diary.talk.placeholder') : t('diary.talk.placeholderDay', { day: formatMonthDay(at(day), t.locale) })} draft={draft} textareaRef={box} onSend={send} streaming={state.answering} sendWhileStreaming onStop={() => void talk.stop()} />}
               </div>
             ) : (
               <Button variant="outline" className="dt-go-on" data-diary-go-on="" onClick={() => { setGoOn(day); requestAnimationFrame(() => box.current?.focus()); }}>{t('diary.talk.goOn')}</Button>

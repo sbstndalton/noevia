@@ -8,8 +8,12 @@
 //                  "generated UI" accent. Blockquotes are exempt (a quotation rule is typography).
 //   overshoot-ease cubic-bezier control points outside 0..1 on the y axis (bounce/elastic motion).
 //   gradient-text  background-clip: text.
-//   type-scale     a font-size in px/rem off the type scale (tokens.css --text-*); em, % and
-//                  keywords stay allowed because they are relative to a scale step.
+//   type-scale     letters in px (they do not follow the browser's text size): font-size, line-height, the font shorthand, and the tokens --text-* and --fs-*. A px
+//                  limit from 110 % of the size on is fine: min(1rem, 18px); a lower one, or a size that only follows the screen (4vw), is not. Or a font-size in rem off the type scale (16 px is 1rem; tokens.css --text-*); em, %
+//                  and keywords stay allowed because they are relative to a scale step.
+//                  In a script: fontSize as a number or in px.
+//   letter-room    a fixed height in px on what sets a size of letters: with larger letters they run out of it. min-height, or a height that grows: max(20px, 1rem + 4px).
+//                  A px limit (max-height) and 1px (hidden from view) are fine.
 //   font-weight    a weight other than 400/500/580/600/700 (580: the variable title weight, #951). A weight may
 //                  come from a --*-weight token (theme families pick their display weight, #249);
 //                  the token's own declaration is then held to the same four weights.
@@ -27,7 +31,7 @@
 //   radius-token   a border-radius (or a corner longhand) that does not come from the shape tokens
 //                  (#529), so one family's corners drift apart. Each corner value must be
 //                  var(--radius-*) with no literal fallback, a calc()/max()/min()/clamp() built on
-//                  a --radius-* token (a concentric inset), or one of RADIUS_ALLOW: 0 (square),
+//                  a --radius-* token (a concentric inset; --nx-radius-* is the next front end's, in tokens.css too), or one of RADIUS_ALLOW: 0 (square),
 //                  50% (circle), 999px (pill; prefer var(--radius-pill)) and inherit.
 //                  tokens.css defines the tokens and is exempt.
 // Silence a deliberate case on the line itself or the line above:  /* design-lint: allow <rule> — reason */
@@ -43,8 +47,9 @@ function* files(target) {
   }
 }
 
-// The px sizes a font-size may use (the classic --text-* scale; the classic stylesheets that defined it were removed, v2 sets its sizes with Tailwind and is checked by lint:v2).
-const TYPE_SCALE = new Set([11, 12, 13, 14, 15, 16, 17, 20, 22, 26, 32, 40, 52]);
+// The sizes a font-size may use, in px at 100 %, written in rem (the classic --text-* scale; the classic stylesheets that defined it were removed, v2 sets its sizes with Tailwind and is checked by lint:v2).
+// 14.5: the concept page's small lines under a question (next front end, 30 Dec 2026: its values are taken over, not rounded).
+const TYPE_SCALE = new Set([11, 12, 13, 14, 14.5, 15, 16, 17, /* the page's name in the next front end */ 19, 20, 22, /* the plus in its message box */ 24, 26, /* the name of a task there */ 27, 32, 40, 52]);
 // #951: 580 is the variable-font title weight from the reference (page titles, section headings).
 const WEIGHTS = new Set(['400', '500', '580', '600', '700', 'normal', 'bold', 'inherit']);
 // #529: the only literal corners a component may write. Everything else reads a --radius-* role.
@@ -63,8 +68,38 @@ function untokenizedRadii(value) {
   }
   if (current) parts.push(current);
   return parts.filter((part) => !(RADIUS_ALLOW.has(part)
-    || /^var\(\s*--radius-[\w-]+\s*\)$/.test(part)
-    || (/^(calc|max|min|clamp)\(/.test(part) && /var\(\s*--radius-[\w-]+\s*\)/.test(part) && !/var\(\s*--radius-[\w-]+\s*,/.test(part))));
+    || /^var\(\s*--(?:nx-)?radius-[\w-]+\s*\)$/.test(part)
+    || (/^(calc|max|min|clamp)\(/.test(part) && /var\(\s*--(?:nx-)?radius-[\w-]+\s*\)/.test(part) && !/var\(\s*--(?:nx-)?radius-[\w-]+\s*,/.test(part))));
+}
+
+/** Why a size of letters doesn't grow with the browser's text size, or null. From the inside out, a function with a part in rem, em, % or a token counts as growing; one that
+ *  only follows the screen doesn't, and neither does one with a px limit below 110 % of its own normal size: min(1rem, 16px) is 16 px for good. */
+function fixedLetters(value) {
+  let rest = value, capped = null;
+  for (let was = ''; was !== rest;) {
+    was = rest;
+    rest = rest.replace(/([\w-]*)\(([^()]*)\)/g, (whole, name, inside) => {
+      if (name === 'var') return ' grows ';
+      if (!/[\d.](?:rem|em|%)|\bgrows\b/.test(inside)) return ` ${inside} `;
+      if (name === 'min' || name === 'clamp') {
+        const parts = inside.split(',').map((x) => x.trim()), sizes = parts.filter((x) => /^[\d.]+rem$/.test(x)).map((x) => parseFloat(x) * 16);
+        const limits = (name === 'min' ? parts : parts.slice(-1)).filter((x) => /^[\d.]+px$/.test(x)).map(parseFloat);
+        if (sizes.length && limits.length && Math.min(...limits) < Math.min(...sizes) * 1.1) capped ??= `${whole.trim()} stops at ${Math.min(...limits)}px, its normal size or little more`;
+      }
+      return ' grows ';
+    });
+  }
+  const px = rest.match(/(?<![\w.-])[\d.]+px\b/)?.[0];
+  if (px && parseFloat(px)) return `${px} does not follow the browser's text size; write ${parseFloat(px) / 16}rem`;
+  const screen = rest.match(/(?<![\w.-])[\d.]+(?:[dsl]?v(?:w|h|i|b|min|max)|cq\w+)\b/)?.[0];
+  if (screen) return `${screen} follows only the screen, not the browser's text size; give it a part in rem`;
+  return capped && `${capped}; a limit from 110 % on, or a written reason`;
+}
+/** A height in px that nothing beside it lets grow, or null. One that follows the screen has its own reason. */
+function fixedHeight(value) {
+  let rest = value;
+  for (let was = ''; was !== rest;) { was = rest; rest = rest.replace(/[\w-]*\(([^()]*)\)/g, (whole, inside) => (/^var\(/.test(whole) || /[\d.](?:rem|em|%|[a-z]*v[wh]|cq\w+)|\bgrows\b/.test(inside) ? ' grows ' : ` ${inside} `)); }
+  return rest.match(/(?<![\w.-])[\d.]+px\b/)?.[0] ?? null;
 }
 
 function lint(text, file = '') {
@@ -101,8 +136,13 @@ function lint(text, file = '') {
       if (bf && /blur\(/.test(bf[1]) && !/var\(\s*--scrim-blur\b/.test(bf[1])) push('backdrop-scrim', `${sel}::backdrop backdrop-filter ${bf[1].trim()} bypasses the --scrim-blur token`);
     }
     for (const m of line.matchAll(/(?<![-\w])font-size\s*:\s*([\d.]+)(px|rem)\b/g)) {
-      if (m[2] === 'rem' || !TYPE_SCALE.has(Number(m[1]))) push('type-scale', `${m[1]}${m[2]} is off the type scale; use a --text-* token`);
+      if (m[2] === 'rem' && !TYPE_SCALE.has(Number(m[1]) * 16)) push('type-scale', `${m[1]}rem (${Number(m[1]) * 16} px) is off the type scale; use a --text-* token`);
     }
+    for (const m of line.matchAll(/(?<![-\w])(font-size|line-height|font|--(?:text|fs)-[\w-]+)\s*:\s*([^;}]*)/g)) {
+      const why = fixedLetters(m[2]);
+      if (why) push('type-scale', `${m[1]}: ${why}`);
+    }
+    if (/\.[jt]sx?$/.test(file)) for (const m of line.matchAll(/\bfontSize\s*:\s*['"`]?([\d.]+)(?:px)?['"`]?\s*(?=[,}]|$)/g)) push('type-scale', `fontSize: ${m[1]} px does not follow the browser's text size; write '${Number(m[1]) / 16}rem', or a class`);
     for (const m of line.matchAll(/(?<![-\w])font-weight\s*:\s*(var\(\s*--[\w-]*weight[\w-]*[^)]*\)|[\w]+)/g)) {
       if (!m[1].startsWith('var(') && !WEIGHTS.has(m[1])) push('font-weight', `weight ${m[1]}; use 400, 500, 600 or 700`);
     }
@@ -126,6 +166,17 @@ function lint(text, file = '') {
       }
     }
   });
+  if (!file || /\.css$/.test(file)) {
+    // A rule may run over several lines; comments keep their length, so that a place stays a line.
+    const bare = text.replace(/\/\*[^]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
+    for (const rule of bare.matchAll(/\{([^{}]*)\}/g)) {
+      if (!/(?<![-\w])(?:font-size|line-height|font)\s*:/.test(rule[1])) continue;
+      for (const m of rule[1].matchAll(/(?<![-\w])height\s*:\s*([^;}]*)/g)) {
+        const px = fixedHeight(m[1]), i = bare.slice(0, rule.index + 1 + m.index).split('\n').length - 1;
+        if (px && parseFloat(px) > 1 && !allowed(i, 'letter-room')) findings.push({ file, line: i + 1, rule: 'letter-room', message: `height: ${px} does not grow with the letters in it; use min-height, or max(${px}, ...rem)`, snippet: lines[i].trim().slice(0, 160) });
+      }
+    }
+  }
   return findings;
 }
 

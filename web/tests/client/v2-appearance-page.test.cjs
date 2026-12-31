@@ -40,7 +40,10 @@ test('nothing is lost: every control of the old page has its new place', async (
     assert.equal(inside('themes', '[data-theme-choice]'), 3); assert.equal(inside('themes', 'button.swatch'), 10);
     assert.equal(inside('colors', '[data-testid="settings-true-black"]'), 1); assert.equal(inside('colors', 'input[type="color"]'), 4); assert.equal(inside('colors', 'input[aria-label$="hex value"]'), 4); assert.equal(inside('colors', '[data-restore-defaults]'), 1);
     assert.equal(inside('fonts', '[role="radio"]'), 4); assert.equal(inside('shape', '[role="radio"]'), 3); assert.equal(inside('transparency', '[role="radio"]'), 3);
-    assert.equal(d.qa('[data-ap]').length, 5); assert.equal(d.qa('[data-appearance-page] [role="switch"]').length, 1, 'reduce motion is in General only'); void p;
+    assert.equal(d.qa('[data-ap]').length, 5); assert.equal(d.qa('[data-ap] [role="switch"]').length, 1, 'true black is the only switch in the groups');
+    // Below the groups one switch, and it is the moving background: reduce motion is in General only.
+    assert.deepEqual(d.qa('[data-appearance-page] [role="switch"]').filter((e) => !e.closest('[data-ap]')).map((e) => [e.dataset.testid, e.getAttribute('aria-label')]), [['settings-moving-background', 'Moving background']]);
+    assert.doesNotMatch(d.q('[data-appearance-page]').textContent, /reduce motion/i, 'reduce motion is in General only'); void p;
   });
   assert.match(fs.readFileSync(path.join(V2, 'shell', 'MorePanes.tsx'), 'utf8'), /settings\.motion\.title/);
   await withDom(server, world('#/settings/layout'), async (d) => { await open(d); assert.ok(d.q('[role="radiogroup"][aria-label="Screen layout"]'), 'Screen layout is in Layout'); });

@@ -20,11 +20,11 @@ function topChromeBottom(): number {
 }
 
 /** `children` gets whether this is a phone, and how to close the menu. */
-export function ModelMenu({ label, name, tag, level, title, hint, short = false, className, children }: {
+export function ModelMenu({ label, name, tag, level, title, hint, short = false, className, children, headerLine = false }: {
   label: string; /** Without it the button says only the level. */ name?: string; tag?: string; level?: string; title: string; hint: string;
   /** Only as high and wide as what is in it. */
   short?: boolean;
-  className?: string; children: (isMobile: boolean, done: () => void) => ReactNode;
+  className?: string; headerLine?: boolean; children: (isMobile: boolean, done: () => void) => ReactNode;
 }) {
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
@@ -50,7 +50,7 @@ export function ModelMenu({ label, name, tag, level, title, hint, short = false,
       type="button"
       aria-label={label}
       onMouseDown={(e) => e.preventDefault()}
-      className={cn('chip-btn min-w-0 max-w-36 @lg:max-w-48', className)}
+      className={cn(headerLine ? 'nx-chat-model-btn' : 'chip-btn min-w-0 max-w-36 @lg:max-w-48', className)}
     >
       {name !== undefined && <span className="truncate">{name}</span>}
       {tag && <span className="shrink-0 rounded-sm bg-hover px-1 text-xs text-fg-muted">{tag}</span>}
@@ -87,7 +87,7 @@ export function ModelMenu({ label, name, tag, level, title, hint, short = false,
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverAnchor virtualRef={anchorRef} />
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-      <PopoverContent side={preferredSide} align="end" sideOffset={8} collisionPadding={{ top: topClearance, bottom: 12, left: 12, right: 12 }} data-model-picker="desktop" className={cn('model-picker-pop', short && 'is-short')}>
+      <PopoverContent side={preferredSide} align={headerLine ? 'start' : 'end'} sideOffset={8} collisionPadding={{ top: topClearance, bottom: 12, left: 12, right: 12 }} data-model-picker="desktop" className={cn('model-picker-pop', short && 'is-short')}>
         {list}
       </PopoverContent>
     </Popover>

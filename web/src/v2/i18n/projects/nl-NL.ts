@@ -245,6 +245,7 @@ export const NL_NL_PROJECTS: Record<ProjectsKey, string> = {
   "projects.task.readFailed": "De status van de taak is nu niet beschikbaar. Er wordt blijven geprobeerd.",
   "projects.task.cancelFailed": "De taak kon niet worden geannuleerd. Probeer het opnieuw.",
   "projects.approval.plan": "Het voorgestelde plan",
+  "projects.approval.besidePlan": "Dit staat niet hetzelfde in het plan hierboven:",
   "projects.approval.permission": "Een toestemming",
   "projects.approval.asking": "De taak vraagt om toestemming",
   "projects.approval.command": "Opdracht",

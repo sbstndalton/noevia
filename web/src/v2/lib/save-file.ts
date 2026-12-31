@@ -53,6 +53,6 @@ export async function fetchFile(url: string, named: string, signal?: AbortSignal
   return { blob: new Blob([bytes], { type: KEEPS.test(type) ? type : 'application/octet-stream' }), name: nameIn(res.headers.get('content-disposition')) ?? named };
 }
 
-/** What is being fetched now. A file that is still on its way when he signs out is dropped, wherever its button stood. */
-export const onTheWay = new Set<AbortController>();
-registerSaveClearer(() => { for (const one of onTheWay) one.abort(); onTheWay.clear(); });
+/** What a sign-out ends, wherever the button stood: a file that is on its way, and one that is here and waits for a second press. */
+export const untilSignOut = new Set<() => void>();
+registerSaveClearer(() => { const all = [...untilSignOut]; untilSignOut.clear(); for (const end of all) end(); });

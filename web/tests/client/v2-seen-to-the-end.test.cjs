@@ -55,6 +55,20 @@ test('something drawn over the last line: a row that stays at the bottom, or a b
   }
 });
 
+test('with letters twice as large the last line is twice as high: what covers its upper half counts, and its feet alone are not the line', async () => {
+  await page(0, async (d, w) => {
+    const root = d.w.document.documentElement;
+    w.on = (x, y) => (y > 370 && y < 377 ? d.q('[data-row] button') : null); // beside every place that is touched at the normal size
+    await w.tell(true); assert.equal(w.says(), 'seen');
+    root.style.fontSize = '32px';
+    try {
+      await w.draw('large'); await w.tell(true); assert.equal(w.says(), 'below', 'SEEN, THOUGH THE UPPER HALF OF THE LAST LINE IS COVERED');
+      w.on = null; await d.settle(250); assert.equal(w.says(), 'seen');
+      root.style.fontSize = '8px'; w.on = (x, y) => (y < 380 ? d.q('[data-row] button') : null); await w.draw('small'); await w.tell(true); assert.equal(w.says(), 'below', 'smaller letters ask for no less');
+    } finally { root.style.fontSize = ''; }
+  });
+});
+
 test('what comes before the end, or holds it, covers nothing', async () => {
   await page(0, async (d, w) => {
     w.on = (x) => (x < 100 ? d.q('[data-text]') : d.w.document.body);
@@ -335,7 +349,9 @@ test('a plan whose details are folded: opening them makes it longer, and it is a
     const look = (yes) => d.act(async () => { for (const o of [...watching]) o.cb([{ isIntersecting: yes }]); });
     try {
       const { TaskApproval } = await d.ssr('/src/v2/components/TaskApproval.tsx');
-      const approval = { id: 'a1', action: 'approve_plan', title: 'Approve the plan', kind: 'plan', command: '', paths: [], reason: '', diff: null, plan: { goal: 'Tidy up', steps: [{ n: 1, do: 'Look', done_when: 'Seen' }] }, arguments: { goal: 'Tidy up', notes: Array.from({ length: 300 }, (_, i) => `note ${i}`) } };
+      // Only a repeat of the plan is ever folded; this one is long, so it is open and cut.
+      const GOAL = Array.from({ length: 7000 }, () => 'x').join('');
+      const approval = { id: 'a1', action: 'approve_plan', title: 'Approve the plan', kind: 'plan', command: '', paths: [], reason: '', diff: null, plan: { goal: GOAL, steps: [{ n: 1, do: 'Look', done_when: 'Seen' }] }, arguments: { goal: GOAL } };
       const got = [];
       await d.mount(d.React.createElement(TaskApproval, { approval, busy: false, onDecide: (x) => got.push(x) }));
       const allow = () => d.byText('button', 'Approve the plan');

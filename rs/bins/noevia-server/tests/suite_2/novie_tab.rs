@@ -32,6 +32,8 @@ use tokio::net::{TcpListener, TcpStream};
 mod key;
 #[path = "novie_tab_password.rs"]
 mod password;
+#[path = "novie_tab_tasks.rs"]
+mod tasks;
 
 const EXAMPLES: &str = include_str!("../../../../contracts/novie-door/examples.v1.json");
 const OURS: &str = "http://127.0.0.1:18021";
@@ -492,6 +494,12 @@ fn code(said: &Said) -> (u16, String) {
     )
 }
 
+/// He has answered it. On a slow machine her whole answer is over by then, and its run is gone too.
+fn is_over(said: &Said) -> bool {
+    let (status, why) = code(said);
+    status == 409 && ["approval_over", "not_found"].contains(&why.as_str())
+}
+
 async fn tab() -> (tempfile::TempDir, Door, Him) {
     let data = tempfile::tempdir().unwrap();
     accounts(data.path());
@@ -708,6 +716,9 @@ async fn for_everybody_else_the_address_does_not_exist() {
             ("GET", "/things"),
             ("GET", "/thing?thing=h_q7m2x9k4ta"),
             ("POST", "/thing"),
+            ("GET", "/tasks"),
+            ("GET", "/task?task=k_q7m2x9k4ta"),
+            ("POST", "/task"),
             ("POST", "/unlock"),
             ("POST", "/send"),
             ("POST", "/stop"),
@@ -1112,10 +1123,8 @@ async fn once_by_a_tap_only_while_her_door_says_so() {
     }
     assert!(sent[0].get("challenge_id").is_none() && sent[0].get("credential").is_none());
     // Not a second time.
-    assert_eq!(
-        code(&him.post("/approval", once.clone()).await),
-        (409, "approval_over".into())
-    );
+    let late = him.post("/approval", once.clone()).await;
+    assert!(is_over(&late), "{} {}", late.status, late.text);
 
     // The door takes it back: from then on a touch, as ever.
     let (next, _rest) = him.say_until("#command", "approval").await;
@@ -1226,10 +1235,8 @@ async fn a_tap_counts_only_from_his_own_page_and_session() {
     let mut both = [one.status, two.status];
     both.sort_unstable();
     assert_eq!(both, [200, 409], "{} {}", one.text, two.text);
-    assert_eq!(
-        code(&him.post("/approval", once).await),
-        (409, "approval_over".into())
-    );
+    let late = him.post("/approval", once).await;
+    assert!(is_over(&late), "{} {}", late.status, late.text);
     // And his yes was for that question alone.
     let (next, _rest) = him.say_until("#command", "approval").await;
     let mut replay = question(&card, "once");
@@ -1380,6 +1387,50 @@ async fn an_answer_for_another_question_or_choice_is_none() {
             assert_eq!(code(&said), (503, "door_failed".into()));
         }
     }
+}
+
+/// Her door takes a Stop at once, and what became of the helpers she had sent it says much later. The route has answered by
+/// then, longer than a page waits or not, and so the next Stop goes out, too. The door does its part though nobody listens.
+#[tokio::test]
+async fn a_stop_is_answered_as_soon_as_the_door_has_taken_it() {
+    let (_data, door, him) = tab().await;
+    for ms in [7_000, 7_000, 25_000] {
+        door.set(json!({"helpsMs": ms}));
+        let (started, mut slow) = him.say_until("#slow", "accepted").await;
+        let since = std::time::Instant::now();
+        let said = him.post("/stop", json!({"run": started["run"]})).await;
+        assert_eq!(said.json(), json!({"stopping": true}), "{ms}");
+        assert!(since.elapsed() < Duration::from_secs(4), "{ms}");
+        assert_eq!(until(&mut slow, "reply").await["result"], "stopped");
+    }
+    let helped = || door.test(json!({"test": "state"}))["helped"].clone();
+    for _ in 0..200 {
+        if helped() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(helped(), 2, "the door goes on by itself");
+}
+
+/// Only `stopping` is an answer. An end without it, a line that breaks before it and a refusal are none, as ever.
+#[tokio::test]
+async fn a_stop_that_the_door_has_not_taken_is_not_answered_as_one() {
+    let (_data, door, him) = tab().await;
+    let (started, mut slow) = him.say_until("#slow", "accepted").await;
+    let run = json!({"run": started["run"]});
+    for (odd, why) in [
+        (json!({"falsely": "ends"}), "door_failed"),
+        (json!({"falsely": "breaks"}), "lost"),
+        (json!({"fail": "door_failed"}), "door_failed"),
+    ] {
+        door.set(odd.clone());
+        let said = him.post("/stop", run.clone()).await;
+        assert_eq!((said.status, &said.json()["code"]), (503, &json!(why)), "{odd}");
+        door.set(json!({"falsely": null, "fail": null}));
+    }
+    assert_eq!(him.post("/stop", run).await.status, 200);
+    assert_eq!(until(&mut slow, "reply").await["result"], "stopped");
 }
 
 #[tokio::test]
@@ -1985,11 +2036,60 @@ async fn her_status_says_what_she_is_doing_elsewhere() {
         him.get("/status").await.json()["doing"],
         json!({"kind": "own", "words": "Drawing", "done": null, "of": null, "since": 7, "step": "drawing", "where": null, "thread": null})
     );
+    // While she answers him: since when and at which step, so that both are right after a reload and on a second device, and nothing else.
+    door.set(json!({"doing": {"kind": "here", "words": "Fixing the search", "done": 1, "of": 2, "since": 7, "step": "browsing", "where": "t3", "thread": "Search in Noevia"}}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "here", "words": null, "done": null, "of": null, "since": 7, "step": "browsing", "where": null, "thread": null})
+    );
     assert_eq!(
         Him::new(him.at).get("/status").await.json(),
         json!({"unlocked": false})
     );
     door.set(json!({"older": true}));
+    assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
+}
+
+/// The step of the answer she writes for him, for a page that doesn't read its line: the kind alone, `thinking` between two steps, none while she waits for him, and none with an older door.
+#[tokio::test]
+async fn her_status_says_the_step_of_the_answer_she_writes_for_him() {
+    async fn at(him: &Him, want: Value, began: bool) {
+        let mut doing = Value::Null;
+        for _ in 0..200 {
+            doing = him.get("/status").await.json()["doing"].take();
+            if doing["kind"] == "here" && doing["step"] == want {
+                assert_eq!(doing["since"].is_u64(), began, "{doing}");
+                for none in ["words", "done", "of", "where", "thread"] {
+                    assert_eq!(doing[none], Value::Null, "{none}");
+                }
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("never at {want}, last {doing}");
+    }
+    // The time is her first sign in this answer, and the first after a sleep: none before that.
+    for (words, first, step, began) in [
+        ("#thinks", "accepted", json!("thinking"), false),
+        ("#tillstop", "step", json!("terminal"), true),
+        ("#command", "approval", Value::Null, true),
+        ("#dozes", "asleep", json!("thinking"), false),
+    ] {
+        let (_data, _door, him) = tab().await;
+        let _line = him.say_until(words, first).await;
+        at(&him, step, began).await;
+    }
+    let (_data, door, him) = tab().await;
+    door.set(json!({"noStep": true}));
+    let _line = him.say_until("#tillstop", "step").await;
+    at(&him, Value::Null, true).await;
+    // Asleep and away she isn't at his answer, though it is still open.
+    door.set(json!({"novie": "asleep"}));
+    assert_eq!(
+        him.get("/status").await.json()["doing"],
+        json!({"kind": "night", "words": null, "done": null, "of": null, "since": null, "step": null, "where": null, "thread": null})
+    );
+    door.set(json!({"novie": "awake", "away": true}));
     assert_eq!(him.get("/status").await.json()["doing"], Value::Null);
 }
 
@@ -2132,7 +2232,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 20, "{keys:?}");
+    assert_eq!(keys.len(), 21, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -2573,6 +2673,121 @@ async fn what_she_made_comes_as_something_to_save_and_never_as_a_page() {
     let locked = Him::new(him.at);
     assert_eq!(code(&locked.made(id, "").await), (423, "locked".into()));
     assert_eq!(door.heard().len(), heard, "none of it reached the door");
+}
+
+/// Everything she gave him in one list: the newest first, a page at a time, only for him and only unlocked. What her
+/// door says of it is read each time and kept nowhere.
+#[tokio::test]
+async fn all_she_made_is_one_list_for_him_alone() {
+    let (data, door, him) = tab().await;
+    assert_eq!(him.get("/status").await.json()["made_all"], json!(true));
+    let none = him.get("/made-all").await;
+    assert_eq!(
+        none.json(),
+        json!({"list": [], "older": null, "complete": true})
+    );
+    assert!(header(&none, "cache-control").starts_with("no-store"));
+    let said = him.say("#files please").await;
+    let made = said.iter().find(|e| e["event"] == "reply").unwrap()["made"].clone();
+    let first = him.get("/made-all?limit=2").await.json();
+    let names = |v: &Value| -> Vec<Value> {
+        let list = v["list"].as_array().unwrap();
+        list.iter().map(|x| x["name"].clone()).collect()
+    };
+    assert_eq!(names(&first), [json!("seeds.bin"), json!("plan.pdf")]);
+    let one = &first["list"][1];
+    assert_eq!(
+        (&one["made"], &one["type"], &one["size"]),
+        (&made[3]["made"], &made[3]["type"], &made[3]["size"])
+    );
+    assert_eq!((&one["gone"], &one["task"]), (&json!(false), &json!(null)));
+    assert!(one["at"].is_string());
+    // Only what the page uses: neither which chat it was, nor whether his Diary was in that.
+    assert_eq!(one.as_object().unwrap().len(), 7, "{one}");
+    let older = first["older"].as_str().unwrap();
+    let rest = him
+        .get(&format!("/made-all?limit=50&before={older}"))
+        .await
+        .json();
+    assert_eq!(
+        names(&rest),
+        [json!("lemon.svg"), json!("counter.html"), json!("plan.md")]
+    );
+    assert_eq!(rest["older"], json!(null));
+    let asked = door.heard();
+    let last = asked.iter().rfind(|h| h["do"] == "made_all").unwrap();
+    assert_eq!(
+        (&last["limit"], &last["before"]),
+        (&json!(50), &json!(older))
+    );
+    // The file is gone, its name stays; a place in the list that is gone says so, and the page begins again.
+    door.set(json!({"forgetMade": true}));
+    let gone = him.get("/made-all").await.json();
+    assert_eq!(gone["list"][4]["name"], "plan.md");
+    assert_eq!(gone["list"][4]["gone"], json!(true));
+    let lost = him.get("/made-all?before=a_nowhere").await;
+    assert_eq!(code(&lost), (409, "not_found".into()));
+
+    // Nothing else reaches the door, and nobody else is answered.
+    let heard = door.heard().len();
+    for wrong in [
+        "/made-all?limit=0",
+        "/made-all?limit=51",
+        "/made-all?limit=x",
+        "/made-all?before=../x",
+        "/made-all?own=x",
+    ] {
+        assert_eq!(code(&him.get(wrong).await), (400, "bad_request".into()));
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.get("/made-all").await), (423, "locked".into()));
+    let path = "/api/novie-tab/made-all";
+    let mut other = him.headers();
+    other[0] = ("cookie", "cowork_session=other-admin-token");
+    let nowhere = call(him.at, "GET", "/api/novie-tab-made-all", &other, "").await;
+    let hidden = call(him.at, "GET", path, &other, "").await;
+    assert_eq!(hidden.status, nowhere.status, "{}", hidden.text);
+    assert_ne!(hidden.status, 200);
+    assert_ne!(him.post("/made-all", json!({})).await.status, 200);
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+    drop(data);
+}
+
+/// What her door says is read entry by entry. One that can't be read makes the list incomplete, and never breaks it.
+#[tokio::test]
+async fn a_list_of_what_she_made_says_when_it_is_not_all() {
+    let (_data, door, him) = tab().await;
+    let at = "2026-12-30T09:41:00Z";
+    door.set(json!({"madeList": [
+        {"made": "a_1", "name": "../../\u{202e}plan\u{0}.md", "type": "text/markdown", "size": 12, "at": at, "gone": false, "diary": true, "chat": "t_1", "words": "no field of ours"},
+        {"made": "a_2", "name": "old.png", "type": null, "size": null, "at": at, "gone": true, "diary": false, "chat": "t_2"},
+        {"made": "a_1", "name": "twice.md", "type": "text/markdown", "size": 12, "at": at, "gone": false, "diary": false, "chat": "t_1"},
+        {"made": "a_3", "name": "odd.html", "type": "text/x-new", "size": 3, "at": at, "gone": false, "diary": false, "own": "MadeUpKeyOfATaskThatIsNotHisAnyMore"}
+    ]}));
+    let all = him.get("/made-all").await;
+    assert_eq!(
+        all.json(),
+        json!({"complete": true, "older": null, "list": [
+            {"made": "a_1", "name": "plan.md", "type": "text/markdown", "size": 12, "at": at, "gone": false, "task": null},
+            {"made": "a_2", "name": "old.png", "type": "application/octet-stream", "size": 0, "at": at, "gone": true, "task": null},
+            {"made": "a_3", "name": "odd.html", "type": "application/octet-stream", "size": 3, "at": at, "gone": false, "task": null}
+        ]})
+    );
+    assert!(!all.text.contains("MadeUpKey"), "a key stays here");
+    door.set(json!({"madeList": [{"made": "a_1", "name": "plan.md", "type": "text/markdown", "size": 12, "at": "yesterday"}]}));
+    assert_eq!(
+        him.get("/made-all").await.json(),
+        json!({"list": [], "older": null, "complete": false})
+    );
+    door.set(json!({"madeList": [], "madeUnlisted": true}));
+    assert_eq!(him.get("/made-all").await.json()["complete"], json!(false));
+    // A door from before it: the page isn't told of a list, and asking gets a plain no.
+    door.set(json!({"noMadeAll": true}));
+    assert_eq!(him.get("/status").await.json().get("made_all"), None);
+    assert_eq!(
+        code(&him.get("/made-all").await),
+        (400, "bad_request".into())
+    );
 }
 
 /// The size is counted as it comes, a broken line is no file, and one that is gone says so.

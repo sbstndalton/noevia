@@ -857,9 +857,25 @@ fn what_she_is_doing_says_only_what_belongs_to_it() {
         ),
         "no place and no thread for something of her own"
     );
-    for quiet in ["here", "night"] {
-        assert_eq!(doing(all(quiet)), line(quiet, json!({})));
+    assert_eq!(
+        doing(all("here")),
+        line("here", json!({"since": 7, "step": "looking"})),
+        "of an answer to him only since when, and the step"
+    );
+    for step in [
+        json!("diary"),
+        json!("moonwalking"),
+        json!("<b>x</b>"),
+        json!(7),
+        json!(null),
+    ] {
+        assert_eq!(
+            doing(json!({"kind": "here", "since": 7, "step": step})),
+            line("here", json!({"since": 7})),
+            "{step}"
+        );
     }
+    assert_eq!(doing(all("night")), line("night", json!({})));
     // Her Diary is no step, and neither is a word from a newer door. The rest still counts; so it does when a field can't be read.
     for step in ["diary", "moonwalking"] {
         let said = json!({"kind": "elsewhere", "since": 7, "step": step, "where": "the moon", "done": "many", "words": "  "});
@@ -1171,4 +1187,85 @@ fn a_choice_that_cannot_be_read_is_not_shown() {
         assert_eq!(said, Value::Null, "{field}");
     }
     assert_eq!(read(json!({"event": "choices"})), Value::Null);
+}
+
+/// What goes on by itself ends by itself: with its answer, or after its time when her door hangs, and gives its place back.
+#[tokio::test]
+async fn what_goes_on_by_itself_is_bounded_in_time_and_number() {
+    let places = Arc::new(Semaphore::new(2));
+    let ask = || Request::new(Body::from("{}"));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let hangs = |_| std::future::pending::<Response<Body>>();
+    let (soon, most) = (Duration::from_secs(5), Duration::from_millis(80));
+    let all = || Arc::clone(&places);
+    let said = goes_on_for(soon, most, all(), true, ask(), quick).await;
+    assert_eq!(said.status(), StatusCode::OK);
+    assert_eq!(places.available_permits(), 2);
+    // Two that hang have both places.
+    for _ in 0..2 {
+        crate::egress::spawn_in_context(goes_on_for(soon, most, all(), true, ask(), hangs));
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(places.available_permits(), 0);
+    // A third waits until one is free.
+    let said = goes_on_for(soon, most, all(), true, ask(), quick).await;
+    assert_eq!(said.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(places.available_permits(), 2, "nothing is left behind");
+    let said = goes_on_for(soon, most, all(), true, ask(), hangs).await;
+    assert_eq!(said.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A stranger's request takes no place and is not read here.
+#[tokio::test]
+async fn a_stranger_takes_no_place() {
+    let places = Arc::new(Semaphore::new(0));
+    let never = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+    let req = Request::new(Body::from_stream(never));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let (soon, most) = (Duration::from_secs(5), Duration::from_secs(5));
+    let said = goes_on_for(soon, most, places, false, req, quick);
+    let said = tokio::time::timeout(Duration::from_secs(1), said).await;
+    assert_eq!(said.unwrap().status(), StatusCode::OK);
+}
+
+/// Who announces a request and never sends it takes no place, and is let go.
+#[tokio::test]
+async fn a_sender_who_dawdles_takes_nobodys_place() {
+    let places = Arc::new(Semaphore::new(1));
+    let never = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+    let slow = Request::new(Body::from_stream(never));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let (soon, most) = (Duration::from_millis(120), Duration::from_secs(5));
+    let one = crate::egress::spawn_in_context(goes_on_for(
+        soon,
+        most,
+        Arc::clone(&places),
+        true,
+        slow,
+        quick,
+    ));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(places.available_permits(), 1);
+    assert_eq!(one.await.unwrap().status(), StatusCode::BAD_REQUEST);
+}
+
+/// No more of a request is read here than a write can be long, whoever sends it.
+#[tokio::test]
+async fn a_write_that_is_too_long_is_not_read() {
+    let places = Arc::new(Semaphore::new(1));
+    let (soon, most) = (Duration::from_secs(5), Duration::from_secs(5));
+    for (long, status) in [
+        (WRITE, StatusCode::OK),
+        (WRITE + 1, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let said = |req: Request<Body>| async move {
+            let got = crate::account_routes::read_body(req.into_body(), BODY).await;
+            assert_eq!(got.map(|b| b.bytes.len()), Ok(WRITE));
+            Response::new(Body::empty())
+        };
+        let req = Request::new(Body::from(vec![b'x'; long]));
+        let answer = goes_on_for(soon, most, Arc::clone(&places), true, req, said).await;
+        assert_eq!(answer.status(), status, "{long}");
+    }
 }

@@ -244,6 +244,7 @@ export const EN_GB_PROJECTS = {
   "projects.task.readFailed": "The task status is not available right now. It will keep trying.",
   "projects.task.cancelFailed": "The task could not be cancelled. Try again.",
   "projects.approval.plan": "The proposed plan",
+  "projects.approval.besidePlan": "This is not the same in the plan above:",
   "projects.approval.permission": "A permission",
   "projects.approval.asking": "The task is asking permission",
   "projects.approval.command": "Command",

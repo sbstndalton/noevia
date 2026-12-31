@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { cn } from '../lib/utils';
 import { saveBlob } from '../lib/download';
-import { fetchFile, LARGEST, NotFetched, onTheWay, type NoFile } from '../lib/save-file';
+import { fetchFile, LARGEST, NotFetched, untilSignOut, type NoFile } from '../lib/save-file';
 import { Button } from './ui/button';
 import '../i18n/common';
 import { useT } from '../i18n';
@@ -36,15 +36,16 @@ export interface Saving {
 const IDLE: How = { at: 'idle', url: '', size: 0, again: false, other: '' };
 
 /** One button that saves a file of this server (lib/save-file.ts). While one is fetched another press fetches nothing. `ends`: nothing of it outlives the place the button stands in: what
- *  is on its way is dropped, and so is the address of the copy. A sign-out drops what is on its way in any case. */
+ *  is on its way is dropped, and so is the address of the copy. A sign-out drops in any case what is on its way, and what is here and waits for a second press. */
 export function useSaveFile({ ends = false }: { ends?: boolean } = {}): Saving {
   const [how, setHow] = useState<How>(IDLE);
   const going = useRef<AbortController | null>(null), last = useRef<[string, string] | null>(null), here = useRef(true), from = useRef<HTMLElement | null>(null);
-  const drop = useRef<(() => void) | null>(null), held = useRef<{ blob: Blob; name: string; timer: number } | null>(null);
-  const letGo = useCallback(() => { if (held.current) window.clearTimeout(held.current.timer); held.current = null; }, []);
+  const drop = useRef<(() => void) | null>(null), held = useRef<{ blob: Blob; name: string; timer: number; end: () => void } | null>(null);
+  const letGo = useCallback(() => { const now = held.current; held.current = null; if (now) { window.clearTimeout(now.timer); untilSignOut.delete(now.end); } }, []);
   const give = useCallback((blob: Blob, name: string) => {
     const done = saveBlob(blob, name);
     if (ends) { drop.current?.(); drop.current = done; }
+    return done;
   }, [ends]);
   useEffect(() => {
     here.current = true;
@@ -53,16 +54,19 @@ export function useSaveFile({ ends = false }: { ends?: boolean } = {}): Saving {
   const ask = useCallback(async (url: string, named: string, again: boolean): Promise<NoFile | 'saved' | undefined> => {
     if (going.current) { if (last.current?.[0] !== url) setHow((h) => ({ ...h, other: url })); return undefined; }
     const mine = going.current = new AbortController(), began = performance.now(), say = (more: Partial<How>) => { if (here.current) setHow({ ...IDLE, url, ...more }); };
-    onTheWay.add(mine); letGo();
+    const stop = () => mine.abort();
+    untilSignOut.add(stop); letGo();
     last.current = [url, named];
     if (!again) from.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     say({ at: 'fetching', again });
     try {
       const { blob, name } = await fetchFile(url, named, mine.signal);
       mine.signal.throwIfAborted();
-      give(blob, name);
+      const done = give(blob, name);
       if (here.current && performance.now() - began > LATE.ms) {
-        held.current = { blob, name, timer: window.setTimeout(() => { letGo(); say({}); }, HELD_MS) };
+        const end = () => { letGo(); done(); say({}); };
+        held.current = { blob, name, end, timer: window.setTimeout(() => { letGo(); say({}); }, HELD_MS) };
+        untilSignOut.add(end);
         say({ at: 'ready' });
       } else say({});
       return 'saved';
@@ -71,7 +75,7 @@ export function useSaveFile({ ends = false }: { ends?: boolean } = {}): Saving {
       const why = e instanceof NotFetched ? e.why : 'lost';
       say({ at: why, size: e instanceof NotFetched ? e.size : 0 });
       return here.current ? why : undefined;
-    } finally { going.current = null; onTheWay.delete(mine); }
+    } finally { going.current = null; untilSignOut.delete(stop); }
   }, [give, letGo]);
   const save = useCallback<Saving['save']>((url, named) => ask(url, named, false), [ask]);
   const again = useCallback(() => {

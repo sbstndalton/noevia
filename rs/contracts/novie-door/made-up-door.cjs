@@ -39,18 +39,20 @@ const SHAPES = {
   send: [[{ message_id: (v) => typeof v === 'string' && UUID.test(v), text: (v) => typeof v === 'string' }, { ...pass, while: is('steer'), run: anId, chat: anId, files: (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(anId) && new Set(v).size === v.length }]],
   file: [[{ name: text(1024), size: whole(1, 2 ** 40), sha256: (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v), ...pass }]],
   drop: [[{ files: (v) => Array.isArray(v) && v.length > 0 && v.length <= 10 && v.every(anId), ...pass }]],
-  stop: [[{ run: anId }]],
+  stop: [[{ run: anId }, { ...pass, helpers: (v) => v === true }]],
   approval: [[{ step: is('answer'), choice: is('deny'), ...which }], [{ step: is('begin'), choice: is('once'), ...which }, pass],
     [{ step: is('answer'), choice: is('once'), challenge_id: anId, credential, ...which }, pass], [{ step: is('answer'), choice: is('once'), ...which }, pass]],
   history: [[{ limit: whole(1, 100) }, { before: anId, ...pass }], [{ limit: whole(1, 100), chat: anId }, pass]],
   chats: [[{}, pass]],
   new_chat: [[{}, pass]],
   open_chat: [[{ chat: anId }, pass]],
+  answer: [[{ message_id: (v) => typeof v === 'string' && UUID.test(v) }, pass]],
   status: [[{}, pass]],
   picture: [[{ picture: anId, ...pass }]],
   choices: [[{}, pass]],
   choose: [[{ thinking: text(20) }, { chat: anId, ...pass }]],
   made: [[{ made: anId, ...pass }]],
+  made_all: [[{ limit: whole(1, 50), ...pass }, { before: anId }]],
   add_key: [[{ step: is('ask'), key: (v) => plain(v) && fits(v, { id: (x) => typeof x === 'string' && /^[\w-]{1,1400}$/.test(x), public: (x) => typeof x === 'string' && /^[\w-]{1,4096}$/.test(x) }) }, { name: text(40, 0) }],
     [{ step: is('wait', 'drop'), ask: anId }], [{ step: is('begin'), ask: anId, number: (v) => typeof v === 'string' && /^[0-9]{6}$/.test(v) }, pass],
     [{ step: is('answer'), ask: anId, challenge_id: anId, credential }, pass], [{ step: is('refuse', 'noted'), ask: anId }, pass]],
@@ -199,7 +201,7 @@ const diffLists = (prevValues, nextValues) => {
 
 function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], challengeMs = 120000, approvalMs = 300000, pauseMs = 30000, passwordMs = 4 * 3600000, askingMs = 300000, lockMs = 900000, stepMs = 40, aliveMs = 15000 } = {}) {
   const key = makePasskey();
-  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, dropped: [], added: [], attach: [], thinking: 'low', levels: ['off', 'low', 'high'], choice: 0, checks: true };
+  const door = { key, rpId, origins, novie: 'awake', wakes: null, heard: [], kept: [], passes: new Map(), away: false, touches: 0, left: 0, helped: 0, dropped: [], added: [], attach: [], thinking: 'low', levels: ['off', 'low', 'high'], choice: 0, checks: true };
   /** His talks on this page; `diary` is one of his Diary, which is in no list and can't be opened. What belongs to the open one, `door` has under its own name. */
   const aTalk = ({ chat = id('t'), began = null, history = [], diary = false } = {}) => ({ chat, began, history, diary, begun: null, seenTo: '0000000000000' });
   const talks = [aTalk()];
@@ -211,6 +213,8 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   const challenges = new Map(), runs = new Map(), messages = new Map(), pages = new Map();
   /** Files she made: they stay over a restart. */
   const mades = new Map();
+  /** All of them in one list, the newest first, each with the talk it was given in. */
+  const madeAll = [];
   const files = new Map(), pictures = new Map(), things = new Map(), rawThings = new Map();
   let hadThings = false;
   const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -279,12 +283,21 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
    *  'choices' one that only can't say how much she thinks, 'chats' one with a single talk, 'made' the
    *  last one before the files she makes, 'password' the last one before section 18, both with all the rest too. */
   const lacks = (what) => {
-    /** Those that only lack one thing. */
-    const one = { keys: 'keys', unmarked: 'whose', choices: 'choices', chats: 'chats', made: 'made', password: 'password' };
-    if (['whose', 'keys', 'choices', 'chats', 'made', 'password'].includes(what)) return !!door.older && ((one[door.older] ?? what) === what || (what === 'whose' && door.older === 'keys') || (what === 'made' && ['keys', 'unmarked'].includes(door.older)) || (what === 'password' && ['keys', 'unmarked', 'made'].includes(door.older)));
-    const older = door.older in one ? null : door.older;
-    return older === true || (what === 'began' && !!older) || (what === 'files' && (older === 'days' || older === 'steer' || !!door.noFiles)) || (older === 'waiting' && what === 'steer') || (older === 'days' && what !== 'steps' && what !== 'days');
+    if (what === 'choices') return !!door.older && door.older !== 'chats';
+    if (what === 'chats') return !!door.older && door.older !== 'choices';
+    const older = ['choices', 'chats'].includes(door.older) ? null : door.older;
+    if (what === 'own') return !!older || !!door.noOwn;
+    if (what === 'made_all') return !!older || !!door.noMadeAll;
+    if (what === 'here_step') return !!older || !!door.noStep;
+    if (what === 'password') return !!older;
+    if (what === 'made') return !!older && older !== 'password';
+    if (what === 'whose') return !!older && !['made', 'password'].includes(older);
+    if (what === 'keys') return !!older && !['unmarked', 'made', 'password'].includes(older);
+    const base = ['keys', 'unmarked', 'made', 'password'].includes(older) ? null : older;
+    return base === true || (what === 'began' && !!base) || (what === 'files' && (base === 'days' || base === 'steer' || !!door.noFiles)) || (base === 'waiting' && what === 'steer') || (base === 'days' && what !== 'steps' && what !== 'days');
   };
+  /** Where she is in the answer she writes, for `status`: only the kind, `thinking` between two steps. Nothing before she has begun, while she waits for him, and for his Diary. */
+  const stepOf = (run) => (!run.begun || run.approval ? null : run.step);
   const named = (f) => ({ file: f.id, name: f.name, size: f.size });
   const waits = (r, why) => ({ run: r.id, message_id: r.message_id, since: r.since, why, text: r.his.slice(0, 4096), cut: r.his.length > 4096, ...(lacks('files') ? {} : { files: r.files.map(named) }) });
   /** She reads one message after the other, in the order they came. */
@@ -317,13 +330,19 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     door.touches += 1;
   };
   const card = (run) => { const a = run.approval; return a && { run: run.id, request: a.request, generation: a.generation, command: a.command, reason: a.reason, choices: a.choices, expires: stamp(a.until) }; };
-  const aRun = (name) => { const run = runs.get(name); if (!run) throw new Problem('not_found'); return run; };
+  /** A run belongs to one talk: his open one (no `own`), or that of one task. Asked for in another, it isn't there. */
+  const aRun = (name, own) => { const run = runs.get(name); if (!run || run.own !== (own ?? null)) throw new Problem('not_found'); return run; };
+  /** The talks of tasks, by the app's key. `touched`: she has looked into the Diary in it. `became`: what came of each message. */
+  const owns = new Map(), became = new Map();
+  const talkOf = (own) => { if (!own) return door; if (!owns.has(own)) owns.set(own, { history: [], touched: false }); return owns.get(own); };
 
   /** Her side of one message. `say` reaches whoever still listens; she goes on without anybody. */
   async function play(run, his) {
     /** The talk he wrote it in: what comes late belongs there, whichever is open by then. */
-    const here = present;
-    const say = (event, fields = {}) => run.tell({ event, ...fields });
+    const here = present, talk = run.own ? talkOf(run.own) : here, ends = (state, more = {}) => became.set(run.message_id, { own: run.own, state, run: run.id, ...more });
+    ends('waiting', { why: 'behind' });
+    // Her first sign in this answer, and the first after a sleep: from then on `status` says since when she is at it.
+    const say = (event, fields = {}) => { if (event === 'asleep') run.began = null; else if (['text', 'aside', 'step', 'tool', 'approval'].includes(event)) run.began ??= Date.now(); run.tell({ event, ...fields }); };
     const has = (word) => his.includes(`#${word}`);
     const words = async (all, ms = stepMs) => { for (const w of all.match(/\S+\s*/g) || []) { if (run.stopped) return false; run.said += w; say('text', { add: w }); await wait(ms); } return true; };
     const ask = async (command, reason, choices = ['once', 'deny']) => {
@@ -344,29 +363,35 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const step = { step: id('s'), kind, title, detail, since: Date.now() };
       steps += 1;
       say('tool', { name, state: 'started' }); say('step', { ...step, state: 'started' });
+      run.step = kind === 'diary' ? null : kind;
       run.isAt('step');
       for (const end = Date.now() + ms; Date.now() < end && !run.stopped;) await wait(stepMs);
       say('tool', { name, state: 'completed' }); say('step', { ...step, state: 'done' });
+      run.step = 'thinking';
       // What he has told her meanwhile she reads now, one after the other: a message of its own, after the step.
       const h = run.hints.shift();
-      if (h) { run.read.push(h.text); here.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: h.text, cut: false, pictures: 0 }); h.out({ event: 'read' }); h.out({ event: 'end' }); h.done(); }
+      if (h) { run.read.push(h.text); talk.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: h.text, cut: false, pictures: 0 }); h.out({ event: 'read' }); h.out({ event: 'end' }); h.done(); }
       run.isAt('thought');
     };
-    say(run.late ? 'queued' : 'accepted', { run: run.id });
+    // `yesMs`: so long she has it before she says so.
+    if (door.yesMs) await wait(door.yesMs);
+    say(run.late || (!run.own && [...runs.values()].some((r) => r.own)) ? 'queued' : 'accepted', { run: run.id });
     const before = turn;
     let next = () => {};
     turn = new Promise((r) => { next = r; });
     if (has('silent')) next();
     await Promise.race([before, run.left]);
     if (run.stopped) { // taken back before she read it: she never has
-      runs.delete(run.id);
+      runs.delete(run.id); ends('taken_back');
       say('reply', { run: run.id, result: 'stopped', code: null, text: '', cut: false, pictures: 0, steps: 0, seconds: 0 });
       run.end();
       void before.then(next);
       return;
     }
     run.begun = !has('asleep');
-    here.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: run.shown.length, files: run.names, shown: run.shown });
+    ends(has('asleep') ? 'waiting' : 'running', has('asleep') ? { why: 'asleep' } : {});
+    talk.history.push({ message: id('m'), at: stamp(Date.now()), who: 'him', text: his, cut: false, pictures: run.shown.length, files: run.names, shown: run.shown, ...(run.own ? { message_id: run.message_id } : {}) });
+    if (has('notes')) talk.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: 'Let me look first.', cut: false, pictures: 0, note: true });
     door.seenTo = String(Date.now()); // his own message says that he has seen what she began before it
     if (has('asleep')) { say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 20); while (has('night') && !run.stopped && door.novie === 'asleep') await wait(stepMs); run.begun = true; }
     if (has('cut')) run.hangUp();
@@ -380,16 +405,24 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (has('search')) await uses('search_files', 'searching', 'Searching', his.slice(0, 60)); // his own words: they may pass, and stay nowhere
     if (has('badstep')) { say('step', { step: 'no id!', kind: 7, title: MARKER }); say('step', { step: id('s'), kind: 'juggling', title: 'Juggling \u202e\nwith three balls', detail: 'x'.repeat(5000), since: Date.now(), state: 'started', output: MARKER }); say('step', { state: 'done' }); }
     if (has('dozes')) { await words('Let me think. '); say('asleep', { until: stamp(door.wakes ?? Date.now() + 3600000) }); await wait(stepMs * 40); }
+    // `set({ says: [{ steps: [[kind, title, detail]], text }] })`: her next answers, word for word. `#asks` ends with a question for the app's tasks, once.
+    const told = /^\[Noevia task /.test(his) ? door.says?.shift() : null;
+    for (const [kind, title, detail] of told?.steps ?? []) if (!run.stopped) await uses(kind, kind, title, detail ?? null, told.ms);
     let answer = 'All good here. Nothing on fire, nothing waiting on you. What\u2019s up with you?';
     let result = 'completed', code = null;
     if (/lemon/i.test(his)) answer = 'Bertha, of course.';
+    if (has('diary')) { talk.touched = true; if (!has('diary-unseen')) await uses('diary', 'diary', 'Diary', null); }
+    if (has('asks')) answer = 'I can do that two ways.\n\nTASK-QUESTION: Which one do you want?\n- The short one\n- The long one';
+    if (has('badask')) answer = 'TASK-QUESTION: Which one?\n- a\nand then more words';
+    if (told) answer = told.text;
     if (run.read.length) answer = `Thanks, that helped: ${run.read.join(' ')}`;
     if (has('foreign')) answer = FOREIGN;
     if (has('slow')) answer = Array.from({ length: 400 }, (_, i) => `word${i + 1}`).join(' ');
-    if (has('fail')) { answer = 'I was about to say'; result = 'failed'; code = (/#fail-([a-z_]+)/.exec(his) || [])[1] || 'failed'; if (/#fail-\S+ #quiet/.test(his)) answer = ''; }
+    if (has('fail')) { answer = told ? told.text : 'I was about to say'; result = 'failed'; code = (/#fail-([a-z_]+)/.exec(his) || [])[1] || 'failed'; if (/#fail-\S+ #quiet/.test(his)) answer = ''; }
     if (has('command') || has('long') || has('unreadable')) {
       await words('I want to clear out a folder. ');
       const said = await ask(has('long') ? LONG : has('unreadable') ? '' : COMMAND, 'deletes a folder with everything in it', has('unreadable') ? ['deny'] : undefined);
+      if (said === 'once' && has('holds')) await uses('terminal', 'terminal', 'Running a program', null, 20000); // it runs until he stops it
       answer = said === 'once' ? 'Done. The folder is gone.' : 'Fine, I left it alone.';
     }
     if (has('list-hostile')) answer = 'Here is a list with unusual words.';
@@ -446,18 +479,20 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     // Said by one `reply`; in the history under her first answer after it, so perhaps under her next one.
     const attached = (has('files') ? FILES() : []).concat(door.attach.splice(0)).slice(0, 10).map(attach);
     /** Those no answer of hers stands above yet, in this talk. */
-    const given = here.given ??= [];
+    const given = talk.given ??= [];
     given.push(...attached);
-    const hers = (t) => here.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: drawn.length + missed, files: [], shown: drawn, ...(madeThings.length ? { things: madeThings } : {}), ...(given.length ? { made: given.splice(0, 10) } : {}) });
+    for (const it of attached) madeAll.unshift({ ...it, at: stamp(Date.now()), diary: door.diary === true, ...(run.own ? { own: run.own } : { chat: here.chat }) });
+    const hers = (t) => talk.history.push({ message: id('m'), at: stamp(Date.now()), who: 'novie', text: t, cut: false, pictures: drawn.length + missed, files: [], shown: drawn, ...(madeThings.length ? { things: madeThings } : {}), ...(given.length ? { made: given.splice(0, 10) } : {}) });
     if (result !== 'failed') code = null;
     if ((all || !run.read.length) && (!code || code === 'limit')) hers(all);
     // What she keeps is not in the history until she gets to it; what the broken line hid may be there a little later.
-    if (code === 'kept') { const i = here.history.findLastIndex((m) => m.who === 'him' && m.text === his), [mine] = here.history.splice(i, 1); const it = waits(run, 'kept'); door.kept.push(it); setTimeout(() => { door.kept = door.kept.filter((k) => k !== it); here.history.push(mine); hers('Here I am again.'); }, stepMs * 100); }
-    if (code === 'away' && !has('never')) setTimeout(() => hers('I had it after all.'), stepMs * 60);
+    if (code === 'kept') { const i = talk.history.findLastIndex((m) => m.who === 'him' && m.text === his), [mine] = talk.history.splice(i, 1); const it = waits(run, 'kept'); door.kept.push(it); setTimeout(() => { door.kept = door.kept.filter((k) => k !== it); talk.history.push(mine); hers('Here I am again.'); ends('answered'); }, stepMs * 100); }
+    if (code === 'away' && !has('never')) setTimeout(() => { hers('I had it after all.'); ends('answered'); }, stepMs * 60);
+    ends(code === 'kept' ? 'waiting' : result === 'completed' ? 'answered' : result, code === 'kept' ? { why: 'kept' } : { code });
     runs.delete(run.id);
     // Not read before the end: her next message now, once. After a Stop it went nowhere, and he is told.
     for (const h of run.hints.splice(0)) { if (run.stopped) { messages.delete(h.message_id); h.out(new Problem('not_read').line); h.done(); } else h.next(); }
-    say('reply', { run: run.id, result, code, text: all, cut: false, pictures: drawn.length + missed, ...(lacks('picture') ? {} : { shown: drawn }), ...(madeThings.length ? { things: madeThings } : {}), ...(attached.length && !lacks('made') ? { made: attached } : {}), steps, seconds: Math.round((Date.now() - began) / 1000), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
+    say('reply', { run: run.id, result, code, text: all, cut: false, pictures: drawn.length + missed, ...(lacks('picture') ? {} : { shown: drawn }), ...(madeThings.length ? { things: madeThings } : {}), ...(attached.length && !lacks('made') ? { made: attached } : {}), steps, seconds: Math.round((Date.now() - began) / 1000), ...(run.own && door.helpers ? { helpers: door.helpers } : {}), ...(run.own && door.diary !== 'missing' ? { diary: door.diary ?? talk.touched } : {}), ...(door.clean === undefined || door.clean === null ? {} : { clean: door.clean }), ...(has('extra') ? { messages: [MARKER], usage: { model: MARKER } } : {}) });
     run.end();
     next();
   }
@@ -527,13 +562,13 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const list = [...opened].filter(([print]) => door.passes.get(print) > Date.now()).map(([print, s]) => ({ session: s.session, with: s.with, here: s === mine, opened: stamp(s.opened), last: stamp(s.last), until: stamp(door.passes.get(print)), name: s.name, from: s.from, new: s.new })).reverse();
       return [{ event: 'sessions', list, ...door.falsely?.sessions }];
     },
-    stop(body) { const run = aRun(body.run); run.stopped = true; run.leaveIt(); run.approval?.answer('stopped'); if (!run.begun) for (const f of run.files) files.set(f.id, f); return [{ event: 'stopping', run: run.id }]; },
+    stop(body) { const run = aRun(body.run, body.own); run.stopped = true; run.leaveIt(); run.approval?.answer('stopped'); if (!run.begun) for (const f of run.files) files.set(f.id, f); return [{ event: 'stopping', run: run.id }]; },
     drop(body) { needPass(body); for (const f of body.files) { files.delete(f); door.dropped.push(f); } return [{ event: 'dropped' }]; },
     approval(body) {
       // `byTap`: a "once" without any touch is enough, but not with `needKey`. One that has a touch is checked as ever. Who opened her with the password has only the tap.
       const bare = body.choice === 'once' && body.challenge_id === undefined && body.credential === undefined;
       if (body.choice === 'once') { needPass(body); if (!(bare && door.byTap && body.step === 'answer')) needTouch(body); }
-      const run = aRun(body.run), a = run.approval;
+      const run = aRun(body.run, body.own), a = run.approval;
       if (!a || a.request !== body.request || a.generation !== body.generation || a.until <= Date.now()) throw new Problem('approval_over');
       if (!a.choices.includes(body.choice)) throw new Problem('bad_request');
       const bound = [run.id, a.request, a.generation, body.choice, sha(a.command).toString('hex')];
@@ -541,14 +576,27 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (bare && (!door.byTap || door.needKey)) throw new Problem('need_passkey');
       if (body.choice === 'once' && !bare) touched(body, 'once', bound);
       a.answer(body.choice);
+      // The yes was passed on, and nothing came back: hers says the same word then as when it can't reach her at all.
+      if (door.yesLost) throw new Problem('away');
       return [{ event: 'answered', request: a.request, choice: body.choice, ...door.falsely?.answered }];
+    },
+    /** What became of one message of a task. Its state alone, never its words. */
+    answer(body) {
+      needPass(body);
+      if (door.noAnswer) throw new Problem('away');
+      const it = became.get(body.message_id);
+      if (!it || it.own !== body.own) throw new Problem('not_found');
+      const { own: _, words, ...rest } = it, mine = talkOf(body.own).history.findLast((m) => m.who === 'novie' && !m.note);
+      // As hers: also while she is at it the word is "waiting". `noMessage`: she has answered, and the newest of her talk doesn't show it.
+      return [{ event: 'answer', message_id: body.message_id, run: null, why: null, until: null, code: null, ...rest, state: rest.state === 'running' ? 'waiting' : rest.state === 'taken_back' ? 'stopped' : rest.state, message: rest.state === 'answered' && !door.noMessage ? mine?.message ?? null : null, ...(door.helpers ? { helpers: door.helpers } : {}), ...(door.diary === 'missing' ? {} : { diary: door.diary ?? talkOf(body.own).touched }) }];
     },
     history(body) {
       needPass(body);
-      if (body.before && !pages.has(body.before)) throw new Problem('not_found');
-      const { of, end } = body.before ? pages.get(body.before) : ((it) => ({ of: it, end: it.history.length }))(body.chat ? listed(body.chat) : present), start = Math.max(0, end - body.limit);
+      if (door.noTalk && body.own) throw new Problem('door_failed');
+      if (body.before && pages.get(body.before)?.own !== (body.own ?? null)) throw new Problem('not_found');
+      const { of, end } = body.before ? pages.get(body.before) : ((it) => ({ of: it, end: it.history.length }))(body.own ? talkOf(body.own) : body.chat ? listed(body.chat) : present), start = Math.max(0, end - body.limit);
       let older = null;
-      if (start > 0) { older = id('m'); pages.set(older, { of, end: start }); }
+      if (start > 0) { older = id('m'); pages.set(older, { of, end: start, own: body.own ?? null }); }
       return [...of.history.slice(start, end).map(({ began, shown, files: keptFiles, things: msgThings, made: mine, ...m }) => {
         const live = !lacks('things') && m.who === 'novie' ? openRefs(msgThings) : [];
         return { event: 'message', ...m, ...(lacks('files') ? {} : { files: keptFiles ?? [] }), ...(lacks('picture') ? {} : { shown: shown ?? [] }), ...(live.length ? { things: live } : {}), ...(mine?.length && m.who === 'novie' && !lacks('made') ? { made: mine } : {}), ...(began && !lacks('began') ? { began } : {}) };
@@ -561,6 +609,13 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       const lines = [];
       for (let at = 0; at < bytes.length; at += PIECE) lines.push({ event: 'piece', at: door.falsely === 'piece' ? at + 1 : at, data: bytes.subarray(at, at + PIECE).toString('base64') });
       return lines;
+    },
+    made_all(body) {
+      needPass(body);
+      const list = (door.madeList ?? madeAll).map((x) => ({ gone: !mades.has(x.made), ...x })), from = body.before ? list.findIndex((x) => x.made === body.before) + 1 : 0;
+      if (body.before && !from) throw new Problem('not_found');
+      const some = list.slice(from, from + body.limit);
+      return [{ event: 'made_all', list: some, older: from + some.length < list.length ? some.at(-1).made : null, complete: !door.madeUnlisted }];
     },
     made(body) {
       needPass(body);
@@ -684,9 +739,14 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     status(body) {
       const at = until(body);
       if (!at) return [{ event: 'state', unlocked: false }];
-      const open = [...runs.values()];
+      if (body.own) {
+        // Only this, as hers says it of a talk of its own.
+        const its = [...runs.values()].filter((r) => r.own === body.own);
+        return [{ event: 'state', unlocked: true, until: stamp(at), own: true, ...(door.ownHas ? { own_has: door.ownHas } : {}), novie: door.away ? 'away' : its.length && door.novie === 'awake' ? 'answering' : door.novie, doing: its.length ? { kind: 'here', since: its[0].began, step: stepOf(its[0]) } : null, runs: its.map((r) => r.id), waiting: its.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind')), approval: its.map(card).find(Boolean) ?? null }];
+      }
+      const open = [...runs.values()].filter((r) => !r.own), busy = [...runs.values()].some((r) => r.own);
       const thingRevs = !lacks('things') && hadThings ? { things: [...things.values()].map((e) => ({ thing: e.id, rev: e.versions[e.versions.length - 1].rev })) } : {};
-      return [{ event: 'state', unlocked: true, until: stamp(at), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('files') ? {} : { files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.doing ?? (open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].since } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.checks && !door.older ? { chat_check: true } : {}), ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...thingRevs, ...(lacks('whose') ? {} : { whose: true }), approval: open.map(card).find(Boolean) ?? null, ...(lacks('choices') ? {} : { choice: door.choice }), ...(lacks('keys') ? {} : { keys: { most: MOST, asking: request() && { ask: asking.ask, name: asking.name, since: stamp(asking.since), until: stamp(asking.until) },
+      return [{ event: 'state', unlocked: true, until: stamp(at), ...(door.ownHas ? { own_has: door.ownHas } : {}), novie: door.away ? 'away' : open.length && door.novie === 'awake' ? 'answering' : door.novie, wakes: door.novie === 'asleep' ? stamp(door.wakes ?? Date.now() + 3600000) : null, runs: open.map((r) => r.id), ...(lacks('made_all') ? {} : { made_all: true }), ...(lacks('files') ? {} : { files: true }), ...(lacks('steer') ? {} : { steer: true, added: open.flatMap((r) => r.hints.map((h) => ({ run: r.id, message_id: h.message_id, since: h.since, at: r.at, text: h.text.slice(0, 4096), cut: h.text.length > 4096 }))) }), ...(lacks('doing') ? {} : { doing: door.away ? null : door.doing ?? (door.novie === 'asleep' ? { kind: 'night', words: null, done: null, of: null, since: null, step: null, where: null, thread: null } : busy ? { kind: 'elsewhere', words: null, done: null, of: null, since: null, step: null, where: null, thread: null } : open.length ? { kind: 'here', words: null, done: null, of: null, since: open[0].began, ...(lacks('here_step') ? {} : { step: stepOf(open[0]), where: null, thread: null }) } : null) }), ...(lacks('waiting') ? {} : { waiting: [...door.kept, ...open.filter((r) => !r.begun).map((r) => waits(r, door.novie === 'asleep' ? 'asleep' : 'behind'))] }), ...(lacks('began') ? {} : { chat: door.chat, ...(door.checks && !door.older ? { chat_check: true } : {}), ...(door.mute ? {} : { began: door.begun && { ...door.begun, seen: door.begun.mark <= door.seenTo } }) }), ...thingRevs, ...(lacks('own') ? {} : { own: true, ...(busy ? { own_busy: true } : {}) }), ...(lacks('whose') ? {} : { whose: true }), approval: open.map(card).find(Boolean) ?? null, ...(lacks('choices') ? {} : { choice: door.choice }), ...(lacks('keys') ? {} : { keys: { most: MOST, asking: request() && { ask: asking.ask, name: asking.name, since: stamp(asking.since), until: stamp(asking.until) },
         list: [...door.added.map(({ ask, name, at: when, noted }) => ({ ask, name, at: when, noted })), { ask: null, name: null, at: null, noted: true }] }, ...(door.byTap ? { once_touch: false } : {}), ...door.falsely?.state }), ...(lacks('password') ? {} : { password: { set: !!secret, ...(door.seenNames ? { seen_names: true } : {}) }, with: opened.get(printOf(body))?.with ?? 'passkey', session: opened.get(printOf(body))?.session, signins }) }];
     },
   };
@@ -743,17 +803,32 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       name = body.id;
       door.heard.push(body);
       const { v, id: _, do: what, ...rest } = body;
-      if (v !== 1 || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || ((what === 'choices' || what === 'choose') && lacks('choices')) || (((what === 'history' && 'chat' in rest) || ['chats', 'new_chat', 'open_chat'].includes(what)) && lacks('chats')) || (what === 'made' && lacks('made')) || (what === 'add_key' && lacks('keys')) || ((what === 'password' || what === 'sessions') && lacks('password')) || (what === 'sessions' && 'sessions' in rest && !door.seenNames) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
+      // The talk of a task, named by the app.
+      const { own } = rest;
+      delete rest.own;
+      if (own !== undefined && (lacks('own') || typeof own !== 'string' || !/^[\w-]{16,64}$/.test(own) || !['send', 'history', 'stop', 'approval', 'answer', 'status'].includes(what))) throw new Problem('bad_request');
+      if (v !== 1 || (what === 'answer' && !own) || (what === 'seen' && lacks('began')) || (what === 'picture' && lacks('picture')) || ((what === 'choices' || what === 'choose') && lacks('choices')) || (((what === 'history' && 'chat' in rest) || ['chats', 'new_chat', 'open_chat'].includes(what)) && lacks('chats')) || (what === 'made' && lacks('made')) || (what === 'made_all' && lacks('made_all')) || (what === 'add_key' && lacks('keys')) || ((what === 'password' || what === 'sessions') && lacks('password')) || (what === 'sessions' && 'sessions' in rest && !door.seenNames) || (['things', 'thing', 'thing-set', 'thing-back'].includes(what) && lacks('things')) || ((what === 'file' || what === 'drop' || (what === 'send' && 'files' in rest)) && lacks('files')) || !(SHAPES[what] || []).some(([must, may]) => fits(rest, must, may))) throw new Problem('bad_request');
       if ((what === 'send' || what === 'choose') && 'chat' in rest) {
         if (!door.checks || door.older) throw new Problem('bad_request');
         needPass(rest);
         if (rest.chat !== present.chat && !(what === 'send' && messages.has(rest.message_id))) throw new Problem('other_chat');
       }
+      if (own) rest.own = own;
       if (what === 'send' && ('while' in rest || 'run' in rest) && (lacks('steer') || 'files' in rest || !('while' in rest && 'run' in rest))) throw new Problem('bad_request');
       if (door.fail) throw new Problem(door.fail);
       if (what === 'file') return takeFile(rest, out, done, fail);
       // The line breaks in the middle of a file.
       if (what === 'made' && door.falsely === 'breaks') { out(answers.made(rest)[0]); done(); return; }
+      // A Stop whose answer ends or breaks before the door has said that it takes it: nothing was stopped.
+      if (what === 'stop' && ['ends', 'breaks'].includes(door.falsely)) { if (door.falsely === 'ends') out({ event: 'end' }); done(); return; }
+      // `helpers` with a Stop: only a door that says `stop_helpers` knows it. Any other refuses all of it, and stops nothing.
+      if (what === 'stop' && 'helpers' in rest) {
+        if (door.falsely === 'forgets' || !door.ownHas?.includes('stop_helpers') || rest.helpers !== true) throw new Problem('bad_request');
+        const { ms = 0, line: says = true, ...count } = door.counts ?? {}, first = answers.stop(rest)[0], known = !!rest.pass;
+        out(first); setTimeout(() => { if (says) out({ event: 'helpers', ...(known ? count : { ended: null, left: null }) }); out({ event: 'end' }); done(); }, ms); return;
+      }
+      // `helpsMs`: a Stop is taken at once, and so long after it the door says what became of the helpers she had sent, whether anybody still listens or not.
+      if (what === 'stop' && door.helpsMs) { out(answers.stop(rest)[0]); setTimeout(() => { door.helped += 1; out({ event: 'helpers', ended: 1, left: 0 }); out({ event: 'end' }); done(); }, door.helpsMs); return; }
       if (what !== 'send') { for (const a of answers[what](rest)) out(a); out({ event: 'end' }); done(); return; }
       needPass(rest);
       if (Buffer.byteLength(rest.text) > 65536) throw new Problem('too_large');
@@ -763,7 +838,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       if (door.away || rest.text.includes('#away')) throw new Problem('away');
       const sent = (rest.files ?? []).map((f) => { const file = files.get(f); if (!file) throw new Problem('not_found'); if (file.bytes.length < file.size) throw new Problem('unfinished'); return file; });
       const start = (late) => {
-        const run = { id: id('r'), message_id: rest.message_id, his: rest.text, since: Date.now(), begun: false, files: sent, shown: sent.filter((f) => kindOf(f.bytes)).map((f) => show(f.bytes)), names: sent.filter((f) => !kindOf(f.bytes)).map((f) => f.name), said: '', listening: true, late, at: 'thought', hints: [], read: [], isAt(at) { run.at = at; for (const h of run.hints) h.out({ event: 'added', run: run.id, at }); }, tell(x) { if (run.listening) out(x); } };
+        const run = { id: id('r'), own: rest.own ?? null, message_id: rest.message_id, his: rest.text, since: Date.now(), begun: false, began: null, step: 'thinking', files: sent, shown: sent.filter((f) => kindOf(f.bytes)).map((f) => show(f.bytes)), names: sent.filter((f) => !kindOf(f.bytes)).map((f) => f.name), said: '', listening: true, late, at: 'thought', hints: [], read: [], isAt(at) { run.at = at; for (const h of run.hints) h.out({ event: 'added', run: run.id, at }); }, tell(x) { if (run.listening) out(x); } };
         const alive = setInterval(() => run.tell({ event: 'alive' }), aliveMs);
         run.hangUp = () => { run.listening = false; clearInterval(alive); done(); };
         run.end = () => { if (run.listening) out({ event: 'end' }); run.hangUp(); };
@@ -788,7 +863,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
         out({ event: 'added', run: target.id, at: target.at });
         return () => { if (hint.gone) hint.gone(); else { there = false; clearInterval(alive); } };
       }
-      if (runs.size >= 5) throw new Problem('too_many', { retry_after: 10 });
+      if (door.full || runs.size >= 5) throw new Problem('too_many', { retry_after: 10 });
       return start(!!rest.while).leave;
     } catch (e) { fail(e); }
     return undefined;
@@ -803,7 +878,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
   door.set = (what) => {
     if (what.begins) for (const said of [what.begins].flat()) door.begin(said);
     if (what.seenTo) door.seenTo = what.seenTo;
-    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'thinking', 'levels', 'choice', 'checks', 'byTap', 'needKey', 'seenNames']) if (k in what) door[k] = what[k];
+    for (const k of ['novie', 'wakes', 'away', 'fail', 'version', 'history', 'falsely', 'older', 'doing', 'mute', 'chat', 'begun', 'fileFail', 'breakFile', 'noFiles', 'thinking', 'levels', 'choice', 'checks', 'byTap', 'needKey', 'seenNames', 'noStep', 'says', 'noOwn', 'noMadeAll', 'madeList', 'madeUnlisted', 'diary', 'noMessage', 'helpers', 'full', 'yesLost', 'noTalk', 'noAnswer', 'yesMs', 'helpsMs', 'ownHas', 'counts', 'clean']) if (k in what) door[k] = what[k];
     // Talks from before; `goTo` is another device of his that opens one, `later` something of hers that comes into one that isn't open.
     for (const one of what.talks ?? []) talks.push(aTalk(one));
     if (what.goTo) toTalk(what.goTo === 'new' ? talks[talks.push(aTalk({ began: stamp(Date.now()) })) - 1] : listed(what.goTo));
@@ -815,12 +890,17 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (what.passwordMs) passwordMs = what.passwordMs;
     if (what.pauseMs) pauseMs = what.pauseMs;
     if (what.forgetPages) pages.clear();
+    // Her door remembers a message for some days only.
+    if (what.forgetMessages) became.clear();
+    // The talk of every task goes on under this name, and her answers in it are gone.
+    // His words and her small notes are all that is left.
+    if (what.moved) { for (const it of became.values()) if (it.own) it.own = what.moved; const [was] = owns.values(); owns.clear(); if (was) owns.set(what.moved, { ...was, history: was.history.filter((m) => m.who === 'him' || m.note) }); }
     if (what.forgetFiles) files.clear();
     if (what.forgetPictures) pictures.clear();
     if (what.attach) door.attach.push(...what.attach);
     if (what.forgetMade) mades.clear();
     // Under a message that is there already, for a page that is opened afterwards.
-    if (what.attached) for (const { message, files: some } of what.attached) { const m = door.history.find((x) => x.message === message); m.made = some.map(attach); }
+    if (what.attached) for (const { message, files: some } of what.attached) { const m = door.history.find((x) => x.message === message); m.made = some.map(attach); for (const it of m.made) madeAll.unshift({ ...it, at: m.at, diary: false, chat: door.chat }); }
     if (what.picture) door.pictureId = show(Buffer.from(what.picture, 'base64')).picture;
     if (what.openThing) createThing(what.openThing);
     if (what.herThingEdit) updateThing(what.herThingEdit.thing, { ...what.herThingEdit, by: 'her' });
@@ -835,6 +915,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     if (what.challengeMs) challengeMs = what.challengeMs;
   };
   door.things = things;
+  door.owns = () => [...owns].map(([own, { history }]) => ({ own, history }));
   return door;
 }
 
@@ -847,7 +928,7 @@ const forTests = (door, b) => {
   if (b.test === 'touch') return (others.get(b.with) ?? door.key).touch(b.options, b.origin ?? door.origins[0], b);
   if (b.test === 'make') { const one = others.get(b.with) ?? makePasskey(); others.set(one.id, one); return { credential: one.made(b.options, b.origin ?? door.origins[0], b), cose: one.cose }; }
   if (b.test === 'set') { door.set(b); return { ok: true }; }
-  return { passes: door.passes.size, history: door.history, left: door.left };
+  return { passes: door.passes.size, history: door.history, left: door.left, helped: door.helped, owns: door.owns() };
 };
 
 if (require.main === module) {

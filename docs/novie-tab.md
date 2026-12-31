@@ -14,6 +14,12 @@ was loaded, in view and with the focus, when her door said "not unlocked" and no
 After a No nothing asks by itself for an hour (a note in the browser). Otherwise there is the button.
 `UNLOCK_ASKS` in `web/src/v2/data/novie-tab.ts` turns it off (`press`). "Allow once" always needs a press.
 
+## A question of hers, seen from every page
+
+While she asks and he is on another page (the Diary, Chat, Code, Settings), the line at the top says "Novie asks you something", never what. One press leads to her talk.
+Where that comes from is one place, `web/src/v2/data/novie-mood.ts`: the open talk tells it, and until her talk was open in this window `data/novie-asks.ts` asks `/status` for it (every
+20 seconds, every two minutes while she is locked, and when he comes back to the app). Locked, nothing is said. It ends when she is answered, or with the question's own time.
+
 # The tab as a chat with her
 
 For one account, the Agents tab is a plain chat with Novie. Off by default. With the switch off the
@@ -156,8 +162,9 @@ the page says that this version doesn't know it. Its place is the form in `UsePa
 
 `doing` is asked for every few seconds while her page is in view. `words` are her own, `step` comes from a closed list without
 her Diary, `thread` is the name of his chat with her. The app passes on only what belongs to the kind, whatever the door says:
-place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` and `night`
-nothing. An older door leaves fields out; then the page says less. It draws all of it as plain text.
+place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` the time and
+the step, for `night` nothing. The time for `here` is her first sign in this answer, anew after her sleep, and
+nothing while she hasn't begun. An older door leaves fields out; then the page says less. It draws all of it as plain text.
 
 ## She writes first
 
@@ -165,7 +172,7 @@ She can put a message into the open chat that answers nothing he wrote. In the h
 `status` names the newest one in `began`: its id, its time, a `mark` that says which is newer, and whether he has seen it. Never its
 words. `null` means that there is none; a door that is older, or can't say just now, leaves the field out, and the page keeps what it knew.
 
-The page fetches it with the next look at her (on her own page within seconds; on another page of the app every minute while it is in view, and
+The page fetches it with the next look at her (on her own page within seconds; on another page of the app every 20 seconds while it is in view, and
 at once when he comes back to it) and shows a dot beside it and on her sign in the menus. The dot goes when the message was
 really in view, from its beginning to its end, by the rule of every question (`web/src/v2/components/use-seen.ts`): never on a hidden page,
 never while it is locked, never under a box or a menu. Then `POST /seen` tells her door, which keeps it for all his devices. With several,
@@ -311,9 +318,53 @@ comes from the page in a header, because her door gives only the bytes here and 
 The name decides nothing. When her door's word and what the server found in the bytes don't agree, the file can only be saved. `not_found` means that the
 file is gone: her door keeps the newest ones, and an older message goes on naming those it no longer has. An older door has no `made`, and then there are no cards.
 
+## Her tasks
+
+Off by default, and with two switches. `NOEVIA_NOVIE_TASKS=1` lets the server keep them; `NOEVIA_TRY_NEW_ACCOUNTS` names who may see them, and each of
+those switches them on for a device in Settings. Without both the routes answer 404 and nothing is saved. Then "Our tasks" in her menu opens
+`#/agents/our-tasks`: one box, and what became of each. Only that box makes a task. An ordinary message is never looked at for it.
+
+| Route under `/api/novie-tab` | Does |
+|---|---|
+| `GET /tasks` | All open tasks, the last fifty that are done, how many wait for his answer (`needs_you`), and `number`, which `status` says too (`tasks`): the page asks again when it changes |
+| `GET /task?task=` | One, with its whole talk, read from her door each time. `before` for earlier messages |
+| `POST /task` | `act`: `add`, `reply`, `answer`, `retry`, `done`, `stop`; `write` is a number of the page's for this one press |
+| `GET /task-write?write=` | Whether that press has arrived |
+
+- **A talk of its own.** Each task has one at her door, under a random key (`own`) that the server makes and no page gets. A door that doesn't say `own` in
+  `status` has no such talks: then there are no tasks, nothing is sent, and nothing goes into Our talk instead.
+- **Saved, then sent.** The task and the number of its message are written down first. If that fails, nothing is sent (`not_kept`). The same `write` twice is
+  the same press, and her door takes a number once.
+- **It goes on without the page.** From its first byte such a request is carried out by itself (`on_its_own`): his app may be shut at any moment. It is read
+  only when it is his, must arrive within 10 seconds, takes one of 16 places, 64 KB and 50 seconds at most.
+- **Her question.** She gets his words with the task's number and one note (`framed` in `novie_tab/tasks.rs`; he can open it on the page of the task, letter for
+  letter). An answer that ends with exactly this block is a question, anything else is her answer (`read`): a line `TASK-QUESTION: <question>`, then up to
+  eight lines that begin with `- `. Up to three are buttons. With more none is, and her words stand on the page as she wrote them. Not in a quote or in code, and not when that line stands in his own words.
+  **A limit:** what she copies from a page or a file she has opened herself can't be told apart. Then a wrong question stands there, and its buttons can only answer.
+- **An answer is never an "Allow".** A press sends the place of a choice for that one round. A command she wants to run in a task is asked with the card of Our talk
+  (`ApprovalCard`), on the page of that task. `POST /approval` then names the `task`; the server and her door both check that the run is one of that talk.
+- **The state is the server's.** `waiting` (she has it and hasn't begun, with why where her door says it), `working` (from her first sign on), `needs_you` (`question` or `approval`), `ready`, `put_off` (she ended with exactly one final line `TASK-NOT-NOW: <her words>`: no light, not counted in `needs_you`, doesn't block other tasks, words kept in memory only; both a question and `TASK-NOT-NOW:` in one answer is a plain answer), `checking`, `unclear`, `failed`, `stopped`, `done`. Only he makes it
+  `done`. One task is with her at a time; a second is refused (`one_at_a_time`) and stays in the box.
+- **In the file** "put off" is an answer of hers (`ready`) with `put_off` as its reason. No table was changed for it: an older app opens the file as ever and shows such a task as answered, with all its buttons.
+- **When nobody read along.** After a broken line or a restart of the app a task is `checking` until her door has said what became of that message (`answer`).
+  That takes his unlock, which is stored nowhere, so it waits until he opens her page. What her door can't say either is `unclear`, never `ready`, and it is
+  asked again now and then. Nothing is sent to find out.
+- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so, and with that first word the route has answered, in a task and in the talk; what the door says after it is not waited for. A door whose `own_has` names `stop_helpers` is asked with a Stop of a task (`"helpers": true`, with his unlock) what became of her helpers, and the task has it in `helpers` once it is said: `ended`, and `left`, where only 0 says that no helper works any more and null that nobody can say. A command she started is not counted there, and the page says nothing of one. It is kept in memory alone. One that doesn't name it is never asked: it would refuse the Stop. It wins against an answer of his in the same moment. When he had allowed a command in that
+  run, the time of it is kept (`allowed`), and the page says that it may already have run. It ends her turn and no helper she has sent out: while her door says that one is still at it, so does
+  the page (`stopped`, `helpers`); when nobody can say for 30 seconds, nothing is said, and Done takes it away. Whether she has a helper after a Stop
+  of her question is asked only by the app that heard the Stop: after a restart in between nothing is said of it.
+- **`step`** is the kind of the step she is at right now, from the door's fixed list (`searching`, `writing`, …), for a picture. Null when nobody reads along, when she is at none, and for the Diary and a kind without a name. Never a title or a word, and never on the disk.
+
 ## What is kept
 
-Nothing of what is said: no database, chat list, title, search index, notification or export. Every
+Of the talk, nothing. Of a task that he adds: his first words, the state, the runs and the times, in `novie-tasks.db` in the data folder (`0600`, in its backups,
+deleted with the account). Her question with its choices, his later answers and what she said are never in it, whatever her door says of the Diary: it knows what was opened in that talk,
+and not what her own memory brings into it (`VOUCHED`). Her question and her answer are in this process's memory; after a restart they are read from the task's talk at her door with the first look at her. His later answers aren't: then "Try again" is there for the first message of a task only.
+Deleting the account deletes the keys, too; the talks at her door stay with her.
+No unlock, and no word of a task in a log or in the browser's storage. The browser keeps the random number, the kind and the time of a write under way
+(`noevia.v2.novieTasks.`), five for each tab at most and for a day at most, until he has heard what became of it.
+
+Of everything else that is said: no database, chat list, title, search index, notification or export. Every
 answer is `no-store`. A log line is `[novie-tab]`, the kind of request, one word for how it went, and
 milliseconds. In the browser the chat lives in the page's memory; what is stored is that the note about
 the passkey was read, when unlocking last came to nothing, a random id for this browser and until when the password had opened her (above),
@@ -344,6 +395,7 @@ if you use one.
 | `NOEVIA_NOVIE_TAB_DOOR` | `<user>@<private address>:<port>`; a name or a public address is refused |
 | `NOEVIA_NOVIE_TAB_KEY_FILE` | The private key in the container, for example `/run/novie-door/key` |
 | `NOEVIA_NOVIE_TAB_HOST_KEY_FILE` | A file with one line: `novie-door ssh-ed25519 <host key>` |
+| `NOEVIA_NOVIE_TASKS` | `1` keeps the tasks he gives her. Unset, empty or `0` is off. Needs `UI_DATA_DIR`. Seen only by accounts in `NOEVIA_TRY_NEW_ACCOUNTS` |
 
 The key belongs to the app's user (`10001`) with mode `0400`; the host key file must not be writable
 by others. Mount both read-only:

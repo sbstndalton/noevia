@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
-import { usePref } from '../lib/persist';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isNext } from '../front';
+import { readPref, usePref } from '../lib/persist';
 import { segDeviceTones, segTones } from '../lib/seg-tones';
 import { ownBarStrength, ownFloatStrength, ownGlassStrength } from '../lib/own-glass';
 import type { ThemeModTokens } from './mods-model';
@@ -57,7 +58,7 @@ export const RADII = [
 ] as const;
 
 /** Settings > Transparency: how much of what is behind comes through. An extra on top of a solid page, so Off unless it was chosen. */
-export const TRANSPARENCIES = ['off', 'little', 'more'] as const;
+export const TRANSPARENCIES = ['off', 'little', 'more', 'tinted'] as const;
 export type Transparency = (typeof TRANSPARENCIES)[number];
 
 export type CustomColors = { bg: string; surface: string; text: string; accent: string;
@@ -76,7 +77,11 @@ export type Appearance = {
   fontMono: (typeof MONO_FONTS)[number]['id'];
   ambient: (typeof AMBIENTS)[number]['id'];
   /** How much shows through sheets and Settings. */
-  glass: 'off' | 'little' | 'more';
+  glass: Transparency;
+  /** The same choice for the next front end, kept apart: today's stays as it was. */
+  nextGlass?: Transparency;
+  /** Single base colour for /next ("Any color"); derived in tokens.css under `[data-nx-own]`. */
+  nxOwn?: string | null;
   radius: (typeof RADII)[number]['id'];
   /** Forces the reduced-motion look; off follows the system setting (tokens.css `[data-motion="reduce"]`). */
   reduceMotion: boolean;
@@ -84,12 +89,19 @@ export type Appearance = {
   trueBlack: boolean;
 };
 
+/** Storage keys under `noevia.v2.`. Each face keeps its own so /next starts clean and leaves today's app untouched. */
+export const THEME_KEY = 'theme', NEXT_THEME_KEY = 'themeNext';
+export const APPEARANCE_KEY = 'appearance', NEXT_APPEARANCE_KEY = 'appearanceNext';
+
 /** A browser with no saved theme opens dark (owner decision 2026-12-12: dark default, true OLED black). A saved System or Light choice is kept. */
+export const DEFAULT_NX_OWN = toHex([47, 125, 91])!;
+
 export const DEFAULT_THEME: ThemeChoice = 'dark';
 
 export const DEFAULT_APPEARANCE: Appearance = {
   preset: 'burgundy', custom: null, font: 'soft', fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', glass: 'off', radius: 'default', reduceMotion: false, trueBlack: true,
 };
+export const DEFAULT_NEXT_APPEARANCE: Appearance = { ...DEFAULT_APPEARANCE, glass: 'tinted', nxOwn: null };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
 const HEX6 = /^#?([0-9a-f]{6})$/i;
@@ -225,8 +237,9 @@ function parseColorRgba(
 
   const mixMatch = /^color-mix\((.*)\)$/is.exec(v);
   if (mixMatch) {
-    const [space, ...stops] = splitTopLevelCommas(mixMatch[1]);
-    if (space.toLowerCase() !== 'in oklab' || stops.length !== 2) return null;
+    const [spaceRaw, ...stops] = splitTopLevelCommas(mixMatch[1]);
+    const space = spaceRaw.toLowerCase();
+    if ((space !== 'in oklab' && space !== 'in srgb') || stops.length !== 2) return null;
     const parsed = stops.map((st) => {
       const s = st.trim();
       let colorRaw = s;
@@ -258,8 +271,14 @@ function parseColorRgba(
     const premulAlpha = a1 + a2;
     const finalAlpha = premulAlpha * alphaMultiplier;
     if (finalAlpha <= 0) return { rgb: [0, 0, 0], alpha: 0 };
-    const [lab1, lab2] = [rgbToOklab(parsed[0].rgb), rgbToOklab(parsed[1].rgb)];
     const [k1, k2] = [a1 / premulAlpha, a2 / premulAlpha];
+    if (space === 'in srgb') {
+      return {
+        rgb: [0, 1, 2].map((i) => parsed[0]!.rgb[i] * k1 + parsed[1]!.rgb[i] * k2) as [number, number, number],
+        alpha: finalAlpha,
+      };
+    }
+    const [lab1, lab2] = [rgbToOklab(parsed[0].rgb), rgbToOklab(parsed[1].rgb)];
     return {
       rgb: oklabToRgb([lab1[0] * k1 + lab2[0] * k2, lab1[1] * k1 + lab2[1] * k2, lab1[2] * k1 + lab2[2] * k2]),
       alpha: finalAlpha,
@@ -408,12 +427,31 @@ const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dar
 export function resolveAppearance(stored: Partial<Appearance> | null | undefined): Appearance {
   const saved: Partial<Appearance> = stored && typeof stored === 'object' ? stored : {};
   const merged = { ...DEFAULT_APPEARANCE, ...saved };
+  if (!TRANSPARENCIES.includes(merged.glass)) merged.glass = DEFAULT_APPEARANCE.glass;
   if (typeof saved.trueBlack !== 'boolean') merged.trueBlack = !saved.custom;
   if (typeof saved.font !== 'string' || !Object.hasOwn(FONT_SETS, saved.font)) {
     merged.font = (['fontUi', 'fontDisplay', 'fontMono'] as const).every((k) => merged[k] === DEFAULT_APPEARANCE[k]) ? 'soft' : 'mix';
   }
   return merged;
 }
+
+/**
+ * /next's saved appearance. When `appearanceNext` exists, only it is read (missing or invalid `glass` defaults to `tinted`).
+ * When it does not exist yet, /next starts from its own defaults (Burgundy, true black, reduce motion off, glow subtle) and keeps
+ * only a prior `nextGlass` choice from `appearance` — never colour, motion, true black, glow or today's `glass`.
+ */
+export function resolveNextAppearance(stored: Partial<Appearance> | null | undefined, legacy?: Partial<Appearance> | null): Appearance {
+  if (stored && typeof stored === 'object') {
+    const merged = resolveAppearance(stored);
+    if (!TRANSPARENCIES.includes((stored as { glass?: unknown }).glass as Transparency)) merged.glass = 'tinted';
+    return merged;
+  }
+  const glass = legacy && typeof legacy === 'object' && TRANSPARENCIES.includes(legacy.nextGlass as Transparency) ? legacy.nextGlass! : 'tinted';
+  return { ...DEFAULT_NEXT_APPEARANCE, glass };
+}
+
+/** What the page shows: today's as it is saved, the next front end with its own glass. */
+export const forFront = (look: Appearance, next: boolean): Appearance => (next ? { ...look, glass: look.nextGlass && TRANSPARENCIES.includes(look.nextGlass) ? look.nextGlass : 'tinted' } : look);
 
 /** A Theme Studio palette as it is drawn: true black takes the page and the cards of a dark one from tokens.css (`[data-oled]`). */
 export function studioOnScreen(custom: CustomColors, trueBlack: boolean): CustomColors {
@@ -451,7 +489,7 @@ export function moddedColors(mod: ThemeModTokens, base: CustomColors | null): Cu
 
 /** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion and true black are settings of their own.
  *  `modColors` are the colours a change of yours (a mod) had set over it. */
-export type Look = Pick<Appearance, 'preset' | 'custom'> & { modColors?: ThemeModTokens };
+export type Look = Pick<Appearance, 'preset' | 'custom' | 'nxOwn'> & { modColors?: ThemeModTokens };
 
 const MOD_COLORS = ['bg', 'surface', 'text', 'accent'] as const;
 /** While looking at a theme (holding one, Compare) you see that theme: a mod keeps its fonts and corners, its colours only where they belonged to the look. */
@@ -465,15 +503,22 @@ export function overridesWhileLooking(mod: ThemeModTokens | null, look: Look): T
 /** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
 export function useTheme(savedMods: ThemeModTokens | null = null): {
   theme: ThemeChoice; setTheme: (t: ThemeChoice) => void;
-  appearance: Appearance; setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
+  appearance: Appearance; /** DEFAULT_APPEARANCE itself: back to what it is where nobody has chosen. */ setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
   /** Shows another theme over the saved settings without saving it (holding a theme, Compare); null shows the saved one again. */
   peek: (look: Look | null) => void;
   /** Colours on screen that nobody has measured (the person's own, or a change that sets the page): whether the glass works with them. null with a theme. */
   ownGlass: 'works' | 'solid' | null;
 } {
-  const [theme, setTheme] = usePref<ThemeChoice>('theme', DEFAULT_THEME);
-  const [stored, setAppearance] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
-  const loaded = resolveAppearance(stored);
+  const next = isNext();
+  const [rawTheme, setTheme] = usePref<ThemeChoice>(next ? NEXT_THEME_KEY : THEME_KEY, DEFAULT_THEME);
+  const theme: ThemeChoice = rawTheme === 'light' || rawTheme === 'dark' || rawTheme === 'system' ? rawTheme : DEFAULT_THEME;
+  const [stored, store] = usePref<Appearance | null>(next ? NEXT_APPEARANCE_KEY : APPEARANCE_KEY, null);
+  const legacyNextGlass = useMemo(() => (next && (!stored || typeof stored !== 'object') ? readPref<Partial<Appearance> | null>(APPEARANCE_KEY, null)?.nextGlass : undefined), [next, stored]);
+  const loaded = next ? resolveNextAppearance(stored, legacyNextGlass ? { nextGlass: legacyNextGlass } : null) : resolveAppearance(stored);
+  const setAppearance = useCallback((to: Appearance) => {
+    if (next) store(to === DEFAULT_APPEARANCE ? DEFAULT_NEXT_APPEARANCE : { ...to, nextGlass: undefined });
+    else store(to);
+  }, [store, next]);
   const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
   const themeMode = resolveMode(theme, prefersLight);
   const own = useMemo(() => followTheme(loaded.custom, loaded.preset, themeMode), [stored, themeMode]);
@@ -481,9 +526,11 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
   const [peeked, peek] = useState<Look | null>(null);
   const [ownGlass, setOwnGlass] = useState<'works' | 'solid' | null>(null);
   const appearance = peeked ? { ...saved, ...peeked } : saved; // every other setting stays live while looking
-  const modOverrides = useMemo(() => (peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [peeked, savedMods]);
+  const modOverrides = useMemo(() => (next ? null : peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [next, peeked, savedMods]);
   const { custom } = appearance;
-  const mode = saved.custom ? (isLightPage(saved.custom.bg) ? 'light' : 'dark') : themeMode;
+  const nxOwn = next && typeof appearance.nxOwn === 'string' && parseHex(appearance.nxOwn) ? (toHex(parseHex(appearance.nxOwn)!) ?? null) : null;
+  const mode = saved.custom ? (isLightPage(saved.custom.bg) ? 'light' : 'dark') : nxOwn ? 'dark' : themeMode;
+  const lastPaletteRef = useMemo(() => ({ key: '', timer: 0 }), []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -495,9 +542,22 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
       // it, as they do for the person's own colours. Otherwise a light look on the dark theme would keep the dark theme's light greys.
       const modded = modOverrides && moddedColors(modOverrides, custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack));
       const state = modded ? customRootState(modded, false) : custom ? customRootState(custom, appearance.trueBlack) : null;
-      const resolved = state ? state.mode : resolveMode(theme, mql.matches);
+      const ownHex = !state && nxOwn ? nxOwn : null;
+      const resolved = state ? state.mode : ownHex ? 'dark' : resolveMode(theme, mql.matches);
       const oled = !modded && appearance.trueBlack && resolved === 'dark';
       if (oled) ds.oled = 'on'; else delete ds.oled;
+      if (ownHex) {
+        const lum = luminance(ownHex);
+        ds.nxOwn = 'on';
+        if (lum > 0.28) ds.nxOwnTone = 'light';
+        else if (lum < 0.1) ds.nxOwnTone = 'dark';
+        else delete ds.nxOwnTone;
+        root.style.setProperty('--nx-own', ownHex);
+      } else {
+        delete ds.nxOwn;
+        delete ds.nxOwnTone;
+        root.style.removeProperty('--nx-own');
+      }
       if (state) {
         ds.theme = state.mode;
         ds.custom = 'on';
@@ -509,7 +569,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         const colours = modded ?? studioOnScreen(custom!, appearance.trueBlack);
         const cs = getComputedStyle(root);
         const signal = (k: string) => normalizeColor(cs.getPropertyValue(`--${k}`), (n) => cs.getPropertyValue(n)) ?? colours.text;
-        const choice = appearance.glass === 'more' ? 'more' : 'little'; const signals = { danger: signal('danger'), warning: signal('warning'), success: signal('success') };
+        const choice = appearance.glass === 'more' ? 'more' : appearance.glass === 'tinted' ? 'tinted' : 'little'; const signals = { danger: signal('danger'), warning: signal('warning'), success: signal('success') };
         const strength = ownGlassStrength(colours, dark, choice, signals);
         const bars = strength === null ? null : ownBarStrength(colours, dark, choice, signals);
         const floats = bars === null ? null : ownFloatStrength(colours, dark, choice, signals);
@@ -517,17 +577,29 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
         else { ds.ownGlass = 'on'; root.style.setProperty('--glass-strength', `${strength}%`); root.style.setProperty('--see-strength', `${bars}%`); root.style.setProperty('--see-float', `${floats}%`); }
         setOwnGlass(strength === null || bars === null || floats === null ? 'solid' : 'works');
       } else {
-        ds.theme = resolveMode(theme, mql.matches);
+        ds.theme = ownHex ? 'dark' : resolveMode(theme, mql.matches);
         delete ds.custom;
         delete ds.accentFg;
         delete ds.ownCards;
-        if (appearance.preset === 'burgundy') delete ds.preset; else ds.preset = appearance.preset;
+        if (ownHex || appearance.preset === 'burgundy') delete ds.preset; else ds.preset = appearance.preset;
         for (const k of CUSTOM_KEYS) root.style.removeProperty(`--${k}`);
         for (const k of SEG_KEYS) root.style.removeProperty(k);
         root.style.removeProperty('--ink-fresh');
         delete ds.ownGlass;
         for (const k of GLASS_KEYS) root.style.removeProperty(k);
         setOwnGlass(null);
+      }
+      if (next) {
+        const key = `${ds.theme}|${ds.preset ?? ''}|${ownHex ?? ''}|${ds.custom ?? ''}`;
+        const reduced = appearance.reduceMotion || (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        if (lastPaletteRef.key && lastPaletteRef.key !== key && !reduced) {
+          ds.colourFade = 'on';
+          window.clearTimeout(lastPaletteRef.timer);
+          lastPaletteRef.timer = window.setTimeout(() => { delete root.dataset.colourFade; }, 280);
+        } else if (reduced) {
+          delete ds.colourFade;
+        }
+        lastPaletteRef.key = key;
       }
       const set = FONT_SETS[appearance.font];
       ds.fontUi = set?.ui ?? appearance.fontUi;
@@ -565,7 +637,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [theme, custom, appearance.preset, appearance.font, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.glass, appearance.radius, appearance.reduceMotion, appearance.trueBlack, modOverrides]);
+  }, [theme, custom, nxOwn, appearance.preset, appearance.font, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.glass, appearance.radius, appearance.reduceMotion, appearance.trueBlack, modOverrides, next, lastPaletteRef]);
 
   return { theme, setTheme, appearance: saved, setAppearance, mode, peek, ownGlass };
 }

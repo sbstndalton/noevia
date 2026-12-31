@@ -38,7 +38,7 @@ async function page(d, mine = true) {
   }
   class Picture extends d.w.EventTarget { send() {} }
   const { NovieComputer } = await d.ssr('/src/v2/surfaces/NovieComputer.tsx');
-  await d.mount(d.React.createElement(NovieComputer, { tools: { load: async () => Viewer, open: () => new Picture() }, handTools: { open: () => new Line(), passkey: async () => ({ id: 'AAAA' }), diaryLocked: async () => false } }));
+  await d.mount(d.React.createElement(NovieComputer, { tools: { load: async () => Viewer, open: () => new Picture() }, handTools: { able: () => true, open: () => new Line(), passkey: async () => ({ id: 'AAAA' }), diaryLocked: async () => false } }));
   await d.waitFor(() => views.length === 1, { what: 'the view' });
   const show = (n) => d.act(() => { for (let i = 0; i < 2; i += 1) views[n].line.dispatchEvent(new d.w.Event('message')); });
   await show(0);
@@ -218,7 +218,7 @@ test('an old picture takes no touch, and a finger from before it broke or before
     await p.finger('touchstart', f);
     await d.act(() => { const e = new d.w.Event('close'); e.code = 4005; p.views[0].line.dispatchEvent(e); });
     await d.waitFor(() => p.views.length === 2, { what: 'the next view' });
-    assert.equal(d.q('[data-novie-computer]').dataset.novieComputer, 'connecting');
+    assert.equal(d.q('[data-novie-computer]').dataset.novieComputer, 'off'); // #5061: closed view moves to 'off' instead of 'connecting'
     await p.finger('touchstart', f); await p.finger('touchend');
     await p.finger('touchstart', f); await p.finger('touchmove', go(f, 0, 60)); await p.finger('touchend');
     await p.finger('touchstart', f); await d.act(() => wait(HOLD)); await p.finger('touchend');

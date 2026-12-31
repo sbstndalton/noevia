@@ -100,7 +100,7 @@ export function ContextChoice({ project, auto, busy, onPick }: { project: Projec
       <span role="radiogroup" aria-label={PICK_WORDS.context} className="inline-flex self-start rounded-md p-0.5 text-sm bg-field">
         {([['low', PICK_WORDS.contextLow], ['high', PICK_WORDS.contextHigh]] as const).map(([id, label]) => (
           <button key={id} type="button" role="radio" aria-checked={value === id} disabled={busy} onClick={() => value !== id && onPick(id)}
-            className={cn('h-7 rounded-sm px-3 disabled:opacity-50', value === id ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{label}</button>
+            className={cn('h-line-7 rounded-sm px-3 disabled:opacity-50', value === id ? 'bg-selected text-fg' : 'text-fg-muted hover:text-fg')}>{label}</button>
         ))}
       </span>
       <span className="text-xs text-fg-subtle">{auto ? PICK_WORDS.contextHintAuto : PICK_WORDS.contextHint}</span>

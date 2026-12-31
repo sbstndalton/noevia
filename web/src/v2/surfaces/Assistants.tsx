@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import '../next/rooms/workspace.css';
 import { FileText, Plus, Settings as SettingsIcon } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -63,7 +64,7 @@ function AssistantList() {
   const items = list?.specialists ?? [];
   const open = useCallback((id: string) => goPath('assistants', id), []);
   // L31: on a phone the page's create button is ink, as New project is; desktop keeps the brand fill.
-  const newButton = <Button variant="brand" className="max-md:bg-primary max-md:text-primary-foreground" onClick={() => setCreating(true)}><Plus /> {t('spaces.asst.new')}</Button>;
+  const newButton = <Button variant="brand" data-assistants-new="" className="max-md:bg-primary max-md:text-primary-foreground" onClick={() => setCreating(true)}><Plus /> {t('spaces.asst.new')}</Button>;
   return (
     <>
       <div className="flex flex-col gap-1">
@@ -157,6 +158,7 @@ function SpecialistRunView({ run }: { run: ReturnType<typeof useSpecialistRun> }
                       size="sm"
                       variant="brand"
                       disabled={Boolean(p.submitting)}
+                      data-answers=""
                       aria-label={t('spaces.asst.run.approveAria', { tool: p.toolCallName })}
                       onClick={() => { void run.respondInterrupt(p.interruptId, true); }}
                     >
@@ -167,6 +169,7 @@ function SpecialistRunView({ run }: { run: ReturnType<typeof useSpecialistRun> }
                       size="sm"
                       variant="outline"
                       disabled={Boolean(p.submitting)}
+                      data-answers=""
                       aria-label={t('spaces.asst.run.declineAria', { tool: p.toolCallName })}
                       onClick={() => { void run.respondInterrupt(p.interruptId, false); }}
                     >

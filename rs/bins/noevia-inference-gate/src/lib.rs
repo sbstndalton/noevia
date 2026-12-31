@@ -95,7 +95,7 @@ use tokio::sync::{oneshot, Notify, Semaphore};
 /// Every fixed route of the gate, printed at startup so that the binary keeps each one as text.
 /// The release check (`deploy/tools/check-service-binaries.sh`) looks for them in the built image,
 /// and a path used only as a match pattern can be compiled away.
-pub const ROUTES: [&str; 15] = [
+pub const ROUTES: [&str; 17] = [
     "/gate/v1",
     "/gate/v1/agent-status",
     "/gate/v1/clear-kept",
@@ -106,6 +106,8 @@ pub const ROUTES: [&str; 15] = [
     "/gate/v1/metrics",
     "/gate/v1/queue",
     "/gate/v1/scheduled-wake",
+    "/gate/v1/seats",
+    "/gate/v1/seats/events",
     "/gate/v1/state",
     "/gate/v1/status",
     "/gate/v1/user-active",
@@ -760,6 +762,64 @@ impl Gate {
             }
         });
         (decision, lease)
+    }
+
+    /// Atomically reserves a slot under one lock acquisition, returning the exact
+    /// `WireSlotFailure` when `lane == AffinityLane::Wire` cannot obtain its dedicated slot.
+    pub(crate) fn reserve_slot_checked(
+        self: &Arc<Self>,
+        canon: &str,
+        lane: prefill_policy::AffinityLane,
+    ) -> Result<(prefill_policy::SlotDecision, Option<SlotLease>), prefill_policy::WireSlotFailure>
+    {
+        let mut inner = self.lock();
+        let total_slots = inner
+            .model_caps
+            .get(canon)
+            .and_then(|c| c.props_total_slots)
+            .map(|observed| {
+                if self.cfg.policy.slots > 0 {
+                    observed.min(self.cfg.policy.slots)
+                } else {
+                    observed
+                }
+            });
+        let busy = inner.slot_busy.get(canon).cloned().unwrap_or_default();
+        let decision = prefill_policy::choose_slot(
+            self.cfg.lane_slot_affinity,
+            &self.cfg.lane_slot_map,
+            self.cfg.policy.reserve_user_slot,
+            total_slots,
+            lane,
+            &busy,
+        );
+        if lane == prefill_policy::AffinityLane::Wire && decision.assigned.is_none() {
+            return Err(prefill_policy::wire_slot_failure(
+                self.cfg.lane_slot_affinity,
+                &self.cfg.lane_slot_map,
+                self.cfg.policy.reserve_user_slot,
+                total_slots,
+                &busy,
+            ));
+        }
+        let lease = decision.assigned.map(|slot| {
+            *inner
+                .slot_busy
+                .entry(canon.to_owned())
+                .or_default()
+                .entry(slot)
+                .or_insert(0) += 1;
+            let model_gen = *inner.slot_busy_gen.get(canon).unwrap_or(&0);
+            let global_gen = inner.slot_busy_global_gen;
+            SlotLease {
+                gate: Arc::clone(self),
+                model: canon.to_owned(),
+                slot,
+                model_gen,
+                global_gen,
+            }
+        });
+        Ok((decision, lease))
     }
 
     /// Current active reservation count for `(canon, slot)` (used by tests).
@@ -1762,9 +1822,21 @@ impl InflightGuard {
         self.reserved_slot = Some(lease);
     }
 
-    /// Stores the `id_slot` requested upstream (for `INFERENCE_GATE_LOG_CACHE_STATS`).
+    /// Stores the `id_slot` requested upstream (for `INFERENCE_GATE_LOG_CACHE_STATS` and
+    /// door-only `/gate/v1/seats` telemetry on seats 0 and 1).
     pub(crate) fn set_slot_requested(&mut self, slot: Option<usize>) {
         self.slot_requested = slot;
+        if self.affinity_lane == prefill_policy::AffinityLane::Wire {
+            return;
+        }
+        let whose = if self.is_user_priority() {
+            live::Whose::Him
+        } else {
+            live::Whose::Novie
+        };
+        if let (Some(slot), Some(live)) = (slot, self.live.as_mut()) {
+            live.set_seat(slot, whose);
+        }
     }
 
     /// Stores numeric-only cache statistics parsed from the upstream response.

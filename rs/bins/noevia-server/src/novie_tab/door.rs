@@ -195,6 +195,23 @@ pub enum Ending {
     Failed,
 }
 
+/// What became of a message. A word this version doesn't know says nothing about it.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Became {
+    Waiting,
+    Running,
+    Answered,
+    Stopped,
+    /// He stopped it before she read it.
+    TakenBack,
+    Failed,
+    /// Her door noted it, and it never reached her.
+    NeverCame,
+    #[serde(other)]
+    Unknown,
+}
+
 /// Why an answer of hers failed. The page has the words; what it may offer depends on it.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -214,7 +231,7 @@ pub enum Why {
 }
 
 /// What kind of thing she is doing.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Planning,
@@ -290,7 +307,7 @@ pub(super) fn is_invisible(c: char) -> bool {
 }
 
 /// A field that is only an extra: when it isn't what it should be, it is left out and her answer isn't lost for it.
-fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+pub(super) fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
@@ -525,12 +542,14 @@ pub struct Doing {
 }
 
 impl Doing {
-    /// Only what belongs to its kind, whatever her door says: nothing of a night, and no place and no thread for something of her own.
+    /// Only what belongs to its kind, whatever her door says: nothing of a night, no place and no thread for something of her own,
+    /// and of an answer to him only since when she is at it and the step, from the closed list.
     pub fn told(self) -> Self {
         let said = |w: Option<Words<60>>| w.filter(|w| !w.0.trim().is_empty());
-        let (hers, elsewhere) = (
+        let (hers, elsewhere, here) = (
             matches!(self.kind, UpTo::Own | UpTo::Elsewhere),
             self.kind == UpTo::Elsewhere,
+            self.kind == UpTo::Here,
         );
         let words = said(self.words).filter(|_| hers);
         let counted = words.is_some();
@@ -539,8 +558,8 @@ impl Doing {
             done: self.done.filter(|_| counted),
             of: self.of.filter(|_| counted),
             words,
-            since: self.since.filter(|_| hers),
-            step: self.step.filter(|_| hers),
+            since: self.since.filter(|_| hers || here),
+            step: self.step.filter(|_| hers || here),
             place: self.place.filter(|_| elsewhere),
             thread: said(self.thread).filter(|_| elsewhere),
         }
@@ -583,6 +602,12 @@ pub struct Waits {
         skip_serializing_if = "Option::is_none"
     )]
     files: Option<Vec<Kept>>,
+}
+
+impl Waits {
+    pub fn is(&self, message_id: &str) -> bool {
+        self.message_id.0 == message_id
+    }
 }
 
 /// When she can read a hint: after the step she is at, or, in the middle of one long thought, at the next one or the end.
@@ -769,6 +794,9 @@ pub enum Code {
     WeakBy(Weakness),
     /// A second step, which this version doesn't have.
     CodeNeeded,
+    /// This server's own word: a password isn't taken on a page that isn't https.
+    #[serde(skip_deserializing)]
+    NeedHttps,
     /// Also every code this version does not know.
     #[serde(other)]
     DoorFailed,
@@ -803,6 +831,7 @@ impl Code {
             Code::Wrong => "wrong",
             Code::Weak | Code::WeakBy(_) => "weak",
             Code::CodeNeeded => "code_needed",
+            Code::NeedHttps => "need_https",
             Code::DoorFailed => "door_failed",
         }
     }
@@ -905,10 +934,47 @@ pub enum Event {
         steps: Option<u32>,
         #[serde(default, deserialize_with = "if_good")]
         seconds: Option<u32>,
+        /// Helpers she has sent out are still at it, though her answer is over.
+        #[serde(default, deserialize_with = "if_good")]
+        helpers: Option<u32>,
+        /// Whether the Diary has been touched in this talk so far. Only a clear `false` says that it hasn't.
+        #[serde(default, deserialize_with = "if_good")]
+        diary: Option<bool>,
+        /// Nothing of his Diary can have come into this talk by any way the door knows. Only `true` is a yes.
+        #[serde(default, deserialize_with = "if_good")]
+        clean: Option<bool>,
+    },
+    /// What became of one message of a task's own talk.
+    Answer {
+        state: Became,
+        #[serde(default, deserialize_with = "if_good")]
+        run: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        why: Option<NotYet>,
+        #[serde(default, deserialize_with = "if_good")]
+        code: Option<Why>,
+        #[serde(default, deserialize_with = "if_good")]
+        helpers: Option<u32>,
+        /// Her answer, by its name in the history. Null when her door can't find it there just now.
+        #[serde(default, deserialize_with = "if_good")]
+        message: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        diary: Option<bool>,
+        /// Nothing of his Diary can have come into this talk by any way the door knows. Only `true` is a yes.
+        #[serde(default, deserialize_with = "if_good")]
+        clean: Option<bool>,
     },
     Alive,
     Stopping {
         run: Id,
+    },
+    /// After `stopping`, and only when it was asked for: how many of her helpers this Stop ended, and how many still work for
+    /// the talk. Nothing there: nobody can say. Only a clear 0 says that none does.
+    Helpers {
+        #[serde(default, deserialize_with = "if_good")]
+        ended: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        left: Option<u32>,
     },
     /// Files he took out of the box again.
     Dropped,
@@ -935,6 +1001,12 @@ pub enum Event {
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+        /// The number he sent it with.
+        #[serde(default, deserialize_with = "if_good")]
+        message_id: Option<Id>,
+        /// Small words of hers before a tool, and not her answer.
+        #[serde(default, deserialize_with = "if_good")]
+        note: Option<bool>,
     },
     /// A live thing fetched, listed, or updated at her door; checked in `things.rs` (Section 15).
     Thing {
@@ -993,6 +1065,12 @@ pub enum Event {
         #[serde(default, deserialize_with = "if_good")]
         thinking: Option<Thinking>,
     },
+    /// One page of everything she gave him, the newest first. Each entry is read in `made.rs`.
+    MadeAll {
+        list: Vec<Value>,
+        older: Option<Id>,
+        complete: bool,
+    },
     State {
         unlocked: bool,
         until: Option<Time>,
@@ -1049,6 +1127,18 @@ pub enum Event {
         /// Rises with each device that opens her with the password for the first time.
         #[serde(default, deserialize_with = "if_good")]
         signins: Option<u32>,
+        /// Tasks can have talks of their own here. Not there: they can't, and none is sent.
+        #[serde(default, deserialize_with = "if_good")]
+        own: Option<bool>,
+        /// She can say in one list what she gave him. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        made_all: Option<bool>,
+        /// What it can do beyond that, by name.
+        #[serde(default, deserialize_with = "if_good")]
+        own_has: Option<Vec<String>>,
+        /// Whether the door says the screen may be shown right now. Absent or unreadable is treated as closed.
+        #[serde(default, deserialize_with = "if_good")]
+        screen_open: Option<bool>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {
@@ -1137,6 +1227,9 @@ impl Event {
                 code,
                 steps,
                 seconds,
+                helpers: _,
+                diary: _,
+                clean: _,
             } => {
                 let failed = matches!(result, Ending::Failed);
                 let code = failed.then(|| code.unwrap_or(Why::Failed));
@@ -1171,6 +1264,7 @@ impl Event {
             | Event::Sessions { .. }
             | Event::Locked
             | Event::Stopping { .. }
+            | Event::Helpers { .. }
             | Event::Dropped
             | Event::Answered { .. }
             | Event::Message { .. }
@@ -1183,6 +1277,7 @@ impl Event {
             | Event::Chat { .. }
             | Event::Choices { .. }
             | Event::Chosen { .. }
+            | Event::MadeAll { .. }
             | Event::State { .. }
             | Event::Seen { .. }
             | Event::KeyAsked { .. }
@@ -1190,6 +1285,7 @@ impl Event {
             | Event::KeyAdded { .. }
             | Event::KeyRefused { .. }
             | Event::KeyNoted { .. }
+            | Event::Answer { .. }
             | Event::Unknown => return None,
         })
     }
@@ -1454,28 +1550,57 @@ pub fn bytes_of(data: &str) -> Option<Vec<u8>> {
     STANDARD.decode(data).ok()
 }
 
+/// A refusal in place of an answer is one.
+fn good(event: Event) -> Result<Event, Refusal> {
+    match event {
+        Event::Error {
+            code,
+            retry_after,
+            run,
+            left,
+            why,
+        } => Err(Refusal::Door {
+            code: code.because(why),
+            retry_after,
+            run,
+            left,
+        }),
+        event => Ok(event),
+    }
+}
+
+/// A request that is answered with the first line: once the door has said it, it is done. What else the door has to say
+/// about it may take seconds, and is not waited for. The line is let go, and the door goes on by itself.
+pub async fn first(settings: &Settings, ask: Ask) -> Result<Event, Refusal> {
+    first_of(settings, ask).await.map(|(event, _)| event)
+}
+
+/// The same, for somebody who does want to hear the rest, but lets nobody wait for it.
+pub async fn first_of(settings: &Settings, ask: Ask) -> Result<(Event, Answer), Refusal> {
+    let answer = async {
+        let mut answer = open(settings, ask).await?;
+        Ok((good(answer.next(SHORT).await?)?, answer))
+    };
+    timeout(SHORT, answer).await.unwrap_or(Err(Refusal::Lost))
+}
+
 /// A short request: everything it answered before its `end`, or why not.
 pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> {
+    once_within(settings, ask, SHORT).await
+}
+
+/// A short request bounded by `wait` end-to-end and per line. Fails closed with [`Refusal::Lost`] when late.
+pub async fn once_within(
+    settings: &Settings,
+    ask: Ask,
+    wait: Duration,
+) -> Result<Vec<Event>, Refusal> {
     let all = async {
         let mut answer = open(settings, ask).await?;
         let mut events = Vec::new();
         loop {
-            match answer.next(SHORT).await? {
+            match good(answer.next(wait).await?)? {
                 Event::End => return Ok(events),
-                Event::Error {
-                    code,
-                    retry_after,
-                    run,
-                    left,
-                    why,
-                } => {
-                    return Err(Refusal::Door {
-                        code: code.because(why),
-                        retry_after,
-                        run,
-                        left,
-                    })
-                }
                 event => events.push(event),
             }
             if answer.lines.read > LONGEST_ANSWER {
@@ -1483,7 +1608,7 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
             }
         }
     };
-    timeout(SHORT, all).await.unwrap_or(Err(Refusal::Lost))
+    timeout(wait, all).await.unwrap_or(Err(Refusal::Lost))
 }
 
 #[derive(Deserialize)]

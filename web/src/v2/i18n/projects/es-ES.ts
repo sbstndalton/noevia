@@ -245,6 +245,7 @@ export const ES_ES_PROJECTS: Record<ProjectsKey, string> = {
   "projects.task.readFailed": "El estado de la tarea no está disponible ahora. Seguirá intentándolo.",
   "projects.task.cancelFailed": "No se pudo cancelar la tarea. Inténtalo de nuevo.",
   "projects.approval.plan": "El plan propuesto",
+  "projects.approval.besidePlan": "Esto no es igual en el plan de arriba:",
   "projects.approval.permission": "Un permiso",
   "projects.approval.asking": "La tarea pide permiso",
   "projects.approval.command": "Comando",

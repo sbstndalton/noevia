@@ -16,8 +16,9 @@
 //!
 //! How: [`drain`] wraps the turn's whole answer (the event stream chat_wire.rs writes, under the gate's lease that
 //! chat_admission.rs holds) and polls it from a task of its own, forwarding each frame while the client reads.
-//! When the client of a kept turn goes, the task goes on reading and dropping frames, so the lease, the wire and the
-//! native turn see nothing change and the turn ends as it would have. Only at a card is the answer let go
+//! When the client of a kept turn goes (or stops taking frames for [`CLIENT_SEND_WAIT`] once its buffer is full), the
+//! task goes on reading and dropping frames, so the lease, the wire and the native turn see nothing change and the
+//! turn ends as it would have. Only at a card is the answer let go
 //! ([`Detach::let_go`], #2968): the gate gets its lease back, and the card stays open for its own 5 minutes, so the
 //! reloaded page or another tab can answer it, as for a client that left without asking to be detached. A turn not yet
 //! kept when its client goes (core still preparing), or one core keeps for itself ([`Detach::disown`]), ends with
@@ -77,6 +78,11 @@ const EARLY_STOP_TTL: Duration = Duration::from_secs(120);
 const STOP_SAVE_WAIT: Duration = Duration::from_secs(4);
 /// Frames held for a client that is still there but slow (the wire's own queue is behind this one).
 const CLIENT_FRAMES: usize = 16;
+/// How long a kept turn (or one stopped after `done`) waits for a frame to be taken from the
+/// `CLIENT_FRAMES` buffer once it is full (buffer drain, not bytes reaching the phone). Long enough
+/// for a momentary pause or retransmit backoff, short enough to let go of a stalled client so the
+/// turn drains, saves, and frees the model promptly.
+const CLIENT_SEND_WAIT: Duration = Duration::from_secs(15);
 /// A Stop request's body: `{"chatId": "...", "turn": "..."}`.
 const STOP_BODY_LIMIT: usize = 4096;
 
@@ -632,19 +638,51 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
         let Some(frame) = frame else { break };
         let mut lost = false;
         if let Some(c) = &client {
-            // The frame is sent whole whatever else changes (the turn kept or disowned meanwhile); only a Stop while
-            // the client is slow lets it go with the answer.
-            let send = c.send(frame);
-            tokio::pin!(send);
-            loop {
-                tokio::select! {
-                    sent = &mut send => {
-                        lost = sent.is_err();
-                        break;
-                    }
-                    _ = state.changed() => {
-                        if *state.borrow_and_update() == State::Stopped && !d.done() {
-                            break;
+            match c.try_send(frame) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    lost = true;
+                }
+                Err(mpsc::error::TrySendError::Full(frame)) => {
+                    let cur = *state.borrow_and_update();
+                    if cur != State::Stopped || d.done() {
+                        let bound =
+                            |s: State| s == State::Kept || (s == State::Stopped && d.done());
+                        // The frame is sent whole whatever else changes (the turn kept or disowned
+                        // meanwhile); a Stop before `done` lets it go with the answer, and a kept
+                        // turn (or one stopped after `done`) lets go of a client that does not
+                        // take a frame from `CLIENT_FRAMES` within `CLIENT_SEND_WAIT` so the turn
+                        // keeps draining and frees the model.
+                        let send = c.send(frame);
+                        tokio::pin!(send);
+                        let mut stall =
+                            bound(cur).then(|| Box::pin(tokio::time::sleep(CLIENT_SEND_WAIT)));
+                        loop {
+                            tokio::select! {
+                                sent = &mut send => {
+                                    lost = sent.is_err();
+                                    break;
+                                }
+                                () = wait_stall(stall.as_mut()) => {
+                                    lost = true;
+                                    break;
+                                }
+                                _ = state.changed() => {
+                                    let next = *state.borrow_and_update();
+                                    if next == State::Stopped && !d.done() {
+                                        break;
+                                    }
+                                    if bound(next) {
+                                        if stall.is_none() {
+                                            stall = Some(Box::pin(tokio::time::sleep(
+                                                CLIENT_SEND_WAIT,
+                                            )));
+                                        }
+                                    } else {
+                                        stall = None;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -669,6 +707,14 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
     drop(d);
     if let Some(mut save) = save {
         let _ = save.wait_for(Option::is_some).await;
+    }
+}
+
+/// Resolves once a stalled kept client's send wait runs out (never when there is no bound).
+async fn wait_stall(stall: Option<&mut Pin<Box<tokio::time::Sleep>>>) {
+    match stall {
+        Some(sleep) => sleep.as_mut().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1225,5 +1271,253 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(1), idle())
             .await
             .unwrap();
+    }
+
+    async fn yield_all() {
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// A kept turn whose client stops reading without closing the connection lets go of the client
+    /// after a bounded wait, keeps draining the answer to EOF, and releases the upstream body.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_kept_client_is_let_go_and_the_turn_keeps_draining() {
+        let d = kept_turn("qa-user-stall", "qa-chat-stall");
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        let mut client = res.into_body();
+        feed.send(Bytes::from_static(b"first\n")).unwrap();
+        let first = client.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first, Bytes::from_static(b"first\n"));
+
+        // Stop reading without dropping `client`, and overflow the channel so `send` blocks.
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+
+        assert!(
+            tokio::time::timeout(Duration::from_secs(20), d.client_gone())
+                .await
+                .is_ok(),
+            "stalled kept client must be dropped within 20 s"
+        );
+        assert!(d.is_client_gone());
+        assert!(
+            !dropped.load(Ordering::SeqCst),
+            "upstream answer must keep draining after the stalled client is dropped"
+        );
+        assert!(feed.send(Bytes::from_static(b"after-drop\n")).is_ok());
+
+        // The client sees clean EOF after whatever frames were already buffered.
+        let mut buffered = 0;
+        let mut closed = false;
+        while let Ok(next) = tokio::time::timeout(Duration::from_secs(1), client.frame()).await {
+            let Some(frame) = next else {
+                closed = true;
+                break;
+            };
+            assert!(frame.is_ok());
+            buffered += 1;
+        }
+        assert!(
+            closed,
+            "client body must close after dropping stalled client"
+        );
+        assert_eq!(buffered, CLIENT_FRAMES);
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        // Closing upstream reaches EOF only because the drain is still polling `body`.
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    /// A kept client that pauses briefly between reads must not be dropped.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_but_reading_kept_client_is_not_dropped() {
+        let d = kept_turn("qa-user-slow-ok", "qa-chat-slow-ok");
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        let mut client = res.into_body();
+        let total = CLIENT_FRAMES + 4;
+        for i in 0..total {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        drop(feed);
+
+        let mut got = Vec::new();
+        for _ in 0..total {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert!(!d.is_client_gone(), "slow-but-reading client was dropped");
+            let data = client.frame().await.unwrap().unwrap().into_data().unwrap();
+            got.extend_from_slice(&data);
+        }
+        assert!(client.frame().await.is_none());
+        let want: String = (0..total).map(|i| format!("{i}\n")).collect();
+        assert_eq!(got, want.as_bytes());
+        assert!(!d.is_client_gone());
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    /// Non-kept turns (still pending or disowned) keep blocking on a slow client as before.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_non_kept_client_waits_as_before() {
+        for disown in [false, true] {
+            let chat = if disown {
+                "qa-chat-slow-disowned"
+            } else {
+                "qa-chat-slow-pending"
+            };
+            let d = Detach::start(
+                "qa-user-slow-nonkept",
+                format!(r#"{{"chatId":"{chat}"}}"#).as_bytes(),
+            )
+            .unwrap();
+            if disown {
+                assert!(d.disown());
+            }
+            let (res, feed, dropped) = scripted();
+            let res = drain(res, Arc::clone(&d), not_done());
+            let total = CLIENT_FRAMES + 4;
+            for i in 0..total {
+                feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+            }
+            yield_all().await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            assert!(!d.is_client_gone());
+            assert!(!dropped.load(Ordering::SeqCst));
+
+            drop(feed);
+            let body = res.into_body().collect().await.unwrap().to_bytes();
+            let want: String = (0..total).map(|i| format!("{i}\n")).collect();
+            assert_eq!(body, Bytes::from(want));
+            settle().await;
+            assert!(dropped.load(Ordering::SeqCst));
+        }
+    }
+
+    /// A turn that becomes kept while blocked sending to a stalled client arms the wait and drops it.
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_turn_that_becomes_kept_while_stalled_lets_go_of_the_client() {
+        let d = Detach::start("qa-user-late-keep", br#"{"chatId":"qa-chat-late-keep"}"#).unwrap();
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        let _client = res.into_body();
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert!(!d.is_client_gone());
+
+        assert!(d.keep());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(20), d.client_gone())
+                .await
+                .is_ok(),
+            "client stalled after turn became kept must be dropped within 20 s"
+        );
+        assert!(d.is_client_gone());
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    /// A Stop racing the turn's `done` leaves `State::Stopped` with `d.done()` true; the drain
+    /// still must bound the stalled send both on entry and across `state.changed()`.
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_after_done_stalled_client_is_let_go_and_keeps_draining() {
+        // Case 1: entering `Full` already in `State::Stopped` with `d.done()` true.
+        let d = kept_turn("qa-user-stop-done-a", "qa-chat-stop-done-a");
+        let completed = not_done();
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), Arc::clone(&completed));
+        let _client = res.into_body();
+        completed.store(true, Ordering::SeqCst);
+        d.state.send_replace(State::Stopped);
+        yield_all().await;
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(20), d.client_gone())
+                .await
+                .is_ok(),
+            "stalled client after Stopped+done must be dropped within 20 s"
+        );
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+
+        // Case 2: blocked as `Kept` with the timer running when `Stopped+done` arrives.
+        let d = kept_turn("qa-user-stop-done-b", "qa-chat-stop-done-b");
+        let completed = not_done();
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), Arc::clone(&completed));
+        let _client = res.into_body();
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!d.is_client_gone());
+        completed.store(true, Ordering::SeqCst);
+        d.state.send_replace(State::Stopped);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(14), d.client_gone())
+                .await
+                .is_ok(),
+            "Stopped+done during send must keep the running timer instead of clearing it"
+        );
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    /// A Stop before `done` while blocked sending with the stall timer running ends the turn at
+    /// once instead of waiting for the timer.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_while_blocked_with_timer_running_ends_at_once() {
+        let d = kept_turn("qa-user-stop-blocked", "qa-chat-stop-blocked");
+        let (res, feed, dropped) = scripted();
+        let (tx, mut client) = mpsc::channel(CLIENT_FRAMES);
+        DRAINS.fetch_add(1, Ordering::SeqCst);
+        let draining = tokio::spawn(run(res.into_body(), tx, Arc::clone(&d), not_done()));
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        let at_stop = tokio::time::Instant::now();
+        assert!(stop("qa-user-stop-blocked", "qa-chat-stop-blocked", None).stopped);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+        assert!(
+            at_stop.elapsed() < Duration::from_secs(5),
+            "Stop must not wait for the 15 s stall timer"
+        );
+        let mut closed = false;
+        while let Ok(next) = tokio::time::timeout(Duration::from_secs(1), client.recv()).await {
+            if next.is_none() {
+                closed = true;
+                break;
+            }
+        }
+        assert!(closed, "client channel must close after Stop");
+        d.saved(true);
+        tokio::time::timeout(Duration::from_secs(5), draining)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(feed);
     }
 }
