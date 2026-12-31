@@ -216,23 +216,31 @@ async function startAndCloseEarly(d, world, t, question) {
 test('S1.1 after early close, Stop with save: failed leaves "Part 1." stopped with no keptRunning on page or saved copy', async (t) => {
   const world = createWorld();
   world.opts.stopSave = 'failed';
-  await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
-    const h = await startAndCloseEarly(d, world, t, 'Stop failed question');
-    const postsBefore = world.savedPosts.length;
-    await d.act(async () => { h.chat.stop(); });
-    await d.waitFor(() => h.chat.streaming === false, { what: 'wait ended after Stop save: failed', timeout: 10000 });
-    const end = h.chat.messages.at(-1);
-    assert.equal(end?.content, 'Part 1.');
-    assert.equal(end?.stopped, true, 'marked stopped');
-    assert.equal(end?.error ?? false, false, 'not failed');
-    assert.equal(end?.keptRunning ?? false, false, 'no keptRunning on page');
-    assert.equal(end?.processingStatus ?? null, null, 'no processingStatus on page');
-    await d.waitFor(() => world.savedPosts.length > postsBefore, { what: 'saved copy persisted', timeout: 5000 });
-    const savedLast = world.savedPosts.at(-1).at(-1);
-    assert.equal(savedLast?.content, 'Part 1.');
-    assert.equal(savedLast?.stopped, true, 'saved copy marked stopped');
-    assert.equal(savedLast?.keptRunning ?? false, false, 'no keptRunning in saved copy');
-  });
+  const realNow = Date.now;
+  try {
+    await withDom(server, { hash: `#/chat/${CHAT}`, handler: world.handler }, async (d) => {
+      const h = await startAndCloseEarly(d, world, t, 'Stop failed question');
+      const postsBefore = world.savedPosts.length;
+      await d.act(async () => { h.chat.stop(); });
+      await d.settle(200);
+      // markKeptEnded sets endedAt and unsaved; giveUp() runs after KEPT_ENDED_WAIT_MS (30 s).
+      Date.now = () => realNow() + 31_000;
+      await d.waitFor(() => h.chat.streaming === false, { what: 'wait ended after Stop save: failed', timeout: 10000 });
+      const end = h.chat.messages.at(-1);
+      assert.equal(end?.content, 'Part 1.');
+      assert.equal(end?.stopped, true, 'marked stopped');
+      assert.equal(end?.error ?? false, false, 'not failed');
+      assert.equal(end?.keptRunning ?? false, false, 'no keptRunning on page');
+      assert.equal(end?.processingStatus ?? null, null, 'no processingStatus on page');
+      await d.waitFor(() => world.savedPosts.length > postsBefore, { what: 'saved copy persisted', timeout: 5000 });
+      const savedLast = world.savedPosts.at(-1).at(-1);
+      assert.equal(savedLast?.content, 'Part 1.');
+      assert.equal(savedLast?.stopped, true, 'saved copy marked stopped');
+      assert.equal(savedLast?.keptRunning ?? false, false, 'no keptRunning in saved copy');
+    });
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 test('S1.2 after early close, Stop with nothing saved: 31 s later it is stopped, not failed', async (t) => {
