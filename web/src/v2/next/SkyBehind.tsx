@@ -51,6 +51,8 @@ export function skyParts(el: HTMLElement): { scroll: HTMLElement | null; stage: 
 }
 
 export interface SkyWatchDeps {
+  /** Where glass can stand that isn't in the page. */
+  root?: HTMLElement;
   words: Words;
   measureWords: (words: Words, el: HTMLElement, sc: HTMLElement, x: number, y: number) => boolean;
   ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null;
@@ -118,6 +120,9 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   const both = () => { syncTargets(); deps.place(); again(); };
 
   const changes = new MutationObserver(again);
+  // The phone's sheet and the side bar stand beside the page, not in it.
+  const outside = deps.root && deps.root !== el ? new MutationObserver(glassSoon) : null;
+  outside?.observe(deps.root!, { subtree: true, attributes: true, attributeFilter: ['data-sky-glass', 'data-sky-sheet'] });
   changes.observe(el, {
     subtree: true,
     childList: true,
@@ -143,6 +148,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   return () => {
     sizes.disconnect();
     changes.disconnect();
+    outside?.disconnect();
     if (asked) cancelAnimationFrame(asked);
     if (glassAsked) cancelAnimationFrame(glassAsked);
     el.removeEventListener('scroll', scrolls, { capture: true });
@@ -224,6 +230,7 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
     if (!g || typeof ResizeObserver === 'undefined') return undefined;
     const { el } = g;
     const unwatch = watchSky(el, {
+      root: g.root,
       words,
       measureWords: (w, page, sc, ox, oy) => measure(w, page, sc, ox, oy, g.root),
       ground: () => it.current?.ground() ?? null,

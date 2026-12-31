@@ -116,7 +116,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     changes.observe(el, { subtree: true, childList: true, characterData: true });
     // On /next the phone sheet and desktop side bar live on g.root outside .nt: watch g.root for glass changes without re-measuring talk words.
     const glassChanges = g.root !== el ? new MutationObserver(glassSoon) : null;
-    glassChanges?.observe(g.root, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sky-glass', 'data-open'] });
+    glassChanges?.observe(g.root, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-sky-glass', 'data-sky-sheet', 'data-open'] });
     const scrolls = () => { went.current = performance.now(); it.current?.over(); ends(); glassSoon(); if (owed.current) look.current(); if (Math.abs(scroll.scrollTop - from) > scroll.clientHeight / 2) again(); };
     // His finger moves the dots where there is nothing but ground. The page only listens: nothing is held back, no press is made of it, and scrolling and zooming go on as ever.
     // Never while her question stands, in the fade at the top, or while he writes with the keyboard open.

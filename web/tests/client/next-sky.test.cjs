@@ -318,6 +318,76 @@ test('through() draws soft frost stamps behind glass and halo rounds merged head
   }
 });
 
+test('behind the phone\'s open sheet every dot is a little soft and none is brighter for it, lights too, and 2,400 as ever; closed, all is as before', () => {
+  const softCanvas = () => {
+    const c = { style: {}, paint: '' };
+    const grad = { addColorStop() {} };
+    const p = {
+      setTransform() {},
+      clearRect() {},
+      beginPath() {},
+      arc() {},
+      createRadialGradient: () => grad,
+      fillRect(x, y, w) { made.drawn.push({ paint: p.fillStyle, x: x + w / 2, y: y + w / 2, s: w, a: p.globalAlpha }); },
+      rect(x, y, w) { made.stroke.push({ paint: 'quiet', x: x + w / 2, y: y + w / 2, s: w / 0.89, a: p.globalAlpha }); },
+      fill() { c.paint = p.fillStyle; for (const d of made.stroke.splice(0)) made.drawn.push({ ...d, paint: p.fillStyle, a: p.globalAlpha }); },
+      drawImage(stamp, x, y, s) { made.drawn.push({ stamp, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); },
+      globalAlpha: 1,
+      fillStyle: '',
+    };
+    c.getContext = () => p;
+    return c;
+  };
+  const prevCreate = global.document.createElement;
+  global.document.createElement = softCanvas;
+  try {
+    const e = new engine.NoeviaDots({ back: softCanvas() });
+    e.words = new words.Words(() => 0);
+    e.concept = true;
+    e.glow = 0.8;
+    e.paint({
+      ink: '#f0efec',
+      accent: '#df7b90',
+      dust: '#c3c2b7',
+      yellow: '#e0b25c',
+      green: '#6cc08b',
+      flow: Array.from({ length: 12 }, () => '#e0b25c'),
+      greenFlow: Array.from({ length: 12 }, () => '#6cc08b'),
+    });
+    e.place(390, 844, { x: 0, y: 0, w: 390, h: 329 }, 844);
+    e.tasks([{ id: 'n1', state: 'needs' }]);
+    let now = 2000; const look = () => { let last = []; for (let i = 0; i < 90; i++) { now += 16.7; const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now); if (made.drawn.length) last = made.drawn; } return last; };
+    e.show(parts.PICTURES.planet); look(); look(); const before = look(), most = Math.max(...before.map((d) => d.a)), halo = (d) => d.s > 40;
+    e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); const under = look();
+    assert.equal(under.length, engine.COUNT, 'one stamp for each dot, no light round a light and none in one stroke'); const soft = new Set(e.frost); assert.ok(under.every((d) => soft.has(d.stamp)), 'all of them soft');
+    assert.ok(under.every((d) => d.a <= most && d.s >= 4 && d.s <= 16), JSON.stringify([Math.max(...under.map((d) => d.a)), Math.max(...under.map((d) => d.s))])); assert.ok(under.some((d) => d.stamp === e.frost[2]), 'the yellow light is still yellow');
+    // Asleep or nobody can tell: one drawing is asked for all the same, both ways.
+    e.still = true; look(); e.through([]); assert.ok(made.raf, 'it draws once when the sheet goes'); const after = look(); assert.ok(after.some(halo) && after.some((d) => !soft.has(d.stamp))); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.ok(made.raf, 'and once when it comes'); assert.equal(look().length, engine.COUNT);
+    e.softOff = true; e.through([]); look(); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.equal(look().filter((d) => soft.has(d.stamp)).length, 0, 'a slow device draws them as ever: the canvas is dim by itself');
+    assert.equal(e.check().min, engine.COUNT); assert.equal(e.check().max, engine.COUNT);
+  } finally {
+    global.document.createElement = prevCreate;
+  }
+});
+
+test('the sheet stands beside the page, and is seen all the same, wherever it is on its way; the dimming is on the canvas, not in a filter', async () => {
+  const { collectGlass } = await server.ssrLoadModule('/src/v2/lib/dots/glass.ts');
+  const mk = (left, attrs) => ({ getAttribute: (n) => attrs[n] ?? null, closest: () => null, getBoundingClientRect: () => ({ left, top: 0, width: 390, height: 844, right: left + 390, bottom: 844 }) });
+  const bar = mk(0, { 'data-sky-glass': 'thick' }), sheet = mk(-394, { 'data-sky-glass': 'thick', 'data-sky-sheet': '' }), of = (list) => collectGlass({ querySelectorAll: () => list }, 0, 0, 0, 844);
+  assert.equal(of([bar]).length, 1); assert.ok(!of([bar])[0].sheet); const [all, ...more] = of([bar, sheet]); assert.equal(more.length, 0, 'nothing else is glass'); assert.ok(all.sheet && !all.thick && all.x < 0 && all.x + all.w > 2000);
+  const was = [global.ResizeObserver, global.MutationObserver, global.requestAnimationFrame, global.cancelAnimationFrame], seen = [], rafs = [];
+  global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }; global.MutationObserver = class { constructor(f) { this.f = f; } observe(at, how) { seen.push({ at, how, f: this.f, it: this }); } disconnect() { this.gone = true; } }; global.requestAnimationFrame = (f) => rafs.push(f); global.cancelAnimationFrame = () => {};
+  try {
+    const el = { querySelectorAll: () => [], addEventListener() {}, removeEventListener() {} }, root = {}; let glass = 0, words = 0;
+    const stop = skyBehind.watchSky(el, { root, words: null, measureWords: () => { words += 1; return false; }, ground: () => ({ el, x: 0, y: 0, width: 390, height: 844 }), place() {}, over() {}, onGlass: () => { glass += 1; }, onScrollAt() {} });
+    while (rafs.length) rafs.shift()(); const from = [glass, words], out = seen.find((s) => s.at === root); assert.ok(out.how.subtree && out.how.attributeFilter.includes('data-sky-sheet') && out.how.attributeFilter.includes('data-sky-glass'));
+    out.f(); out.f(); while (rafs.length) rafs.shift()(); assert.deepEqual([glass, words], [from[0] + 1, from[1]], 'once for each frame, and no word is measured for it'); stop(); assert.ok(out.it.gone);
+  } finally { [global.ResizeObserver, global.MutationObserver, global.requestAnimationFrame, global.cancelAnimationFrame] = was; }
+  assert.match(read('next/SkyBehind.tsx'), /watchSky\(el, \{\n\s*root: g\.root,/); assert.match(read('surfaces/NovieDots.tsx'), /attributeFilter: \['data-sky-glass', 'data-sky-sheet', 'data-open'\]/); assert.match(read('next/HerMenu.tsx'), /data-sky-sheet=\{menu\.open \? '' : undefined\}/);
+  assert.match(read('next/side/side.css'), /:is\(:has\(\.nx-menu\[data-next-menu\]\[data-open="true"\]\), \[data-menu-drag\]\) > \[data-sky-canvas\]:not\(\[data-leaving\]\) \{\n {2}opacity: var\(--nx-side-dot-dim\);/);
+  assert.match(read('tokens.css'), /& \.nx-menu\[data-next-menu\] > \.nx-menu-panel \{ -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
+});
+
 test('concept slow-device ladder steps: softness off, then 3 -> 2 points, then 30 -> 15 fps sky', () => {
   const prevDpr = global.window.devicePixelRatio;
   global.window.devicePixelRatio = 3;
