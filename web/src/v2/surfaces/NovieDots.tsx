@@ -74,7 +74,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       // For two frames: the page puts his place right by itself meanwhile, more than once.
       const mine = reads.current; if (mine) requestAnimationFrame(() => { requestAnimationFrame(() => { mine.due = false; mine.at = scroll.scrollTop; }); });
       // It comes back by itself, two seconds later: nobody else puts the talk right then, at its end neither.
-      if (!first && is > was) scroll.scrollTop = to;
+      if (!first && is > was) { const same = Math.abs(scroll.scrollTop - to) < 1; scroll.scrollTop = to; if (same) scroll.dispatchEvent(new Event('scroll')); }
     };
     window.clearTimeout(timer.current);
     // Her question comes while he reads at the very top: the words stay under his finger, and the free top goes once it is out of view. Everywhere else its going moves nothing.

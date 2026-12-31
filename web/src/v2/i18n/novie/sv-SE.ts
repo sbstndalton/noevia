@@ -457,4 +457,5 @@ export const SV_SE_NOVIE: Record<NovieKey, string> = {
   "novie.card.drawing.diagram": "Ritar en skiss…",
   "novie.card.bad": "Det här kortet kunde inte visas.",
   "novie.card.localOnly": "Markeringar stannar bara på den här enheten. Be Novie om en delad lista om ni ska hålla den tillsammans.",
+  "novie.screenCard.label": "Novies skärm (endast visning)",
 };

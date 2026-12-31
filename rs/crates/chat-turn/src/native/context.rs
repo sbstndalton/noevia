@@ -158,7 +158,17 @@ impl<H: Host> Turn<'_, H> {
                     preserved,
                     prefix_digest: context_fit::fingerprint(&JValue::Arr(p.messages.clone())),
                 };
-                let _ = host.save_compaction_checkpoint(id, &cp).await;
+                if let Err(err) = host.save_compaction_checkpoint(id, &cp).await {
+                    host.audit(
+                        "compaction_checkpoint_failed",
+                        &js::obj([
+                            ("contextId", js::s(id)),
+                            ("reason", js::s(cp.reason.clone())),
+                            ("error", js::s(err.clone())),
+                        ]),
+                    );
+                    return Err(self.fail(&format!("Could not save compaction checkpoint: {err}")));
+                }
             }
         }
         let summarize = |summary: String, older: Vec<JValue>, max_tokens: u64| {
