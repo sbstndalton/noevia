@@ -2514,20 +2514,14 @@ fn read_upstream_http_response(stream: &mut TcpStream) -> Result<UpstreamHttpRes
                     is_chunked = true;
                 }
             }
-            "content-type" => {
-                if is_safe_header_value(val, 256) {
-                    content_type = Some(val.to_owned());
-                }
+            "content-type" if is_safe_header_value(val, 256) => {
+                content_type = Some(val.to_owned());
             }
-            "mcp-session-id" => {
-                if is_safe_session_id(val) {
-                    mcp_session_id = Some(val.to_owned());
-                }
+            "mcp-session-id" if is_safe_session_id(val) => {
+                mcp_session_id = Some(val.to_owned());
             }
-            "mcp-protocol-version" => {
-                if is_safe_header_value(val, 32) {
-                    mcp_protocol_version = Some(val.to_owned());
-                }
+            "mcp-protocol-version" if is_safe_header_value(val, 32) => {
+                mcp_protocol_version = Some(val.to_owned());
             }
             _ => {}
         }
