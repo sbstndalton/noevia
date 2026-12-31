@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, bad_type: 415, pdf_not_yet: 415, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
+const STATUS = { bad_request: 400, too_large: 413, bad_type: 415, pdf_not_yet: 415, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
 /** What the stub's account signs in to Noevia with (v2-stub-server.cjs): the front refuses it for Novie. */
 const NOEVIAS = 'qa-v2-password';
 
@@ -146,6 +146,11 @@ module.exports = (on, port, hears = false) => {
       const lines = await all({ do: 'history', pass, limit: Number(query.get('limit') || 50), ...(query.get('before') ? { before: query.get('before') } : {}) });
       if (lines[0].event === 'error') { refuse(lines[0]); return; }
       said(200, { messages: lines.filter((l) => l.event === 'message').map(({ event, ...m }) => m), older: lines.find((l) => l.event === 'page').older });
+      return;
+    }
+    if (route === 'GET /choices' || route === 'POST /choose') {
+      if (!pass) { locked(); return; }
+      await one({ do: route === 'GET /choices' ? 'choices' : 'choose', pass, ...(route === 'GET /choices' ? {} : b) }, (x) => said(200, { thinking: x.thinking ?? null }));
       return;
     }
     if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }

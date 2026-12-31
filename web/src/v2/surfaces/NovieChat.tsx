@@ -24,6 +24,7 @@ import { hourOf, questionOf, tooLongForNow, useNovieTab, type Card, type Code, t
 import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
+import { LevelButton } from './NovieLevel';
 import { NovieRichText } from './NovieCards';
 import { NovieScreenCard } from './NovieScreenCard';
 import { workspaceHash } from '../data/workspaces';
@@ -1035,6 +1036,7 @@ export function Box({ state, tab, covered = false, waits: list, sends, deps, awa
         <div className="comp-row">
           {/* One group: what she may do and how long she thinks get their places before it (feat/novie-choices). */}
           {next ? <ChatBoxEnd hearing={{ may: mayHear, at, start: () => void hearing.start(), finish: () => void hearing.finish() }} answering={answering} ready={something && ready} /> : <div className="nt-acts">
+          <LevelButton level={tab.level} answering={answering} />
           {live && !live.lost && <button type="button" className="send stop" data-novie-stop="" aria-label={t(live.stopping ? 'novie.stopping' : 'novie.stop')} disabled={!live.run || live.stopping} onClick={() => void tab.stop()}><Square className="i s fill-current" strokeWidth={2} /></button>}
           {now && !long && <button type="button" className="nt-send-now" data-novie-tell="" onClick={() => { sends?.(); void tab.tellNow(); }}>{t('novie.send.now')}</button>}
           {waits ? <button type="submit" className="nt-send-later" data-novie-send="later" disabled={!ready}>{t('novie.send.later')}</button>

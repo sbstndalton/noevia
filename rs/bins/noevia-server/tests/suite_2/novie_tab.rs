@@ -2235,7 +2235,7 @@ async fn an_older_door_and_a_newer_one_both_work() {
     // What she does is only in the answer itself.
     let status = him.get("/status").await.json();
     let keys: Vec<&String> = status.as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 20, "{keys:?}");
+    assert_eq!(keys.len(), 21, "{keys:?}");
 
     door.set(json!({"older": true}));
     let older = him.say("#tool What's my lemon tree called?").await;
@@ -2253,6 +2253,71 @@ async fn an_older_door_and_a_newer_one_both_work() {
         (&reply["code"], &reply["text"]),
         (&json!("failed"), &json!("I was about to say"))
     );
+}
+
+/// How much she thinks: what the door says is set, only what it offers, and nothing else of hers.
+#[tokio::test]
+async fn he_sets_how_much_she_thinks() {
+    let (_data, door, him) = tab().await;
+    let thinking = |now: &str| json!({"thinking": {"now": now, "list": ["off", "low", "high"], "holds": "talk", "rereads": true}});
+    // The made-up door also says which model it is; that goes nowhere.
+    assert_eq!(him.get("/choices").await.json(), thinking("low"));
+    assert_eq!(him.get("/status").await.json()["choice"], 0);
+    let chosen = him.post("/choose", json!({"thinking": "high"})).await;
+    assert_eq!(chosen.json(), thinking("high"));
+    assert_eq!(him.get("/choices").await.json(), thinking("high"));
+    assert_eq!(him.get("/status").await.json()["choice"], 1);
+
+    // The list is the door's, and it can have changed since the page was drawn.
+    door.set(json!({"levels": ["off", "low"], "thinking": "low"}));
+    assert_eq!(
+        code(&him.post("/choose", json!({"thinking": "high"})).await),
+        (409, "not_offered".into())
+    );
+    assert_eq!(him.get("/choices").await.json()["thinking"]["now"], "low");
+
+    let heard = door.heard().len();
+    for bad in [
+        json!({}),
+        json!({"thinking": ""}),
+        json!({"thinking": "a b"}),
+        json!({"thinking": 1}),
+        json!({"model": "made-up-model"}),
+        json!({"permissions": "own_free"}),
+        json!({"thinking": "low", "model": "made-up-model"}),
+        json!({"thinking": "low", "permissions": "own_free"}),
+    ] {
+        let said = him.post("/choose", bad.clone()).await;
+        assert_eq!(code(&said), (400, "bad_request".into()), "{bad}");
+    }
+    let locked = Him::new(him.at);
+    assert_eq!(code(&locked.get("/choices").await), (423, "locked".into()));
+    assert_eq!(
+        code(&locked.post("/choose", json!({"thinking": "low"})).await),
+        (423, "locked".into())
+    );
+    assert_eq!(door.heard().len(), heard, "none of it reached the door");
+
+    // Another level is set than the one he chose: the page is told what is set.
+    door.set(json!({"falsely": {"chosen": "off"}}));
+    let other = him.post("/choose", json!({"thinking": "low"})).await.json();
+    assert_eq!(other["thinking"]["now"], "off");
+    door.set(json!({"falsely": null}));
+    // Doors from before this have none of it, and the talk goes on.
+    for older in [
+        json!("choices"),
+        json!("waiting"),
+        json!("days"),
+        json!(true),
+    ] {
+        door.set(json!({"older": older}));
+        assert_eq!(
+            code(&him.get("/choices").await),
+            (400, "bad_request".into())
+        );
+        assert!(him.get("/status").await.json().get("choice").is_none());
+        assert_eq!(names(&him.say("hi").await).last(), Some(&"end"));
+    }
 }
 
 /// Her pictures come back as pictures and as nothing else, to him alone, and never through a side door.

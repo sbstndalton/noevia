@@ -30,6 +30,9 @@
   "surfaces/NovieChat.tsx": {
    "place": "Chat"
   },
+  "surfaces/NovieLevel.tsx": {
+   "place": "Chat"
+  },
   "surfaces/NovieLog.tsx": {
    "place": "Chat"
   },
