@@ -386,7 +386,7 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
     // What she writes first and is longer than the view is met at its beginning, once: at its end he would not see how it begins. With several, at the first he hasn't seen.
     const all = last?.kind === 'said' && last.began && unread.includes(last.id) && metFirst.current !== last.id ? [...el.querySelectorAll<HTMLElement>('[data-novie-began]')] : [];
     const hers = all.find((x) => unread.includes(x.dataset.line!)), end = all.at(-1);
-    if (hers && end && atEnd.current && !justSent && end.offsetTop + end.offsetHeight - hers.offsetTop > el.clientHeight - (parseFloat(getComputedStyle(el).paddingBottom) || 0) - 24) {
+    if (hers && end && atEnd.current && !justSent && end.offsetTop + end.offsetHeight - hers.offsetTop > el.clientHeight - (parseFloat(getComputedStyle(el).scrollPaddingBottom) || 0) - 24) {
       metFirst.current = last!.id;
       el.scrollTop = hers.offsetTop - 24;
       atEnd.current = false;

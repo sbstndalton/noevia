@@ -5,7 +5,7 @@ html[data-front="next"] .nt { position: relative; isolation: isolate; background
 /* In the next front end her state stands in the header: an empty .nt-sky must not push the talk 40 px below --start. */
 html[data-front="next"] .nt > .nt-sky:empty { min-height: 0 }
 /* #page: 680 px of words on a phone, 720 on a computer; they begin over the lowest quarter of the picture (--start), also while she asks, so nothing jumps. */
-html[data-front="next"] .nt > .nt-scroll > .nt-col { gap: 14px; max-width: none; padding: var(--start, 14px) max(16px, calc((100% - 680px) / 2)) 16px; font-size: 1rem; line-height: 1.45 }
+html[data-front="next"] .nt > .nt-scroll > .nt-col { gap: 14px; max-width: none; padding: var(--start, 14px) max(16px, calc((100% - 680px) / 2)) calc(16px + var(--bar-bottom, 0px) + var(--foot-h, 0px)); font-size: 1rem; line-height: 1.45 }
 @media (min-width: 900px) { html[data-front="next"] .nt > .nt-scroll > .nt-col { padding-inline: max(24px, calc((100% - 720px) / 2)) } }
 html[data-front="next"] .nt-col > :first-child { margin-top: 0 }
 /* What scrolls fades in under the header and out before the box ends: that is the frame's (next/frame.css, data-sky-scroll). While she asks for a permission the talk ends above the panel, and its last words above the fade. */
