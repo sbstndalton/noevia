@@ -318,6 +318,76 @@ test('through() draws soft frost stamps behind glass and halo rounds merged head
   }
 });
 
+test('behind the phone\'s open sheet every dot is a little soft and none is brighter for it, lights too, and 2,400 as ever; closed, all is as before', () => {
+  const softCanvas = () => {
+    const c = { style: {}, paint: '' };
+    const grad = { addColorStop() {} };
+    const p = {
+      setTransform() {},
+      clearRect() {},
+      beginPath() {},
+      arc() {},
+      createRadialGradient: () => grad,
+      fillRect(x, y, w) { made.drawn.push({ paint: p.fillStyle, x: x + w / 2, y: y + w / 2, s: w, a: p.globalAlpha }); },
+      rect(x, y, w) { made.stroke.push({ paint: 'quiet', x: x + w / 2, y: y + w / 2, s: w / 0.89, a: p.globalAlpha }); },
+      fill() { c.paint = p.fillStyle; for (const d of made.stroke.splice(0)) made.drawn.push({ ...d, paint: p.fillStyle, a: p.globalAlpha }); },
+      drawImage(stamp, x, y, s) { made.drawn.push({ stamp, x: x + s / 2, y: y + s / 2, s, a: p.globalAlpha }); },
+      globalAlpha: 1,
+      fillStyle: '',
+    };
+    c.getContext = () => p;
+    return c;
+  };
+  const prevCreate = global.document.createElement;
+  global.document.createElement = softCanvas;
+  try {
+    const e = new engine.NoeviaDots({ back: softCanvas() });
+    e.words = new words.Words(() => 0);
+    e.concept = true;
+    e.glow = 0.8;
+    e.paint({
+      ink: '#f0efec',
+      accent: '#df7b90',
+      dust: '#c3c2b7',
+      yellow: '#e0b25c',
+      green: '#6cc08b',
+      flow: Array.from({ length: 12 }, () => '#e0b25c'),
+      greenFlow: Array.from({ length: 12 }, () => '#6cc08b'),
+    });
+    e.place(390, 844, { x: 0, y: 0, w: 390, h: 329 }, 844);
+    e.tasks([{ id: 'n1', state: 'needs' }]);
+    let now = 2000; const look = () => { let last = []; for (let i = 0; i < 90; i++) { now += 16.7; const f = made.raf; made.raf = null; if (!f) break; made.drawn = []; f(now); if (made.drawn.length) last = made.drawn; } return last; };
+    e.show(parts.PICTURES.planet); look(); look(); const before = look(), most = Math.max(...before.map((d) => d.a)), halo = (d) => d.s > 40;
+    e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); const under = look();
+    assert.equal(under.length, engine.COUNT, 'one stamp for each dot, no light round a light and none in one stroke'); const soft = new Set(e.frost); assert.ok(under.every((d) => soft.has(d.stamp)), 'all of them soft');
+    assert.ok(under.every((d) => d.a <= most && d.s >= 4 && d.s <= 16), JSON.stringify([Math.max(...under.map((d) => d.a)), Math.max(...under.map((d) => d.s))])); assert.ok(under.some((d) => d.stamp === e.frost[2]), 'the yellow light is still yellow');
+    // Asleep or nobody can tell: one drawing is asked for all the same, both ways.
+    e.still = true; look(); e.through([]); assert.ok(made.raf, 'it draws once when the sheet goes'); const after = look(); assert.ok(after.some(halo) && after.some((d) => !soft.has(d.stamp))); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.ok(made.raf, 'and once when it comes'); assert.equal(look().length, engine.COUNT);
+    e.softOff = true; e.through([]); look(); e.through([{ x: 0, y: 0, w: 1e5, h: 1e5, sheet: true }]); assert.equal(look().filter((d) => soft.has(d.stamp)).length, 0, 'a slow device draws them as ever: the canvas is dim by itself');
+    assert.equal(e.check().min, engine.COUNT); assert.equal(e.check().max, engine.COUNT);
+  } finally {
+    global.document.createElement = prevCreate;
+  }
+});
+
+test('the sheet stands beside the page, and is seen all the same, wherever it is on its way; the dimming is on the canvas, not in a filter', async () => {
+  const { collectGlass } = await server.ssrLoadModule('/src/v2/lib/dots/glass.ts');
+  const mk = (left, attrs) => ({ getAttribute: (n) => attrs[n] ?? null, closest: () => null, getBoundingClientRect: () => ({ left, top: 0, width: 390, height: 844, right: left + 390, bottom: 844 }) });
+  const bar = mk(0, { 'data-sky-glass': 'thick' }), sheet = mk(-394, { 'data-sky-glass': 'thick', 'data-sky-sheet': '' }), of = (list) => collectGlass({ querySelectorAll: () => list }, 0, 0, 0, 844);
+  assert.equal(of([bar]).length, 1); assert.ok(!of([bar])[0].sheet); const [all, ...more] = of([bar, sheet]); assert.equal(more.length, 0, 'nothing else is glass'); assert.ok(all.sheet && !all.thick && all.x < 0 && all.x + all.w > 2000);
+  const was = [global.ResizeObserver, global.MutationObserver, global.requestAnimationFrame, global.cancelAnimationFrame], seen = [], rafs = [];
+  global.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }; global.MutationObserver = class { constructor(f) { this.f = f; } observe(at, how) { seen.push({ at, how, f: this.f, it: this }); } disconnect() { this.gone = true; } }; global.requestAnimationFrame = (f) => rafs.push(f); global.cancelAnimationFrame = () => {};
+  try {
+    const el = { querySelectorAll: () => [], addEventListener() {}, removeEventListener() {} }, root = {}; let glass = 0, words = 0;
+    const stop = skyBehind.watchSky(el, { root, words: null, measureWords: () => { words += 1; return false; }, ground: () => ({ el, x: 0, y: 0, width: 390, height: 844 }), place() {}, over() {}, onGlass: () => { glass += 1; }, onScrollAt() {} });
+    while (rafs.length) rafs.shift()(); const from = [glass, words], out = seen.find((s) => s.at === root); assert.ok(out.how.subtree && out.how.attributeFilter.includes('data-sky-sheet') && out.how.attributeFilter.includes('data-sky-glass'));
+    out.f(); out.f(); while (rafs.length) rafs.shift()(); assert.deepEqual([glass, words], [from[0] + 1, from[1]], 'once for each frame, and no word is measured for it'); stop(); assert.ok(out.it.gone);
+  } finally { [global.ResizeObserver, global.MutationObserver, global.requestAnimationFrame, global.cancelAnimationFrame] = was; }
+  assert.match(read('next/SkyBehind.tsx'), /watchSky\(el, \{\n\s*root: g\.root,/); assert.match(read('surfaces/NovieDots.tsx'), /attributeFilter: \['data-sky-glass', 'data-sky-sheet', 'data-open'\]/); assert.match(read('next/HerMenu.tsx'), /data-sky-sheet=\{menu\.open \? '' : undefined\}/);
+  assert.match(read('next/side/side.css'), /:is\(:has\(\.nx-menu\[data-next-menu\]\[data-open="true"\]\), \[data-menu-drag\]\) > \[data-sky-canvas\]:not\(\[data-leaving\]\) \{\n {2}opacity: var\(--nx-side-dot-dim\);/);
+  assert.match(read('tokens.css'), /& \.nx-menu\[data-next-menu\] > \.nx-menu-panel \{ -webkit-backdrop-filter: none; backdrop-filter: none; \}/);
+});
+
 test('concept slow-device ladder steps: softness off, then 3 -> 2 points, then 30 -> 15 fps sky', () => {
   const prevDpr = global.window.devicePixelRatio;
   global.window.devicePixelRatio = 3;
@@ -390,12 +460,12 @@ test('collectGlass reads [data-sky-glass] and thick flag, clips to viewport, and
 
 test('task-lights store defaults empty/unknown and updates subscribers', () => {
   return server.ssrLoadModule('/src/v2/lib/dots/task-lights.ts').then(({ getTaskLights, setTaskLights }) => {
-    assert.deepEqual(getTaskLights(), { tasks: [], known: false });
+    assert.deepEqual(getTaskLights(), { tasks: [], known: false, done: [] });
     const list = [{ id: 'a', state: 'working' }];
     setTaskLights(list, true);
-    assert.deepEqual(getTaskLights(), { tasks: list, known: true });
+    assert.deepEqual(getTaskLights(), { tasks: list, known: true, done: [] });
     setTaskLights([], false);
-    assert.deepEqual(getTaskLights(), { tasks: [], known: false });
+    assert.deepEqual(getTaskLights(), { tasks: [], known: false, done: [] });
   });
 });
 
@@ -640,7 +710,6 @@ test('behind what she made stands the paper boat, still, and it isn\'t the one t
   const { boat, sleep, rest } = parts.PICTURES; assert.ok(parts.sound(boat)); assert.equal(boat.move, undefined); assert.equal(skyBehind.resolveSkyPicture('boat', rest, true), boat); assert.equal(skyBehind.resolveSkyPicture('boat', rest, false), rest, 'nobody can tell: the last one stays');
   const low = (p) => p.dots.filter((d) => d.v > 0.6).length; assert.ok(low(sleep) > 200, `water under the one asleep: ${low(sleep)}`); assert.ok(low(boat) < 20, `none here: ${low(boat)}`);
   assert.notDeepEqual(boat.dots, rest.dots); assert.ok(boat.dots.every((d) => d.v > -0.75 && Math.abs(d.u) < 1.25), 'it fits');
-  assert.match(read('next/menu/index.tsx'), /props\.page === 'made' \? 'boat' : null/);
 });
 test('behind the other pages of her menu stands what she is doing, as the header says it, else the sun; never the moon, whatever stood there before', async () => {
   const { behindHer } = await server.ssrLoadModule('/src/v2/lib/dots/steps.ts');
@@ -649,11 +718,30 @@ test('behind the other pages of her menu stands what she is doing, as the header
   assert.deepEqual(is({}), REST);
   for (const [step, picture] of [['reading', 'read'], ['searching', 'look'], ['drawing', 'write'], ['planning', 'weigh'], ['terminal', 'code'], ['listening', 'voice']]) { assert.deepEqual(is({ step }), { picture, works: true }, step); }
   for (const step of [null, 'diary', '__proto__']) { assert.deepEqual(is({ step }), REST, 'a step without a word is none'); assert.deepEqual(is({ step, working: true }), { picture: 'weigh', works: true, between: true }); }
-  assert.deepEqual(is({ mood: 'asleep' }, busy(true)), { picture: 'sleep', works: false }); assert.deepEqual(is({ asleepOver: true }), { picture: 'sleep', works: false });
+  assert.deepEqual(is({ mood: 'asleep' }, busy(true)), { picture: 'sleep', works: true, between: true }); assert.deepEqual(is({ asleepOver: true }), { picture: 'sleep', works: true, between: true });
   assert.deepEqual(is({}, busy(true)), { picture: 'planet', works: true }); assert.equal(is({}, busy(false)), null); assert.deepEqual(is({}, busy(true, 'ready')), REST);
   for (const her of [{ asks: true, step: 'reading' }, { at: 'locked', mood: null }, { at: 'checking', mood: null }]) assert.deepEqual(is(her, busy(true)), REST, JSON.stringify(her));
   for (const her of [{ mood: null }, { at: 'unreachable', mood: null }]) assert.equal(is(her), null, 'nobody can tell');
   assert.equal(skyBehind.resolveSkyPicture('rest', skyBehind.moonForDay(), true), parts.PICTURES.rest, 'coming from the Diary');
-  const page = read('next/menu/index.tsx'); assert.match(page, /<Sky picture=\{own \?\? her\.picture\} works=\{!own && her\.works\} calm=\{!own && !!her\.between\} \/>/); assert.doesNotMatch(page, /'last'|'moon'/);
+  const page = read('next/menu/index.tsx') + read('next/menu/sky.ts') + read('next/menu/screen/index.tsx'); assert.doesNotMatch(page, /'last'|"last"|'moon'/);
   assert.match(read('lib/dots/shown.ts'), /told = useRef<Behind\['picture'\]>\('rest'\);\n {2}if \(now\) told\.current = now\.picture;/);
+});
+
+test('each page has its own picture: Search the magnifying glass, what she made the boat, Code its lines, the Diary the moon without lights; the others and her screen what she is doing, never the planet', async () => {
+  const { MENU_PAGES, menuPicture } = await server.ssrLoadModule('/src/v2/next/menu/pages.ts');
+  assert.deepEqual(MENU_PAGES.map((p) => [p, menuPicture(p)]), [['search', 'look'], ['made', 'boat'], ['channels', null], ['earlier', null], ['opens', null], ['code', 'code']]);
+  assert.match(read('next/diary/index.tsx'), /<Sky picture="moon"/);
+  assert.equal(read('next/menu/screen/index.tsx').match(/<Sky \{\.\.\.sky\} \/>/g).length, 2); assert.match(read('next/menu/index.tsx'), /<Sky \{\.\.\.useMenuSky\(menuPicture\(props\.page\)\)\} \/>/);
+});
+test('behind one of his tasks stands the step she is at; behind the list, and where no step is known, the planet', async () => {
+  const { behindTask } = await server.ssrLoadModule('/src/v2/lib/dots/steps.ts'), row = (step, more = {}) => ({ state: 'working', why: null, step, ...more });
+  const WANT = { reading: 'read', memory: 'read', looking: 'look', searching: 'look', browsing: 'look', screen: 'look', writing: 'write', drawing: 'write', planning: 'weigh', thinking: 'weigh', asking: 'weigh', terminal: 'code', helping: 'code', listening: 'voice' };
+  for (const [step, picture] of Object.entries(WANT)) assert.deepEqual(behindTask(row(step), true), { picture, works: true }, step);
+  for (const step of [null, 'shortening', 'diary', '__proto__']) assert.deepEqual(behindTask(row(step), true), { picture: 'planet', works: true, between: true }, `${step}: none, and the last one goes on for a moment`);
+  // The list, a task that waits for him or is ready, and one whose own work has ended: whether the planet turns is a matter of the others.
+  for (const one of [null, row('reading', { state: 'needs_you' }), row('reading', { state: 'ready' }), row('reading', { why: 'helpers' })]) for (const works of [true, false]) assert.deepEqual(behindTask(one, works), { picture: 'planet', works });
+  const page = read('next/tasks/NextTasks.tsx'), behind = read('next/SkyBehind.tsx');
+  assert.match(page, /task=\{id \? state\.list\?\.rows\.find\(\(r\) => r\.task === id\) \?\? it : null\}/);
+  assert.match(behind, /useShown\(behindTask\(task \?\? null, rawWorks\)\)/);
+  assert.match(behind, /picture=\{shownPic\}[\s\S]*?works=\{shownWorks\}[\s\S]*?tasks=\{shownTasks\}/);
 });

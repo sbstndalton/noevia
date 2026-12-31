@@ -206,7 +206,7 @@ test('what the page has no word for is the sun, and still: his Diary, a word nob
   is(REST, { at: 'locked', live: at('reading') });
 });
 test('the boat is there only where the page says asleep, or away with the time she is back; and it lies still', () => {
-  const SLEEPS = { picture: 'sleep', works: false };
+  const SLEEPS = { picture: 'sleep', works: true, between: true };
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep' }), NOW), SLEEPS);
   assert.deepEqual(steps.pictureOf(state({ mood: 'away' }), { ...NOW, away: '2027-01-01T07:00:00Z' }), SLEEPS);
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep', live: { ...LIVE, asleepUntil: '2027-01-01T07:00:00Z' } }), NOW), SLEEPS);

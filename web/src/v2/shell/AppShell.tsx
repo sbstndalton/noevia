@@ -52,6 +52,7 @@ import { NextBar, NextSide } from '../next/Frame';
 import { backToDay, toHers, watchSteps } from '../next/steps';
 import '../i18n/next';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
+import { useNextPrefetch, useSettledRoute } from '../next/alive/keep-page';
 import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
 import { useNavTasks } from './nav-tasks';
@@ -73,14 +74,13 @@ const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
 // The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
 const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const NextGround = lazyNamed(() => import('../next/NextGround'), 'NextGround');
 const NextTasks = lazyNamed(() => import('../next/tasks/NextTasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
 const NextPlace = lazyNamed(() => import('../next/menu/place'), 'NextPlace');
 const NextScreen = lazyNamed(() => import('../next/menu/screen'), 'NextScreen');
 const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
-/** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
-const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks/NextTasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
 const KeepsLights = lazyNamed(() => import('../next/KeepsLights'), 'KeepsLights');
 const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
@@ -189,12 +189,12 @@ function CoveredDiary() {
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
-    case 'projects': return <ProjectsSurface />;
+    case 'projects': return isNext() ? <NextGround><ProjectsSurface /></NextGround> : <ProjectsSurface />;
     case 'diary': return isNext() ? <CoveredDiary /> : <DiarySurface />;
     case 'engine': return <EngineSurface />;
     case 'ai': return <EngineSurface defaultTab="ai" />;
-    case 'spaces': return <SpacesSurface />;
-    case 'assistants': return <AssistantsSurface />;
+    case 'spaces': return isNext() ? <NextGround><SpacesSurface /></NextGround> : <SpacesSurface />;
+    case 'assistants': return isNext() ? <NextGround><AssistantsSurface /></NextGround> : <AssistantsSurface />;
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRoute />;
     case 'waiting': return <WaitingSurface />;
@@ -233,7 +233,7 @@ function Shell() {
   const next = isNext();
   const look = next ? 'next' : navLook(tries);
   const one = look !== 'today';
-  useEffect(() => { if (!next) return undefined; const soon = window.setTimeout(fetchNextPages, 1500); return () => window.clearTimeout(soon); }, [next]);
+  useNextPrefetch(next);
   const startMode = useStartMode(userId, canOpenAgent, agentsProbed, one);
   // A wide screen has no Engine or AI page: those addresses open the Models page of the Settings dialog.
   useState(() => redirectModelsHash());
@@ -254,10 +254,13 @@ function Shell() {
   // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
   const canOpenCode = surfaceVisible('code', facts);
   useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent) && (routedMode !== CODE_MODE || canOpenCode)) setModeIntent(routedMode); }, [routedMode, canOpenAgent, canOpenCode]);
+  const activeTasks = useActiveTasks();
   const { on: hasTasks, count } = useNavTasks(userId), tasksOn = useTrying('tasks').on;
+  const codeCount = canOpenCode && activeTasks.loaded && !activeTasks.error ? activeTasks.needsYou : null;
+  const codeUnknown = Boolean(canOpenCode && activeTasks.error);
   const who: NavWho = {
     novie: novie.on, novieKnown: novie.known, agents: canOpenAgent, agentsKnown: agentsProbed, agentsFailed: !!agentsFailed, code: canOpenCode, diary: surfaceVisible('diary', facts),
-    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, last,
+    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, codeCount, codeUnknown, last,
   };
   // A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening Settings from Agents keeps the Agents rail (L38-008).
   const railMode = railModeOf(modeOf(who, { routed: routedMode, intent: modeIntent }));
@@ -310,6 +313,8 @@ function Shell() {
   // There, Chat, Tasks and the pages of her menu are pages of their own: each comes in as one. What lies under the Settings dialog stays.
   const pageParts = overlaid ? parseHash(beneath).rest : hashParts;
   const pageKey = next && pageSurface === 'agents' ? `agents/${pageParts[0] === MORE_SUB ? pageParts.slice(0, 2).join('/') : pageParts[0] ?? ''}` : pageSurface;
+  const pageHash = overlaid ? beneath : typeof window === 'undefined' ? '' : window.location.hash;
+  const settled = useSettledRoute({ pageKey, pageSurface, hash: pageHash }, next && !overlaid);
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const littleRoom = useLittleRoom();
@@ -337,7 +342,6 @@ function Shell() {
     setEngineDrawerMounted(true);
     setEngineDrawerOpenState((v) => !v);
   }, []);
-  const activeTasks = useActiveTasks();
   // What the bar, the menu and the header hold is decided in one place, for everybody and both widths (nav-list.ts).
   // The Settings dialog lies over a page: in the one navigation that page is where he still is.
   const beneathDialog = one && settingsDialog;
@@ -696,7 +700,9 @@ function Shell() {
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (
-                    <div key={pageKey} data-route-surface={pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></Later></div>
+                    <Later fallback={next ? null : undefined}>
+                      <div key={settled.route.pageKey} data-route-surface={settled.route.pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><HeldHash.Provider value={overlaid ? beneath : settled.pending ? settled.route.hash : null}><SurfaceView surface={settled.route.pageSurface} /></HeldHash.Provider></div>
+                    </Later>
                   )}
                   {surface === 'settings' && (
                     <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>

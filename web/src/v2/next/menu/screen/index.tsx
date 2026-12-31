@@ -12,6 +12,7 @@ import { HerFoot } from '../../chat/HerFoot';
 import { NextHead } from '../../Head';
 import { Sky } from '../../Sky';
 import { SkyRoom } from '../../sky-room';
+import { useMenuSky } from '../sky';
 import '../hers.css';
 
 export function NextOldBrowser() {
@@ -27,10 +28,24 @@ export function NextOldBrowser() {
 
 /** `there`: her computer answers. Without it the page says so, and the way back to her is there. */
 export function NextScreen({ there }: { there: boolean }) {
-  const t = useT();
-  if (there) return <div className="nxm-ground"><Sky picture="last" /><NextHead title={t('next.menu.screen')} /><NovieComputer framed back={t('next.screen.back')} /><HerFoot /></div>;
+  const t = useT(), sky = useMenuSky(null);
+  if (there) {
+    return (
+      <div className="nxm-ground">
+        <Sky {...sky} />
+        <SkyRoom.Provider value>
+          <NextHead title={t('next.menu.screen')} />
+          <div className="nx-screen-scroll run-scroll" data-sky-scroll="">
+            <div data-sky-stage="" aria-hidden="true" />
+            <NovieComputer framed back={t('next.screen.back')} />
+          </div>
+          <HerFoot />
+        </SkyRoom.Provider>
+      </div>
+    );
+  }
   return (
-    <div className="nxm-ground"><Sky picture="last" /><SkyRoom.Provider value>
+    <div className="nxm-ground"><Sky {...sky} /><SkyRoom.Provider value>
       <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page">
         <p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p>
         <div className="nx-actions"><a className="nx-chip" href="#/agents" data-next-screen-back="">{t('next.screen.back')}</a></div>

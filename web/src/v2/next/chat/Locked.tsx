@@ -8,7 +8,6 @@ import { useNovieTab, type NovieState, type NovieTab } from '../../data/novie-ta
 import '../../i18n/nextMenu';
 import '../../i18n/novie';
 import { useT } from '../../i18n';
-import { AgentStopSection } from '../../shell/Rail';
 import { Ask, WHY, usePhoneKey } from '../../surfaces/NovieChat';
 import { AddThisDevice, useKeys } from '../../surfaces/NovieKeys';
 import { UsePassword, canPasskey, mayType, usePassword } from '../../surfaces/NoviePassword';
@@ -29,7 +28,6 @@ export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
         <h2 className="nx-title">{t('nextMenu.opens.locked')}</h2>
         {/* While this device shows its number there is nothing to unlock with yet. */}
         {!asks && <p role="status" className="nx-subtitle">{state.unlocking ? t('novie.lock.now') : only || elsewhere ? '' : t('nextMenu.opens.locked.about')}</p>}
-        {first && !told && !only && !elsewhere && <p className="nx-lock-heard" data-novie-first="">{t(tab.asks === 'opening' ? 'novie.lock.firstOpening' : 'novie.lock.first')}</p>}
         {!asks && !only && !elsewhere && (
           <Button type="button" className="nx-btn nx-btn-main" data-novie-unlock="" disabled={state.unlocking} onClick={() => void tab.unlock()}>
             <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
@@ -42,6 +40,7 @@ export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
             <UsePassword password={tab.password} first={only} />
           </div>
         )}
+        {first && !told && !only && !elsewhere && <p className="nx-lock-heard" data-novie-first="">{t('nextMenu.opens.locked.deny')}</p>}
         {/* How adding this device went is the newest thing here: it comes before the older reason. */}
         {told && <AddThisDevice keys={tab.keys} offered={stuck} />}
         {(stuck || only) && !adding && !elsewhere && <p className="nx-lock-key" data-novie-key="">{t(why === 'no_passkey' || only ? 'novie.key.cannot' : phone ? 'novie.key.phone' : 'novie.key.elsewhere')}</p>}
@@ -49,8 +48,6 @@ export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
         {state.card && <Ask key={state.card.request} card={state.card} state={state} tab={tab} locked />}
         {state.live?.run && <Button type="button" className="nx-btn" disabled={state.live.stopping} onClick={() => void tab.stop()}><Square aria-hidden className="fill-current" /> {t(state.live.stopping ? 'novie.stopping' : 'novie.stop')}</Button>}
       </div>
-      {/* What stops the old tasks needs no unlock. */}
-      <div className="nx-lock-stop"><AgentStopSection collapsed={false} /></div>
     </div>
   );
 }

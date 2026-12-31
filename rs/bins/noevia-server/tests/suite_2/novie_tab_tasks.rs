@@ -1177,6 +1177,206 @@ async fn what_the_door_says_late_of_a_stop_is_not_about_his_next_message() {
     assert_eq!(sent(&door, "stop").len(), 2);
 }
 
+/// She reached her step limit, and her last line says "not now": that puts nothing off, and it isn't lost either, also when
+/// the answer is read from her talk again.
+#[tokio::test]
+async fn a_not_now_that_puts_nothing_off_stays_a_part_of_her_answer() {
+    let (data, door, app, mut him) = begin().await;
+    door.set(json!({"says": [{"text": "TASK-NOT-NOW: LINEword later."}]}));
+    let task = him.add("#fail-limit Check the roof").await;
+    let now = him.until(&task, "ready").await;
+    assert_eq!((&now["why"], &now["put_off"]), (&json!("limit"), &Value::Null));
+    let result = json!("TASK-NOT-NOW: LINEword later.");
+    assert_eq!(now["result"], result);
+    let _app = app.again(data.path(), &door, &mut him);
+    let mut again = Value::Null;
+    for _ in 0..100 {
+        him.get("/status").await;
+        again = him.task(&task).await;
+        if !again["result"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!((&again["result"], &again["state"]), (&result, &json!("ready")));
+}
+
+/// What his Stop did to her helpers comes seconds later, and he doesn't wait for it. Only a clear 0 says that none works any more.
+#[tokio::test]
+async fn how_many_helpers_a_stop_ended_is_said_when_her_door_says_it() {
+    let (_data, door, _app, him) = begin().await;
+    for (line, says) in [
+        (json!({"ended": 2, "left": 0}), json!({"ended": 2, "left": 0})),
+        (json!({"ended": 0, "left": 0}), json!({"ended": 0, "left": 0})),
+        (json!({"ended": 1, "left": 2}), json!({"ended": 1, "left": 2})),
+        (json!({"ended": 1, "left": null}), json!({"ended": 1, "left": null})),
+        (json!({"ended": 1, "left": "0"}), json!({"ended": 1, "left": null})),
+        (json!({"ended": 1}), json!({"ended": 1, "left": null})),
+        (json!({"line": false}), json!({"ended": null, "left": null})),
+    ] {
+        let left = line["left"].as_u64().unwrap_or(0);
+        let mut counts = json!({"ms": 2500});
+        counts.as_object_mut().unwrap().extend(line.as_object().unwrap().clone());
+        door.set(json!({"ownHas": ["begun", "stop_helpers"], "counts": counts, "helpers": left}));
+        let task = him.add("#tillstop Run it").await;
+        him.until(&task, "working").await;
+        let since = std::time::Instant::now();
+        him.just("stop", &task).await;
+        assert!(since.elapsed() < Duration::from_millis(2400), "{line}: he waits for it");
+        assert_eq!(him.until(&task, "stopped").await["helpers"], Value::Null, "{line}: nobody knows yet");
+        let mut now = Value::Null;
+        for _ in 0..100 {
+            now = him.task(&task).await;
+            if !now["helpers"].is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!((&now["helpers"], &now["state"]), (&says, &json!("stopped")), "{line}");
+        assert_eq!(now["can"]["stop"], false, "{line}: there is nothing he could stop");
+        if says["left"] == 0 {
+            assert_eq!(now["why"], Value::Null, "{line}");
+        }
+        let stop = sent(&door, "stop").pop().unwrap();
+        assert!(stop["helpers"] == true && stop["pass"].is_string(), "{line}");
+        him.just("done", &task).await;
+    }
+}
+
+/// One still works: that is said as long as her door says so. When it names none any more, nobody can say, and never "none".
+#[tokio::test]
+async fn a_helper_that_is_left_is_never_counted_down_to_none() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"ownHas": ["stop_helpers"], "counts": {"ended": 0, "left": 2}, "helpers": 2}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    him.until_so(&task, "stopped", json!("helpers")).await;
+    assert_eq!(him.task(&task).await["helpers"], json!({"ended": 0, "left": 2}));
+    door.set(json!({"helpers": 0}));
+    him.until_so(&task, "stopped", Value::Null).await;
+    assert_eq!(him.task(&task).await["helpers"], json!({"ended": 0, "left": null}));
+}
+
+/// A door that doesn't say it can count isn't asked, and nobody without an unlock asks either. One that refuses the question
+/// after all has stopped nothing: the Stop goes out again without it, and counts.
+#[tokio::test]
+async fn a_stop_never_fails_because_of_the_count() {
+    let (_data, door, _app, him) = begin().await;
+    let locked = Him::new(him.at);
+    for (set, by, stops) in [
+        (json!({}), &him, 1),
+        (json!({"ownHas": ["begun", "helps"]}), &him, 1),
+        (json!({"ownHas": ["stop_helpers"]}), &locked, 1),
+        (json!({"ownHas": ["stop_helpers"], "falsely": "forgets"}), &him, 2),
+    ] {
+        door.set(set.clone());
+        let before = sent(&door, "stop").len();
+        let task = him.add("#tillstop Run it").await;
+        him.until(&task, "working").await;
+        assert_eq!(by.press("stop", &task).await.status, 200, "{set}");
+        assert_eq!(him.until(&task, "stopped").await["helpers"], Value::Null, "{set}");
+        let mut all = sent(&door, "stop").split_off(before);
+        assert_eq!(all.len(), stops, "{set}");
+        let last = all.pop().unwrap();
+        assert!(last.get("helpers").is_none() && last.get("pass").is_none(), "{set}");
+        door.set(json!({"falsely": null}));
+        him.just("done", &task).await;
+    }
+}
+
+/// What kind of step she is at, for a picture, and nothing else of it: no title, no words, nothing on the disk, and of the Diary
+/// not even the kind. It is gone with the step.
+#[tokio::test]
+async fn of_a_step_only_its_kind_is_said_and_only_while_she_is_at_it() {
+    let (data, door, _app, him) = begin().await;
+    for (kind, says) in [
+        ("searching", json!("searching")),
+        ("drawing", json!("drawing")),
+        ("diary", Value::Null),
+        ("juggling", Value::Null),
+    ] {
+        door.set(json!({"says": [{"steps": [[kind, "TITLEword", "DETAILword"]], "ms": 1200, "text": "Done."}]}));
+        let task = him.add("Plan the shelf").await;
+        assert_eq!(task["step"], Value::Null, "{kind}: she hasn't begun");
+        // As the page does: it asks for the task only when the number has changed.
+        let (mut seen, mut number, mut now) = (Value::Null, Value::Null, task.clone());
+        for _ in 0..200 {
+            let news = him.get("/status").await.json()["tasks"].clone();
+            if news != number {
+                (number, now) = (news, him.task(&task).await);
+            }
+            for not in ["TITLEword", "DETAILword"] {
+                assert!(!now.to_string().contains(not), "{kind}: {not}");
+            }
+            if now["state"] == "ready" {
+                break;
+            }
+            if !now["step"].is_null() {
+                assert_eq!(now["state"], "working", "{kind}");
+                seen = now["step"].clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(seen, says, "{kind}");
+        assert_eq!(him.until(&task, "ready").await["step"], Value::Null, "{kind}: it is over");
+        him.just("done", &task).await;
+    }
+    let disk = on_disk(data.path());
+    for not in ["TITLEword", "DETAILword", "searching", "drawing"] {
+        assert!(!disk.contains(not), "{not}");
+    }
+}
+
+/// He has gone on when the count comes: it is about the message before, and nothing of it stands beside the new one.
+#[tokio::test]
+async fn a_count_that_comes_late_is_not_about_his_next_message() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"ownHas": ["stop_helpers"], "counts": {"ms": 3000, "ended": 1, "left": 1}}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    him.until(&task, "stopped").await;
+    him.just("retry", &task).await;
+    him.until(&task, "working").await;
+    for _ in 0..40 {
+        let now = him.task(&task).await;
+        let is = (&now["state"], &now["stopping"], &now["helpers"], &now["why"]);
+        assert_eq!(is, (&json!("working"), &json!(false), &Value::Null, &Value::Null));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    door.set(json!({"counts": {"ended": 0, "left": 0}}));
+    him.just("stop", &task).await;
+    him.until(&task, "stopped").await;
+}
+
+/// Stopped again, and only then comes the count of the Stop before: it takes nothing back of what is known by now.
+#[tokio::test]
+async fn an_old_count_hides_no_helper_after_the_next_stop() {
+    let (_data, door, _app, him) = begin().await;
+    door.set(json!({"ownHas": ["stop_helpers"], "counts": {"ms": 4000, "ended": 3, "left": 0}, "helpers": 1}));
+    let task = him.add("#tillstop Run it").await;
+    him.until(&task, "working").await;
+    him.just("stop", &task).await;
+    let first = std::time::Instant::now();
+    him.until(&task, "stopped").await;
+    him.just("retry", &task).await;
+    him.until(&task, "working").await;
+    door.set(json!({"counts": {"ended": 0, "left": 1}}));
+    him.just("stop", &task).await;
+    him.until_so(&task, "stopped", json!("helpers")).await;
+    // The count comes on a line of its own, maybe a moment after her answer.
+    while him.task(&task).await["helpers"].is_null() && first.elapsed() < Duration::from_millis(3800) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(first.elapsed() < Duration::from_millis(3800), "the old one has come already: nothing is proven");
+    while first.elapsed() < Duration::from_millis(5000) {
+        let now = him.task(&task).await;
+        assert_eq!((&now["helpers"], &now["why"]), (&json!({"ended": 0, "left": 1}), &json!("helpers")));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Without that first word nothing was taken: he hears that it didn't get through, and nothing says that it stops.
 #[tokio::test]
 async fn a_stop_the_door_has_not_taken_leaves_the_task_as_it_was() {
@@ -1973,6 +2173,25 @@ async fn her_real_door_and_this_server_understand_each_other() {
         println!("her real door: the helpers of that talk were ended after our server had gone");
     }
     him.until(&slow, "stopped").await;
+    // A door that can count them says what became of them, and with his unlock it is asked.
+    let door_can = std::fs::read_to_string(Path::new(&root).join("integrations/agents-door/door/service.py"));
+    if door_can.is_ok_and(|text| text.contains("stop_helpers")) {
+        let slow = him.add("Be slow about the fence").await;
+        him.until(&slow, "working").await;
+        let since = std::time::Instant::now();
+        him.just("stop", &slow).await;
+        assert!(since.elapsed() < Duration::from_millis(2_500), "he waits for the count");
+        let mut now = him.until(&slow, "stopped").await;
+        for _ in 0..200 {
+            if !now["helpers"].is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            now = him.task(&slow).await;
+        }
+        assert_eq!(now["helpers"], json!({"ended": 1, "left": 0}));
+        println!("her real door: how many helpers the Stop ended came after it");
+    }
 
     // The Diary: whatever her door says, no task counts as untouched.
     let touched = him.add("Look into the diary").await;
@@ -1988,6 +2207,74 @@ async fn her_real_door_and_this_server_understand_each_other() {
     );
     let _ = play.kill();
     let _ = play.wait();
+    drop(app);
+}
+
+#[tokio::test]
+async fn a_task_put_off_by_her_keeps_words_only_in_memory_and_does_not_block() {
+    let (data, door, app, mut him) = begin().await;
+    let reason = "PUTOFFsecret9182 wait until Friday";
+    door.set(json!({"says": [{"text": format!("Checked it.\n\nTASK-NOT-NOW: {reason}")}, {"text": "Second task done."}]}));
+    let first = him.add("Check the roof").await;
+    let put_off = him.until(&first, "put_off").await;
+    assert_eq!(put_off["put_off"], reason);
+    assert_eq!(put_off["result"], "Checked it.");
+    assert_eq!(put_off["can"]["reply"], true);
+    assert_eq!(put_off["can"]["done"], true);
+    assert_eq!(put_off["can"]["retry"], true);
+    assert_eq!(put_off["can"]["stop"], false);
+    assert_eq!(him.get("/tasks").await.json()["needs_you"], 0);
+    assert_eq!(him.get("/status").await.json()["tasks_need_him"], 0, "nor in the menu");
+    // Her words never touch the disk.
+    assert!(!on_disk(data.path()).contains(reason));
+    // Does not block another task.
+    let second = him.add("Second task").await;
+    him.until(&second, "ready").await;
+    // After a restart her words are read again from her talk into memory.
+    let app = app.again(data.path(), &door, &mut him);
+    let after = him.until(&first, "put_off").await;
+    let mut restored = after;
+    for _ in 0..80 {
+        if restored["put_off"] == reason {
+            break;
+        }
+        him.get("/status").await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        restored = him.task(&first).await;
+    }
+    assert_eq!(restored["put_off"], reason);
+    assert!(!on_disk(data.path()).contains(reason));
+    // Reply once, she puts it off, and Ask again (retry) repeats the second words, not the first.
+    let follow_up = "Then only the roof";
+    door.set(json!({"says": [{"text": format!("Still busy.\n\nTASK-NOT-NOW: {reason}")}, {"text": "Roof checked."}]}));
+    him.does("reply", json!({"task": first["task"], "text": follow_up})).await;
+    let second_put_off = him.until(&first, "put_off").await;
+    assert_eq!(second_put_off["can"]["retry"], true);
+    let sent_before = sent(&door, "send").len();
+    him.just("retry", &second_put_off).await;
+    let ready = him.until(&first, "ready").await;
+    assert_eq!(ready["result"], "Roof checked.");
+    let retried = sent(&door, "send")[sent_before]["text"].as_str().unwrap().to_owned();
+    assert!(retried.contains(follow_up) && !retried.contains("Check the roof"), "{retried}");
+    // After a restart on a later round, his later words are gone so can.retry is false.
+    door.set(json!({"says": [{"text": format!("Busy again.\n\nTASK-NOT-NOW: {reason}")}]}));
+    him.does("reply", json!({"task": first["task"], "text": follow_up})).await;
+    him.until(&first, "put_off").await;
+    let app = app.again(data.path(), &door, &mut him);
+    assert_eq!(him.until(&first, "put_off").await["can"]["retry"], false);
+    // Both blocks in one answer is a plain answer.
+    let both = "TASK-QUESTION: Wait?\n- Yes\nTASK-NOT-NOW: Later";
+    door.set(json!({"says": [{"text": both}]}));
+    him.does("reply", json!({"task": first["task"], "text": "Check the roof"})).await;
+    let plain = him.until(&first, "ready").await;
+    assert_eq!(plain["question"], Value::Null);
+    assert_eq!(plain["put_off"], Value::Null);
+    // Done is done, also with one she has put off: her words don't stand beside it any more.
+    door.set(json!({"says": [{"text": format!("Not today.\n\nTASK-NOT-NOW: {reason}")}]}));
+    him.does("reply", json!({"task": first["task"], "text": "And now?"})).await;
+    assert_eq!(him.until(&first, "put_off").await["put_off"], reason);
+    let done = him.just("done", &first).await;
+    assert_eq!((&done["state"], &done["put_off"], &done["why"]), (&json!("done"), &Value::Null, &Value::Null));
     drop(app);
 }
 

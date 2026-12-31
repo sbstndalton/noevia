@@ -33,8 +33,11 @@ export const MOTION = {
   slow: 24, // fewer than this for four seconds, and the dots are drawn less finely
   skyFps: 15, // while only the sky does
   skyPace: 0.45, // and how fast it turns then
-  drifts: 60, // s for which lights that only wait drift in the next face, after they have come or changed: they may wait for days, and each drawing costs battery
-  settles: 4, // the last of those, in which they come to rest
+  idleFps: 9, // after 60 s idle on the next face: slow gentle drift (8-10 fps) instead of stopping dead
+  idlePace: 0.35, // how slowly the sky drifts during idle
+  drifts: 60, // s for which lights that only wait drift at full pace in the next face, after they have come or changed
+  settles: 4, // the last of those, in which they ease down to the idle pace
+  idleRest: 300, // 5 more minutes of slow drift without use, then rest still (0 frames) until touch or real change
   dim: 0.12, // no dot is ever fainter than this but one that goes out, and none right behind a word is brighter
   fewer: 0.58, // so many of the picture's dots step back where the talk lies over it
   under: 0.36, // and the others lose so much of their brightness
@@ -47,7 +50,7 @@ const FITS = { above: 0.95, below: 1.19, line: 28 };
 export interface Colours { ink: string; accent?: string; dust: string | null; yellow: string; flow: readonly string[]; green?: string; greenFlow?: readonly string[] }
 export interface Rect { x: number; y: number; w: number; h: number }
 /** A frosted glass box on the page. Dots behind it draw soft instead of grey. */
-export interface GlassBox { x: number; y: number; w: number; h: number; thick?: boolean }
+export interface GlassBox { x: number; y: number; w: number; h: number; thick?: boolean; /** The phone's whole-screen sheet: every dot is a little soft and none brighter for it. How much light is left is the canvas's own opacity (next/side/side.css). */ sheet?: boolean }
 /** `flow`: a colour runs out through the dots. Without it, a ring that only moves them a little. */
 interface Wave { x: number; y: number; t: number; flow: boolean; hue?: 2 | 3; speed?: number; band?: number; life?: number; done?: boolean }
 
@@ -69,8 +72,8 @@ export class NoeviaDots {
   /** Up to MAX_TASKS active task lights, each borrowing its dots from the dust. */
   private taskList: TaskLight[] = [];
   private tasksKnown = false;
-  /** Dots of a light that goes out: how bright each was, and for how long already. */
-  private going: { i: number; a: number; t: number }[] = [];
+  /** Dots of a light that goes out: how bright each was, for how long already, and whether it is the head dot (for bloom). */
+  private going: { i: number; a: number; t: number; head?: boolean }[] = [];
   /** His finger on the background, in px of the canvas, with how fast it goes. */
   private finger: { x: number; y: number; vx: number; vy: number; at: number; gone: boolean } | null = null;
   private waves: Wave[] = [];
@@ -85,8 +88,9 @@ export class NoeviaDots {
   private clock = 0; private sky = 0; private last = 0; private fade = 1; private raf = 0;
   /** For so many seconds dots are on their way to a new place: those are drawn as often as the screen can. */
   private hurry = 0;
-  /** For so many seconds more what only waits for him drifts. Then it stands as it is, colour, tail and glow, and nothing is drawn. */
+  /** For so many seconds more what only waits for him drifts at full pace, then idleLeft more seconds at slow drift before resting still. */
   private drift = 0;
+  private idleLeft = 0;
   /** When the talk last went over it. With a finger on it as well, thirty drawings a second are enough: scrolling comes first. */
   private scrolled = -Infinity;
   /** So many points drawn for one of the page. A device that can't hold `slow` pictures a second drops softness, then points, then sky pace, once each. */
@@ -149,7 +153,7 @@ export class NoeviaDots {
 
   /** Frosted glass boxes on the page: dots inside them (5 px inset) draw soft instead of grey. */
   through(list: readonly GlassBox[]): void {
-    if (list.length === this.lens.length && list.every((b, i) => { const p = this.lens[i]!; return p.x === b.x && p.y === b.y && p.w === b.w && p.h === b.h && !!p.thick === !!b.thick; })) return;
+    if (list.length === this.lens.length && list.every((b, i) => { const p = this.lens[i]!; return p.x === b.x && p.y === b.y && p.w === b.w && p.h === b.h && !!p.thick === !!b.thick && !!p.sheet === !!b.sheet; })) return;
     this.lens = list; this.wake();
   }
 
@@ -167,6 +171,8 @@ export class NoeviaDots {
     }
     const d = this.dpr = Math.min(this.points, window.devicePixelRatio || 1), wide = Math.round(w * d), high = Math.round(h * d), emptied = this.back.width !== wide || this.back.height !== high;
     if (emptied) { this.back.width = wide; this.back.height = high; this.back.style.width = `${w}px`; this.back.style.height = `${h}px`; }
+    // Away for longer: whatever changed meanwhile makes no fuss, and nothing goes on that was on its way then.
+    if (this.away && !returning) { this.known = this.tasksKnown = false; this.putOut(); }
     this.started = true; this.away = false;
     this.aim();
     if (jumped || returning) this.stir();
@@ -178,8 +184,8 @@ export class NoeviaDots {
   }
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
   over(): void { this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.wake(); }
-  /** There is no room at all, or her page is closed: nothing is drawn until `place`. The dots stay as they are. */
-  leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.known = false; this.tasksKnown = false; this.last = 0; this.waves = []; this.finger = null; for (const g of this.going.splice(0)) this.free(g.i); if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
+  /** There is no room at all, or her page is closed: nothing is drawn until `place`. Keeps in-flight waves, fading lights, and known state for quick returning switches (< 1.5 s). */
+  leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.last = 0; this.finger = null; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
   /** Takes away what is drawn, for a page that has no room for it. */
   wipe(): void { this.pen.setTransform(1, 0, 0, 1, 0, 0); this.pen.clearRect(0, 0, this.back.width, this.back.height); }
@@ -284,13 +290,16 @@ export class NoeviaDots {
   private stand(crew: readonly number[]): void { for (const i of crew) { this.x[i] = this.tx[i]; this.y[i] = this.ty[i]; this.a[i] = this.ta[i]; this.s[i] = this.ts[i]; this.vx[i] = this.vy[i] = this.wait[i] = 0; } }
   /** Dust again, somewhere else. */
   private free(i: number): void { this.lent[i] = 0; this.dotColour[i] = 0; this.rest(i, i - DUST); this.stand([i]); this.a[i] = MOTION.dim; }
+  /** What is on its way out, and every colour that runs, is gone at once. */
+  private putOut(): void { this.waves = []; for (const g of this.going.splice(0)) this.free(g.i); }
   /** A light goes out where it is; only then its dots are dust again. */
   private goOut(crew: readonly number[], slowly: boolean): void {
-    if (slowly) { this.hurry = 1.5; for (const i of crew) { this.going.push({ i, a: this.a[i], t: 0 }); this.tx[i] = this.x[i]; this.ty[i] = this.y[i]; } } else for (const i of crew) this.free(i);
+    if (slowly) { this.hurry = 1.5; for (let n = 0; n < crew.length; n++) { const i = crew[n]!; this.going.push({ i, a: this.a[i], t: 0, head: n === 0 }); this.tx[i] = this.x[i]; this.ty[i] = this.y[i]; } } else for (const i of crew) this.free(i);
   }
 
   /** Active tasks (at most MAX_TASKS; extras ignored). Ids in `done` play the soft green completion wave when they leave as `ready`; others leave quietly. `quiet`: skip all waves and jump directly (e.g. entering/leaving Diary or returning from unknown state). */
   tasks(list: readonly TaskItem[], done: readonly string[] = [], quiet = false): void {
+    if (quiet) this.putOut(); // into the Diary: also what the page before had still on its way
     const seen = new Set<string>(), want: TaskItem[] = [];
     for (const item of list) {
       if (want.length >= MAX_TASKS) break;
@@ -393,7 +402,7 @@ export class NoeviaDots {
     if (k.crew.length > 1 && !(slow && k.merged)) this.become(k);
     const head = k.crew[0]; if (head === undefined) return;
     if (reallyDone) this.waves.push({ x: this.x[head], y: this.y[head], t: 0, flow: true, hue: 3, done: true, ...DONE_FLOW });
-    if (slow) { this.hurry = Math.max(this.hurry, 1.5); for (const i of k.crew.splice(0)) { this.going.push({ i, a: this.a[i], t: 0 }); this.tx[i] = this.x[i]; this.ty[i] = this.y[i]; } }
+    if (slow) { this.hurry = Math.max(this.hurry, 1.5); const out = k.crew.splice(0); for (let n = 0; n < out.length; n++) { const i = out[n]!; this.going.push({ i, a: this.a[i], t: 0, head: n === 0 }); this.tx[i] = this.x[i]; this.ty[i] = this.y[i]; } }
     else for (const i of k.crew.splice(0)) this.free(i);
   }
 
@@ -410,8 +419,8 @@ export class NoeviaDots {
 
   // ---- Loop ----
   private wake(): void { if (!this.raf && this.started && !this.away && this.stamps && !document.hidden) this.raf = requestAnimationFrame(this.frame); }
-  /** Something came or changed, or he is there: the lights drift for a while again. */
-  private stir(): void { this.drift = MOTION.drifts; }
+  /** Something came or changed, or he is there: the lights drift at full pace for a minute again, then slow drift for five more. */
+  private stir(): void { this.drift = MOTION.drifts; this.idleLeft = MOTION.idleRest; }
   /** For a change of `working` or `reduced`. */
   go(): void { this.wake(); }
   private turned = (): void => { this.last = 0; this.wake(); };
@@ -421,19 +430,19 @@ export class NoeviaDots {
     this.raf = 0; if (document.hidden || this.away) return;
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
     const active = !this.reduced && !this.still && this.working && !!this.picture.move && !(this.gentle && this.tired), lights = !!this.waits || this.taskList.some((k) => k.crew.length > 0);
-    // What is worked at goes on. What only waits, for him or to be read, stands after a while.
-    const works = active || this.taskList.some((k) => k.state === 'working' && k.crew.length > 0), rests = this.concept && !works && this.drift <= 0, live = active || (!this.reduced && !this.still && lights && !rests);
-    const skyTarget = this.concept && !this.skySlow ? MOTION.calmFps : MOTION.skyFps;
-    if (calm && this.last && gap < 1000 / (live && (!active || this.gentle) ? skyTarget : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
+    // What is worked at goes on at full pace. On the next face: 60 s full drift, then 5 min slow drift (~8-10 fps), then rest still (0 frames) until touch/change.
+    const works = active || this.taskList.some((k) => k.state === 'working' && k.crew.length > 0), rests = this.concept && !works && this.drift <= 0, idle = rests && this.idleLeft > 0 && !this.reduced && !this.still, stopped = rests && this.idleLeft <= 0, live = active || (!this.reduced && !this.still && (lights || idle) && !stopped);
+    const skyTarget = idle ? MOTION.idleFps : this.concept && !this.skySlow ? MOTION.calmFps : MOTION.skyFps;
+    if (calm && this.last && gap < 1000 / (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps) - 4) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
     if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; this.pace(gap); }
-    else if (this.concept && live && !this.skySlow) { this.pace(gap); }
+    else if (this.concept && live && !idle && !this.skySlow) { this.pace(gap); }
     this.words.look();
-    if (works) this.stir(); else if (live) this.drift -= dt;
-    if (live) { this.sky += dt * (active ? 1 : MOTION.skyPace) * (this.concept ? clamp(this.drift / MOTION.settles, 0, 1) : 1); this.aim(); }
+    if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - Math.min(1, gap / 1000)); else if (live) this.drift -= dt;
+    if (live) { const ease = idle ? MOTION.idlePace : this.concept ? MOTION.idlePace + (1 - MOTION.idlePace) * clamp(this.drift / MOTION.settles, 0, 1) : 1; this.sky += dt * (active ? 1 : MOTION.skyPace) * ease; this.aim(); }
     // They stand, and something else is drawn (he scrolls): out of the way of words they go as ever, not at once.
-    else if (lights && rests && !this.reduced && !this.still) this.aim();
+    else if (lights && stopped && !this.reduced && !this.still) this.aim();
     // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
     else if (!this.still && (this.waits || this.taskList.length)) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
     const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
@@ -489,14 +498,14 @@ export class NoeviaDots {
       busy = true;
       if (k.crew.length === 1) { k.merged = true; this.arrive(k); this.trail(k); this.aim(); }
     }
-    for (const g of this.going) { g.t += dt; const z = clamp(g.t / MOTION.goes, 0, 1); this.a[g.i] = this.ta[g.i] = g.a * (1 - z) * (1 - z); if (z >= 1) { this.free(g.i); busy = true; } } // one more drawing, as dust
+    for (const g of this.going) { g.t += dt; const z = clamp(g.t / MOTION.goes, 0, 1); this.a[g.i] = this.ta[g.i] = g.a * (1 - z) * (1 - z); if (g.head) this.s[g.i] = this.ts[g.i] = 4 + 1.5 * z; if (z >= 1) { this.free(g.i); busy = true; } } // one more drawing, as dust
     this.going = this.going.filter((g) => g.t < MOTION.goes);
     for (const v of this.waves) v.t += dt; this.waves = this.waves.filter((v) => v.t < (v.life ?? (v.flow ? MOTION.flow : MOTION.ring).life));
     if (this.fade < 1) this.fade = Math.min(1, this.fade + dt / 0.24);
     return busy;
   }
   private draw(): void {
-    const d = this.dpr, { pen, stamps, stats: st, words, dust } = this, cover = this.cover ?? Infinity, quiet: number[] = [], leaves = new Set(this.going.map((g) => g.i)), head = this.waits?.crew[0], planet = this.picture.planet === true; let drawn = 0;
+    const d = this.dpr, { pen, stamps, stats: st, words, dust } = this, cover = this.cover ?? Infinity, quiet: number[] = [], leaves = new Set(this.going.map((g) => g.i)), head = this.waits?.crew[0], planet = this.picture.planet === true, sheet = !this.softOff && this.lens.some((b) => b.sheet); let drawn = 0;
     const clear: [number, number, number][] = [];
     if (head !== undefined) clear.push([this.x[head], this.y[head], 14]);
     for (const k of this.taskList) {
@@ -529,7 +538,11 @@ export class NoeviaDots {
       const m = !this.softOff && !mine && this.lens.length ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
       const baseIndex = i < PICTURE && this.picColour[i] === 1 ? 1 : 0;
       const frostStamp = m ? this.frost[tint > 0.4 ? hue : baseIndex] : null;
-      if (m && frostStamp) {
+      const veiled = sheet ? this.frost[mine ? this.dotColour[i] : tint > 0.4 ? hue : baseIndex] : null;
+      if (veiled) {
+        const z = s * 1.6 + 4; // as a blur of 2 px would leave it
+        pen.globalAlpha = a; pen.drawImage(veiled, x - z / 2, y - z / 2, z, z);
+      } else if (m && frostStamp) {
         const z = m.thick ? 20 : 9;
         pen.globalAlpha = Math.min(1, m.thick ? a * 2 : a * 0.95);
         pen.drawImage(frostStamp, x - z / 2, y - z / 2, z, z);

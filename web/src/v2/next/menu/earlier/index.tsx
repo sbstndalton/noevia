@@ -408,6 +408,7 @@ export function NextEarlierPage() {
     <SurfaceLayout title={t('nextMenu.earlier.title')} ownHeading>
       <div ref={listRef} className="nx-page" data-next-page="earlier">
         <h1 className="nx-title">{t('nextMenu.earlier.title')}</h1>
+        <p className="nx-subtitle">{t('nextMenu.earlier.subtitle')}</p>
 
         <div className="nxm-find" role="search">
           <input
@@ -573,7 +574,7 @@ export function NextEarlierPage() {
                   </div>
                 </div>
               ) : (
-                <p className="nx-empty" data-next-earlier="empty">
+                <p className="nx-reply" data-next-earlier="empty">
                   {searchTruncated
                     ? t('rail.noMatchPart', { query: query.trim() })
                     : q
