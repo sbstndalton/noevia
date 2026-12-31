@@ -200,11 +200,20 @@ async fn front_env(
         ("NOEVIA_HERMES_DIARY_ALLOWED_IPS", "127.0.0.1".into()),
     ]);
     if let Some(at) = screen {
-        if !more.iter().any(|(k, _)| *k == "NOEVIA_NOVIE_TAB") && !data.join("fake-door/state.json").exists() {
-            let (_, path) = write_door(
-                data,
-                serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": true}}),
-            );
+        if !more.iter().any(|(k, _)| *k == "NOEVIA_NOVIE_TAB") {
+            let path = if data.join("fake-door/state.json").exists() {
+                format!(
+                    "{}:{}",
+                    data.join("fake-door/bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                )
+            } else {
+                write_door(
+                    data,
+                    serde_json::json!({"event": {"event": "state", "unlocked": false, "screen_open": true}}),
+                )
+                .1
+            };
             env.extend([
                 ("PATH", path),
                 ("NOEVIA_NOVIE_TAB", "1".into()),
