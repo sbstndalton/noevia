@@ -2638,18 +2638,24 @@ fn evaluate_quotas(
     let stale_delta_s = stale_min * 60.0;
 
     for prov in &policy.roles.cloud_providers {
+        let prov_norm = prov.trim().to_ascii_lowercase();
         let mut prov_windows: Vec<&QuotaWindow> = latest_readings
             .iter()
-            .filter(|((p, _), _)| p == prov)
+            .filter(|((p, _), _)| p == prov || p == &prov_norm)
             .map(|(_, qw)| qw)
             .collect();
         let had_direct_primary_windows = !prov_windows.is_empty();
+        let fbs = policy
+            .provider_fallbacks
+            .get(prov)
+            .or_else(|| policy.provider_fallbacks.get(&prov_norm));
         if !had_direct_primary_windows {
-            if let Some(fbs) = policy.provider_fallbacks.get(prov) {
+            if let Some(fbs) = fbs {
                 for fb in fbs {
+                    let fb_norm = fb.trim().to_ascii_lowercase();
                     let fb_wins: Vec<&QuotaWindow> = latest_readings
                         .iter()
-                        .filter(|((p, _), _)| p == fb)
+                        .filter(|((p, _), _)| p == fb || p == &fb_norm)
                         .map(|(_, qw)| qw)
                         .collect();
                     if !fb_wins.is_empty() {
@@ -2671,7 +2677,7 @@ fn evaluate_quotas(
         } else {
             let mut best: Option<(bool, &(f64, String))> =
                 lookup_unavail(prov).map(|entry| (true, entry));
-            if let Some(fbs) = policy.provider_fallbacks.get(prov) {
+            if let Some(fbs) = fbs {
                 for fb in fbs {
                     if let Some(entry) = lookup_unavail(fb) {
                         let replace = match best {
@@ -3485,10 +3491,14 @@ pub fn parse_iso_unix_s(raw: &str) -> Option<f64> {
         if digit_len == 0 {
             return None;
         }
-        let frac_str = after_dot.get(..digit_len)?;
-        let frac_int: f64 = frac_str.parse().ok()?;
-        let denom = 10_f64.powi(i32::try_from(digit_len).ok()?);
+        let take = digit_len.min(9);
+        let frac_slice = after_dot.get(..take)?;
+        let frac_int: f64 = frac_slice.parse().ok()?;
+        let denom = 10_f64.powi(i32::try_from(take).ok()?);
         frac_s = frac_int / denom;
+        if !frac_s.is_finite() {
+            return None;
+        }
         rest = after_dot.get(digit_len..)?;
     }
 
@@ -3520,7 +3530,11 @@ pub fn parse_iso_unix_s(raw: &str) -> Option<f64> {
         .checked_add(i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second))?
         .checked_sub(offset_s)?;
     #[allow(clippy::cast_precision_loss)]
-    Some((secs as f64) + frac_s)
+    let ts = (secs as f64) + frac_s;
+    if !ts.is_finite() {
+        return None;
+    }
+    Some(ts)
 }
 
 const fn is_leap_year(year: i64) -> bool {

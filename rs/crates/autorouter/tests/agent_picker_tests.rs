@@ -2363,6 +2363,283 @@ fn fallback_alias_outage_selection_picks_newest_without_masking_direct_primary()
 }
 
 #[test]
+fn fallback_alias_reading_normalization_refuses_exhausted_under_offline_policy() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let fb_pair_opt = policy
+        .provider_fallbacks
+        .iter()
+        .find_map(|(prov, fbs)| fbs.first().map(|_| prov.clone()));
+    assert!(
+        fb_pair_opt.is_some(),
+        "policy must configure at least one provider_fallbacks entry"
+    );
+    let Some(primary_provider) = fb_pair_opt else {
+        return;
+    };
+    let primary_agent_opt = policy
+        .agents
+        .iter()
+        .find(|(_, info)| !info.is_local && info.provider == primary_provider)
+        .map(|(ag, _)| ag.clone());
+    assert!(
+        primary_agent_opt.is_some(),
+        "policy must define a cloud agent for primary fallback provider '{primary_provider}'"
+    );
+    let Some(primary_agent) = primary_agent_opt else {
+        return;
+    };
+    let other_cloud_provider = policy_cloud_providers(&policy)
+        .into_iter()
+        .find(|p| p != &primary_provider);
+
+    let alias_b_policy_key = " FB_ALIAS_B ";
+    let alias_b_record_key = "fb_alias_b";
+    let base_val_res: Result<serde_json::Value, _> =
+        serde_json::from_str(DEFAULT_AGENT_PICKER_POLICY_JSON);
+    assert!(base_val_res.is_ok());
+    let Some(mut custom_val) = base_val_res.ok() else {
+        return;
+    };
+    if let Some(fb_map) = custom_val
+        .get_mut("provider_fallbacks")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        fb_map.insert(
+            primary_provider.clone(),
+            serde_json::json!([alias_b_policy_key]),
+        );
+    }
+    let custom_json = serde_json::to_string(&custom_val).unwrap_or_default();
+    let custom_res = AgentPickerPolicy::from_json_str(&custom_json);
+    assert!(
+        custom_res.is_ok(),
+        "mixed-case whitespace alias policy must parse cleanly: {custom_res:?}"
+    );
+    let Some(custom_policy) = custom_res.ok() else {
+        return;
+    };
+
+    // Sole normalized reading for `fb_alias_b` at 96% must match mixed-case + whitespace
+    // policy alias `" FB_ALIAS_B "` and refuse as exhausted under both offline_policy settings.
+    let sole_exhausted_alias = QuotaInput::Readings(vec![make_reading(
+        alias_b_record_key,
+        "7d",
+        10_080,
+        96.0,
+        "2026-12-31T06:58:00Z",
+        "2027-01-04T07:00:00Z",
+    )]);
+    for offline in [true, false] {
+        let d = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(primary_agent.clone()),
+                quota_readings: sole_exhausted_alias.clone(),
+                allow_offline_policy: offline,
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &custom_policy,
+        );
+        assert!(
+            d.refused,
+            "normalized reading for mixed-case/whitespace alias must refuse as exhausted (allow_offline_policy={offline}): {d:?}"
+        );
+        assert_eq!(
+            d.wall_violation.as_deref(),
+            Some("owner_pick_quota_exhausted"),
+            "must refuse with owner_pick_quota_exhausted (allow_offline_policy={offline})"
+        );
+        assert_eq!(d.quota_status, "exhausted");
+        assert_eq!(
+            d.provider_quota_status
+                .get(&primary_provider)
+                .map(String::as_str),
+            Some("exhausted")
+        );
+        assert!(d
+            .walls_applied
+            .iter()
+            .any(|w| w == "owner_pick_quota_wall"));
+        if offline {
+            if let Some(ref other_prov) = other_cloud_provider {
+                assert_eq!(
+                    d.provider_quota_status.get(other_prov).map(String::as_str),
+                    Some("offline_policy"),
+                    "genuinely missing provider '{other_prov}' should still use offline_policy"
+                );
+            }
+        }
+    }
+
+    let d_regular = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            quota_readings: sole_exhausted_alias,
+            allow_offline_policy: true,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &custom_policy,
+    );
+    assert_eq!(
+        d_regular
+            .provider_quota_status
+            .get(&primary_provider)
+            .map(String::as_str),
+        Some("exhausted"),
+        "regular routing must not authorize via offline_policy when normalized alias is 96%"
+    );
+    assert_ne!(
+        d_regular.chosen.as_deref(),
+        Some(primary_agent.as_str()),
+        "exhausted normalized alias must not be chosen under allow_offline_policy=true"
+    );
+}
+
+#[test]
+fn nonfinite_fractional_timestamp_never_masks_outage_or_produces_nan() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let primary_provider = policy_cloud_providers(&policy)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    assert!(!primary_provider.is_empty());
+    let primary_agent_opt = policy
+        .agents
+        .iter()
+        .find(|(_, info)| !info.is_local && info.provider == primary_provider)
+        .map(|(ag, _)| ag.clone());
+    assert!(primary_agent_opt.is_some());
+    let Some(primary_agent) = primary_agent_opt else {
+        return;
+    };
+
+    let nines_309 = "9".repeat(309);
+    let nines_400 = "9".repeat(400);
+    let ts_309_older = format!("2026-12-31T06:57:00.{nines_309}Z");
+    let ts_400_older = format!("2026-12-31T06:57:30.{nines_400}Z");
+    let ts_309_newer = format!("2026-12-31T06:59:00.{nines_309}Z");
+
+    let make_unavail = |provider: &str, observed_at: &str, reason: &str| QuotaReadingRecord {
+        kind: Some("unavailable".to_owned()),
+        provider: Some(provider.to_owned()),
+        window: None,
+        window_minutes: None,
+        scope: None,
+        used_pct: None,
+        resets_at: None,
+        observed_at: Some(observed_at.to_owned()),
+        status: None,
+        reason: Some(reason.to_owned()),
+    };
+
+    // Case 1: 309-nine and 400-nine unavailable records precede a newer valid unavailable record
+    // alongside an older healthy reading -> never produce NaN, never mask the valid outage, and
+    // return a finite, deterministic refusal carrying the newer valid outage reason.
+    let masked_check = QuotaInput::Readings(vec![
+        make_unavail(&primary_provider, &ts_309_older, "huge_frac_309"),
+        make_unavail(&primary_provider, &ts_400_older, "huge_frac_400"),
+        make_unavail(&primary_provider, "2026-12-31T06:58:00Z", "valid_outage"),
+        make_reading(
+            &primary_provider,
+            "5h",
+            300,
+            20.0,
+            "2026-12-31T06:55:00Z",
+            "2026-12-31T10:00:00Z",
+        ),
+        make_reading(
+            &primary_provider,
+            "7d",
+            10_080,
+            20.0,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+    ]);
+    let req1 = AgentPickRequest {
+        area: "server".to_owned(),
+        role: "build".to_owned(),
+        difficulty: "one_file".to_owned(),
+        owner_pick: Some(primary_agent.clone()),
+        quota_readings: masked_check,
+        allow_offline_policy: true,
+        now_unix_s: 1_798_700_400,
+        ..AgentPickRequest::default()
+    };
+    let d1_a = pick_agent(&req1, &policy);
+    let d1_b = pick_agent(&req1, &policy);
+    assert_eq!(d1_a, d1_b, "decision must be deterministic");
+    assert!(d1_a.refused, "must refuse on valid outage: {d1_a:?}");
+    assert_eq!(
+        d1_a.wall_violation.as_deref(),
+        Some("owner_pick_quota_unavailable")
+    );
+    assert_eq!(d1_a.quota_status, "unavailable");
+    assert!(
+        d1_a.reason.contains("valid_outage"),
+        "older 309/400-nine records must never mask subsequent valid outage: {}",
+        d1_a.reason
+    );
+    assert!(!d1_a.reason.contains("NaN"));
+    assert!(!d1_a.reason.contains("huge_frac_"));
+
+    // Case 2: a newer 309-nine unavailable record alongside an older healthy reading must parse
+    // finitely (not NaN, which would falsely fail `>= newest_obs`) and deterministically refuse.
+    let newer_huge_frac = QuotaInput::Readings(vec![
+        make_unavail(&primary_provider, &ts_309_newer, "newer_huge_frac_309"),
+        make_reading(
+            &primary_provider,
+            "5h",
+            300,
+            20.0,
+            "2026-12-31T06:55:00Z",
+            "2026-12-31T10:00:00Z",
+        ),
+        make_reading(
+            &primary_provider,
+            "7d",
+            10_080,
+            20.0,
+            "2026-12-31T06:55:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+    ]);
+    let req2 = AgentPickRequest {
+        area: "server".to_owned(),
+        role: "build".to_owned(),
+        difficulty: "one_file".to_owned(),
+        owner_pick: Some(primary_agent),
+        quota_readings: newer_huge_frac,
+        allow_offline_policy: true,
+        now_unix_s: 1_798_700_400,
+        ..AgentPickRequest::default()
+    };
+    let d2_a = pick_agent(&req2, &policy);
+    let d2_b = pick_agent(&req2, &policy);
+    assert_eq!(d2_a, d2_b, "decision must be deterministic");
+    assert!(
+        d2_a.refused,
+        "newer 309-nine unavailable record must refuse deterministically: {d2_a:?}"
+    );
+    assert_eq!(
+        d2_a.wall_violation.as_deref(),
+        Some("owner_pick_quota_unavailable")
+    );
+    assert!(d2_a.reason.contains("newer_huge_frac_309"));
+    assert!(!d2_a.reason.contains("NaN"));
+}
+
+#[test]
 fn regex_compile_bounds_nested_empty_exact_repetitions() {
     let base_val_res: Result<serde_json::Value, _> =
         serde_json::from_str(DEFAULT_AGENT_PICKER_POLICY_JSON);
