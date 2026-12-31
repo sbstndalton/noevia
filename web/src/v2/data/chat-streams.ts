@@ -747,7 +747,7 @@ export async function startChatStream(opts: {
     const leftUnanswered = pageUnloading && !run.answered && !turn.uiAnswer;
     if (leftUnanswered) forgetKeptTurn(chatId);
     else dropUnanswered(chatId, run.turnId);
-    entry.messages = entry.messages.map((m) => (m.id === replyId ? settleReply({ ...m, processingStatus: undefined, queue: undefined, steps: endSteps(m.steps), engine: endedEngine(m.engine) }) : m.id === userMsg.id && m.uiAnswerPending ? { ...m, uiAnswerPending: undefined } : m));
+    entry.messages = entry.messages.map((m) => (m.id === replyId ? settleReply({ ...m, processingStatus: m.keptRunning ? m.processingStatus : undefined, queue: undefined, steps: m.keptRunning ? undefined : endSteps(m.steps), engine: m.keptRunning ? undefined : endedEngine(m.engine) }) : m.id === userMsg.id && m.uiAnswerPending ? { ...m, uiAnswerPending: undefined } : m));
     emitEntry(entry);
     // web#301: a kept turn's reply is the server's to save, finished or not; this tab saving its own copy could land
     // first and keep the server's from being appended (rs#951). The chat reads the saved copy back (use-chat).
@@ -976,16 +976,24 @@ export async function startChatStream(opts: {
         // The stored sender stays the language-neutral token; the sender line words it when drawn (senderLabelText).
         patchEntryReply(entry, replyId, (m) => (m.content ? { ...m, stopped: true } : { ...m, stopped: true, senderLabel: STOPPED_SENDER }));
       } else {
-        if (canDeferForBusy && !accepted) {
-          ownStops.delete(chatId);
-          ensureShown();
-          void doUpsert();
-          turn.onFailed?.();
+        // After PR #5062, a stalled kept turn's SSE stream can close cleanly without `done` or `error` while the server
+        // finishes and saves the reply. Keep it quiet and let use-chat's poll replace it (or fail honestly if lost).
+        const kept = run.kept && run.keptSince !== null ? keptTurnOf(chatId) : null;
+        if (kept && kept.since === run.keptSince && !kept.ended) {
+          writeKeptTurn(chatId, { ...kept, partial: acc });
+          patchEntryReply(entry, replyId, (m) => ({ ...m, keptRunning: true, processingStatus: t('chat.keptRunning') }));
+        } else {
+          if (canDeferForBusy && !accepted) {
+            ownStops.delete(chatId);
+            ensureShown();
+            void doUpsert();
+            turn.onFailed?.();
+          }
+          // #3505: the 409 `auto_roles_stale` (every Automatic role names a model that is gone) is worded here, in the interface language, with a way to the roles.
+          const stale = staleRolesOf(err);
+          patchEntryReply(entry, replyId, (m) => (stale ? failedReply(m, staleRolesSentence(stale.missing), 'auto-roles') : failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim())), isChatModelRefusal(err) && modelPick ? 'chat-model' : undefined)));
+          notifyIfAway(t('chat.notify.failedTitle'), t('chat.notify.failedBody'), `reply-${chatId}`, 'replyFinished');
         }
-        // #3505: the 409 `auto_roles_stale` (every Automatic role names a model that is gone) is worded here, in the interface language, with a way to the roles.
-        const stale = staleRolesOf(err);
-        patchEntryReply(entry, replyId, (m) => (stale ? failedReply(m, staleRolesSentence(stale.missing), 'auto-roles') : failedReply(m, failureCopy(err, sharedT, Boolean(m.content.trim())), isChatModelRefusal(err) && modelPick ? 'chat-model' : undefined)));
-        notifyIfAway(t('chat.notify.failedTitle'), t('chat.notify.failedBody'), `reply-${chatId}`, 'replyFinished');
       }
     }
   } finally {
