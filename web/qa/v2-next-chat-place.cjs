@@ -62,11 +62,17 @@ async function inspect(page, phone) {
       return !!l && getComputedStyle(l).display !== 'none';
     })();
     const hasGround = !!document.querySelector('[data-next-chat-ground]');
-    const hasSky = !!document.querySelector('[data-next-chat-ground] canvas');
+    const hasSky = !!document.querySelector('canvas');
     const suggestCount = document.querySelectorAll('[data-next-chat] .suggest button').length;
     const talkBtn = !!document.querySelector('[data-next-chat-talk]');
     const titleTop = document.querySelector('[data-next-chat] .greet h1')?.getBoundingClientRect().top ?? null;
-    return { over, small, logoShown, hasGround, hasSky, suggestCount, talkBtn, titleTop };
+    const composerW = document.querySelector('[data-next-chat] .nxr-composer')?.getBoundingClientRect().width ?? 0;
+    const boxOverlap = (() => {
+      const tools = document.querySelector('[data-next-chat] .nxr-composer [data-control="tools"]')?.getBoundingClientRect();
+      const model = document.querySelector('[data-next-chat] .nxr-composer [data-control="model"] > button')?.getBoundingClientRect();
+      return !!(tools && model && tools.right > model.left + 1);
+    })();
+    return { over, small, logoShown, hasGround, hasSky, suggestCount, talkBtn, titleTop, composerW, boxOverlap };
   }, phone);
 }
 
@@ -101,6 +107,8 @@ async function walk(browser, at, phone) {
     check(info.over <= 0, `${at}: new chat fits window`, info.over);
     if (phone) check(info.small.length === 0, `${at}: new chat tap targets >= 44px`, info.small);
     check(info.titleTop !== null && info.titleTop > 80 && info.titleTop < (phone ? 380 : 480), `${at}: title sits under picture, not in middle`, info.titleTop);
+    check(info.composerW >= (phone ? 290 : 520), `${at}: new chat composer has full column width`, Math.round(info.composerW));
+    check(!info.boxOverlap, `${at}: new chat composer controls do not overlap`);
 
     // 2. Open existing chat (burgundy bubbles, plain answers on sky)
     await page.evaluate(() => { location.hash = '#/chat/qa-c2'; });
@@ -113,14 +121,19 @@ async function walk(browser, at, phone) {
     const bubbleBg = await page.locator('[data-next-chat] .msg-u').first().evaluate((el) => getComputedStyle(el).backgroundImage || getComputedStyle(el).backgroundColor);
     check(bubbleBg !== 'none' && bubbleBg !== 'rgba(0, 0, 0, 0)', `${at}: user bubble has burgundy glass fill`, bubbleBg.slice(0, 60));
 
-    // 3. Light mode (new chat & open chat)
+    // 3. Light mode (Paper / light via the real theme attribute & media preference)
     await page.emulateMedia({ colorScheme: 'light' });
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'light';
+      localStorage.setItem('noevia.v2.theme', JSON.stringify({ mode: 'light', accent: 'burgundy' }));
+    });
     await page.evaluate(() => { location.hash = '#/chat'; });
     await page.locator('[data-next-chat] .greet h1').waitFor({ timeout: 10000 });
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(OUT, `chat-new-${at}-light.png`) });
     info = await inspect(page, phone);
     check(info.over <= 0, `${at}: light new chat fits window`, info.over);
+    check(await page.evaluate(() => document.documentElement.dataset.theme) === 'light', `${at}: light theme applied`);
 
     await page.evaluate(() => { location.hash = '#/chat/qa-c2'; });
     await page.locator('[data-next-chat] .msg-u').first().waitFor({ timeout: 10000 });
@@ -130,6 +143,7 @@ async function walk(browser, at, phone) {
     // 4. 320px narrow phone check
     if (phone) {
       await page.emulateMedia({ colorScheme: 'dark' });
+      await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
       await page.setViewportSize({ width: 320, height: 700 });
       await page.evaluate(() => { location.hash = '#/chat'; });
       await page.waitForTimeout(600);

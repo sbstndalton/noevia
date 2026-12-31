@@ -17,7 +17,8 @@ html[data-front="next"] [data-nav="next"] .run [data-next-chat-ground] [data-nex
 
 /* ── Empty chat home: large title + 3 glass chips right under the living Saturn, composer floating at bottom ── */
 html[data-front="next"] [data-next-chat] .chat-home {
-  max-width: min(100%, 720px);
+  width: 100%;
+  max-width: none;
   min-height: 100%;
   padding: 14px max(16px, calc((100% - 680px) / 2)) 0;
   justify-content: stretch;
@@ -289,18 +290,20 @@ html[data-front="next"] [data-next-chat] [data-home-docked] .home-box {
   order: 1;
   position: sticky;
   bottom: 0;
+  width: auto;
+  max-width: 700px;
   margin-block-start: auto;
   margin-inline: -6px;
   padding: 4px 0 8px;
 }
 @media (min-width: 900px) {
   html[data-front="next"] [data-next-chat] [data-home-docked] .home-box {
+    width: 100%;
     margin-inline: auto;
     padding-bottom: 14px;
   }
 }
-html[data-front="next"] [data-next-chat] .dock > *,
-html[data-front="next"] [data-next-chat] .home-box {
+html[data-front="next"] [data-next-chat] .dock > * {
   max-width: 700px;
   width: 100%;
   margin-inline: auto;
