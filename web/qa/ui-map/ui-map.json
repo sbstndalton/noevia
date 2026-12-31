@@ -591,6 +591,9 @@
   "next/diary/DiaryUnder.tsx": {
    "place": "Diary > under the day"
   },
+  "next/diary/YesterdayCard.tsx": {
+   "place": "Diary > yesterday"
+  },
   "next/menu/opens/OpensHer.tsx": {
    "place": "Menu > What opens her"
   },
