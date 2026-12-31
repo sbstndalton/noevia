@@ -44,8 +44,9 @@ export function NextChatGround({ children }: { children: ReactNode }) {
   const [sky, setSky] = useState<ChatSkyState>({ writing: false, picture: null });
   const quietPic: SceneName = her.picture === 'rest' ? 'planet' : her.picture;
   const activePic: SceneName = sky.writing ? (sky.picture ?? 'write') : quietPic;
-  const activeWorks = sky.writing ? true : (her.picture === 'rest' ? true : (!her.between && her.works));
-  const activeCalm = sky.writing ? false : (her.picture === 'rest' ? false : !!her.between);
+  // Honor c64a374ae: Saturn stands still while she asks, checks, or is locked (her.works === false).
+  const activeWorks = sky.writing ? true : (!her.between && her.works);
+  const activeCalm = sky.writing ? false : !!her.between;
   return (
     <div className="nxm-ground" data-next-chat-ground="" data-chat-sky={activePic}>
       <Sky picture={activePic} works={activeWorks} calm={activeCalm} />
