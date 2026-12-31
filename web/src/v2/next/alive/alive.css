@@ -77,9 +77,20 @@ html[data-front="next"] [data-nx-alive-shot="1"] {
   position: relative;
 }
 
-/* Logo light transitions (300 ms fade, matching prototype .lit). */
+/* Logo light transitions (300 ms ease fade, matching prototype .lit).
+ * All three <g> nodes stay mounted per resolution; data-lit toggles opacity so the fade plays. */
 html[data-front="next"] .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready) {
-  transition: fill var(--nx-dur-lit, 300ms), opacity var(--nx-dur-lit, 300ms);
+  opacity: 0;
+  transition: opacity var(--nx-dur-lit, 300ms) ease;
+}
+html[data-front="next"] .nx-logo[data-lit~="working"] .nx-lit-working,
+html[data-front="next"] .nx-logo[data-lit~="needs"] .nx-lit-needs,
+html[data-front="next"] .nx-logo[data-lit~="ready"] .nx-lit-ready {
+  opacity: 1;
+}
+/* Pending protection: snap logo lights immediately while a question or approval waits. */
+html[data-front="next"]:has([data-approval="open"], [data-novie-ask], [data-action-end], [data-armed], [data-question], [data-answers]) .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready) {
+  transition: none;
 }
 
 /* Segmented toggle press feedback (matching .chip active scale 0.97 / 120 ms). */
