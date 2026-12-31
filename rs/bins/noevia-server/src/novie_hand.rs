@@ -11,7 +11,7 @@
 //! - **While the account's Diary lock is on, nothing goes out.** The address is on no list of exceptions, so the
 //!   general gate refuses it; and the lock is asked again before each single message, so one that comes on in the
 //!   middle ends the hold before the next key.
-//! - Logged: one fixed word and the seconds. Never a key, a text or a place.
+//! - No log line, time, or count is kept or printed.
 
 use crate::novie_screen::{Inside, Page};
 use crate::{egress, App};
