@@ -488,6 +488,17 @@ owner = "rust"
 path = "/api/chat-framing/suggest"
 owner = "rust"
 
+# Part 8 task offer signal (default OFF behind NOEVIA_TASK_OFFER=1 + NOEVIA_TRY_NEW_ACCOUNTS):
+# every method of exactly this path is handled by task_offer_routes.rs (404 when off, 405 for non-POST).
+[[route]]
+path = "/api/chat/task-offer"
+owner = "rust"
+
+# Part 7 server side: opt-in block/outline drawing endpoint (NOEVIA_DRAW_BLOCKS=1 + try_new).
+[[route]]
+path = "/api/draw/blocks"
+owner = "rust"
+
 # Chat framing admin settings (core routes/chat-framing.cjs, the admin half): Node's unless
 # NOEVIA_RUST_FRAMING_SETTINGS=1, when the front answers GET and PUT of exactly this path
 # (bins/noevia-server framing_settings_routes.rs). The row stays owner = "node" because the front
@@ -856,6 +867,14 @@ path = "/api/models/downloads"
 owner = "rust"
 methods = ["GET"]
 
+# Helper models outside llama-server (voice, music, draws, auto-router), admin only, read from
+# models.helpers.json beside models.ini with real reachability checks (bins/noevia-server
+# model_helpers_routes.rs). New path: Node has no route for it.
+[[route]]
+path = "/api/models/helpers"
+owner = "rust"
+methods = ["GET"]
+
 # PB64: the live model library as a type -> specialty -> model tree, admin only (bins/noevia-server
 # model_library.rs). New path: Node has no route for it.
 [[route]]
@@ -956,6 +975,19 @@ methods = ["GET"]
 path = "/api/models/autotune/queue/{id}/start"
 owner = "rust"
 methods = ["POST"]
+
+# Pre-tune snapshot listing and restore ("Put back my settings"), the front's
+# (bins/noevia-server autotune_restore_routes.rs): administrators only. The front handles
+# unsupported methods as residuals. HEAD on snapshots follows GET.
+[[route]]
+path = "/api/models/autotune/restore"
+owner = "rust"
+methods = ["POST"]
+
+[[route]]
+path = "/api/models/autotune/snapshots"
+owner = "rust"
+methods = ["GET"]
 
 # The scripted placement plan, the front's (bins/noevia-server model_routes.rs): administrators only,
 # answered by the model management service. The front handles unsupported methods as residuals.
@@ -1605,26 +1637,6 @@ methods = ["POST"]
 
 [[route]]
 path = "/api/diary/entries/edit"
-owner = "rust"
-methods = ["POST"]
-
-[[route]]
-path = "/api/workflows"
-owner = "rust"
-methods = ["GET"]
-
-[[route]]
-path = "/api/workflows/executions"
-owner = "rust"
-methods = ["GET"]
-
-[[route]]
-path = "/api/workflows/{id}/active"
-owner = "rust"
-methods = ["POST"]
-
-[[route]]
-path = "/api/workflows/{id}/run"
 owner = "rust"
 methods = ["POST"]
 

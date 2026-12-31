@@ -67,6 +67,8 @@ pub struct Job {
     pub kind: JValue,
     pub project_id: JValue,
     pub capabilities: JValue,
+    /// The whole message the task was started with, where the journal has it (noevia#4703).
+    pub request: JValue,
     pub status: JValue,
     pub stage: JValue,
     pub steps: Vec<JValue>,
@@ -79,6 +81,8 @@ pub struct Job {
     pub uncertain: Vec<JValue>,
     pub result: JValue,
     pub error: JValue,
+    /// The id of what made it fail, where the run knew better than `error` says ([`crate::task_failure`]).
+    pub cause: JValue,
     /// `true` when `job.interrupted` carried `needsReconcile: true`.
     pub needs_reconcile: bool,
     pub created_at: JValue,
@@ -710,6 +714,7 @@ fn empty_job() -> Job {
         kind: JValue::Undefined,
         project_id: JValue::Undefined,
         capabilities: JValue::Undefined,
+        request: JValue::Undefined,
         status: JValue::Undefined,
         stage: JValue::Undefined,
         steps: Vec::new(),
@@ -721,6 +726,7 @@ fn empty_job() -> Job {
         uncertain: Vec::new(),
         result: JValue::Undefined,
         error: JValue::Undefined,
+        cause: JValue::Undefined,
         needs_reconcile: false,
         created_at: JValue::Undefined,
         updated_at: JValue::Undefined,
@@ -955,6 +961,11 @@ pub fn derive(rows: &[JValue]) -> Job {
             &empty
         };
         job.updated_at = at.clone();
+        if let JValue::Str(_) = d.get("request") {
+            if matches!(e.get("type").as_str(), Some("job.started" | "job.failed")) {
+                job.request = d.get("request").clone();
+            }
+        }
         let Some(kind) = e.get("type").as_str() else {
             continue;
         };
@@ -1117,6 +1128,7 @@ pub fn derive(rows: &[JValue]) -> Job {
             "job.failed" => {
                 job.status = s("failed");
                 job.error = nullish_or(d.get("error"), s("failed"));
+                job.cause = d.get("cause").clone();
                 job.result = nullish_or(d.get("result"), JValue::Null);
             }
             "job.cancelled" => {
@@ -1351,6 +1363,16 @@ fn pipeline_view(job: &Job, stages: &[JValue]) -> Option<JValue> {
     ]))
 }
 
+/// What a task is called in a line: the checkpoint's own title, or the start of its message for a task that
+/// ended before it had one.
+fn title_of(job: &Job) -> JValue {
+    match (job.checkpoint.get("task"), job.request.as_str()) {
+        (title, _) if title.truthy() => title.clone(),
+        (_, Some(request)) if !request.is_empty() => JValue::Str(wtf16::slice(request, 120)),
+        _ => JValue::Null,
+    }
+}
+
 /// core code-service.cjs `view`; `approval` is Node's waiting card for this task, or null.
 pub fn code_view(job: &Job, approval: &JValue) -> JValue {
     let cp = &job.checkpoint;
@@ -1359,7 +1381,7 @@ pub fn code_view(job: &Job, approval: &JValue) -> JValue {
         ("status", job.status.clone()),
         ("stage", job.stage.clone()),
         ("error", job.error.clone()),
-        ("task", or_null(cp.get("task"))),
+        ("task", title_of(job)),
         ("branch", or_null(cp.get("branch"))),
         ("baseSha", or_null(cp.get("baseSha"))),
         ("headSha", or_null(cp.get("headSha"))),
@@ -1463,7 +1485,7 @@ pub fn active_row(job: &Job, project_name: &JValue, approval: &JValue) -> JValue
         ("id", job.id.clone()),
         ("projectId", job.project_id.clone()),
         ("projectName", project_name.clone()),
-        ("title", or_null(job.checkpoint.get("task"))),
+        ("title", title_of(job)),
         ("status", job.status.clone()),
         ("stage", job.stage.clone()),
         ("updatedAt", job.updated_at.clone()),

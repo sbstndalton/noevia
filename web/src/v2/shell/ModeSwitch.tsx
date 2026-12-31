@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { readPref, writePref } from '../lib/persist';
 import { parseHash } from './routes';
 import { modeOfRoute, setModeIntent, type ModeIntent } from './mode-intent';
+import { keepPage, lastPage } from './nav-look';
 import { useNovieHome, lastHome } from './novie-home';
 import '../i18n/shell';
 
@@ -18,11 +19,13 @@ export const AGENTS_MAKE_LABEL = 'shell.make.title' as const;
 /** A mode is a view of the current route. Only an explicit choice changes the next
  * start page. Return addresses stay in this tab and never enter preferences.
  * Each mode returns to the last page OF THAT MODE: Chat to a chat or a project, Agents to an Agents page, Diary to a Diary page. Engine, Settings,
- * Assistants and the other pages that belong to no mode are never a return target (they used to be stored as the Chat target).
+ * Assistants and the other pages that belong to no mode are never a return target (they used to be stored as the Chat target). Novie is the exception: her
+ * entry is her name, so it always opens the talk with her, never the page of earlier tasks he last looked at.
  * `settled` says whether `canOpen` is final: it is once the Agents probe has answered (for anyone, an administrator included),
  * so a bare visit waits for it instead of landing on Chat once before the answer arrives.
- * Where Noevia is Novie's (novie-home.ts), a bare visit always opens on her, whatever was chosen last. */
-export function useStartMode(userId: string, canOpen: boolean, settled = true) {
+ * Where Noevia is Novie's (novie-home.ts), a bare visit always opens on her, whatever was chosen last. With the one navigation (`one`) it opens on the page he was last on:
+ * she is locked then, and everything else works without her. */
+export function useStartMode(userId: string, canOpen: boolean, settled = true, one = false) {
   const key = 'startMode.' + userId;
   const novie = useNovieHome();
   const [landing, setLanding] = useState(() =>
@@ -42,7 +45,7 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
     if (bare.current && novie.known) {
       bare.current = false;
       // Chat may already be on the page (the first visit since she is here): what he has begun to write there stays in front of him.
-      if (novie.on && (landing || !document.querySelector<HTMLTextAreaElement>('main textarea')?.value)) { window.location.replace('#/agents'); setLanding(false); return; }
+      if (novie.on && (landing || !document.querySelector<HTMLTextAreaElement>('main textarea')?.value)) { window.location.replace((one && lastPage(userId)) || '#/agents'); setLanding(false); return; }
     }
     if (!landing) return;
     if (window.location.hash) { setLanding(false); return; }
@@ -51,7 +54,15 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
     if (canOpen) { window.location.replace('#/agents'); setLanding(false); return; }
     // No Agents for this person: the bare visit stays on Chat, its address untouched.
     if (settled && (novie.known || novie.failed)) setLanding(false);
-  }, [landing, canOpen, settled, novie.on, novie.known, novie.failed, key, userId]);
+  }, [landing, canOpen, settled, novie.on, novie.known, novie.failed, key, userId, one]);
+
+  useEffect(() => {
+    if (!one) return undefined;
+    const keep = () => keepPage(userId, window.location.hash);
+    keep();
+    window.addEventListener('hashchange', keep);
+    return () => window.removeEventListener('hashchange', keep);
+  }, [one, userId]);
 
   useEffect(() => {
     const remember = () => {
@@ -73,7 +84,7 @@ export function useStartMode(userId: string, canOpen: boolean, settled = true) {
     setModeIntent(mode);
     // Code and Diary are places to go, not a start page: only Agents and Chat are remembered as where the next visit begins.
     if (mode !== 'diary' && mode !== 'code') writePref(key, mode);
-    window.location.hash = last.current[mode];
+    window.location.hash = novie.on && mode === 'agent' ? '#/agents' : last.current[mode];
   };
   return { landing, choose, key };
 }

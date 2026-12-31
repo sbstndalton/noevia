@@ -7,10 +7,11 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31811);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || process.env.QA_SCREENSHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -158,6 +159,11 @@ async function runViewport(browser, opts) {
     tap(p.locator('.composer button[data-control="attach"]')),
   ]);
   check(!!projectChooser, `${tag} the paperclip on the project page opens the project's file picker`);
+  // Within the press itself: Safari, and every browser on an iPhone, opens no picker afterwards.
+  const within = await p.evaluate(() => { let opened = 0; const seen = (e) => { if (e.target instanceof HTMLInputElement && e.target.type === 'file') { opened += 1; e.preventDefault(); } }; document.addEventListener('click', seen, true); document.querySelector('.composer button[data-control="attach"]').click(); document.removeEventListener('click', seen, true); return opened; });
+  check(within === 1, `${tag} the picker opens within the press (${within})`);
+  const own = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'l38-7b-')), 'made-up-list.txt'); fs.writeFileSync(own, 'soup, bread\n'); await projectChooser.setFiles(own);
+  check(await p.locator('.composer').getByText('made-up-list.txt').first().waitFor({ timeout: 8000 }).then(() => true, () => false), `${tag} a file chosen there is taken for the project`); fs.rmSync(path.dirname(own), { recursive: true, force: true });
   await shot(p, `fix-7b-project-page-${tag}`);
 
   check(errors.length === 0, `${tag} no page errors${errors.length ? `: ${errors.slice(0, 2).join(' | ')}` : ''}`);

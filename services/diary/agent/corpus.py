@@ -86,6 +86,8 @@ _LINE_BREAKS_RE = re.compile("[" + _LINE_BREAK_CHARS + "]+")
 _HEADING_LINE_RE = re.compile(r"#{1,6}(?=[ \t]|\Z)")
 _ROLE_LINE_RE = re.compile(r"\*\*(?:Me|Assistant|Claude):\*\*")
 _MARKER_OPEN_RE = re.compile(r"<!--(?=\s*xid:)")
+# A heading with one '#' that is a date, with a weekday or without: the day's own page may begin like that.
+_DAY_TITLE_RE = re.compile(r"# +(?:[^\W\d_]+\.?,? +)?(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[^\W\d_]+ [0-9]{1,2}, [0-9]{4})\b")
 
 
 def escape_entry_text(text: str) -> str:
@@ -131,6 +133,12 @@ def render_exchange(me: str, claude: str, xid: str) -> str:
         f"**Assistant:** {claude_clean}\n\n"
         f"<!-- xid:{xid} -->\n"
     )
+
+
+def render_words(text: str, xid: str) -> str:
+    """An entry that holds a message and no note yet. Nothing of the text is trimmed: what was typed is what stands
+    between the label and the blank line before the next one. Only lines that would read as structure are escaped."""
+    return f"**Me:** {escape_entry_text(text)}\n\n**Assistant:** \n\n<!-- xid:{xid} -->\n"
 
 
 def render_subsection_block(header: str, body: str) -> str:
@@ -249,7 +257,9 @@ def _exchange_bounds(text: str, xid: str):
     # the exchange and both the Me: and Assistant: blocks sit between the
     # opener and the marker, so this bounds the whole block. A marker without
     # a Me: opener above it is malformed (never written by this codebase) —
-    # refuse rather than risk editing the wrong exchange's words.
+    # refuse rather than risk editing the wrong exchange's words. The marker of
+    # another exchange on the way up says the same: that one ends there, and
+    # the next opener is its own. Markers inside saved words are escaped.
     me_re = re.compile(r"^\*\*Me:\*\*[ \t]?")
     # Only day/subsection headers and another Me: opener bound the backward
     # walk. '**Assistant:**' must NOT terminate it — the assistant block sits
@@ -257,13 +267,21 @@ def _exchange_bounds(text: str, xid: str):
     # bounding (this bit me once: treating it as structural made every edit
     # of a canonical two-part exchange refuse with "malformed").
     struct_re = re.compile(r"^(#{2,3} |\*\*Me:\*\*)")
-    me_start = None
+    me_start, notes = None, 0
     for i in range(marker_idx - 1, -1, -1):
+        if MARKER_RE.search(lines[i]):
+            return None  # asked before the opener: someone may have put both on one line
+        # One exchange has one note, an empty line before its label. Two of them are two exchanges,
+        # the upper one without a mark. Labels inside saved words are escaped; in an entry from
+        # before that, one right under a line of words is still taken for words.
+        notes += bool(i and ASSISTANT_RE.match(lines[i]) and not lines[i - 1].strip())
+        if notes > 1:
+            return None
         if me_re.match(lines[i]):
             me_start = i
             break
-        if struct_re.match(lines[i]):
-            return None  # malformed: no Me: opener between the header and the marker
+        if struct_re.match(lines[i]) or _DAY_TITLE_RE.match(lines[i]):
+            return None  # malformed: no Me: opener between the header (or the exchange above) and the marker
     if me_start is None:
         return None
     return lines, me_start, marker_idx
@@ -291,6 +309,48 @@ def exchange_text(text: Optional[str], xid: str) -> Optional[str]:
         return None
     lines, me_start, marker_idx = bounds
     return "\n".join(lines[me_start:marker_idx]).strip()
+
+
+def unescape_entry_text(text: str) -> str:
+    """The text as it was typed, from the text as it stands in the file (what escape_entry_text put there). Lines are
+    split exactly as there, at every separator str.splitlines() knows."""
+    out = []
+    for i, line in enumerate(text.replace("<\\!--", "<!--").splitlines(keepends=True)):
+        body = line.rstrip(_LINE_BREAK_CHARS)
+        if i and body.startswith("\\") and _HEADING_LINE_RE.match(body[1:]):
+            line = line[1:]
+        elif body.startswith("\\*\\*") and _ROLE_LINE_RE.match("**" + body[4:]):
+            line = "**" + line[4:]
+        out.append(line)
+    return "".join(out)
+
+
+def split_exchange(block: str) -> Tuple[str, str]:
+    """(the person's words, the note under them) of one block of exchange_text, as they stand in the file. Their own
+    lines that look like a label are escaped there, so the first label is the real one."""
+    lines = block.split("\n")
+    lines[0] = re.sub(r"^\*\*Me:\*\*[ \t]?", "", lines[0])
+    label = re.compile(r"^\*\*(?:Assistant|Claude):\*\*[ \t]?")
+    at = next((i for i, line in enumerate(lines) if label.match(line)), None)
+    if at is None:
+        return "\n".join(lines).strip(), ""
+    note = [label.sub("", lines[at])] + lines[at + 1:]
+    return "\n".join(lines[:at]).strip(), "\n".join(note).strip()
+
+
+def put_note(text: str, xid: str, note: str) -> Optional[str]:
+    """`note` under the words of one exchange. Not a character of the words or of anything else changes. The text as
+    it is when a note stands there already; None when the exchange is missing or malformed."""
+    bounds = _exchange_bounds(text, xid)
+    if bounds is None:
+        return None
+    lines, start, end = bounds
+    label = re.compile(r"^\*\*(?:Assistant|Claude):\*\*[ \t]?")
+    at = next((i for i in range(start + 1, end) if label.match(lines[i])), None)
+    if at is not None and "\n".join([label.sub("", lines[at])] + lines[at + 1:end]).strip():
+        return text
+    before = lines[:at] if at is not None else lines[:end] + ([] if lines[end - 1] == "" else [""])
+    return "\n".join(before + [f"**Assistant:** {escape_entry_text(note.strip())}", ""] + lines[end:])
 
 
 def replace_exchange_text(text: str, xid: str, new_me: str, new_claude: str) -> Optional[str]:

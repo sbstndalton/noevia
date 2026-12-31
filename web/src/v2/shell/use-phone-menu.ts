@@ -6,6 +6,10 @@ const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditabl
 /** Things that have their own use for a finger moving sideways. */
 const OWN_SWIPE = 'input[type="range"], [role="slider"], [role="separator"], [role="scrollbar"], [draggable="true"], canvas, iframe, video, audio, [data-own-swipe]';
 
+/** What Tab stops at inside the menu, in order. */
+const stops = (el: Element): HTMLElement[] =>
+  [...el.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')].filter((s) => s.tabIndex >= 0 && !s.matches(':disabled') && s.getClientRects().length > 0);
+
 /** Whether a touch on `from` belongs to something under the finger: a slider, a field being typed in, or anything that scrolls sideways (a wide table, code, a chart). */
 export function ownsSideways(from: Element | null, until: Element): boolean {
   if (!from || from.closest(OWN_SWIPE)) return true;
@@ -32,9 +36,10 @@ export interface PhoneMenuState {
 
 /**
  * The phone's menu under the page. The page (its bar and the tabs with it) follows the finger and springs to where it was going; a touch during that catches it.
+ * `over`: the menu comes in over the page instead, which stays where it is (the next front end, next/HerMenu.tsx).
  * Only transform and opacity change, written straight to the three elements, so the page is not drawn again for each step.
  */
-export function usePhoneMenu(enabled: boolean): PhoneMenuState {
+export function usePhoneMenu(enabled: boolean, over = false): PhoneMenuState {
   const shell = useRef<HTMLDivElement>(null);
   const page = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -48,13 +53,21 @@ export function usePhoneMenu(enabled: boolean): PhoneMenuState {
     at.current.p = p;
     const side = page.current && getComputedStyle(page.current).direction === 'rtl' ? -1 : 1;
     shell.current?.toggleAttribute('data-menu-out', p > 0);
+    if (over) {
+      const between = p > 0 && p < 1;
+      shell.current?.toggleAttribute('data-menu-drag', between);
+      if (panel.current) panel.current.style.transform = between ? `translateX(${side * (p - 1) * 112}%)` : '';
+      if (shade.current) shade.current.style.opacity = between ? `calc(var(--nx-veil-on) * ${p})` : '';
+      if (page.current) page.current.style.opacity = between && !prefersReducedMotion() ? String(1 - p) : '';
+      return;
+    }
     if (page.current) page.current.style.transform = p > 0 ? `translateX(${side * p * (panel.current?.offsetWidth ?? 0)}px)` : '';
     if (panel.current) {
       panel.current.style.transform = p > 0 && p < 1 ? `translateX(${side * (p - 1) * 56}px)` : '';
       panel.current.style.opacity = p > 0 && p < 1 ? String(0.25 + p * 0.75) : '';
     }
     if (shade.current) shade.current.style.opacity = p > 0 ? String(Math.min(1, p)) : '';
-  }, []);
+  }, [over]);
 
   const go = useCallback((to: 0 | 1, speed = 0) => {
     const now = at.current;
@@ -65,7 +78,8 @@ export function usePhoneMenu(enabled: boolean): PhoneMenuState {
     // In view before the focus moves into it (the effect below): something hidden cannot take the focus.
     if (to) shell.current?.setAttribute('data-menu-out', '');
     setOpen(to === 1);
-    if (prefersReducedMotion() || (to === now.p && !speed)) { place(to); return; }
+    // Over the page the stylesheet moves it (next/frame.css), from wherever the finger left it.
+    if (over || prefersReducedMotion() || (to === now.p && !speed)) { place(to); return; }
     let last = 0;
     const step = (t: number) => {
       const next = spring(now.p, now.v, to, last ? (t - last) / 1000 : 1 / 60);
@@ -75,7 +89,7 @@ export function usePhoneMenu(enabled: boolean): PhoneMenuState {
       if (!next.done) now.frame = requestAnimationFrame(step);
     };
     now.frame = requestAnimationFrame(step);
-  }, [place]);
+  }, [place, over]);
   const show = useCallback((next: boolean) => { if (!next || enabled) go(next ? 1 : 0); }, [enabled, go]);
 
   // A page without a menu (Settings) or a wider screen: nothing stays half way out.
@@ -114,8 +128,20 @@ export function usePhoneMenu(enabled: boolean): PhoneMenuState {
       e.preventDefault();
       go(0);
     };
+    // Tab goes round inside the menu. Out of it, Escape would no longer reach the menu.
+    const round = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      const all = stops(el);
+      const first = all[0];
+      const last = all.at(-1);
+      const to = e.shiftKey ? (e.target === el || e.target === first ? last : null) : (e.target === last ? first : null);
+      if (!to) return;
+      e.preventDefault();
+      to.focus();
+    };
     el.addEventListener('keydown', key);
-    return () => el.removeEventListener('keydown', key);
+    el.addEventListener('keydown', round);
+    return () => { el.removeEventListener('keydown', key); el.removeEventListener('keydown', round); };
   }, [open, go]);
 
   useEffect(() => {

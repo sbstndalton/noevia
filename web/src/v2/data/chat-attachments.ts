@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react';
-import { heldChat, holdChat } from '../../shared/new-chat-files';
+import { heldChat, holdChat, letGoOfChat, lookForLetGo, onLetGoElsewhere } from '../../shared/new-chat-files';
 import { apiFetch, deleteProjectFile, uploadProjectFile } from '../../shared/api';
 import { fileToBase64 } from '../../shared/sources';
 import { uploadTakenNames, uploadUnderFreeName } from '../../shared/project-files';
@@ -63,6 +63,8 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
   const [busyChats, setBusyChats] = useState<ReadonlySet<string>>(() => new Set());
   const working = useRef(new Set<string>());
   const contexts = useRef(new Map<string, Project>());
+  /** The storage of a chat taken up again after a reload: known by its id alone, also once the chat was sent. */
+  const homes = useRef(new Map<string, string>());
   const extraTaken = useRef(new Map<string, { name: string }[]>());
   const next = useRef(1);
   const latest = useRef({ project, onProjectChanged, api, unsent: false, user: keep?.userId });
@@ -78,6 +80,7 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
     const held = user && unsent ? heldChat(user, chatId) : null;
     if (!held) return undefined;
     kept.current.add(chatId);
+    homes.current.set(chatId, held.contextId);
     setSlots((all) => (all[chatId] ? all : { ...all, ...slotHeld(chatId, { userId: user!, unsent }) }));
     let live = true;
     void Promise.resolve(latest.current.api.filesOf?.(chatId)).then((paths) => {
@@ -95,10 +98,16 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
       const items = slots[id]?.items;
       if (!items || written.current.get(id) === items) continue;
       written.current.set(id, items);
-      const contextId = contexts.current.get(id)?.id ?? heldChat(user, id)?.contextId;
+      const contextId = contexts.current.get(id)?.id ?? homes.current.get(id);
       if (contextId) holdChat(user, { chatId: id, contextId, items });
     }
   }, [slots, user]);
+
+  // Another tab sent it: the files belong to that message now. This one shows them no longer, holds nothing, and has no way left to delete them.
+  useEffect(() => onLetGoElsewhere((ids) => {
+    for (const id of ids) { kept.current.delete(id); homes.current.delete(id); contexts.current.delete(id); written.current.delete(id); }
+    setSlots((all) => (ids.some((id) => all[id]?.items.length) ? { ...all, ...Object.fromEntries(ids.filter((id) => all[id]).map((id) => [id, { ...all[id], items: [] }])) } : all));
+  }), []);
 
   const patchSlot = useCallback((id: string, fn: (s: Slot) => Slot) => setSlots((all) => ({ ...all, [id]: fn(all[id] ?? EMPTY) })), []);
   const setBusy = (id: string, on: boolean) => setBusyChats((cur) => { const n = new Set(cur); if (on) n.add(id); else n.delete(id); return n; });
@@ -162,12 +171,19 @@ export function useChatAttachments(chatId: string, project: Project | null, onPr
   /** Take one file off the next message. In a free chat its own storage is cleared too; a project's file stays in the project. */
   const remove = useCallback(async (name: string): Promise<void> => {
     const forChat = chatId;
+    lookForLetGo();
     const item = slotsRef.current[forChat]?.items.find((a) => a.name === name);
     if (!item) return;
-    const ctx = latest.current.project ? null : contexts.current.get(forChat) ?? (latest.current.user ? storage(heldChat(latest.current.user, forChat)?.contextId) : null);
+    const ctx = latest.current.project ? null : contexts.current.get(forChat) ?? storage(homes.current.get(forChat));
     if (ctx) {
       try { await latest.current.api.deleteFile(ctx.id, item.path); }
-      catch (err) { patchSlot(forChat, (s) => ({ ...s, error: plainError(err, `${name} could not be removed. Try again.`) })); return; }
+      catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        // The server knows a sent message with it: this chat is no new one, and the file is not on the next message.
+        if (code === 'fileInMessage') { letGoOfChat(forChat); patchSlot(forChat, (s) => ({ ...s, items: withoutAttached(s.items, name), error: t('chat.attach.inMessage') })); return; }
+        if (code === 'messagesUnreadable') { patchSlot(forChat, (s) => ({ ...s, error: t('chat.attach.unreadable') })); return; }
+        patchSlot(forChat, (s) => ({ ...s, error: plainError(err, `${name} could not be removed. Try again.`) })); return;
+      }
       extraTaken.current.set(ctx.id, (extraTaken.current.get(ctx.id) ?? []).filter((n) => n.name !== name));
     }
     patchSlot(forChat, (s) => ({ ...s, items: withoutAttached(s.items, name), error: null }));

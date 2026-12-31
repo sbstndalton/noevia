@@ -317,7 +317,8 @@ async fn call(
     raw(addr, method, path, cookie, body, true).await
 }
 
-/// An SSE read: everything that arrives until `until` is in it (or the stream ends, or `secs`).
+/// An SSE read: everything that arrives until `until` is in it, with the event it is in complete (or the
+/// stream ends, or `secs`).
 async fn sse(
     addr: std::net::SocketAddr,
     path: &str,
@@ -338,7 +339,11 @@ async fn sse(
             Ok(Ok(0)) => break,
             Ok(Ok(n)) => {
                 got.extend_from_slice(&buf[..n]);
-                if String::from_utf8_lossy(&got).contains(until) {
+                let text = String::from_utf8_lossy(&got);
+                if text
+                    .rfind("\n\n")
+                    .is_some_and(|end| text[..end].contains(until))
+                {
                     break;
                 }
             }
@@ -585,6 +590,8 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
     );
 
     // Wait for the prompt, then attach fresh: the url first, then the whole buffer as a replay.
+    // noevia#4580: on a busy machine this failed by chance, and the cause is not known. Neither a late reader nor 120
+    // rounds on three cores brought it back, so nothing here waits longer for it; a failure says what had arrived.
     let ev = events_path("claude", &login);
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -593,7 +600,7 @@ async fn the_sign_in_terminal_streams_resumes_and_reattaches_with_the_url_first(
         if text.contains("code here if prompted > ") {
             break;
         }
-        assert!(Instant::now() < deadline);
+        assert!(Instant::now() < deadline, "no prompt: {text}");
     }
     // That attach may have started before any output; attach afresh now that the url is out.
     let (_, first) = sse(addr, &ev, MEMBER, "", "code here if prompted > ", 5).await;
@@ -1914,6 +1921,94 @@ async fn earlier_messages_go_along_only_with_a_checked_chat_and_a_receipt() {
     assert_eq!(status, 409, "{text}");
     assert!(text.contains("diary_chat"));
     assert_eq!(sent().len(), before);
+}
+
+/// The look at the chat that goes with its messages asks for the Diary itself: a mark, a Diary call among the messages, and one
+/// that stands only in the archive. Asked through the page's route, where nothing looked before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_marked_chat_and_a_diary_call_in_the_messages_or_the_archive_are_seen() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let dir = w.data.join("users").join(B);
+    let write = |name: &str, text: &str| std::fs::write(dir.join(name), text).unwrap();
+    let ids = ["plain", "marked", "called", "archived", "damaged"];
+    let list: Vec<String> = ids
+        .iter()
+        .map(|id| format!(r#"{{"id":"{id}","title":"t"}}"#))
+        .collect();
+    write("free-chats.json", &format!("[{}]", list.join(",")));
+    for id in ids {
+        write(
+            &format!("history-{id}.json"),
+            r#"{"history":[{"role":"user","content":"hi"},{"role":"assistant","content":"x"}]}"#,
+        );
+    }
+    std::fs::create_dir_all(dir.join("diary-touched")).unwrap();
+    write(&format!("diary-touched/{}", hex("marked")), "");
+    write(
+        "history-called.json",
+        r#"{"history":[{"role":"user","content":"hi"},{"role":"assistant","content":"x","toolCalls":[{"name":"diary_read","args":"{}"}]}]}"#,
+    );
+    write(
+        "history-archived.archive.jsonl",
+        "{\"role\":\"assistant\",\"content\":\"x\",\"toolCalls\":[{\"name\":\"diary_read\",\"args\":\"{}\"}]}\n",
+    );
+    let switch = [("NOEVIA_FEATURE_SIGN_IN_HISTORY", "1".to_string())];
+    let on = front_env(&w, true, true, &switch).await;
+    // An archive that cannot be read says nothing about the Diary.
+    write("history-damaged.archive.jsonl", "{\"role\":\n");
+    for (id, state) in [
+        ("plain", "ok"),
+        ("marked", "diary"),
+        ("called", "diary"),
+        ("archived", "diary"),
+        ("damaged", "unchecked"),
+    ] {
+        let path = format!("/api/cli-providers/earlier/{id}");
+        let r = call(on, "GET", &path, MEMBER, "").await;
+        assert_eq!(r.json()["state"], state, "{id}: {}", r.body);
+    }
+}
+
+/// While others write in the account's chats for longer than a reader waits, the message is refused with a reason of its
+/// own; it is not called a Diary chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_that_cannot_be_looked_at_is_not_called_a_diary_chat() {
+    let w = World::new();
+    let _runner = Shutdown(Some(w.runner_with(true).await));
+    let on = store_router_with(&w, true, true);
+    let dir = w.data.join("users").join(B);
+    std::fs::write(dir.join("free-chats.json"), r#"[{"id":"c1","title":"t"}]"#).unwrap();
+    std::fs::write(
+        dir.join("history-c1.json"),
+        r#"{"history":[{"role":"user","content":"hi"}]}"#,
+    )
+    .unwrap();
+    let body = serde_json::json!({"userId": B, "prompt": "hi", "chatId": "c1"}).to_string();
+    let held =
+        server_projects::lock::acquire(&dir.join(server_projects::transcript::LOCK_NAME)).unwrap();
+    let (status, text) = internal_turn(&on, Some(STORE_TOKEN), &body).await;
+    assert_eq!(status, 409, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["code"], "chat_unchecked");
+    assert!(!text.contains("Diary"), "{text}");
+    assert!(!sidecar_home(&w).join("turns.jsonl").exists());
+    drop(held);
+    let (status, text) = internal_turn(&on, Some(STORE_TOKEN), &body).await;
+    assert_eq!(status, 200, "{text}");
+    // The same for a stored chat that is damaged; with the switch off the older answer stands.
+    let sent = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    std::fs::write(dir.join("history-c1.json"), "{\"history\":[").unwrap();
+    for (router, code) in [
+        (&on, "chat_unchecked"),
+        (&store_router(&w, true), "diary_chat"),
+    ] {
+        let (status, text) = internal_turn(router, Some(STORE_TOKEN), &body).await;
+        assert_eq!(status, 409, "{text}");
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["code"], code);
+    }
+    let after = std::fs::read_to_string(sidecar_home(&w).join("turns.jsonl")).unwrap();
+    assert_eq!(sent, after, "nothing more reached the program");
 }
 
 /// The page asks before a message is written: numbers only, only its own account's chat, and only with the switch on.

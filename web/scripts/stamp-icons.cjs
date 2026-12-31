@@ -17,7 +17,7 @@ const pkg = require('../package.json');
 const version = process.env.STAMP_VERSION || pkg.version;
 const distDir = process.argv[2] || path.join(__dirname, '..', 'dist');
 
-// Everything in a logo folder (public/v2-assets/logo/<style>/): icons, tab icon, manifest.
+// Everything in the logo folder (public/v2-assets/logo/planet/): icons, tab icon, manifest.
 const LOGO_URL = /(["'])(\/v2-assets\/logo\/[a-z]+\/[\w.-]+)\1/g;
 
 // A bare address only (no query yet), so running it again changes nothing.
@@ -49,7 +49,7 @@ function main() {
   const changed = [];
   const logos = path.join(distDir, 'v2-assets', 'logo');
   const manifests = fs.existsSync(logos) ? fs.readdirSync(logos).map((style) => `v2-assets/logo/${style}/manifest.webmanifest`) : [];
-  for (const rel of ['index.html', 'ui-v2.html', 'manifest.webmanifest', ...manifests]) {
+  for (const rel of ['index.html', 'ui-v2.html', 'ui-next.html', 'manifest.webmanifest', ...manifests]) {
     if (stampFile(rel)) changed.push(rel);
   }
   writeVersionJson();

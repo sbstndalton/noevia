@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
-import { usePref } from '../lib/persist';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { isNext } from '../front';
+import { readPref, usePref } from '../lib/persist';
 import { segDeviceTones, segTones } from '../lib/seg-tones';
-import { ownGlassStrength } from '../lib/own-glass';
+import { ownBarStrength, ownFloatStrength, ownGlassStrength } from '../lib/own-glass';
 import type { ThemeModTokens } from './mods-model';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
@@ -56,16 +57,15 @@ export const RADII = [
   { id: 'soft', label: 'Soft' },
 ] as const;
 
-/** Settings > Transparency: the frosted glass and the lights together. "little" is the app as it was. */
-export const TRANSPARENCIES = {
-  off: { glass: 'off', ambient: 'off' },
-  little: { glass: 'little', ambient: 'subtle' },
-  more: { glass: 'more', ambient: 'vivid' },
-} as const;
-export type Transparency = keyof typeof TRANSPARENCIES;
+/** Settings > Transparency: how much of what is behind comes through. An extra on top of a solid page, so Off unless it was chosen. */
+export const TRANSPARENCIES = ['off', 'little', 'more', 'tinted'] as const;
+export type Transparency = (typeof TRANSPARENCIES)[number];
 
-export type CustomColors = { bg: string; surface: string; text: string; accent: string };
+export type CustomColors = { bg: string; surface: string; text: string; accent: string;
+  /** The ones the person picked; the rest are the theme's and follow it (followTheme). Without it (saved before Dec 24, 2026) all four count as picked. */
+  own?: readonly ColorKey[] };
 export const CUSTOM_KEYS = ['bg', 'surface', 'text', 'accent'] as const;
+export type ColorKey = (typeof CUSTOM_KEYS)[number];
 
 export type Appearance = {
   preset: PresetId;
@@ -77,7 +77,11 @@ export type Appearance = {
   fontMono: (typeof MONO_FONTS)[number]['id'];
   ambient: (typeof AMBIENTS)[number]['id'];
   /** How much shows through sheets and Settings. */
-  glass: 'off' | 'little' | 'more';
+  glass: Transparency;
+  /** The same choice for the next front end, kept apart: today's stays as it was. */
+  nextGlass?: Transparency;
+  /** Single base colour for /next ("Any color"); derived in tokens.css under `[data-nx-own]`. */
+  nxOwn?: string | null;
   radius: (typeof RADII)[number]['id'];
   /** Forces the reduced-motion look; off follows the system setting (tokens.css `[data-motion="reduce"]`). */
   reduceMotion: boolean;
@@ -85,12 +89,19 @@ export type Appearance = {
   trueBlack: boolean;
 };
 
+/** Storage keys under `noevia.v2.`. Each face keeps its own so /next starts clean and leaves today's app untouched. */
+export const THEME_KEY = 'theme', NEXT_THEME_KEY = 'themeNext';
+export const APPEARANCE_KEY = 'appearance', NEXT_APPEARANCE_KEY = 'appearanceNext';
+
 /** A browser with no saved theme opens dark (owner decision 2026-12-12: dark default, true OLED black). A saved System or Light choice is kept. */
+export const DEFAULT_NX_OWN = toHex([47, 125, 91])!;
+
 export const DEFAULT_THEME: ThemeChoice = 'dark';
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  preset: 'burgundy', custom: null, font: 'soft', fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', glass: 'little', radius: 'default', reduceMotion: false, trueBlack: true,
+  preset: 'burgundy', custom: null, font: 'soft', fontUi: 'inter', fontDisplay: 'fraunces', fontMono: 'jetbrains', ambient: 'subtle', glass: 'off', radius: 'default', reduceMotion: false, trueBlack: true,
 };
+export const DEFAULT_NEXT_APPEARANCE: Appearance = { ...DEFAULT_APPEARANCE, glass: 'tinted', nxOwn: null };
 
 // ---- colour maths (WCAG 2.x), for the contrast badge and the custom light/dark decision ----
 const HEX6 = /^#?([0-9a-f]{6})$/i;
@@ -226,8 +237,9 @@ function parseColorRgba(
 
   const mixMatch = /^color-mix\((.*)\)$/is.exec(v);
   if (mixMatch) {
-    const [space, ...stops] = splitTopLevelCommas(mixMatch[1]);
-    if (space.toLowerCase() !== 'in oklab' || stops.length !== 2) return null;
+    const [spaceRaw, ...stops] = splitTopLevelCommas(mixMatch[1]);
+    const space = spaceRaw.toLowerCase();
+    if ((space !== 'in oklab' && space !== 'in srgb') || stops.length !== 2) return null;
     const parsed = stops.map((st) => {
       const s = st.trim();
       let colorRaw = s;
@@ -259,8 +271,14 @@ function parseColorRgba(
     const premulAlpha = a1 + a2;
     const finalAlpha = premulAlpha * alphaMultiplier;
     if (finalAlpha <= 0) return { rgb: [0, 0, 0], alpha: 0 };
-    const [lab1, lab2] = [rgbToOklab(parsed[0].rgb), rgbToOklab(parsed[1].rgb)];
     const [k1, k2] = [a1 / premulAlpha, a2 / premulAlpha];
+    if (space === 'in srgb') {
+      return {
+        rgb: [0, 1, 2].map((i) => parsed[0]!.rgb[i] * k1 + parsed[1]!.rgb[i] * k2) as [number, number, number],
+        alpha: finalAlpha,
+      };
+    }
+    const [lab1, lab2] = [rgbToOklab(parsed[0].rgb), rgbToOklab(parsed[1].rgb)];
     return {
       rgb: oklabToRgb([lab1[0] * k1 + lab2[0] * k2, lab1[1] * k1 + lab2[1] * k2, lab1[2] * k1 + lab2[2] * k2]),
       alpha: finalAlpha,
@@ -340,14 +358,15 @@ export function inkTone(c: CustomColors): string {
 export function readScreenColors(): CustomColors | null {
   const cs = getComputedStyle(document.documentElement);
   const out = CUSTOM_KEYS.map((k) => [k, normalizeColor(cs.getPropertyValue(`--${k}`).trim(), (name) => cs.getPropertyValue(name))] as const);
-  return out.every(([, hex]) => hex) ? (Object.fromEntries(out) as CustomColors) : null;
+  return out.every(([, hex]) => hex) ? (Object.fromEntries(out) as unknown as CustomColors) : null;
 }
 
 /** The preset's palette as it resolves now, read from tokens.css through a probe element. */
 export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueBlack = false): CustomColors | null {
   const probe = document.createElement('div');
   probe.dataset.theme = mode;
-  if (preset !== 'burgundy') probe.dataset.preset = preset;
+  probe.dataset.preset = preset;
+  if (mode === 'dark' && trueBlack) probe.dataset.black = '';
   probe.hidden = true;
   document.body.appendChild(probe);
   const cs = getComputedStyle(probe);
@@ -367,9 +386,11 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
     return [k, hex];
   }));
   probe.remove();
-  return CUSTOM_KEYS.every((k) => out[k]) ? (out as CustomColors) : null;
+  return CUSTOM_KEYS.every((k) => out[k]) ? (out as unknown as CustomColors) : null;
 }
 
+/** Whether a page of this colour is a light one. */
+export const isLightPage = (bg: string): boolean => luminance(bg) > 0.4;
 /**
  * What a Theme Studio palette puts on :root: the page mode, whether true black applies, the dark/light text on the accent, and the inline custom
  * properties (null = not set, so tokens.css decides). Besides the four picked colours it carries the Engine Live bar tones (src/v2/lib/seg-tones.ts):
@@ -377,20 +398,23 @@ export function readPresetColors(preset: PresetId, mode: 'light' | 'dark', trueB
  * battery of palettes through the same path the shell uses.
  */
 export function customRootState(custom: CustomColors, trueBlack: boolean) {
-  const mode: 'light' | 'dark' = luminance(custom.bg) > 0.4 ? 'light' : 'dark';
+  const mode: 'light' | 'dark' = isLightPage(custom.bg) ? 'light' : 'dark';
   const oled = trueBlack && mode === 'dark';
+  // A card colour somebody picked shows on true black too; only the page is black by itself.
+  const ownCards = oled && custom.own?.includes('surface') === true;
   const accentFg: 'dark' | 'light' = contrast(DARK_FG_HEX, custom.accent) >= contrast(LIGHT_FG_HEX, custom.accent) ? 'dark' : 'light';
   const tones = segTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
   const devices = segDeviceTones({ surface: custom.surface, text: custom.text, accent: custom.accent, dark: mode === 'dark', trueBlack: oled });
   const vars: Record<string, string | null> = {
     // True black takes the page and surface colours from tokens.css, so the picked bg/surface are not set inline.
-    '--bg': oled ? null : custom.bg, '--surface': oled ? null : custom.surface, '--text': custom.text, '--accent': custom.accent,
+    '--bg': oled ? null : custom.bg, '--surface': oled && !ownCards ? null : custom.surface, '--text': custom.text, '--accent': custom.accent,
     '--seg-model': tones?.model ?? null, '--seg-kv': tones?.kv ?? null, '--seg-track': tones?.track ?? null,
     '--seg-dev-3': devices?.[0] ?? null, '--seg-dev-4': devices?.[1] ?? null, '--seg-dev-5': devices?.[2] ?? null, '--seg-dev-6': devices?.[3] ?? null,
-    '--ink-fresh': inkTone(oled ? { ...custom, bg: BLACK_HEX, surface: normalizeColor(`color-mix(in oklab, ${BLACK_HEX} 80%, ${custom.text})`) ?? custom.surface } : custom),
+    '--ink-fresh': inkTone(oled ? { ...custom, bg: BLACK_HEX, surface: ownCards ? custom.surface : normalizeColor(`color-mix(in oklab, ${BLACK_HEX} 80%, ${custom.text})`) ?? custom.surface } : custom),
   };
-  return { mode, oled, accentFg, vars };
+  return { mode, oled, ownCards, accentFg, vars };
 }
+const GLASS_KEYS = ['--glass-strength', '--see-strength', '--see-float'] as const;
 const SEG_KEYS = ['--seg-model', '--seg-kv', '--seg-track', '--seg-dev-3', '--seg-dev-4', '--seg-dev-5', '--seg-dev-6'] as const;
 
 const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dark' =>
@@ -403,6 +427,7 @@ const resolveMode = (choice: ThemeChoice, prefersLight: boolean): 'light' | 'dar
 export function resolveAppearance(stored: Partial<Appearance> | null | undefined): Appearance {
   const saved: Partial<Appearance> = stored && typeof stored === 'object' ? stored : {};
   const merged = { ...DEFAULT_APPEARANCE, ...saved };
+  if (!TRANSPARENCIES.includes(merged.glass)) merged.glass = DEFAULT_APPEARANCE.glass;
   if (typeof saved.trueBlack !== 'boolean') merged.trueBlack = !saved.custom;
   if (typeof saved.font !== 'string' || !Object.hasOwn(FONT_SETS, saved.font)) {
     merged.font = (['fontUi', 'fontDisplay', 'fontMono'] as const).every((k) => merged[k] === DEFAULT_APPEARANCE[k]) ? 'soft' : 'mix';
@@ -410,22 +435,61 @@ export function resolveAppearance(stored: Partial<Appearance> | null | undefined
   return merged;
 }
 
+/**
+ * /next's saved appearance. When `appearanceNext` exists, only it is read (missing or invalid `glass` defaults to `tinted`).
+ * When it does not exist yet, /next starts from its own defaults (Burgundy, true black, reduce motion off, glow subtle) and keeps
+ * only a prior `nextGlass` choice from `appearance` — never colour, motion, true black, glow or today's `glass`.
+ */
+export function resolveNextAppearance(stored: Partial<Appearance> | null | undefined, legacy?: Partial<Appearance> | null): Appearance {
+  if (stored && typeof stored === 'object') {
+    const merged = resolveAppearance(stored);
+    if (!TRANSPARENCIES.includes((stored as { glass?: unknown }).glass as Transparency)) merged.glass = 'tinted';
+    return merged;
+  }
+  const glass = legacy && typeof legacy === 'object' && TRANSPARENCIES.includes(legacy.nextGlass as Transparency) ? legacy.nextGlass! : 'tinted';
+  return { ...DEFAULT_NEXT_APPEARANCE, glass };
+}
+
+/** What the page shows: today's as it is saved, the next front end with its own glass. */
+export const forFront = (look: Appearance, next: boolean): Appearance => (next ? { ...look, glass: look.nextGlass && TRANSPARENCIES.includes(look.nextGlass) ? look.nextGlass : 'tinted' } : look);
+
 /** A Theme Studio palette as it is drawn: true black takes the page and the cards of a dark one from tokens.css (`[data-oled]`). */
 export function studioOnScreen(custom: CustomColors, trueBlack: boolean): CustomColors {
-  if (!customRootState(custom, trueBlack).oled) return custom;
+  const { oled, ownCards } = customRootState(custom, trueBlack);
+  if (!oled) return custom;
+  if (ownCards) return { ...custom, bg: BLACK_HEX };
   return { ...custom, bg: BLACK_HEX, surface: normalizeColor(`color-mix(in oklab, ${BLACK_HEX} 80%, ${custom.text})`) ?? custom.surface };
+}
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/**
+ * Own colours with everything that was not picked taken from the theme as it is now: its own dark or light, never the black of True black. Changing only the accent once
+ * stored the black on screen as an own page colour as well, and True black could not be switched off any more. Such a palette is known by its page of exactly black beside
+ * colours of which some still are the theme's and some are not: the ones that are not were picked. Where none is the theme's it cannot be told, and it stays.
+ */
+export function followTheme(custom: CustomColors | null, preset: PresetId, mode: 'light' | 'dark'): CustomColors | null {
+  if (!custom) return null;
+  let own = custom.own;
+  if (!own && same(custom.bg, BLACK_HEX)) {
+    const was = readPresetColors(preset, 'dark', true);
+    const picked = was ? (['surface', 'text', 'accent'] as const).filter((k) => !same(custom[k], was[k])) : [];
+    if (picked.length === 1 || picked.length === 2) own = picked;
+  }
+  if (!own) return custom;
+  const theme = readPresetColors(preset, own.includes('bg') ? (isLightPage(custom.bg) ? 'light' : 'dark') : mode);
+  return theme && { ...theme, ...Object.fromEntries(own.map((k) => [k, custom[k]])), own: [...own] } || custom;
 }
 
 /** The page's four colours with a mod's over them, or null when the mod leaves the page, the cards and the text alone (or a colour is not known). */
 export function moddedColors(mod: ThemeModTokens, base: CustomColors | null): CustomColors | null {
   if (!mod.bg && !mod.surface && !mod.text) return null;
   const out = CUSTOM_KEYS.map((k) => [k, mod[k] ?? base?.[k]] as const);
-  return out.every(([, v]) => v) ? (Object.fromEntries(out) as CustomColors) : null;
+  return out.every(([, v]) => v) ? (Object.fromEntries(out) as unknown as CustomColors) : null;
 }
 
 /** What makes a theme: the preset, or the person's own colours. Fonts, corners, glow, motion and true black are settings of their own.
  *  `modColors` are the colours a change of yours (a mod) had set over it. */
-export type Look = Pick<Appearance, 'preset' | 'custom'> & { modColors?: ThemeModTokens };
+export type Look = Pick<Appearance, 'preset' | 'custom' | 'nxOwn'> & { modColors?: ThemeModTokens };
 
 const MOD_COLORS = ['bg', 'surface', 'text', 'accent'] as const;
 /** While looking at a theme (holding one, Compare) you see that theme: a mod keeps its fonts and corners, its colours only where they belonged to the look. */
@@ -439,66 +503,110 @@ export function overridesWhileLooking(mod: ThemeModTokens | null, look: Look): T
 /** Theme mode + appearance, applied as attributes and custom properties on :root (live, no reload). */
 export function useTheme(savedMods: ThemeModTokens | null = null): {
   theme: ThemeChoice; setTheme: (t: ThemeChoice) => void;
-  appearance: Appearance; setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
+  appearance: Appearance; /** DEFAULT_APPEARANCE itself: back to what it is where nobody has chosen. */ setAppearance: (a: Appearance) => void; mode: 'light' | 'dark';
   /** Shows another theme over the saved settings without saving it (holding a theme, Compare); null shows the saved one again. */
   peek: (look: Look | null) => void;
   /** Colours on screen that nobody has measured (the person's own, or a change that sets the page): whether the glass works with them. null with a theme. */
   ownGlass: 'works' | 'solid' | null;
 } {
-  const [theme, setTheme] = usePref<ThemeChoice>('theme', DEFAULT_THEME);
-  const [stored, setAppearance] = usePref<Appearance>('appearance', DEFAULT_APPEARANCE);
-  const saved = resolveAppearance(stored);
+  const next = isNext();
+  const [rawTheme, setTheme] = usePref<ThemeChoice>(next ? NEXT_THEME_KEY : THEME_KEY, DEFAULT_THEME);
+  const theme: ThemeChoice = rawTheme === 'light' || rawTheme === 'dark' || rawTheme === 'system' ? rawTheme : DEFAULT_THEME;
+  const [stored, store] = usePref<Appearance | null>(next ? NEXT_APPEARANCE_KEY : APPEARANCE_KEY, null);
+  const legacyNextGlass = useMemo(() => (next && (!stored || typeof stored !== 'object') ? readPref<Partial<Appearance> | null>(APPEARANCE_KEY, null)?.nextGlass : undefined), [next, stored]);
+  const loaded = next ? resolveNextAppearance(stored, legacyNextGlass ? { nextGlass: legacyNextGlass } : null) : resolveAppearance(stored);
+  const setAppearance = useCallback((to: Appearance) => {
+    if (next) store(to === DEFAULT_APPEARANCE ? DEFAULT_NEXT_APPEARANCE : { ...to, nextGlass: undefined });
+    else store(to);
+  }, [store, next]);
+  const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
+  const themeMode = resolveMode(theme, prefersLight);
+  const own = useMemo(() => followTheme(loaded.custom, loaded.preset, themeMode), [stored, themeMode]);
+  const saved = { ...loaded, custom: own };
   const [peeked, peek] = useState<Look | null>(null);
   const [ownGlass, setOwnGlass] = useState<'works' | 'solid' | null>(null);
   const appearance = peeked ? { ...saved, ...peeked } : saved; // every other setting stays live while looking
-  const modOverrides = useMemo(() => (peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [peeked, savedMods]);
-  const prefersLight = typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: light)').matches;
+  const modOverrides = useMemo(() => (next ? null : peeked ? overridesWhileLooking(savedMods, peeked) : savedMods), [next, peeked, savedMods]);
   const { custom } = appearance;
-  const mode = saved.custom ? (luminance(saved.custom.bg) > 0.4 ? 'light' : 'dark') : resolveMode(theme, prefersLight);
+  const nxOwn = next && typeof appearance.nxOwn === 'string' && parseHex(appearance.nxOwn) ? (toHex(parseHex(appearance.nxOwn)!) ?? null) : null;
+  const mode = saved.custom ? (isLightPage(saved.custom.bg) ? 'light' : 'dark') : nxOwn ? 'dark' : themeMode;
+  const lastPaletteRef = useMemo(() => ({ key: '', timer: 0 }), []);
 
   useEffect(() => {
     const root = document.documentElement;
     const mql = window.matchMedia('(prefers-color-scheme: light)');
     const apply = () => {
       const ds = root.dataset;
+      const custom = followTheme(appearance.custom, appearance.preset, resolveMode(theme, mql.matches)); // the device may have turned light or dark since
       // A mod that changes the page, the cards or the text is a palette of its own: light or dark, the quiet greys, the lines and the warnings follow
       // it, as they do for the person's own colours. Otherwise a light look on the dark theme would keep the dark theme's light greys.
       const modded = modOverrides && moddedColors(modOverrides, custom ? studioOnScreen(custom, appearance.trueBlack) : readPresetColors(appearance.preset, resolveMode(theme, mql.matches), appearance.trueBlack));
       const state = modded ? customRootState(modded, false) : custom ? customRootState(custom, appearance.trueBlack) : null;
-      const resolved = state ? state.mode : resolveMode(theme, mql.matches);
+      const ownHex = !state && nxOwn ? nxOwn : null;
+      const resolved = state ? state.mode : ownHex ? 'dark' : resolveMode(theme, mql.matches);
       const oled = !modded && appearance.trueBlack && resolved === 'dark';
       if (oled) ds.oled = 'on'; else delete ds.oled;
+      if (ownHex) {
+        const lum = luminance(ownHex);
+        ds.nxOwn = 'on';
+        if (lum > 0.28) ds.nxOwnTone = 'light';
+        else if (lum < 0.1) ds.nxOwnTone = 'dark';
+        else delete ds.nxOwnTone;
+        root.style.setProperty('--nx-own', ownHex);
+      } else {
+        delete ds.nxOwn;
+        delete ds.nxOwnTone;
+        root.style.removeProperty('--nx-own');
+      }
       if (state) {
         ds.theme = state.mode;
         ds.custom = 'on';
         ds.accentFg = state.accentFg;
+        if (state.ownCards) ds.ownCards = 'on'; else delete ds.ownCards;
         delete ds.preset;
         for (const [k, v] of Object.entries(state.vars)) if (v === null) root.style.removeProperty(k); else root.style.setProperty(k, v);
         const dark = state.mode === 'dark';
         const colours = modded ?? studioOnScreen(custom!, appearance.trueBlack);
         const cs = getComputedStyle(root);
         const signal = (k: string) => normalizeColor(cs.getPropertyValue(`--${k}`), (n) => cs.getPropertyValue(n)) ?? colours.text;
-        const strength = ownGlassStrength(colours, dark, appearance.glass === 'more' ? 'more' : 'little', { danger: signal('danger'), warning: signal('warning'), success: signal('success') });
-        if (strength === null) { delete ds.ownGlass; root.style.removeProperty('--glass-strength'); } else { ds.ownGlass = 'on'; root.style.setProperty('--glass-strength', `${strength}%`); }
-        setOwnGlass(strength === null ? 'solid' : 'works');
+        const choice = appearance.glass === 'more' ? 'more' : appearance.glass === 'tinted' ? 'tinted' : 'little'; const signals = { danger: signal('danger'), warning: signal('warning'), success: signal('success') };
+        const strength = ownGlassStrength(colours, dark, choice, signals);
+        const bars = strength === null ? null : ownBarStrength(colours, dark, choice, signals);
+        const floats = bars === null ? null : ownFloatStrength(colours, dark, choice, signals);
+        if (strength === null || bars === null || floats === null) { delete ds.ownGlass; for (const k of GLASS_KEYS) root.style.removeProperty(k); }
+        else { ds.ownGlass = 'on'; root.style.setProperty('--glass-strength', `${strength}%`); root.style.setProperty('--see-strength', `${bars}%`); root.style.setProperty('--see-float', `${floats}%`); }
+        setOwnGlass(strength === null || bars === null || floats === null ? 'solid' : 'works');
       } else {
-        ds.theme = resolveMode(theme, mql.matches);
+        ds.theme = ownHex ? 'dark' : resolveMode(theme, mql.matches);
         delete ds.custom;
         delete ds.accentFg;
-        if (appearance.preset === 'burgundy') delete ds.preset; else ds.preset = appearance.preset;
+        delete ds.ownCards;
+        if (ownHex || appearance.preset === 'burgundy') delete ds.preset; else ds.preset = appearance.preset;
         for (const k of CUSTOM_KEYS) root.style.removeProperty(`--${k}`);
         for (const k of SEG_KEYS) root.style.removeProperty(k);
         root.style.removeProperty('--ink-fresh');
         delete ds.ownGlass;
-        root.style.removeProperty('--glass-strength');
+        for (const k of GLASS_KEYS) root.style.removeProperty(k);
         setOwnGlass(null);
+      }
+      if (next) {
+        const key = `${ds.theme}|${ds.preset ?? ''}|${ownHex ?? ''}|${ds.custom ?? ''}`;
+        const reduced = appearance.reduceMotion || (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        if (lastPaletteRef.key && lastPaletteRef.key !== key && !reduced) {
+          ds.colourFade = 'on';
+          window.clearTimeout(lastPaletteRef.timer);
+          lastPaletteRef.timer = window.setTimeout(() => { delete root.dataset.colourFade; }, 280);
+        } else if (reduced) {
+          delete ds.colourFade;
+        }
+        lastPaletteRef.key = key;
       }
       const set = FONT_SETS[appearance.font];
       ds.fontUi = set?.ui ?? appearance.fontUi;
       ds.fontDisplay = set?.display ?? appearance.fontDisplay;
       ds.fontMono = set?.mono ?? appearance.fontMono;
       ds.ambient = appearance.ambient;
-      if (appearance.glass === 'off' || appearance.glass === 'more') ds.transparency = appearance.glass; else delete ds.transparency;
+      ds.transparency = TRANSPARENCIES.includes(appearance.glass) ? appearance.glass : DEFAULT_APPEARANCE.glass;
       ds.radius = appearance.radius;
       if (appearance.reduceMotion) ds.motion = 'reduce'; else delete ds.motion;
       root.style.removeProperty('--accent-fg');
@@ -529,7 +637,7 @@ export function useTheme(savedMods: ThemeModTokens | null = null): {
     apply();
     mql.addEventListener('change', apply);
     return () => mql.removeEventListener('change', apply);
-  }, [theme, custom, appearance.preset, appearance.font, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.glass, appearance.radius, appearance.reduceMotion, appearance.trueBlack, modOverrides]);
+  }, [theme, custom, nxOwn, appearance.preset, appearance.font, appearance.fontUi, appearance.fontDisplay, appearance.fontMono, appearance.ambient, appearance.glass, appearance.radius, appearance.reduceMotion, appearance.trueBlack, modOverrides, next, lastPaletteRef]);
 
   return { theme, setTheme, appearance: saved, setAppearance, mode, peek, ownGlass };
 }

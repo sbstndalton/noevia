@@ -30,9 +30,9 @@
   .markdown-preview .md-image-chip { display: inline-flex; align-items: center; gap: var(--sp-2); max-width: 100%; min-height: 44px; padding: var(--sp-2) var(--sp-3); border-radius: var(--radius-md); background: var(--field); color: var(--text); text-decoration: none; vertical-align: middle; }
   .markdown-preview .md-image-chip:hover { background: var(--field-hover); }
   .markdown-preview .md-image-chip > svg { flex: none; color: var(--text-subtle); }
-  .markdown-preview .md-image-chip-text { display: flex; flex-direction: column; min-width: 0; font-size: var(--text-sm); line-height: 20px; }
+  .markdown-preview .md-image-chip-text { display: flex; flex-direction: column; min-width: 0; font-size: var(--text-sm); line-height: 1.25rem; }
   .markdown-preview .md-image-chip-alt { font-weight: var(--font-weight-medium); }
-  .markdown-preview .md-image-chip-host { color: var(--text-muted); font-size: var(--text-xs); line-height: 16px; }
+  .markdown-preview .md-image-chip-host { color: var(--text-muted); font-size: var(--text-xs); line-height: 1rem; }
   .markdown-preview .md-image { max-width: 100%; height: auto; border-radius: var(--radius-md); }
   .markdown-preview hr { border: 0; border-top: 1px solid var(--border); margin: 1.2em 0; }
   .markdown-preview blockquote { margin: 0.8em 0; padding-inline-start: 1em; border-inline-start: 3px solid var(--border-strong); color: var(--text-muted); }
@@ -52,10 +52,15 @@
 
   .md-code { margin: 0.8em 0; overflow: hidden; border-radius: var(--radius-md); background: var(--surface); }
   .md-code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; background: var(--field); }
-  .md-code-bar span { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-subtle); }
+  .md-code-bar span { min-width: 0; margin-inline-end: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-subtle); }
   .md-code-bar button {
     min-height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: none; cursor: pointer;
     font: inherit; font-size: var(--text-xs); color: var(--text-muted);
+  }
+  /* A finger gets 44 px; the bar gives up its own padding for it. */
+  @media (pointer: coarse) {
+    .md-code-bar { padding-block: 0; }
+    .md-code-bar button { min-width: var(--tap); min-height: var(--tap); }
   }
   .md-code-bar button:hover { background: var(--hover); color: var(--text); }
   .md-code pre { margin: 0; padding: 12px; overflow-x: auto; white-space: pre; }
@@ -65,7 +70,7 @@
   .md-table-wrap { overflow-x: auto; border-radius: var(--radius-md); background: var(--surface); }
   .md-table-wrap:focus { outline: none; }
   .md-table-frame:has(> .md-table-wrap:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .md-table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); line-height: 20px; }
+  .md-table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); line-height: 1.25rem; }
   .md-table th, .md-table td { text-align: start; padding: 8px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
   .md-table th { background: var(--surface); color: var(--text-muted); font-weight: var(--font-weight-medium); }
   .md-table tr:last-child td { border-bottom: 0; }

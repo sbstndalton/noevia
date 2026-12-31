@@ -1,7 +1,7 @@
 'use strict';
 // Reads the colour tokens in src/v2/tokens.css the way a browser would for one theme (dark, light or true black) and one preset, so a test can measure
 // contrast between tokens that are written as color-mix(in oklab, …) of other tokens. Only what tokens.css uses is supported: hex colours, var(--x),
-// transparent, and color-mix(in oklab, <colour> [p%], <colour> [p%]). A colour with alpha is composited over a backdrop in sRGB, as a browser paints it.
+// transparent, rgba(), and color-mix(in oklab | in srgb, <colour> [p%], <colour> [p%]). A colour with alpha is composited over a backdrop in sRGB, as a browser paints it.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -69,7 +69,9 @@ function fromOklab([L, a, b]) {
   const lin = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
   return lin.map((v) => Math.min(255, Math.max(0, fromLinear(Math.min(1, Math.max(0, v))) * 255)));
 }
-const hex = (h) => { const x = h.replace('#', ''); const n = x.length === 3 ? [...x].map((c) => c + c).join('') : x.slice(0, 6); return { rgb: [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16)), alpha: x.length === 8 ? parseInt(x.slice(6, 8), 16) / 255 : 1 }; };
+const hex = (h) => {
+  if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(h)) throw new Error(`not a colour: ${h}`); // half a colour once passed for a whole one, and a missing share for 50 %
+  const x = h.replace('#', ''); const n = x.length === 3 ? [...x].map((c) => c + c).join('') : x.slice(0, 6); return { rgb: [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16)), alpha: x.length === 8 ? parseInt(x.slice(6, 8), 16) / 255 : 1 }; };
 
 /** Splits "a, b, c" at the commas outside brackets. */
 function splitTop(s) {
@@ -87,6 +89,8 @@ function resolve(value, vars, seen = []) {
   const v = value.trim();
   if (v === 'transparent') return { rgb: [0, 0, 0], alpha: 0, transparent: true };
   if (v.startsWith('#')) return hex(v);
+  const plain = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(v);
+  if (plain) return { rgb: plain.slice(1, 4).map(Number), alpha: plain[4] == null ? 1 : Number(plain[4]) };
   let m = /^var\((--[\w-]+)\)$/.exec(v);
   if (m) {
     if (seen.includes(m[1]) || !(m[1] in vars)) throw new Error(`cannot resolve ${m[1]}`);
@@ -95,7 +99,7 @@ function resolve(value, vars, seen = []) {
   m = /^color-mix\((.*)\)$/s.exec(v);
   if (m) {
     const [space, ...stops] = splitTop(m[1]);
-    if (space !== 'in oklab' || stops.length !== 2) throw new Error(`unsupported colour: ${v}`);
+    if (!['in oklab', 'in srgb'].includes(space) || stops.length !== 2) throw new Error(`unsupported colour: ${v}`);
     const parsed = stops.map((st) => {
       const pm = /^(.*?)(?:\s+([\d.]+)%)?$/s.exec(st.trim());
       return { colour: resolve(pm[1], vars, seen), pct: pm[2] == null ? null : Number(pm[2]) };
@@ -107,6 +111,7 @@ function resolve(value, vars, seen = []) {
     const alpha = (sum < 100 ? sum / 100 : 1) * (parsed[0].colour.alpha * w1 + parsed[1].colour.alpha * w2);
     // A transparent stop carries no colour of its own (premultiplied): the mix is the other colour with less opacity.
     const [c1, c2] = parsed.map((p) => p.colour);
+    if (space === 'in srgb') { const [a1, a2] = [c1.alpha * w1, c2.alpha * w2], all = a1 + a2; return { rgb: c1.rgb.map((x, i) => (all ? (x * a1 + c2.rgb[i] * a2) / all : 0)), alpha }; }
     let lab;
     if (c1.transparent && !c2.transparent) lab = toOklab(c2.rgb);
     else if (c2.transparent && !c1.transparent) lab = toOklab(c1.rgb);
@@ -120,4 +125,15 @@ const over = (top, back) => ({ rgb: top.rgb.map((c, i) => c * top.alpha + back.r
 const luminance = ({ rgb }) => { const [r, g, b] = rgb.map((c) => toLinear(Math.round(c) / 255)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const contrastOf = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-module.exports = { rootVars, resolve, over, luminance, contrastOf, TOKENS };
+/** A colour as a list of filter functions makes it: `brightness(0.5)`, `contrast(0.5) brightness(1.5)`, `saturate(1.4)`. */
+function filtered(c, list) {
+  let rgb = c.rgb; const to = (v) => Math.min(255, Math.max(0, v));
+  for (const [, f, n] of list.matchAll(/(brightness|contrast|saturate)\(([\d.]+)\)/g)) {
+    const k = Number(n); const [r, g, b] = rgb;
+    if (f === 'brightness') rgb = rgb.map((v) => to(v * k)); else if (f === 'contrast') rgb = rgb.map((v) => to((v - 127.5) * k + 127.5));
+    else rgb = [(0.213 + 0.787 * k) * r + (0.715 - 0.715 * k) * g + (0.072 - 0.072 * k) * b, (0.213 - 0.213 * k) * r + (0.715 + 0.285 * k) * g + (0.072 - 0.072 * k) * b, (0.213 - 0.213 * k) * r + (0.715 - 0.715 * k) * g + (0.072 + 0.928 * k) * b].map(to);
+  }
+  return { rgb, alpha: 1 };
+}
+
+module.exports = { filtered, rootVars, resolve, over, luminance, contrastOf, TOKENS };

@@ -362,7 +362,53 @@ struct Handle {
     cleanup_confirmed: Mutex<bool>,
     network: Mutex<JValue>,
     last_engine_key: Mutex<Option<String>>,
+    /// What a run had made of itself when the agent's turn failed ([`Executor::review_failed`]).
+    /// Empty for any other failure: one the rules stopped, or one before the agent was asked.
+    turn_failed: Mutex<Option<JValue>>,
+    /// The agent never answered at all: its error says "stopped", which is not what happened.
+    unreachable: Mutex<bool>,
     asleep: Mutex<Option<Asleep>>,
+}
+
+impl Handle {
+    /// The branch the task's work is on: the released record's, which may be another than the one that
+    /// was claimed.
+    fn branch(&self) -> JValue {
+        let released = self.released.lock().ok().and_then(|r| r.clone());
+        released
+            .map(|r| r.get("branch").clone())
+            .filter(|b| b.as_str().is_some())
+            .unwrap_or_else(|| self.workspace.get("branch").clone())
+    }
+
+    /// Whether the workspace came back cleanly with a commit on the task's branch that was not there before.
+    fn has_new_commit(&self) -> bool {
+        let released = self.released.lock().ok().and_then(|r| r.clone());
+        released.is_some_and(|r| {
+            let sha = |k: &str| r.get(k).as_str().filter(|v| !v.is_empty());
+            r.get("status").as_str() == Some("released")
+                && sha("baseSha").is_some()
+                && sha("headSha").is_some()
+                && sha("headSha") != sha("baseSha")
+        })
+    }
+}
+
+/// The `cause` of a run whose agent never answered at all.
+const UNREACHABLE: &str = "assistant_unreachable";
+
+/// What a failure is recorded with.
+fn said(e: &Fail) -> String {
+    let m = e
+        .public_message
+        .clone()
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| e.message.clone());
+    if m.is_empty() {
+        "failed".to_string()
+    } else {
+        m
+    }
 }
 
 struct TaskHost {
@@ -557,6 +603,8 @@ impl Executor {
             cleanup_confirmed: Mutex::new(true),
             network: Mutex::new(JValue::Undefined),
             last_engine_key: Mutex::new(None),
+            turn_failed: Mutex::new(None),
+            unreachable: Mutex::new(false),
             asleep: Mutex::new(None),
         };
         let wants_network = req
@@ -707,7 +755,10 @@ impl Executor {
         let handle = match self.claim(&task_id, &claim) {
             Ok(h) => h,
             Err((e, grant_failed)) => {
-                let data = JValue::obj([("error", s(&clip(&e.message, 500)))]);
+                let data = JValue::obj([
+                    ("error", s(&clip(&e.message, 500))),
+                    ("request", s(&req.prompt)),
+                ]);
                 let appended = self.deps.jobs.append(&task_id, "job.failed", data);
                 if !grant_failed {
                     appended?;
@@ -742,7 +793,10 @@ impl Executor {
                 let _ = self.deps.jobs.append(
                     &task_id,
                     "job.failed",
-                    JValue::obj([("error", s(&clip(&message, 500)))]),
+                    JValue::obj([
+                        ("error", s(&clip(&message, 500))),
+                        ("request", s(&req.prompt)),
+                    ]),
                 );
                 self.abandon(&task_id, &handle);
                 return Ok(started);
@@ -758,7 +812,12 @@ impl Executor {
                 && self
                     .deps
                     .jobs
-                    .append(&task_id, "job.started", JValue::Obj(Vec::new()))
+                    // The whole message, once; the checkpoints have its start as the title.
+                    .append(
+                        &task_id,
+                        "job.started",
+                        JValue::obj([("request", s(&req.prompt))]),
+                    )
                     .is_ok()
                 && live.insert(task_id.clone(), cancel.clone()).is_none()
         };
@@ -802,6 +861,11 @@ impl Executor {
             );
             coded("work_missing", BRANCH_NOT_TAKEN)
         })?;
+        // Its branch holds the work from before the sleep; a turn may rewrite that.
+        if let Err(e) = self.deps.workspaces.may_save_beside(task_id) {
+            self.release(&handle, None);
+            return Err(Fail::new(e.status, e.message));
+        }
         let entered = match &req.inference {
             Some(gate) => Some(gate()),
             None => self.deps.inference.as_ref().map(|enter| enter()),
@@ -1000,11 +1064,14 @@ impl Executor {
                     .sleeping(handle, req, guarded, asleep)
                     .map(Gated::Waits);
             }
-            let result = result?;
+            let result = match result {
+                Ok(result) => result,
+                Err(e) => return self.review_failed(task_id, handle, req, cancel, e),
+            };
             // A cancelled run is recorded as cancelled below; there is nothing to accept.
             match &req.review {
                 Some(reviewer) if !cancel.is_cancelled() => {
-                    self.review_gate(task_id, handle, req, &**reviewer, cancel, result)
+                    self.review_gate(task_id, handle, req, &**reviewer, cancel, result, None)
                 }
                 _ => Ok(Gated::Done(result)),
             }
@@ -1016,18 +1083,6 @@ impl Executor {
         // ends or finds the job finished.
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         let aborted = cancel.is_cancelled();
-        let message = |e: &Fail| {
-            let m = e
-                .public_message
-                .clone()
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| e.message.clone());
-            if m.is_empty() {
-                "failed".to_string()
-            } else {
-                m
-            }
-        };
         // The try: the terminal row for what the work answered.
         let caught = match outcome {
             Ok(Gated::Waits(row)) if !aborted => {
@@ -1069,11 +1124,16 @@ impl Executor {
                 } else {
                     e.result.clone()
                 };
-                self.deps.jobs.append(
-                    task_id,
-                    "job.failed",
-                    JValue::obj([("error", s(&clip(&message(&e), 500))), ("result", result)]),
-                )
+                self.deps.jobs.append(task_id, "job.failed", {
+                    let mut data = vec![
+                        ("error".to_string(), s(&clip(&said(&e), 500))),
+                        ("result".to_string(), result),
+                    ];
+                    if handle.unreachable.lock().is_ok_and(|u| *u) {
+                        data.push(("cause".into(), s(UNREACHABLE)));
+                    }
+                    JValue::Obj(data)
+                })
             };
         }
         live.remove(task_id);
@@ -1124,7 +1184,60 @@ impl Executor {
         Ok(JValue::Obj(row))
     }
 
-    /// `reviewGate(ctx, result)` over this run's released handle.
+    /// A run whose agent turn failed (the model did not answer the last call, say) may have done its work
+    /// by then (noevia#4687): a new commit on the task's branch is still put in front of the person, and
+    /// the answer goes into the failure's result. The failure itself stays what it was, whatever the
+    /// review does. No review: nothing committed, a stopped task, one the rules ended, a workspace that
+    /// did not come back cleanly, or a network whose end could not be confirmed.
+    fn review_failed(
+        &self,
+        task_id: &str,
+        handle: &Arc<Handle>,
+        req: &StartRequest,
+        cancel: &Arc<Cancel>,
+        mut e: Fail,
+    ) -> Result<Gated, Fail> {
+        let made = handle.turn_failed.lock().ok().and_then(|mut m| m.take());
+        let (Some(reviewer), Some(mut made)) = (&req.review, made) else {
+            return Err(e);
+        };
+        // The branch the work is on by now, which may be a new one beside the claimed one.
+        if let JValue::Obj(items) = &mut made {
+            wtf16::set(items, "branch", handle.branch());
+        }
+        let confirmed = handle.cleanup_confirmed.lock().map(|c| *c).unwrap_or(false);
+        if cancel.is_cancelled() || !confirmed || !handle.has_new_commit() {
+            return Err(e);
+        }
+        let why = clip(&said(&e), 500);
+        let unreachable = handle.unreachable.lock().is_ok_and(|u| *u);
+        let failed = review_gate::Failure {
+            error: &why,
+            cause: unreachable.then_some(UNREACHABLE),
+        };
+        let gate = catch_unwind(AssertUnwindSafe(|| {
+            self.review_gate(
+                task_id,
+                handle,
+                req,
+                &**reviewer,
+                cancel,
+                made,
+                Some(failed),
+            )
+        }));
+        match gate {
+            // The card waits in the journal, and with it the sentence the task then fails with.
+            Ok(Ok(Gated::Waits(row))) => return Ok(Gated::Waits(row)),
+            Ok(Ok(Gated::Done(result))) if result.get("review").is_object() => e.result = result,
+            _ => {}
+        }
+        Err(e)
+    }
+
+    /// `reviewGate(ctx, result)` over this run's released handle; `failed` is what ended the run, if
+    /// it did not finish.
+    #[allow(clippy::too_many_arguments)]
     fn review_gate(
         &self,
         task_id: &str,
@@ -1133,6 +1246,7 @@ impl Executor {
         reviewer: &dyn Reviewer,
         cancel: &Arc<Cancel>,
         result: JValue,
+        failed: Option<review_gate::Failure<'_>>,
     ) -> Result<Gated, Fail> {
         let nullish = |v: &JValue| match v {
             JValue::Undefined => JValue::Null,
@@ -1166,7 +1280,7 @@ impl Executor {
             prompt: &req.prompt,
             tenant_id: req.tenant_id.as_deref(),
             capabilities: &req.capabilities,
-            branch: handle.workspace.get("branch").clone(),
+            branch: handle.branch(),
             base_sha: nullish(handle.workspace.get("baseSha")),
             head_sha: nullish(released.get("headSha")),
             engine_key,
@@ -1174,6 +1288,7 @@ impl Executor {
                 .grant
                 .as_ref()
                 .map_or(JValue::Undefined, |g| g.get("token").clone()),
+            failed,
             cancel,
         }
         .run(result)
@@ -1404,6 +1519,9 @@ impl Executor {
                 Ok(a) => a,
                 Err(e) => {
                     finish(&session);
+                    if let (None, Ok(mut unreachable)) = (e.status, handle.unreachable.lock()) {
+                        *unreachable = true;
+                    }
                     return Err(Fail {
                         status: e.status,
                         message: e.message,
@@ -1449,6 +1567,17 @@ impl Executor {
                             public_message: Some(blocked.public_message),
                             result: blocked.result,
                         });
+                    }
+                    if let Ok(mut made) = handle.turn_failed.lock() {
+                        let meta = session.meta(agent.agent(), &JValue::Null);
+                        let mut so_far = vec![
+                            ("branch".to_string(), branch.clone()),
+                            ("meta".to_string(), meta),
+                        ];
+                        if let JValue::Obj(items) = session.summary() {
+                            so_far.extend(items);
+                        }
+                        *made = Some(JValue::Obj(so_far));
                     }
                     return Err(Fail {
                         status: e.status,
@@ -1535,6 +1664,10 @@ impl Executor {
         }
         let released = self.release(handle, Some(()));
         let mut outcome = outcome;
+        let branch = handle.branch();
+        if let Ok(JValue::Obj(items)) = &mut outcome {
+            wtf16::set(items, "branch", branch.clone());
+        }
         if let (Ok(JValue::Obj(items)), Some(_)) = (&mut outcome, handle.grant.as_ref()) {
             let network = handle
                 .network
@@ -1543,22 +1676,24 @@ impl Executor {
                 .unwrap_or(JValue::Undefined);
             wtf16::set(items, "network", network);
         }
-        if let Some(identity) = &scope {
-            let corrected = JValue::obj([
-                ("branch", branch.clone()),
-                ("task", s(&title)),
-                ("identityHash", identity.get("identityHash").clone()),
-                ("identity", identity.get("identity").clone()),
-                ("meta", meta_seen.clone()),
-                ("baseSha", base_sha.clone()),
-                (
-                    "headSha",
-                    match released.get("headSha") {
-                        JValue::Undefined => JValue::Null,
-                        v => v.clone(),
-                    },
-                ),
-            ]);
+        // Also after a stop, a failure or a sleep, where the work is on another branch than the claimed one:
+        // the row must name the branch it is on.
+        let moved = branch != *workspace.get("branch");
+        if scope.is_some() || moved {
+            let mut corrected = vec![("branch", branch.clone()), ("task", s(&title))];
+            if let Some(identity) = &scope {
+                corrected.extend([
+                    ("identityHash", identity.get("identityHash").clone()),
+                    ("identity", identity.get("identity").clone()),
+                    ("meta", meta_seen.clone()),
+                ]);
+            }
+            let head = match released.get("headSha") {
+                JValue::Undefined => JValue::Null,
+                v => v.clone(),
+            };
+            corrected.extend([("baseSha", base_sha.clone()), ("headSha", head)]);
+            let corrected = JValue::obj(corrected);
             if let Err(e) = self.checkpoint(task_id, corrected) {
                 self.log(
                     task_id,

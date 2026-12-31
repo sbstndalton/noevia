@@ -9,9 +9,15 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '../components
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from '../components/ui/drawer';
 import { QuickToggles } from '../components/QuickToggles';
 import { PreviewNote } from '../components/PreviewNote';
+import { HeaderEnd } from './HeaderEnd';
 import { MenuButton } from './MenuButton';
 import { HeldHash } from './routes';
 import { useShell } from './shell-context';
+import { isNext } from '../front';
+import { NextName } from '../next/Frame';
+import { WaitingChip } from '../next/WaitingChip';
+import { useOneTitle } from '../next/one-title';
+import { SkyRoom } from '../next/sky-room';
 import '../i18n/common';
 import '../i18n/shell';
 import { useT } from '../i18n';
@@ -31,6 +37,8 @@ interface Props {
   preview?: ReactNode;
   /** Set when the surface manages its own scrolling panes (vault, chat). */
   bare?: boolean;
+  /** A bare page whose own scroller (`.run-scroll`) runs on beneath the bars, as every other page does. Without it a bare page ends at them. */
+  runs?: boolean;
   /** Phone: a page one level down shows "‹ label" at the start of the bar (Settings → a page). */
   back?: { label: string; onClick: () => void; testId?: string };
   /** Phone: a New chat button at the right end of the bar (an open conversation). */
@@ -60,7 +68,9 @@ function usePhoneBar(enabled: boolean) {
     if (!root) return;
     let watched: Element | null = null;
     // Only the heading watched now counts: an entry queued for a heading that has since gone (a page swapped for the list) is stale.
-    const io = new IntersectionObserver((entries) => { for (const e of entries) if (e.target === watched && e.target.isConnected) setHeadingVisible(e.isIntersecting); });
+    // Under the bar it is as good as scrolled away: the page runs on beneath it.
+    const bar = root.querySelector<HTMLElement>('.top')?.offsetHeight ?? 0;
+    const io = new IntersectionObserver((entries) => { for (const e of entries) if (e.target === watched && e.target.isConnected) setHeadingVisible(e.isIntersecting); }, { rootMargin: `-${bar}px 0px 0px 0px` });
     // The first heading that is drawn (sr-only headings name a page for screen readers only and do not count).
     const find = () => [...root.querySelectorAll('h1')].find((h) => !h.classList.contains('sr-only') && h.getClientRects().length > 0) ?? null;
     const bind = () => {
@@ -88,15 +98,20 @@ function usePhoneBar(enabled: boolean) {
   return { canvas, headingVisible, scrolled, onScrollCapture };
 }
 
+/** What scrolls on a page of the next front end, for the dots behind it (next/Sky): they measure where lines stand, never what they say. */
+const skyScroll = (el: HTMLElement | null): void => { el?.setAttribute('data-sky-scroll', ''); };
+
 /**
  * One layout for every surface: topbar + canvas + optional inspector.
  * Desktop: the head sits on the page's own column, and the inspector is a resizable panel beside both (no overlay, no z-index).
  * Tablet: a right Sheet. Mobile: a Vaul bottom Drawer.
  */
-export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, back, compose, ownHeading, headWidth = 'prose', calm, children }: Props) {
+export function SurfaceLayout({ title, actions, center, inspectorTitle, inspector, preview, bare, runs, back, compose, ownHeading, headWidth = 'prose', calm, children }: Props) {
   const t = useT();
-  const { isMobile, isTablet, inspectorOpen, setInspectorOpen } = useShell();
+  const { isMobile, isTablet, inspectorOpen, setInspectorOpen, one } = useShell();
   const bar = usePhoneBar(isMobile);
+  // The next front end's header is on every page and always says its name.
+  const next = isNext(), names = useOneTitle(bar.canvas, next), room = useContext(SkyRoom);
   // Null for the page you see; the address it is held at for one kept under Settings.
   const under = useContext(HeldHash) !== null;
   const pageLead = useContext(PageLead);
@@ -117,12 +132,12 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
     if (!isMobile && !isTablet) panelButton.current?.focus();
   }, [inspectorOpen, isMobile, isTablet]);
 
-  const topbar = !isMobile && ownHeading ? null : (
+  const topbar = !next && !isMobile && ownHeading ? (one?.end && <div className="one-corner print:hidden"><HeaderEnd /></div>) : (
     <header
       className="top print:hidden"
       data-head-width={isMobile ? undefined : headWidth}
       data-mobile={isMobile ? '' : undefined}
-      data-title-shown={isMobile && !bar.headingVisible ? '' : undefined}
+      data-title-shown={isMobile && (next || !bar.headingVisible) ? '' : undefined}
       data-scrolled={isMobile && (bar.scrolled || !bar.headingVisible) ? '' : undefined}
     >
       {isMobile && !back && <MenuButton />}
@@ -132,7 +147,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           <span>{back.label}</span>
         </button>
       )}
-      <div className="title" title={!isMobile && typeof title === 'string' ? title : undefined}>{title}</div>
+      {next ? <NextName title={title} heading={names} /> : <div className="title" title={!isMobile && typeof title === 'string' ? title : undefined}>{title}</div>}
       <span className="sp" />
       {center && !isMobile && <div className="row">{center}</div>}
       {isMobile && !calm && <AiBusyPill />}
@@ -155,18 +170,20 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
         </button>
       )}
       {/* Always the last thing in the bar: page buttons come and go before it, so Engine never moves. On a computer its light is on Settings in the slim menu. */}
-      {isMobile && !calm && <QuickToggles />}
+      {isMobile && !calm && !one && <QuickToggles />}
+      {next && <WaitingChip />}
+      <HeaderEnd />
     </header>
   );
 
   const canvas = bare ? (
-    <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+    <div className="run" data-bare={runs ? 'runs' : ''}>{children}</div>
   ) : (
-    <ScrollArea className="flex-1">{lead}{children}</ScrollArea>
+    <div className="run"><ScrollArea className="flex-1" viewportRef={next ? skyScroll : undefined}>{next && room && <div data-sky-stage="" aria-hidden="true" />}{lead}{children}</ScrollArea></div>
   );
 
   return (
-    <div ref={bar.canvas} onScrollCapture={bar.onScrollCapture} className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div ref={bar.canvas} onScrollCapture={bar.onScrollCapture} className={cn('flex min-h-0 min-w-0 flex-1 flex-col', one && 'relative')}>
       {!desktopInspector && topbar}
       {preview && <PreviewNote>{preview}</PreviewNote>}
       {desktopInspector ? (
@@ -183,7 +200,7 @@ export function SurfaceLayout({ title, actions, center, inspectorTitle, inspecto
           </ResizablePanel>
         </ResizablePanelGroup>
       ) : (
-        <div className={cn('flex min-h-0 flex-1 flex-col')}>{canvas}</div>
+        canvas
       )}
 
       {inspector && isTablet && (

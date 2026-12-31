@@ -10,7 +10,7 @@ function SelectTrigger({ className, children, ...props }: React.ComponentProps<t
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
-      className={cn('inline-flex h-8 phone:min-h-touch items-center gap-1 rounded-md px-2 text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring', className)}
+      className={cn('inline-flex h-line-8 phone:min-h-touch items-center gap-1 rounded-md px-2 text-sm text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring', className)}
       {...props}
     >
       {children}
@@ -26,7 +26,7 @@ function SelectContent({ className, children, position = 'popper', ...props }: R
         data-slot="select-content"
         position={position}
         sideOffset={6}
-        className={cn('nv-select z-overlay max-h-(--radix-select-content-available-height) min-w-40 rounded-lg bg-popover p-1 text-popover-foreground shadow-overlay', className)}
+        className={cn('nv-float nv-select z-overlay max-h-(--radix-select-content-available-height) min-w-40 rounded-lg bg-popover p-1 text-popover-foreground shadow-overlay', className)}
         {...props}
       >
         <SelectPrimitive.Viewport>{children}</SelectPrimitive.Viewport>

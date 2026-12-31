@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import '../next/rooms/settings.css';
 import {
   Archive, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
-  MessageSquare, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, User, Users, Workflow,
+  Mail, MessageSquare, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, User, Users, Workflow,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -22,12 +23,14 @@ import { SettingsDialog } from './SettingsDialog';
 import { modelsPhoneHash, useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
 import { useIsMobile } from '../lib/use-mobile';
+import { isNext } from '../front';
 
 // Each pane of Settings other than Appearance and Layout is fetched when it is first opened.
 const AccountsAiPane = lazyNamed(() => import('./AccountsAiPane'), 'AccountsAiPane');
 const ProvidersPagePane = lazyNamed(() => import('./AccountsAiPane'), 'ProvidersPagePane');
 const EnginePagePane = lazyNamed(() => import('./AccountsAiPane'), 'EnginePagePane');
 const IntegrationsPagePane = lazyNamed(() => import('./AccountsAiPane'), 'IntegrationsPagePane');
+const MailPagePane = lazyNamed(() => import('./MailPane'), 'MailPagePane');
 const HermesAppPagePane = lazyNamed(() => import('./AccountsAiPane'), 'HermesAppPagePane');
 const ServiceTokensPane = lazyNamed(() => import('./ServiceTokensPane'), 'ServiceTokensPane');
 const AccountPane = lazyNamed(() => import('./SettingsPanes'), 'AccountPane');
@@ -72,11 +75,13 @@ import {
   type SettingsGroupId,
   type SettingsPageName,
 } from '../lib/settings-search';
+import { forgetMailReturn } from '../lib/mail-return';
 import { useSettingsValues } from './settings-values';
 import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutSavedSection } from './LayoutEditor';
 import { ModsPane } from './ModsPane';
 import { useMods } from './mods';
 import { AppearancePage } from './AppearancePage';
+import { TryNext } from './TryNext';
 import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
@@ -106,7 +111,7 @@ const PAGE_ICONS: Record<SettingsPageName, LucideIcon> = {
   General: SlidersHorizontal, Appearance: Palette, Layout: LayoutDashboard, Mods: Puzzle, Keybindings: Keyboard, Account: User,
   Assistant: PenLine, Memory: Brain, Privacy: Shield, Constitution: ScrollText, 'Your data': Database, Providers: Sparkles, Engine: Cpu, Agent: Bot, Integrations: Plug,
   Environments: Server, Devices: Smartphone, 'Web address': Globe, Members: Users, 'Service tokens': KeyRound,
-  Backups: HardDriveDownload, Archive, About: Info,
+  Backups: HardDriveDownload, Archive, About: Info, Mail,
 };
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -167,7 +172,7 @@ function ResetUiButton({ onReset, line = false }: { onReset: () => void; line?: 
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('settings.reset.title')}</AlertDialogTitle>
-          <AlertDialogDescription>{t('settings.reset.body')} {t('settings.reset.note')}</AlertDialogDescription>
+          <AlertDialogDescription>{t(isNext() ? 'settings.reset.bodyNext' : 'settings.reset.body')} {t('settings.reset.note')}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
@@ -358,7 +363,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   // The server's switches, read once here and shown on the pages they belong to.
   const switches = useServerSwitches(isAdmin);
   const [unfinishedOn] = useUnfinishedSetting();
-  const canSeePage = (c: string) => isAdmin || !(ADMIN_ONLY as readonly string[]).includes(c);
+  // Mail is there only once the server has said that it is.
+  const mail = useFeature('mail');
+  const canSeePage = (c: string) => (c === 'Mail' ? mail.on : isAdmin || !(ADMIN_ONLY as readonly string[]).includes(c));
 
   // A phone lists six groups; wider screens list every page in a sidebar and show one at a time.
   const resolved = resolveSettingsRoute(slug, isAdmin, fragment);
@@ -393,6 +400,12 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
       triggerSection(resolved.sectionId);
     }
   }, [slug, fragment, isMobile, resolved.redirected, resolved.groupId, resolved.sectionId, view.sectionId, view.canonical]);
+
+  // The address of a Mail page this person does not have opens the page beside it.
+  const noMail = !isMobile && view.page === 'Mail' && !mail.on;
+  // Nor does a word that came back from Google wait here for somebody who has it.
+  useEffect(() => { if (mail.known && !mail.failed && !mail.on) forgetMailReturn(); }, [mail.known, mail.failed, mail.on]);
+  useEffect(() => { if (noMail && mail.known) window.location.replace('#/settings/providers'); }, [noMail, mail.known]);
 
   // On a phone `#/settings` alone shows the clean 6-group home list; desktop opens Accounts & AI first.
   const onList = isMobile && !resolved.groupId;
@@ -484,9 +497,9 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const localWords: Record<AppearanceGroup, string> = { themes: t('settings.words.themes'), colors: t('settings.words.colors'), fonts: t('settings.words.fonts'), shape: t('settings.words.shape'), transparency: t('settings.words.transparency') };
   const keywords = withLocalWords(isAdmin
     ? adminKeywords((page) => [...switchWords(page), ...(page === 'Layout' && unfinishedOn ? [t('settings.unfinished.title'), t('settingsPage.advanced')] : [])])
-    : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: t('settings.words.motion') });
+    : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: t('settings.words.motion'), Mail: t('settings.words.mail') });
   queryNow.current = { q: query, words: localWords };
-  const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel, keywords);
+  const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel, keywords, mail.on ? ['Mail'] : []);
   const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);
   const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel, keywords);
   const searching = Boolean(query.trim());
@@ -642,6 +655,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
           : cat === 'Your data' ? <DataPane archive={isMobile} />
           : cat === 'Providers' ? <ProvidersPagePane targetSection={targetSection} targetNonce={targetNonce} />
           : cat === 'Engine' ? <EnginePagePane />
+          : cat === 'Mail' ? <MailPagePane />
           : cat === 'Integrations' ? <IntegrationsPagePane />
           : cat === 'Service tokens' ? <ServiceTokensPane />
           : cat === 'Account' ? <AccountPane />
@@ -694,7 +708,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     </div>
   );
 
-  const pageTitle = !isMobile ? pageLabel(view.page) : alone ? pageLabel(alone) : groupLabel(activeGroup);
+  const pageTitle = noMail ? groupLabel('accounts-ai') : !isMobile ? pageLabel(view.page) : alone ? pageLabel(alone) : groupLabel(activeGroup);
   // Appearance has it as the last line of Colors.
   const restoreInHead = (isMobile ? alone : view.page) === 'Layout';
 
@@ -751,6 +765,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
             </div>
           );
         })}
+        {!searching && <TryNext group="snav-group" />}
       </nav>
     </div>
   );

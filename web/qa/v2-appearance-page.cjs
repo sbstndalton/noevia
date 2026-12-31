@@ -6,9 +6,10 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
+const { takePort } = require('./ports.cjs');
 const ROOT = path.join(__dirname, '..');
 const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
-const PORT = Number(process.env.QA_PORT || 31903);
+const PORT = takePort();
 const SHOTS = process.env.QA_SHOTS || '';
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -40,6 +41,7 @@ const shot = async (p, n) => { if (!SHOTS) return; fs.mkdirSync(SHOTS, { recursi
       for (const g of GROUPS) {
         if (g !== 'themes') await press(row(g)); await p.waitForTimeout(g === 'fonts' ? 700 : 260);
         check(JSON.stringify(await openNow()) === JSON.stringify([g]), `${at}: only ${g} is open`);
+        if (g === 'transparency') { const r = await p.locator('[data-ap="transparency"] .ap-three').evaluate((e) => { const box = e.getBoundingClientRect(), each = [...e.children].map((x) => x.getBoundingClientRect()); return { n: each.length, left: Math.round(each[0].left - box.left), right: Math.round(box.right - each.at(-1).right), rows: new Set(each.map((x) => Math.round(x.top))).size }; }); check(r.n === 3 && Math.abs(r.left) <= 1 && Math.abs(r.right) <= 1 && r.rows === 1, `${at}: the three of Transparency fill their row`, JSON.stringify(r)); }
         await fits(g); await p.locator('[data-appearance-page]').evaluate((el) => el.scrollIntoView({ block: 'start' })); await shot(p, `${g}-${at}`);
         if (!phone) { const b = await p.evaluate((x) => { const a = document.querySelector('[data-ap="themes"] h3').getBoundingClientRect(); const c = document.querySelector(`[data-ap="${x}"] .ap-panel`).getBoundingClientRect(); return [Math.round(a.right), Math.round(c.left), Math.round(c.top - a.top)]; }, g); check(b[1] > b[0] && Math.abs(b[2]) <= 4, `${at}: ${g} stands beside the list (${b})`); }
       }

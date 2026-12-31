@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import '../next/rooms/workspace.css';
 import { FileText, FolderOpen, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -57,7 +58,7 @@ function Library({ state, onOpen }: { state: ReturnType<typeof useSpaceList>; on
     try { const made = await createSpace(name); state.reload(); onOpen(made.id); }
     catch (e) { throw new Error(spaceActionText(e)); }
   };
-  const newButton = <Button variant="brand" onClick={() => setCreating(true)}><Plus /> {t('spaces.new')}</Button>;
+  const newButton = <Button variant="brand" data-spaces-new="" onClick={() => setCreating(true)}><Plus /> {t('spaces.new')}</Button>;
   return (
     <>
       <div className="flex flex-col gap-1">

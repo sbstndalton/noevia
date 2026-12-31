@@ -254,6 +254,18 @@ async fn the_examples_of_the_format_are_understood() {
             "stop" => "stop",
             "approval" => "approval",
             "history" => "history",
+            "seen" => "seen",
+            "drop" => "drop",
+            "file" => "file",
+            "picture" => "picture",
+            "made" => "made",
+            "add_key" => "add_key",
+            "password" => "password",
+            "sessions" => "sessions",
+            "things" => "things",
+            "thing" => "thing",
+            "thing-set" => "thing-set",
+            "thing-back" => "thing-back",
             other => {
                 assert_eq!(other, "status");
                 "status"
@@ -322,6 +334,7 @@ async fn the_examples_of_the_format_are_understood() {
         want["code"] = code;
         want["steps"] = Value::Null;
         want["seconds"] = Value::Null;
+        want["shown"] = json!([]);
         assert_eq!(page(line).await, want);
     }
     let mut words = Vec::new();
@@ -335,10 +348,12 @@ async fn the_examples_of_the_format_are_understood() {
         };
         assert_eq!(json!(code.word()), line["code"]);
         assert_eq!(json!(retry_after), line["retry_after"]);
+        assert_eq!(events[0].for_page().unwrap()["left"], line["left"]);
         assert_eq!(events[0].for_page().unwrap()["run"], line["run"]);
+        assert_eq!(events[0].for_page().unwrap()["why"], line["why"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 12);
+    assert_eq!(words.len(), 27);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -352,11 +367,12 @@ fn his_passkey_never_signs_the_doors_own_bytes() {
         .unwrap()
     };
     let rows = file["what_his_passkey_signs"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    for (row, (name, pressed)) in rows
-        .iter()
-        .zip([("unlock", Purpose::Unlock), ("once", Purpose::Once)])
-    {
+    assert_eq!(rows.len(), 3);
+    for (row, (name, pressed)) in rows.iter().zip([
+        ("unlock", Purpose::Unlock),
+        ("once", Purpose::Once),
+        ("add-key", Purpose::AddKey),
+    ]) {
         assert_eq!(row["for"], name);
         let door = row["door"].as_str().unwrap();
         assert_eq!(
@@ -647,5 +663,542 @@ fn a_page_can_say_nothing_else() {
     }
     for run in ["", "a/b", "r 1", &"r".repeat(65)] {
         assert!(refused::<Stop>(&json!({"run": run})), "{run}");
+    }
+}
+
+/// The same for "Add this device". A page that names a public key itself is refused, and so is anything but six digits.
+#[test]
+fn a_page_can_not_name_a_key_or_guess_in_another_shape() {
+    let reads = |v: &Value| serde_json::from_value::<key::Step>(v.clone()).is_ok();
+    let made = json!({"id": "a", "rawId": "a", "type": "public-key",
+        "response": {"clientDataJSON": "a", "attestationObject": "a"}});
+    let ask = json!({"step": "ask", "token": "t", "credential": made, "name": "PC"});
+    let touch = json!({"id": "a", "rawId": "a", "type": "public-key",
+        "response": {"clientDataJSON": "a", "authenticatorData": "a", "signature": "a"}});
+    let begin = json!({"step": "begin", "ask": "k_1", "number": "482913"});
+    let answer =
+        json!({"step": "answer", "ask": "k_1", "challenge_id": "c_1", "credential": touch});
+    let all = [
+        json!({"step": "can"}),
+        json!({"step": "make"}),
+        ask.clone(),
+        json!({"step": "wait", "ask": "k_1"}),
+        json!({"step": "drop", "ask": "k_1"}),
+        begin.clone(),
+        answer.clone(),
+        json!({"step": "refuse", "ask": "k_1"}),
+        json!({"step": "noted", "ask": "k_1"}),
+    ];
+    for good in &all {
+        assert!(reads(good), "{good}");
+        for name in [
+            "key",
+            "public",
+            "public_key",
+            "pass",
+            "do",
+            "id",
+            "talk",
+            "user",
+        ] {
+            let mut more = good.clone();
+            more[name] = json!("x");
+            assert!(!reads(&more), "{name} in {good}");
+        }
+    }
+    for name in [
+        "publicKey",
+        "publicKeyAlgorithm",
+        "authenticatorData",
+        "transports",
+    ] {
+        let mut more = ask.clone();
+        more["credential"]["response"][name] = json!("x");
+        assert!(!reads(&more), "{name}");
+    }
+    let mut long = ask;
+    long["credential"]["response"]["attestationObject"] = json!("a".repeat(8193));
+    assert!(!reads(&long));
+    for number in [
+        json!("48291"),
+        json!("4829133"),
+        json!("482 913"),
+        json!("48291a"),
+        json!("٤٨٢٩١٣"),
+        json!(482_913),
+        Value::Null,
+    ] {
+        let mut wrong = begin.clone();
+        wrong["number"] = number.clone();
+        assert!(!reads(&wrong), "{number}");
+    }
+    let mut without = begin;
+    without.as_object_mut().unwrap().remove("number");
+    assert!(!reads(&without));
+}
+
+/// Her keys as a page gets them: never a number, a key or its id, and a name is one plain line.
+#[test]
+fn her_keys_are_told_without_the_number() {
+    let told = |keys: Value| {
+        let line = json!({"event": "state", "unlocked": true, "keys": keys});
+        let Event::State { keys, .. } = serde_json::from_value(line).unwrap() else {
+            unreachable!()
+        };
+        json!(keys)
+    };
+    let hand = json!({"ask": null, "name": null, "at": null, "noted": true});
+    let good = json!({"most": 8, "asking": {"ask": "k_1", "name": "Windows PC", "since": "2026-12-31T15:00:00Z", "until": "2026-12-31T15:05:00Z"},
+        "list": [{"ask": "k_2", "name": null, "at": "2026-12-30T15:01:12Z", "noted": false}, hand]});
+    assert_eq!(told(good.clone()), good);
+    let mut more = good.clone();
+    more["number"] = json!("482913");
+    more["asking"]["number"] = json!("482913");
+    more["asking"]["key"] = json!({"id": "x", "public": "y"});
+    more["list"][0]["id"] = json!("MARKER");
+    assert_eq!(told(more), good);
+    let mut turned = good.clone();
+    turned["asking"]["name"] = json!(format!("PC\u{202e}\n{}", "x".repeat(60)));
+    let name = told(turned)["asking"]["name"].as_str().unwrap().to_owned();
+    assert!(
+        name.starts_with("PC x") && name.chars().count() == 40,
+        "{name}"
+    );
+    // A request that can't be read is none; the list of what opens her still counts.
+    let mut odd = good.clone();
+    odd["asking"] = json!({"ask": "not an id!"});
+    assert_eq!(told(odd)["list"], good["list"]);
+    for none in [Value::Null, json!("x"), json!({"most": 8})] {
+        assert_eq!(told(none), Value::Null);
+    }
+}
+
+/// What she is up to: closed lists and her own words as one plain line. What her door shouldn't have said goes no further.
+/// "There is none" and "nobody can say" are two answers, and what can't be read is the second one.
+#[test]
+fn what_she_began_is_there_or_none_or_nobody_can_say() {
+    let began = |more: Value| {
+        let mut line = json!({"event": "state", "unlocked": true});
+        for (k, v) in more.as_object().unwrap() {
+            line[k] = v.clone();
+        }
+        let Event::State { began, chat, .. } = serde_json::from_value(line).unwrap() else {
+            unreachable!()
+        };
+        (began.map(|b| json!(b)), json!(chat))
+    };
+    let good = json!({"message": "m_1", "at": "2026-12-28T10:12:07Z", "mark": "1798452727123", "seen": false});
+    assert_eq!(began(json!({})), (None, Value::Null));
+    assert_eq!(
+        began(json!({"began": null})),
+        (Some(Value::Null), Value::Null)
+    );
+    let mut more = good.clone();
+    more["text"] = json!("MARKER");
+    assert_eq!(
+        began(json!({"began": more, "chat": "t_1"})),
+        (Some(good.clone()), json!("t_1"))
+    );
+    for (field, bad) in [
+        ("mark", json!("179845272712")),
+        ("mark", json!("17984527271234")),
+        ("mark", json!("179845272712x")),
+        ("mark", json!(1798452727123u64)),
+        ("message", json!("a b")),
+        ("at", json!("yesterday")),
+        ("seen", json!("no")),
+    ] {
+        let mut odd = good.clone();
+        odd[field] = bad;
+        assert_eq!(
+            began(json!({"began": odd, "chat": "a/b"})),
+            (None, Value::Null),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn what_she_is_doing_says_only_what_belongs_to_it() {
+    let doing = |v: Value| {
+        let Event::State { doing, .. } =
+            serde_json::from_value(json!({"event": "state", "unlocked": true, "doing": v}))
+                .unwrap()
+        else {
+            unreachable!()
+        };
+        json!(doing.map(|d| d.told()))
+    };
+    let all = |kind: &str| json!({"kind": kind, "words": "Sorting\nyour photos", "done": 214, "of": 380, "since": 7, "step": "looking", "where": "t3", "thread": "Photos", "what": "MARKER"});
+    let line = |kind: &str, over: Value| {
+        let mut v = json!({"kind": kind, "words": null, "done": null, "of": null, "since": null, "step": null, "where": null, "thread": null});
+        for (k, x) in over.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    assert_eq!(
+        doing(all("elsewhere")),
+        line(
+            "elsewhere",
+            json!({"words": "Sorting your photos", "done": 214, "of": 380, "since": 7, "step": "looking", "where": "t3", "thread": "Photos"})
+        )
+    );
+    assert_eq!(
+        doing(all("own")),
+        line(
+            "own",
+            json!({"words": "Sorting your photos", "done": 214, "of": 380, "since": 7, "step": "looking"})
+        ),
+        "no place and no thread for something of her own"
+    );
+    assert_eq!(
+        doing(all("here")),
+        line("here", json!({"since": 7, "step": "looking"})),
+        "of an answer to him only since when, and the step"
+    );
+    for step in [
+        json!("diary"),
+        json!("moonwalking"),
+        json!("<b>x</b>"),
+        json!(7),
+        json!(null),
+    ] {
+        assert_eq!(
+            doing(json!({"kind": "here", "since": 7, "step": step})),
+            line("here", json!({"since": 7})),
+            "{step}"
+        );
+    }
+    assert_eq!(doing(all("night")), line("night", json!({})));
+    // Her Diary is no step, and neither is a word from a newer door. The rest still counts; so it does when a field can't be read.
+    for step in ["diary", "moonwalking"] {
+        let said = json!({"kind": "elsewhere", "since": 7, "step": step, "where": "the moon", "done": "many", "words": "  "});
+        assert_eq!(
+            doing(said),
+            line("elsewhere", json!({"since": 7})),
+            "{step}"
+        );
+    }
+    // The same for something of her own: a step she allows, never her Diary.
+    assert_eq!(
+        doing(json!({"kind": "own", "step": "drawing"})),
+        line("own", json!({"step": "drawing"}))
+    );
+    assert_eq!(
+        doing(json!({"kind": "own", "step": "diary", "words": "Drawing"})),
+        line("own", json!({"words": "Drawing"}))
+    );
+    for none in [json!(null), json!({"kind": "own_time"}), json!("own")] {
+        assert_eq!(doing(none.clone()), Value::Null, "{none}");
+    }
+}
+
+#[test]
+fn a_picture_is_what_its_first_bytes_say() {
+    let of = |b: &[u8]| Picture::of(b).map(Picture::word);
+    assert_eq!(of(b"\x89PNG\r\n\x1a\n...."), Some("image/png"));
+    assert_eq!(of(b"\xff\xd8\xff\xe0"), Some("image/jpeg"));
+    assert_eq!(of(b"GIF89a"), Some("image/gif"));
+    assert_eq!(of(b"RIFF\x01\x02\x03\x04WEBPVP8 "), Some("image/webp"));
+    for none in [
+        b"".as_slice(),
+        b"<svg onload=x>",
+        b"RIFF\x01\x02\x03\x04WAVE",
+        b"<html>GIF89a",
+        b"\0\0\0\x18ftypheic",
+        b"%PDF-1.7",
+    ] {
+        assert_eq!(of(none), None);
+    }
+}
+
+/// By the bytes alone: a page and a drawing of hers are words here, whatever they are called.
+#[test]
+fn a_file_of_hers_leaves_with_one_of_our_own_types() {
+    for (bytes, kind) in [
+        (b"\x89PNG\r\n\x1a\n....".as_slice(), "image/png"),
+        (b"\xff\xd8\xff\xe0", "image/jpeg"),
+        (b"GIF89a", "image/gif"),
+        (b"RIFF\x01\x02\x03\x04WEBPVP8 ", "image/webp"),
+        (b"%PDF-1.7", "application/pdf"),
+        (
+            b"<!doctype html><script>1</script>",
+            "text/plain; charset=utf-8",
+        ),
+        (b"<svg onload=x>", "text/plain; charset=utf-8"),
+        (b"<html>GIF89a", "text/plain; charset=utf-8"),
+        (b"", "text/plain; charset=utf-8"),
+        (b"<html>\0", "application/octet-stream"),
+        (b"<html>\xff\xfe", "application/octet-stream"),
+        (b"MZ\x90\0", "application/octet-stream"),
+    ] {
+        assert_eq!(made::served_as(bytes), kind, "{bytes:?}");
+    }
+}
+
+#[test]
+fn the_name_of_a_file_of_hers_hides_nothing_and_leads_nowhere() {
+    let of = |said: &str| String::from(made::FileName::from(said.to_owned()));
+    let long = "ä".repeat(300);
+    for (said, name) in [
+        ("plan.md", "plan.md"),
+        ("Pläne für März.md", "Pläne für März.md"),
+        ("/etc/passwd", "passwd"),
+        ("..\\..\\lemon.exe", "lemon.exe"),
+        ("photo\u{202e}gpj.exe", "photogpj.exe"),
+        ("a\u{2066}b\u{200b}\u{2028}c\r\nX: 1", "abcX: 1"),
+        ("a....b", "a.b"),
+        ("", "file"),
+        ("  ", "file"),
+        ("..", "file"),
+        ("x/", "file"),
+    ] {
+        assert_eq!(of(said), name, "{said:?}");
+    }
+    let cut = of(&format!("{long}.markdown"));
+    assert_eq!(cut.chars().count(), 200);
+    assert!(cut.ends_with("ä.markdown"));
+    assert_eq!(of(&long).chars().count(), 200);
+}
+
+/// What the page is told of a message: known fields only, at most ten, each once; one that can't be read costs only itself.
+#[tokio::test]
+async fn the_files_under_a_message_are_read_one_by_one() {
+    let made = |list: Value| async move {
+        let line = json!({"v": 1, "id": "me", "n": 0, "event": "reply", "run": "r_1", "result": "completed", "text": "Hm.", "cut": false, "pictures": 0, "made": list});
+        let (events, broken) = all("me", &format!("{line}\n")).await;
+        assert_eq!(broken, Some("lost"));
+        let told = events[0].for_page().unwrap();
+        assert_eq!(told["text"], "Hm.");
+        told.get("made").cloned()
+    };
+    let good = json!({"made": "a_1", "name": "plan.md", "type": "text/markdown", "size": 7});
+    let odd = json!({"made": "a_2", "name": "../x\u{202e}y", "type": "text/x-new", "size": 7, "path": "made/x"});
+    let told = made(json!([good, good, odd, {"made": "../a", "name": "x", "type": "text/plain", "size": 1}, {"made": "a_3"}, 7])).await;
+    assert_eq!(
+        told.unwrap(),
+        json!([good, {"made": "a_2", "name": "xy", "type": "application/octet-stream", "size": 7}])
+    );
+    let many: Vec<Value> = (0..12)
+        .map(|n| json!({"made": format!("a_{n}"), "name": "x", "type": "text/plain", "size": 1}))
+        .collect();
+    assert_eq!(
+        made(json!(many)).await.unwrap().as_array().unwrap().len(),
+        10
+    );
+    for none in [json!([]), json!(null), json!("x"), json!([1])] {
+        assert_eq!(made(none).await, None);
+    }
+}
+
+#[test]
+fn turned_down_strips_body_cookie_and_file_header() {
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/novie-tab/file")
+        .header(header::CONTENT_LENGTH, "5")
+        .header(header::TRANSFER_ENCODING, "chunked")
+        .header(
+            FILE_HEADER,
+            "name=secret-tax.pdf&size=5&sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        )
+        .header(header::COOKIE, format!("{COOKIE}=abc.def; other=1"))
+        .body(Body::from("hello"))
+        .unwrap();
+    turned_down(&mut req);
+    assert!(req.headers().get(FILE_HEADER).is_none());
+    assert!(req.headers().get(header::CONTENT_LENGTH).is_none());
+    assert!(req.headers().get(header::TRANSFER_ENCODING).is_none());
+    let cookies: Vec<&str> = req
+        .headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(cookies, vec!["other=1"]);
+}
+
+#[tokio::test]
+async fn empty_trailer_and_drip_frames_hit_file_deadlines() {
+    use axum::http::HeaderMap;
+    use futures_util::stream;
+    use http_body::Frame;
+
+    // 1. Repeated empty DATA frames never reset `between`.
+    let mut empty_body = Body::from_stream(stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        Some((Ok::<_, std::io::Error>(Bytes::new()), ()))
+    }));
+    let started = Instant::now();
+    let why = next_data(
+        &mut empty_body,
+        Duration::from_millis(80),
+        Instant::now() + Duration::from_millis(500),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(why.word(), "unfinished");
+    assert!(started.elapsed() < Duration::from_millis(300));
+
+    // 2. Repeated non-DATA trailer frames never reset `between`.
+    let trailer_stream = stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        Some((
+            Ok::<_, std::io::Error>(Frame::trailers(HeaderMap::new())),
+            (),
+        ))
+    });
+    let mut trailer_body = Body::new(http_body_util::StreamBody::new(trailer_stream));
+    let started = Instant::now();
+    let why = next_data(
+        &mut trailer_body,
+        Duration::from_millis(80),
+        Instant::now() + Duration::from_millis(500),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(why.word(), "unfinished");
+    assert!(started.elapsed() < Duration::from_millis(300));
+
+    // 3. 1-byte DATA frames faster than `between` still hit the overall `deadline`.
+    let mut drip_body = Body::from_stream(stream::unfold((), |()| async {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        Some((Ok::<_, std::io::Error>(Bytes::from_static(b"x")), ()))
+    }));
+    let deadline = Instant::now() + Duration::from_millis(120);
+    let started = Instant::now();
+    let mut got = 0usize;
+    let err = loop {
+        match next_data(&mut drip_body, Duration::from_millis(80), deadline).await {
+            Ok(b) => got += b.len(),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(err.word(), "unfinished");
+    assert!(got >= 1);
+    assert!(started.elapsed() < Duration::from_millis(350));
+
+    // 4. Stalled/lost transfers skip the second drain.
+    assert!(!should_drain(&Err(Refusal::code(Code::Unfinished))));
+    assert!(!should_drain(&Err(Refusal::Lost)));
+    assert!(should_drain(&Err(Refusal::code(Code::TooLarge))));
+}
+
+#[test]
+fn a_file_is_named_once_and_whole() {
+    let sha = "a".repeat(64);
+    let said = |name: &str, size: &str, sha: &str| format!("name={name}&size={size}&sha256={sha}");
+    let good = Named::of(&said("a%20b.pdf", "7", &sha)).unwrap();
+    assert_eq!((good.name.as_str(), good.size), ("a b.pdf", 7));
+    let long = "a".repeat(256);
+    for bad in [
+        String::new(),
+        said("", "7", &sha),
+        said("   ", "7", &sha),
+        said(".", "7", &sha),
+        said("..", "7", &sha),
+        said("a..b.pdf", "7", &sha),
+        said("..%2F..%2Fetc%2Fpasswd", "7", &sha),
+        said("a%2Fb.pdf", "7", &sha),
+        said("a%5Cb.pdf", "7", &sha),
+        said("a%E2%80%AEfdp.exe", "7", &sha),
+        said("a%E2%81%A6b%E2%81%A9", "7", &sha),
+        said("a%E2%80%8Bb", "7", &sha),
+        said("a%E2%80%A8b", "7", &sha),
+        said("a%E2%80%A9b", "7", &sha),
+        said(&long, "7", &sha),
+        said("a%00", "7", &sha),
+        said("a%0A", "7", &sha),
+        said("a", "0", &sha),
+        said("a", "-1", &sha),
+        said("a", "x", &sha),
+        said("a", "7", "abc"),
+        said("a", "7", &"A".repeat(64)),
+        format!("{}&name=b", said("a", "7", &sha)),
+        format!("{}&other=1", said("a", "7", &sha)),
+    ] {
+        assert!(Named::of(&bad).is_none(), "{bad}");
+    }
+}
+
+/// What goes on by itself ends by itself: with its answer, or after its time when her door hangs, and gives its place back.
+#[tokio::test]
+async fn what_goes_on_by_itself_is_bounded_in_time_and_number() {
+    let places = Arc::new(Semaphore::new(2));
+    let ask = || Request::new(Body::from("{}"));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let hangs = |_| std::future::pending::<Response<Body>>();
+    let (soon, most) = (Duration::from_secs(5), Duration::from_millis(80));
+    let all = || Arc::clone(&places);
+    let said = goes_on_for(soon, most, all(), true, ask(), quick).await;
+    assert_eq!(said.status(), StatusCode::OK);
+    assert_eq!(places.available_permits(), 2);
+    // Two that hang have both places.
+    for _ in 0..2 {
+        crate::egress::spawn_in_context(goes_on_for(soon, most, all(), true, ask(), hangs));
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(places.available_permits(), 0);
+    // A third waits until one is free.
+    let said = goes_on_for(soon, most, all(), true, ask(), quick).await;
+    assert_eq!(said.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(places.available_permits(), 2, "nothing is left behind");
+    let said = goes_on_for(soon, most, all(), true, ask(), hangs).await;
+    assert_eq!(said.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A stranger's request takes no place and is not read here.
+#[tokio::test]
+async fn a_stranger_takes_no_place() {
+    let places = Arc::new(Semaphore::new(0));
+    let never = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+    let req = Request::new(Body::from_stream(never));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let (soon, most) = (Duration::from_secs(5), Duration::from_secs(5));
+    let said = goes_on_for(soon, most, places, false, req, quick);
+    let said = tokio::time::timeout(Duration::from_secs(1), said).await;
+    assert_eq!(said.unwrap().status(), StatusCode::OK);
+}
+
+/// Who announces a request and never sends it takes no place, and is let go.
+#[tokio::test]
+async fn a_sender_who_dawdles_takes_nobodys_place() {
+    let places = Arc::new(Semaphore::new(1));
+    let never = futures_util::stream::pending::<Result<Bytes, std::io::Error>>();
+    let slow = Request::new(Body::from_stream(never));
+    let quick = |_| async { Response::new(Body::empty()) };
+    let (soon, most) = (Duration::from_millis(120), Duration::from_secs(5));
+    let one = crate::egress::spawn_in_context(goes_on_for(
+        soon,
+        most,
+        Arc::clone(&places),
+        true,
+        slow,
+        quick,
+    ));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert_eq!(places.available_permits(), 1);
+    assert_eq!(one.await.unwrap().status(), StatusCode::BAD_REQUEST);
+}
+
+/// No more of a request is read here than a write can be long, whoever sends it.
+#[tokio::test]
+async fn a_write_that_is_too_long_is_not_read() {
+    let places = Arc::new(Semaphore::new(1));
+    let (soon, most) = (Duration::from_secs(5), Duration::from_secs(5));
+    for (long, status) in [
+        (WRITE, StatusCode::OK),
+        (WRITE + 1, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let said = |req: Request<Body>| async move {
+            let got = crate::account_routes::read_body(req.into_body(), BODY).await;
+            assert_eq!(got.map(|b| b.bytes.len()), Ok(WRITE));
+            Response::new(Body::empty())
+        };
+        let req = Request::new(Body::from(vec![b'x'; long]));
+        let answer = goes_on_for(soon, most, Arc::clone(&places), true, req, said).await;
+        assert_eq!(answer.status(), status, "{long}");
     }
 }

@@ -106,6 +106,9 @@ pub struct RhythmTickSettings {
 /// kit: the release flips it with the normal rollback-dry/flip procedure.
 pub const UI_V2_DEFAULT: &str = "NOEVIA_UI_V2_DEFAULT";
 
+/// Switch for legacy `cowork_*` cookie names (default on; `0` disables reading/setting and clears them).
+pub const OLD_COOKIE_NAMES: &str = "NOEVIA_OLD_COOKIE_NAMES";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub approval_revocation: crate::approval_revocation::Revoker,
@@ -150,6 +153,9 @@ pub struct Config {
     /// Autorouter v2.1 shadow mode (`NOEVIA_AUTOROUTER_V2_SHADOW`, strict, off by default):
     /// fire-and-forget counts-only comparison beside v1 (skips Diary/journal and temporary chats).
     pub autorouter_v2_shadow: bool,
+    /// Part 8 task offer signal (`NOEVIA_TASK_OFFER`, strict, off by default): read-only
+    /// `POST /api/chat/task-offer` gated by `try_new` membership.
+    pub task_offer: bool,
     /// Brain Handover + Mode 1<->2 + Bounded Mind harness (`NOEVIA_BRAIN_HANDOVER_V1`, strict, off by default):
     /// admin-only read-only `/api/brain/harness/{now,feed,mind,memories,who}` and atomic local handover store.
     pub brain_handover_v1: bool,
@@ -235,8 +241,6 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_N8N_UPSTREAM` (`http://<service name or loopback IP>:<port>`): the n8n workspace
     /// behind `/app/n8n/` (workspace_proxy.rs). Unset, the subpath is not proxied. A bad value refuses startup.
     pub workspace_n8n: Option<crate::workspace_proxy::Target>,
-    /// Optional `NOEVIA_N8N_API_KEY` sent server-side as `X-N8N-API-KEY` to `workspace_n8n` (never exposed to clients).
-    pub n8n_api_key: Option<zeroize::Zeroizing<String>>,
     /// Optional `NOEVIA_WORKSPACE_N8N_LOGIN_FILE` (absolute path, 0600 JSON file holding n8n's owner
     /// `{"email":"...","password":"..."}`): signs the authenticated Noevia administrator in to n8n
     /// automatically server-side (workspace_proxy.rs). Neither the password nor n8n's session cookie
@@ -264,19 +268,28 @@ pub struct Config {
     /// `NOEVIA_NOVIE_TAB=1` and its four settings: the Agents tab is a chat with Novie for one account
     /// (novie_tab.rs). Default off.
     pub novie_tab: Option<crate::novie_tab::Settings>,
+    /// `NOEVIA_TRY_NEW_ACCOUNTS`: who may try what is new (try_new.rs). Default nobody.
+    pub try_new: crate::try_new::Accounts,
+    /// `NOEVIA_NEXT_PAGE_ACCOUNT`: who is shown the new page (next_page.rs). Default nobody.
+    pub next_page: crate::next_page::Account,
+    /// `NOEVIA_NOVIE_DOOR=1` and its six settings: Novie reads one account's projects, on a listener of its own
+    /// (novie_door.rs). Default off.
+    pub novie_door: Option<crate::novie_door::Settings>,
+    /// `NOEVIA_FORK_DOOR=1` and its settings: isolated second-host door to the fork workspace
+    /// (fork_door.rs). Default off.
+    pub fork_door: Option<crate::fork_door::Settings>,
+    /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
+    /// (mail_connect.rs). Default off.
+    pub mail_connect: Option<crate::mail_connect::Settings>,
     /// `NOEVIA_LIVE_STATUS=1`: a running answer's newest state goes with `POST /api/chat/running` (live_state.rs).
     pub live_status: bool,
+    /// `NOEVIA_DRAW_BLOCKS=1`: enables `POST /api/draw/blocks` for `try_new` accounts (draw_blocks.rs). Default off.
+    pub draw_blocks: bool,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
     /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
     pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
-    /// The sandbox-keeper behind `/api/missions/*` (`NOEVIA_MISSIONS_KEEPER_URL`,
-    /// `NOEVIA_MISSIONS_KEEPER_TOKEN_FILE`; 503 unless both are set): missions_routes.rs.
-    pub missions: Option<std::sync::Arc<crate::missions_routes::Keeper>>,
-    /// The one account `/api/missions/*` answers (`NOEVIA_MISSIONS_OWNER`, a user id). Unset:
-    /// nobody.
-    pub missions_owner: Option<String>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -307,7 +320,7 @@ pub struct Config {
     pub rust_routing_mode: Option<server_store::RustRoutingMode>,
     pub routing_feature_env: Option<bool>,
     /// Immutable native operator selections, in the canonical full catalog order.
-    pub feature_context_env: [Option<bool>; 27],
+    pub feature_context_env: [Option<bool>; 26],
     /// GET /api/routing-default (M6, #1305).
     pub rust_routing_default: bool,
     /// GET /api/stats (M6, #1650): the engine it reads, configured from the keys core index.cjs
@@ -860,7 +873,10 @@ impl Config {
         if get("UI_DATA_DIR").is_none_or(|v| v.is_empty()) {
             return Err("UI_DATA_DIR is required: the front owns sign-in, the account and the front read routes (#1071)".into());
         }
-        let auth = server_auth::AuthConfig::from_lookup(&get);
+        let mut auth = server_auth::AuthConfig::from_lookup(&get);
+        if let (Ok(auth), Some(dir)) = (&mut auth, get("UI_DATA_DIR")) {
+            auth.settle_old_cookie_names(&get, std::path::Path::new(&dir));
+        }
         if let Err(e) = &auth {
             return Err(format!(
                 "invalid native auth environment (the front owns sign-in, #1071): {e}"
@@ -879,7 +895,7 @@ impl Config {
         } else {
             None
         };
-        let mut feature_context_env = [None; 27];
+        let mut feature_context_env = [None; 26];
         for (feature, slot) in server_features::Feature::ALL
             .into_iter()
             .zip(&mut feature_context_env)
@@ -996,6 +1012,10 @@ impl Config {
         let autorouter_v2_shadow = crate::node_presence::parse_strict(
             crate::autorouter_shadow::SWITCH,
             get(crate::autorouter_shadow::SWITCH).as_deref(),
+        )?;
+        let task_offer = crate::node_presence::parse_strict(
+            crate::task_offer_routes::SWITCH,
+            get(crate::task_offer_routes::SWITCH).as_deref(),
         )?;
         let brain_handover_v1 = crate::node_presence::parse_strict(
             crate::brain_harness::SWITCH,
@@ -1336,10 +1356,6 @@ impl Config {
             None => None,
             Some(v) => Some(crate::workspace_proxy::Target::parse(&v)?),
         };
-        let n8n_api_key = get("NOEVIA_N8N_API_KEY")
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-            .map(zeroize::Zeroizing::new);
         let workspace_n8n_login = match get(crate::workspace_proxy::N8N_LOGIN_FILE_ENV)
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty())
@@ -1418,8 +1434,17 @@ impl Config {
         )?;
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
+        let try_new =
+            crate::try_new::Accounts::parse(get(crate::try_new::ACCOUNTS_ENV).as_deref())?;
+        let next_page =
+            crate::next_page::Account::parse(get(crate::next_page::ACCOUNT_ENV).as_deref())?;
+        let novie_door = crate::novie_door::Settings::read(&get)?;
+        let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
+        let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
+        let draw_blocks =
+            crate::draw_blocks::parse_switch(get(crate::draw_blocks::SWITCH).as_deref())?;
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -1443,22 +1468,7 @@ impl Config {
             get(crate::quota_hub_routes::URL_ENV),
             get(crate::quota_hub_routes::TOKEN_FILE_ENV),
         );
-        let missions = crate::missions_routes::Keeper::from_env(
-            get(crate::missions_routes::URL_ENV),
-            get(crate::missions_routes::TOKEN_FILE_ENV),
-        );
-        let missions_owner = get(crate::missions_routes::OWNER_ENV)
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty());
-        if missions.is_some() && missions_owner.is_none() {
-            eprintln!(
-                "missions: {} is not set, so no account can use it",
-                crate::missions_routes::OWNER_ENV
-            );
-        }
         Ok(Config {
-            missions,
-            missions_owner,
             quota_hub,
             system_one_deadline_ms,
             front_only,
@@ -1487,7 +1497,6 @@ impl Config {
             default_provider_row,
             cli_runner,
             workspace_n8n,
-            n8n_api_key,
             workspace_n8n_login,
             workspace_hermes,
             workspace_hermes_token,
@@ -1496,7 +1505,13 @@ impl Config {
             workspace_novies_place,
             novie_screen,
             novie_tab,
+            try_new,
+            next_page,
+            novie_door,
+            fork_door,
+            mail_connect,
             live_status,
+            draw_blocks,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,
@@ -1539,6 +1554,7 @@ impl Config {
             model_library,
             memory_v2,
             autorouter_v2_shadow,
+            task_offer,
             brain_handover_v1,
             brain_views_v1,
             framing_suggest_native,
@@ -3326,6 +3342,29 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().autorouter_v2_shadow);
+        for bad in ["true", "on", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn task_offer_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().task_offer);
+        let key = crate::task_offer_routes::SWITCH;
+        for v in ["", "0"] {
+            let mut off = base.to_vec();
+            off.push((key, v));
+            assert!(!lookup(&off).unwrap().task_offer, "{v:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().task_offer);
         for bad in ["true", "on", "2", " 1", "01"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));

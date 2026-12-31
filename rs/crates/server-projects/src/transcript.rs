@@ -191,6 +191,61 @@ pub fn tombstoned(dir: &Path, safe: &str) -> Result<bool, StoreError> {
     })
 }
 
+/// What became of a write that must not bring a deleted chat back ([`unless_deleted`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guarded<R> {
+    Written(R),
+    /// The chat is deleted: nothing was written.
+    Deleted,
+    /// The lock stayed taken (or the account's folder or list cannot be read), so nobody knows: nothing was written.
+    Unknown,
+}
+
+/// Runs `write` for a file of the chat `safe`, unless the chat is deleted (noevia#2977). The check and the write share
+/// the lock every delete holds, so a delete comes before both (nothing is written) or after both (it removes the file).
+/// Without the lock nothing is ever written; it is waited for at most `wait_ms`. `write` must not take it itself.
+pub fn unless_deleted<R>(
+    dir: &Path,
+    safe: &str,
+    wait_ms: i64,
+    write: impl FnOnce() -> R,
+) -> Guarded<R> {
+    let Ok(_held) = lock::acquire_within(&dir.join(LOCK_NAME), wait_ms) else {
+        return Guarded::Unknown;
+    };
+    match tombstoned(dir, safe) {
+        Ok(false) => Guarded::Written(write()),
+        Ok(true) => Guarded::Deleted,
+        Err(_) => Guarded::Unknown,
+    }
+}
+
+/// Whether the chat `safe` is deleted for good: read under the lock, since a delete whose list could not be saved takes
+/// its tombstone back before it lets go. False while the lock is taken for longer than `wait_ms`.
+pub fn deleted(dir: &Path, safe: &str, wait_ms: i64) -> bool {
+    unless_deleted(dir, safe, wait_ms, || ()) == Guarded::Deleted
+}
+
+/// Whether `chat` is deleted for good for `user`, checked under `chat-transcripts.lock` (waiting
+/// at most `wait_ms`, noevia#2977). Returns `Err(TranscriptError::Store(StoreError::Busy))` if the
+/// lock stays taken past `wait_ms`, never `Ok(true)`.
+pub fn check_deleted(
+    data_dir: &Path,
+    user: &str,
+    chat: &str,
+    wait_ms: i64,
+) -> Result<bool, TranscriptError> {
+    let (dir, safe) = locate(data_dir, user, chat)?;
+    let _held =
+        lock::acquire_within(&dir.join(LOCK_NAME), wait_ms).map_err(
+            |e| match StoreError::from(e) {
+                StoreError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => StoreError::Gone,
+                other => other,
+            },
+        )?;
+    Ok(tombstoned(&dir, &safe)?)
+}
+
 /// The parsed file (`None`: missing, unreadable or not JSON, Node's catch).
 fn read_file(file: &Path) -> Result<(Option<JValue>, bool), StoreError> {
     let exists = file.exists();
@@ -541,7 +596,7 @@ fn archived_last(file: &Path, entries: &[JValue]) -> Option<u64> {
 }
 
 /// The archive's bytes, `None` when there is none. A symlink or anything but a regular file is an error.
-fn read_archive(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_archive(file: &Path) -> std::io::Result<Option<Vec<u8>>> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = match std::fs::OpenOptions::new()
         .read(true)
@@ -936,8 +991,29 @@ pub fn append_if_last_as(
     entry: &JValue,
     origin: Origin,
 ) -> Result<Appended, TranscriptError> {
+    append_if_last_sent(data_dir, user, chat, message, None, entry, origin)
+}
+
+/// [`append_if_last_as`] for a message whose send time is known (`sent`, epoch ms, the request's `clientSentAt`): two devices
+/// can send the same text at once, and each reply belongs behind its own message. The entry's `at` is that same time as the
+/// page saved it. Only when both sides have one do they have to agree; a page or a message without it is known by its text.
+pub fn append_if_last_sent(
+    data_dir: &Path,
+    user: &str,
+    chat: &str,
+    message: &str,
+    sent: Option<f64>,
+    entry: &JValue,
+    origin: Origin,
+) -> Result<Appended, TranscriptError> {
+    let time = |ms: Option<f64>| ms.filter(|t| t.is_finite() && *t > 0.0);
     append_behind(data_dir, user, chat, entry, origin, |last| {
-        last.get("role").as_str() == Some("user") && last.get("content").as_str() == Some(message)
+        last.get("role").as_str() == Some("user")
+            && last.get("content").as_str() == Some(message)
+            && match (time(sent), time(last.get("at").as_num())) {
+                (Some(a), Some(b)) => (a - b).abs() < 1.0,
+                _ => true,
+            }
     })
 }
 
@@ -1114,6 +1190,38 @@ mod tests {
 
     fn saved_text(dir: &Path, id: &str) -> String {
         std::fs::read_to_string(history_file(dir, id)).unwrap()
+    }
+
+    /// noevia#2977: no write without the lock, however long it is taken, and none for a deleted chat; the same chat id
+    /// in another account is another chat.
+    #[test]
+    fn a_guarded_write_needs_the_lock_and_a_chat_that_is_there() {
+        let (root, dir) = setup();
+        let other = store::user_dir(root.path(), OTHER).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let file = dir.join("qa-guarded");
+        let put = |wait| unless_deleted(&dir, "qa-c1", wait, || std::fs::write(&file, "x").is_ok());
+
+        let held = lock_user(&dir).unwrap();
+        let began = std::time::Instant::now();
+        assert_eq!(put(700), Guarded::Unknown);
+        assert!(began.elapsed() >= std::time::Duration::from_millis(600));
+        assert!(!file.exists(), "written without the lock");
+        // A delete at work, or one that takes its tombstone back: nothing is certain while it holds the lock.
+        std::fs::write(dir.join(TOMBSTONES_FILE), r#"["qa-c1"]"#).unwrap();
+        assert!(!deleted(&dir, "qa-c1", 50));
+        drop(held);
+
+        assert!(deleted(&dir, "qa-c1", 50));
+        assert_eq!(put(50), Guarded::Deleted);
+        assert!(!file.exists(), "written for a deleted chat");
+        assert_eq!(
+            unless_deleted(&other, "qa-c1", 50, || 7),
+            Guarded::Written(7)
+        );
+        std::fs::remove_file(dir.join(TOMBSTONES_FILE)).unwrap();
+        assert_eq!(put(50), Guarded::Written(true));
+        assert!(file.exists());
     }
 
     #[test]
@@ -1597,6 +1705,79 @@ mod tests {
             append_if_last(root.path(), USER, "c1", "q", &entry).unwrap(),
             Appended::NotLast
         );
+    }
+
+    /// Two devices send "ok" at the same moment. Whatever message is the last one, only its own reply goes behind it; a reply without
+    /// a send time, or a message without one, is matched by the text alone, as before.
+    #[test]
+    fn a_kept_reply_goes_behind_its_own_message_of_two_with_the_same_text() {
+        let (root, dir) = setup();
+        let reply = |text: &str| {
+            wtf16::parse(&format!(r#"{{"role":"assistant","content":"{text}"}}"#)).unwrap()
+        };
+        let stored = |history: &str| {
+            std::fs::write(
+                history_file(&dir, "c1"),
+                format!(r#"{{"history":{history}}}"#),
+            )
+            .unwrap();
+        };
+        let append = |sent: Option<f64>, text: &str| {
+            append_if_last_sent(
+                root.path(),
+                USER,
+                "c1",
+                "ok",
+                sent,
+                &reply(text),
+                Origin::Turn,
+            )
+            .unwrap()
+        };
+        let saved = |done: &Appended| matches!(done, Appended::Saved { .. });
+        let phone = r#"{"role":"user","content":"ok","at":1000}"#;
+        let laptop = r#"{"role":"user","content":"ok","at":2000}"#;
+
+        // The phone's message is saved; the laptop's reply is ready first.
+        stored(&format!("[{phone}]"));
+        assert_eq!(append(Some(2000.0), "for the laptop"), Appended::NotLast);
+        assert!(saved(&append(Some(1000.0), "for the phone")));
+        // Then the laptop's message is saved behind it, and its reply finds it.
+        let answered =
+            format!(r#"[{phone},{{"role":"assistant","content":"for the phone"}},{laptop}]"#);
+        stored(&answered);
+        assert_eq!(
+            append(Some(1000.0), "for the phone, again"),
+            Appended::NotLast
+        );
+        assert!(saved(&append(Some(2000.0), "for the laptop")));
+        let want = format!(
+            r#"[{phone},{{"role":"assistant","content":"for the phone"}},{laptop},{{"role":"assistant","content":"for the laptop"}}]"#
+        );
+        assert_eq!(
+            read(root.path(), USER, "c1").unwrap().history,
+            wtf16::parse(&want).unwrap()
+        );
+
+        // An older page names no send time; an older message has none; a time that is none does not count.
+        for (last, sent) in [
+            (phone, None),
+            (r#"{"role":"user","content":"ok"}"#, Some(2000.0)),
+            (r#"{"role":"user","content":"ok"}"#, None),
+            (r#"{"role":"user","content":"ok","at":0}"#, Some(2000.0)),
+            (
+                r#"{"role":"user","content":"ok","at":"soon"}"#,
+                Some(2000.0),
+            ),
+            (phone, Some(0.0)),
+            (phone, Some(f64::NAN)),
+        ] {
+            stored(&format!("[{last}]"));
+            assert!(saved(&append(sent, "as before")), "{last} {sent:?}");
+        }
+        // Another text is never the message, whatever the time says.
+        stored(r#"[{"role":"user","content":"no","at":1000}]"#);
+        assert_eq!(append(Some(1000.0), "x"), Appended::NotLast);
     }
 
     #[test]
@@ -2403,5 +2584,77 @@ mod tests {
             read_whole(root.path(), USER, "c1").unwrap(),
             JValue::Arr(many(0, HISTORY_CAP + 25))
         );
+    }
+
+    #[test]
+    fn check_deleted_waits_for_lock_ignores_rolled_back_tombstone_and_isolates_accounts() {
+        let (root, dir) = setup();
+        let other = "99999999-2222-4333-8444-555555555555";
+        let other_dir = root.path().join("users").join(other);
+        std::fs::create_dir_all(&other_dir).unwrap();
+
+        assert!(!check_deleted(root.path(), USER, "qa-c1", 200).unwrap());
+        std::fs::write(other_dir.join(TOMBSTONES_FILE), r#"["qa-c1"]"#).unwrap();
+        assert!(check_deleted(root.path(), other, "qa-c1", 200).unwrap());
+        assert!(
+            !check_deleted(root.path(), USER, "qa-c1", 200).unwrap(),
+            "another account's tombstone must not affect this account"
+        );
+
+        assert!(matches!(
+            check_deleted(root.path(), "../escape", "qa-c1", 200),
+            Err(TranscriptError::Store(StoreError::InvalidUser))
+        ));
+        assert!(matches!(
+            check_deleted(root.path(), USER, "", 200),
+            Err(TranscriptError::InvalidChat)
+        ));
+        let gone = "aaaaaaaa-2222-4333-8444-555555555555";
+        assert!(matches!(
+            check_deleted(root.path(), gone, "qa-c1", 200),
+            Err(TranscriptError::Store(StoreError::Gone))
+        ));
+        assert!(!root.path().join("users").join(gone).exists());
+
+        // While the lock is held past wait_ms, check_deleted reports Busy (never true).
+        {
+            let _held = lock::acquire(&dir.join(LOCK_NAME)).unwrap();
+            std::fs::write(dir.join(TOMBSTONES_FILE), r#"["qa-c1"]"#).unwrap();
+            assert!(matches!(
+                check_deleted(root.path(), USER, "qa-c1", 30),
+                Err(TranscriptError::Store(StoreError::Busy))
+            ));
+            std::fs::write(dir.join(TOMBSTONES_FILE), "[]").unwrap();
+        }
+
+        // While the lock is held with a transient tombstone that is rolled back before release,
+        // check_deleted blocks until unlock and observes false.
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let lock_dir = dir.clone();
+        let holder = std::thread::spawn(move || {
+            let _held = lock::acquire(&lock_dir.join(LOCK_NAME)).unwrap();
+            std::fs::write(lock_dir.join(TOMBSTONES_FILE), r#"["qa-rollback"]"#).unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            std::fs::write(lock_dir.join(TOMBSTONES_FILE), "[]").unwrap();
+        });
+        locked_rx.recv().unwrap();
+        let root_path = root.path().to_path_buf();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done_reader = done.clone();
+        let reader = std::thread::spawn(move || {
+            let res = check_deleted(&root_path, USER, "qa-rollback", 1000);
+            done_reader.store(true, Ordering::SeqCst);
+            res
+        });
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !done.load(Ordering::SeqCst),
+            "check_deleted must wait for chat-transcripts.lock instead of reading unlocked"
+        );
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        assert!(!reader.join().unwrap().unwrap());
     }
 }

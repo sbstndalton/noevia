@@ -25,6 +25,48 @@ test('plain lines: the signs go, every word stays', async () => {
   assert.deepEqual(plainLines(''), []);
 });
 
+test('plain lines: inline triple backticks keep their words while multi-line and unclosed fences still work', async () => {
+  const { plainLines } = await server.ssrLoadModule('/src/v2/lib/plain-lines.ts');
+  assert.deepEqual(plainLines('```cmd``` text\n**next** line'), ['cmd text', 'next line']);
+  assert.deepEqual(plainLines('```npm test``` passed\n# Heading'), ['npm test passed', 'Heading']);
+  assert.deepEqual(
+    plainLines('```sh\n# not a heading\nls **/*.ts\n~~~not a closer\n```\n**after**'),
+    ['# not a heading', 'ls **/*.ts', '~~~not a closer', 'after'],
+  );
+  assert.deepEqual(
+    plainLines('~~~\n# comment\n```\n~~~\n**done**'),
+    ['# comment', '```', 'done'],
+  );
+  assert.deepEqual(
+    plainLines('Before **bold**\n```sh\n# not a heading\nls **/*.ts'),
+    ['Before bold', '# not a heading', 'ls **/*.ts'],
+  );
+  assert.deepEqual(
+    plainLines('```sh\n```cmd``` text\n# still code'),
+    ['```cmd``` text', '# still code'],
+  );
+  assert.deepEqual(
+    plainLines('```ts title=a.ts\n# not a heading\n**not bold**\n```\n**after**'),
+    ['# not a heading', '**not bold**', 'after'],
+  );
+  const t0 = performance.now();
+  assert.deepEqual(plainLines('`'.repeat(20_000)), []);
+  assert.equal(plainLines('a ' + '`'.repeat(20_000)).length, 1);
+  assert.equal(plainLines('``` ' + '`'.repeat(20_000)).length, 1);
+  assert.ok(performance.now() - t0 < 100, '20,000 backticks finishes in under 100 ms');
+});
+
+test('plain lines: indexing like a[i](x) stays intact while real links keep only their words', async () => {
+  const { plainLines } = await server.ssrLoadModule('/src/v2/lib/plain-lines.ts');
+  assert.deepEqual(plainLines('a[i](x)'), ['a[i](x)']);
+  assert.deepEqual(plainLines('handlers[i](event)'), ['handlers[i](event)']);
+  assert.deepEqual(plainLines('return [i](x)'), ['return [i](x)']);
+  assert.deepEqual(
+    plainLines('see [a page](https://x.invalid/a_(b)), [docs](/docs/guide), [mail](mailto:a@b.invalid), ![a gull](https://x.invalid/g.png) and a[i](x)'),
+    ['see a page, docs, mail, a gull and a[i](x)'],
+  );
+});
+
 function agents(feed, runs = []) {
   return async (rel, method) => {
     if (rel === '/api/features') return { flags: { agents: true }, features: [] };
@@ -103,6 +145,20 @@ test('Settings > Agent: where the server reports no agent, no sentence stands ab
     assert.ok(await d.waitFor(() => d.q('[data-agent-state="idle"]'), { what: 'the state' }));
     assert.ok(d.q('[data-agent-hint]'));
   });
+});
+
+test('Settings > Agent: where the tab is Novie, this is the way to the tasks of Noevia\'s own agents; elsewhere there is no such row', async () => {
+  for (const [novieTab, status] of [[true, 404], [true, 200], [false, 200]]) {
+    const handler = (p) => (p === '/api/features' ? { flags: { agents: true, novieTab }, features: [] } : p.startsWith('/api/agents/') ? { runs: [], items: [] } : json({ schemaVersion: 1, available: true, state: 'idle', recent: [] }, status));
+    await withDom(server, { role: 'admin', handler }, async (d) => {
+      (await d.ssr('/src/shared/request-cache.ts')).clearRequestCache();
+      const { AgentPane } = await d.ssr('/src/v2/shell/AgentPane.tsx'), { AgentsAvailabilityOverride: Said } = await d.ssr('/src/v2/data/agents-availability.tsx'), E = d.React.createElement;
+      await d.mount(E(Said, { value: { available: true, settled: true } }, E(AgentPane)));
+      if (!novieTab) { await d.waitFor(() => d.q('[data-agent-hint]')); await d.settle(200); assert.equal(!!d.q('[data-agent-earlier]'), false, 'no such row without Novie'); return; }
+      await d.click(await d.waitFor(() => d.q('[data-agent-earlier]'), { what: `the way there (${status})` }));
+      assert.equal(d.w.location.hash, '#/agents/tasks');
+    });
+  }
 });
 
 test('every class the Markdown renderer writes has a style in this app', () => {

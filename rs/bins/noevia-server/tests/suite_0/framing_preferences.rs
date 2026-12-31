@@ -86,7 +86,7 @@ fn request(method: &str, auth: bool, csrf: bool, body: Body) -> Result<Request<B
     if auth {
         request = request.header(
             "cookie",
-            format!("cowork_session={SESSION}; cowork_csrf={CSRF}"),
+            format!("__Host-noevia_session={SESSION}; __Host-noevia_csrf={CSRF}"),
         );
     }
     if csrf {

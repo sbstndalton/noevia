@@ -24,7 +24,8 @@ export const DENSITY = [
   { id: 'compact', label: 'Compact' },
 ] as const;
 
-/** The Agents list's one movable row. New task, Recent and the agent controls (Stop all agents) are fixed. Workflows shows only while n8n answers;
+/** A row the Agents list no longer has. The id stays so that saved and shared layouts that name it can still be read, here and by an older version.
+ *  New task, Recent and the agent controls (Stop all agents) are fixed;
  *  Hermes is in the top app bar only (L38-011), Models is the Engine pill, and Tasks is its own fixed row next to New task (the task list page; New task is the composer). */
 export const AGENT_RAIL_ITEMS = [{ id: 'workflows' }] as const;
 export type AgentRailId = (typeof AGENT_RAIL_ITEMS)[number]['id'];
@@ -470,14 +471,19 @@ export function redoHistory(hist: LayoutHistory, current: Layout): { next: Layou
 }
 
 /** Everything "Reset UI to default" clears (keys under the noevia.v2. prefix). */
-export const RESET_PREF_KEYS = ['appearance', 'layout', 'savedLayouts', 'mods', 'theme', 'logo', 'railCollapsed', 'inspectorOpen'] as const;
+export const RESET_PREF_KEYS = ['appearance', 'layout', 'savedLayouts', 'mods', 'theme', 'railCollapsed', 'inspectorOpen'] as const;
+/** Everything "Reset UI to default" clears on /next: only /next's own settings, leaving today's app and shared layout untouched. */
+export const RESET_NEXT_PREF_KEYS = ['themeNext', 'movingBackgroundNext'] as const;
 
-export function clearUiPrefs(storage: Pick<Storage, 'removeItem'>, prefix = 'noevia.v2.'): void {
-  for (const k of RESET_PREF_KEYS) {
+export function clearUiPrefs(storage: Pick<Storage, 'removeItem'>, prefix = 'noevia.v2.', keys: readonly string[] = RESET_PREF_KEYS): void {
+  for (const k of keys) {
     try {
       storage.removeItem(prefix + k);
     } catch {
       /* storage can be unavailable (private mode) */
     }
+  }
+  if (keys.includes('movingBackgroundNext') && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new StorageEvent('storage', { key: prefix + 'movingBackgroundNext' }));
   }
 }

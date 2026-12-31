@@ -2,11 +2,13 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useS
 import {
   ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
+import { askAtStart, metByHim } from '../lib/ask-at-start';
+import { useRunFoot } from '../lib/run-foot';
 import { cn } from '../lib/utils';
 import { staggerStyle } from '../lib/motion';
 import { Composer } from '../components/Composer';
 import { QueueStrip } from '../components/QueueStrip';
-import { useSteerQueue } from '../data/use-steer-queue';
+import { useSteerQueue, type QueueSendHooks } from '../data/use-steer-queue';
 import { isChatStreaming } from '../data/chat-streams';
 import { AttachmentChips } from '../components/AttachmentChips';
 import { ContextMeter } from '../components/ContextMeter';
@@ -41,7 +43,10 @@ import { useFeature } from '../data/features';
 import { chatDestinations } from '../../shared/chat-frame';
 import { useContextMeter } from '../data/context-meter';
 import { AccountBy, AccountFreshNote } from '../components/AccountReply';
-import { accountOfReply, answersElsewhere } from '../lib/account-reply';
+import { accountOfReply, answersElsewhere, pickedAccount } from '../lib/account-reply';
+import { AccountEarlier } from '../components/AccountEarlier';
+import { useEarlier } from '../data/earlier';
+import { readDraft, writeDraft } from '../../shared/chat-drafts';
 import { useChatAttachments, useFileDrop } from '../data/chat-attachments';
 import { pastedName } from '../lib/chat-attach';
 import { NoeviaMark } from '../components/NoeviaMark';
@@ -56,12 +61,13 @@ import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
 import { ShellContext, useShell } from '../shell/shell-context';
 import { useSession } from '../data/session';
 import { fetchHealth, fetchInstalledModels } from '../../shared/api';
+import { useModelsChanged } from '../../shared/models-changed';
 import { useWorkspace } from '../data/workspace';
 import { uid, useChat } from '../data/use-chat';
 import { useFreshChatId } from '../data/use-fresh-chat';
 import { useChatModelChoice, useProjectIsLocal, useProjectUsesDefaultProvider } from '../data/chat-model-choice';
 import { isCloudModel } from '../lib/cloud-models';
-import { isExternalSource } from '../lib/chat-model-choice';
+import { isExternalSource, type ChatModelChoice } from '../lib/chat-model-choice';
 import { peekProjectChat, takeProjectChat } from '../data/new-chat';
 import { answerCount, branchCount } from '../../shared/transcript-variants';
 import '../i18n/common';
@@ -69,13 +75,13 @@ import '../i18n/chat';
 import { useT, type Translate } from '../i18n';
 import { formatCount } from '../i18n/format';
 import { MarkdownPreview } from '../../shared/markdown-preview';
-import { useFreshInk } from '../lib/fresh-ink';
+import { ReplyProse } from '../components/ReplyProse';
 import { serverHas, serverHasMessage } from '../data/server-copy';
 import { isResident } from '../../shared/model-residency';
 import { isSystemModel } from '../../shared/model-system';
 import { linkParts, parseSearchResults, publicRead, readableResult, sourceChips, webSources } from '../../shared/source-chips';
 import { GenUi } from '../genui/Renderer';
-import { validateSpec } from '../genui/schema';
+import { specAsksQuestion, validateSpec } from '../genui/schema';
 import type { Message, Project, ToolCallView } from '../../shared/types';
 
 const SUGGESTION_ICON: Record<(typeof STARTERS)[number]['icon'], LucideIcon> = {
@@ -229,7 +235,7 @@ export function ToolCalls({ calls, ranOut = false, onDecide }: { calls: ToolCall
         if (c.status === 'pending' && c.approvalId && onDecide) {
           const id = c.approvalId;
           return (
-            <ApprovalCard key={`${c.name}-${i}`} as="li" title={<span title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</span>}
+            <ApprovalCard key={`${c.name}-${i}`} as="li" asks={id} title={<span title={c.name}>{toolLabel(sharedT, c.name)}{c.target ? ` · ${showDirectionControls(c.target)}` : ''}</span>}
               actions={<>
                 <ApproveButton onClick={() => onDecide(id, 'approve')}>{t('chat.approval.approve')}</ApproveButton>
                 <DenyButton onClick={() => onDecide(id, 'deny')}>{t('chat.approval.deny')}</DenyButton>
@@ -342,12 +348,6 @@ function cardAnnouncement(t: Translate, spec: unknown): string {
 export function PausedNote({ pause }: { pause: NonNullable<Message['paused']> }) {
   const t = useSharedT();
   return <p role="note" data-paused={pause.reason} className="break-words text-sm text-fg-muted">{pausedNoteText(t, pause)}</p>;
-}
-/** The answer itself. Its newest words cool from the theme's light tone while it is being written. */
-function ReplyProse({ text, live }: { text: string; live: boolean }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useFreshInk(ref, text.length, live);
-  return <div ref={ref} dir="auto" className={live ? 'break-words text-prose text-fg nv-streaming-prose' : 'break-words text-prose text-fg'}><MarkdownPreview text={text} autolink /></div>;
 }
 /** Waits of the engine itself (PR 2 words them in the same line). */
 const ENGINE_WAITS: readonly string[] = ['loadingModel', 'waitingForModel', 'waitingEngine', 'loadingLongContext'];
@@ -521,7 +521,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
                       <Info />
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent align="start" className="w-auto max-w-xs px-3 py-2 text-xs text-fg-muted">{fullInfo}</PopoverContent>
+                  <PopoverContent align="start" className="w-auto max-w-(--radix-popover-content-available-width) px-3 py-2 text-xs text-fg-muted"><span className="block max-w-xs">{fullInfo}</span></PopoverContent>
                 </Popover>
               </>
             )}
@@ -579,16 +579,22 @@ const AssistantRow = memo(AssistantMessage, sameRow);
 const UserRow = memo(UserMessage, sameRow);
 
 /** The docked box grows (a long draft, attachments, the "engine is down" line). The page keeps its real height, so a starter reached with the keyboard scrolls clear of
- *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further. */
-function homeBoxHeight(box: HTMLDivElement | null) {
+ *  it, and the height of everything in it but the draft, so the draft can grow into what is left and no further.
+ *  The browser scrolls a starter into view once, when it gets the focus. If there is less room a moment later, it is behind the box again: leaving the message box can bring
+ *  the bottom bar back (use-keyboard-open.ts). So the starter that has the focus is brought back whenever the room changes. */
+export function homeBoxHeight(box: HTMLDivElement | null) {
   if (!box || typeof ResizeObserver === 'undefined') return undefined;
+  const room = box.closest('[data-home-docked]');
   const watch = new ResizeObserver(() => {
     const height = box.getBoundingClientRect().height;
     const draft = box.querySelector('textarea')?.getBoundingClientRect().height ?? 0;
     box.parentElement?.style.setProperty('--home-box-h', `${Math.ceil(height)}px`);
     box.parentElement?.style.setProperty('--home-box-rest', `${Math.ceil(height - draft)}px`);
+    const focused = document.activeElement;
+    if (focused?.closest('.suggest') && room?.contains(focused)) focused.scrollIntoView?.({ block: 'nearest' });
   });
   watch.observe(box);
+  if (room) watch.observe(room);
   return () => watch.disconnect();
 }
 
@@ -615,6 +621,9 @@ export function ChatSurface() {
   return assistantId === null ? <ChatScreen /> : null;
 }
 
+/** The composer text of a chat that has no address yet. */
+const NEW_CHAT_DRAFT = 'new-chat';
+
 function ChatScreen() {
   const t = useT();
   const { layout } = useShell();
@@ -628,7 +637,7 @@ function ChatScreen() {
   const chatId = sub || freshId;
   const freshHere = fresh && fresh.chatId === chatId ? fresh : null;
   // C23: a new chat that has no address yet keeps its half-typed message under one shared key.
-  const draftKey = sub || 'new-chat';
+  const draftKey = sub || NEW_CHAT_DRAFT;
   const row = chats.find((c) => c.id === chatId) ?? null;
   // A chat started from a project page is filed in that project from its first message. Looked up for the chat open now
   // (this surface stays mounted when another chat opens, so a value kept from the first render would belong to an earlier chat).
@@ -638,7 +647,11 @@ function ChatScreen() {
   // #223: the model chosen for this chat. A free chat holds one; so does a project chat the project is known for (not before the lists are read, and not a
   // chat started from a project page before its first message: it has no row, so no project here yet).
   const projectLocal = useProjectIsLocal(project);
-  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal)), sub ? null : { key: draftKey, userId: user.id });
+  // The pick "New chat with Claude" takes into the new chat. In a project that chat has no row yet either, but its project is known to honour picks (the chat it came
+  // from held this one): without it the first message would go to the project's model, not to the one the button named.
+  const [carried, setCarried] = useState<{ chatId: string; choice: ChatModelChoice } | null>(null);
+  const carriedHere = carried?.chatId === chatId;
+  const modelChoice = useChatModelChoice(chatId, row, loaded && (chatHome === null || (!!project && projectLocal) || carriedHere), sub ? null : { key: draftKey, userId: user.id });
   const chat = useChat(chatId, row, !!sub && !started, chatHome, modelChoice.choice);
   const chatModelProp = modelChoice.enabled ? { choice: modelChoice.choice, onChoose: modelChoice.choose, onClear: modelChoice.clear } : undefined;
   // C17: chat organising (suggested project and tags) is the server's switch; off means no request of its own.
@@ -657,10 +670,13 @@ function ChatScreen() {
   const empty = messages.length === 0 && !chat.loading && !chat.historyFailed;
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const focusComposer = useCallback(() => { composerTextareaRef.current?.focus(); }, []);
-  const queueSendRef = useRef<(text: string) => boolean>(() => false);
+  const queueSendRef = useRef<(text: string, hooks?: QueueSendHooks) => boolean>(() => false);
   const steerQueueOn = useFeature('steerQueue').on;
   const lastReply = messages[messages.length - 1];
-  const canAutoDrain = !chat.historyFailed && !chat.tooLong && lastReply?.role === 'assistant' && !lastReply.stopped && !lastReply.error && !lastReply.failure && !lastReply.interrupted && !lastReply.paused;
+  const hasOpenUiCard = Boolean(chat.genUi && lastReply?.ui?.v === 1 && lastReply.ui.spec !== undefined && !lastReply.uiAnswered && !lastReply.uiClosed && specAsksQuestion(lastReply.ui.spec));
+  const replyBroken = lastReply?.role !== 'assistant' || Boolean(lastReply.stopped || lastReply.error || lastReply.failure || lastReply.interrupted || lastReply.paused);
+  const holdForQuestion = hasOpenUiCard && !chat.historyFailed && !chat.tooLong && !replyBroken;
+  const canAutoDrain = !chat.historyFailed && !chat.tooLong && !replyBroken && !hasOpenUiCard;
   const steerTurnKey = `${chatId}:${messages.length}:${lastReply?.id ?? ''}`;
   const steerQueue = useSteerQueue({
     chatId,
@@ -668,8 +684,9 @@ function ChatScreen() {
     streaming: chat.streaming,
     loading: chat.loading,
     canAutoDrain,
+    holdAutoDrain: holdForQuestion,
     turnKey: steerTurnKey,
-    onSendPrompt: useCallback((text: string) => queueSendRef.current(text), []),
+    onSendPrompt: useCallback((text: string, hooks?: QueueSendHooks) => queueSendRef.current(text, hooks), []),
     onStopForSteer: chat.stopForSteer,
   });
   const steerQueueActive = steerQueue.active;
@@ -744,7 +761,24 @@ function ChatScreen() {
     setFresh({ chatId: id, projectId: sessionProjectId });
     startFresh(id);
     go('chat');
+    return id;
   };
+  // What the picked sign-in will read of this chat. "New chat" takes the pick and what is typed along; nothing is sent, and the text stays here too.
+  const accountName = pickedAccount(modelChoice.choice, project);
+  const earlier = useEarlier(chatId, accountName !== null, messages, chat.streaming);
+  const newChatWithAccount = () => {
+    const [typed, waiting] = [readDraft(draftKey), readDraft(NEW_CHAT_DRAFT)];
+    // Something else may already wait unsent in the new chat's box: it is kept.
+    if (typed.trim()) writeDraft(NEW_CHAT_DRAFT, waiting.trim() && waiting !== typed ? `${waiting}\n\n${typed}` : typed);
+    const id = startNewSession();
+    setCarried(modelChoice.choice ? { chatId: id, choice: modelChoice.choice } : null);
+  };
+  const applied = useRef<string | null>(null);
+  useEffect(() => {
+    if (!modelChoice.enabled || !carried || !carriedHere || applied.current === chatId) return;
+    applied.current = chatId;
+    modelChoice.choose(carried.choice);
+  }, [chatId, carried, carriedHere, modelChoice]);
   const context = useContextMeter(chatId, project?.id ?? null, messages, chat.streaming, answersElsewhere(messages, modelChoice.choice, project));
   // "Shorten it" is offered only where it can help: a chat long enough to have something to shorten, a message without a pinned skill (the
   // server refuses those), and once. It shortens, then sends the same message again.
@@ -761,18 +795,24 @@ function ChatScreen() {
   // While set, no streamed chunk or resize pins the view to the end, and the position alone does not re-arm following.
   const away = useRef(false);
   const lastTop = useRef(0);
+  /** The questions it has met at their beginning. */
+  const met = useRef(new Set<string>());
   const lastHeight = useRef(0);
   const pin = () => {
     const el = viewport.current;
     if (!el || !stick.current || away.current) return;
+    if (askAtStart(el, met.current)) { stick.current = false; lastTop.current = el.scrollTop; lastHeight.current = el.clientHeight; setAtEnd(false); return; }
     el.scrollTop = el.scrollHeight;
     lastTop.current = el.scrollTop;
     lastHeight.current = el.clientHeight;
   };
+  const foot = useRunFoot(pin);
   const leaveEnd = () => { away.current = true; stick.current = false; setAtEnd(false); };
   const onScroll = () => {
     const el = viewport.current;
     if (!el) return;
+    // While the page follows the talk it scrolls by itself, and a question is new until it was met at its beginning.
+    if (!stick.current) metByHim(el, met.current);
     const previousTop = lastTop.current;
     // The page got another height (the memory line above the box comes late when a chat opens) before the event of our own jump to the end came: the end is elsewhere now, and
     // the browser may have cut the place by a few pixels in between. He hasn't moved: a finger, the wheel or a key would have said so. So it goes on to the end.
@@ -807,9 +847,9 @@ function ChatScreen() {
     else if (y - startY < -TOUCH_SLOP) away.current = false; // dragging the content down, back toward the end
   };
   const onTouchEnd = () => { touchY.current = null; };
-  const jump = () => { away.current = false; viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); stick.current = true; };
-  useEffect(() => { pin(); }, [messages]);
+  const jump = () => { away.current = false; if (viewport.current) metByHim(viewport.current, met.current, true); viewport.current?.scrollTo({ top: viewport.current.scrollHeight, behavior: 'smooth' }); stick.current = true; };
   useEffect(() => { stick.current = true; away.current = false; setAtEnd(true); }, [chatId]);
+  useEffect(() => { pin(); }, [messages]);
   // Something in the transcript grows after it was drawn (a task card loading its status, an image): stay at the end if the reader was there.
   useEffect(() => {
     const el = viewport.current;
@@ -827,33 +867,37 @@ function ChatScreen() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  const send = (text: string, turn?: { files: string[]; turnImageIds: string[] }) => {
+  const send = (text: string, turn?: { files: string[]; turnImageIds: string[] }, hooks?: QueueSendHooks) => {
+    // A manual send during a post-stop busy wait pauses the waiting item first so queue order stays intact.
+    if (!hooks && steerQueueActive && steerQueue.busyWaiting) steerQueue.pauseDrain();
     // A new chat gets its address now, without a remount, so its reply keeps streaming.
     if (!sub) window.history.replaceState(window.history.state, '', `#/chat/${chatId}`);
     stick.current = true;
     away.current = false;
     // C17: a new chat's first message also asks for a suggested project and tags; it never delays the reply.
     if (messages.length === 0) void frame.suggest(chatId, text, project?.id ?? started?.projectId ?? null);
-    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}) });
+    void chat.send(text, undefined, { ...turn, ...(skillPin ? { skill: skillPin as SkillPin } : {}), ...(hooks ?? {}) });
     setSkillPin('');
   };
   // The queue's own sends go through send() too, and are told whether a turn actually began (so nothing leaves the queue unsent).
-  queueSendRef.current = (text: string) => {
+  queueSendRef.current = (text: string, hooks?: QueueSendHooks) => {
     if (isChatStreaming(chatId) || chat.historyFailed || chat.tooLong) return false;
-    send(text);
+    send(text, undefined, hooks);
     return isChatStreaming(chatId);
   };
 
   // C31: a server with no model installed says why a first reply cannot start, once and plainly (a failed read says nothing).
   const [noModel, setNoModel] = useState(false);
   const [awake, setAwake] = useState<boolean | null>(null);
+  const [modelsRev, setModelsRev] = useState(0);
+  useModelsChanged(useCallback(() => setModelsRev((n) => n + 1), []));
   const hello = greeting(t, user.displayName || user.username, chats.some((c) => c.id !== chatId) || (loaded ? false : null), awake);
   useEffect(() => {
     if (!empty) return;
     let live = true;
     fetchInstalledModels().then((rows) => { if (!live) return; setNoModel(Array.isArray(rows) && rows.length === 0); setAwake(rows.some((m) => isResident(m) && m.chatCapable !== false && !isSystemModel(m.name))); }).catch(() => { if (live) { setNoModel(false); setAwake(false); } });
     return () => { live = false; };
-  }, [empty]);
+  }, [empty, modelsRev]);
   // A8: in-chat unreachable-model banner backed by GET /api/health (which probes only the env-default local provider).
   // Shown only when this chat's selected model is served by the default local provider, not a cloud or other registered provider.
   const projectUsesDefaultProvider = useProjectUsesDefaultProvider(attachProject);
@@ -909,7 +953,7 @@ function ChatScreen() {
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
-    <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare>
+    <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare runs>
       <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
@@ -919,7 +963,7 @@ function ChatScreen() {
       ) : empty ? (
         // One box, one place in the page, on every width: turning a phone keeps its focus, its caret and an open sheet. The styles dock it at the bottom
         // (prototype.css, data-home-docked), where it stays from the first frame through typing and sending.
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" onMouseDown={keepMessageFocus}>
+        <div className="run-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" onMouseDown={keepMessageFocus}>
           <div className="chat-home">
             <div className="chat-home-body">
               <Greet className="greet">
@@ -964,7 +1008,7 @@ function ChatScreen() {
           <div className="relative flex min-h-0 flex-1 flex-col">
             <h1 className="sr-only">{title}</h1>
             <p role="status" aria-live="polite" data-chat-announcer className="sr-only">{announcement}</p>
-            <ScrollArea className="flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
+            <ScrollArea className="run-talk flex-1" viewportRef={viewport} onViewportScroll={onScroll} onViewportWheel={onWheel} onViewportKeyDown={onKeyDown} onViewportTouchStart={onTouchStart} onViewportTouchMove={onTouchMove} onViewportTouchEnd={onTouchEnd}>
               <div className="thread">
                 {chat.loading && (
                   <div role="status" data-chat-loading className="flex flex-col gap-5 py-1">
@@ -1008,11 +1052,14 @@ function ChatScreen() {
               </div>
             </ScrollArea>
             {!atEnd && (
-              <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-4 max-md:justify-end">
-                <Button variant="secondary" size="sm" aria-label={t('chat.jumpToLatest')} className="pointer-events-auto rounded-full shadow-raised max-md:size-11 max-md:p-0" onClick={jump}><ArrowDown /><span className="max-md:sr-only">{t('chat.jumpToLatest')}</span></Button>
+              <div className="chat-jump pointer-events-none absolute inset-0">
+                <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-4 max-md:justify-end">
+                  <Button variant="secondary" size="sm" aria-label={t('chat.jumpToLatest')} className="pointer-events-auto rounded-full shadow-raised max-md:size-11 max-md:p-0" onClick={jump}><ArrowDown /><span className="max-md:sr-only">{t('chat.jumpToLatest')}</span></Button>
+                </div>
               </div>
             )}
           </div>
+          <div ref={foot} className="run-foot">
           {chat.tooLong ? (
             // #311: the server will not save more of this chat. Not an error: the chat is kept; the next message goes to a new chat (same project).
             <div role="status" className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 px-4 pb-2 text-center text-sm text-fg-muted">
@@ -1023,9 +1070,11 @@ function ChatScreen() {
           <div className="dock print:hidden">
             {/* A chat whose history did not load, or that is too long to save more of, cannot take a message: inert, so nothing typed here is sent and lost. The line above says why. */}
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
+            {earlier && accountName && <AccountEarlier earlier={earlier} name={accountName} onNewChat={newChatWithAccount} />}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
+          </div>
           </div>
         </>
       )}

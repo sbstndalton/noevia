@@ -167,7 +167,7 @@ async fn call(app: &Arc<App>, method: &str, path: &str, signed_in: bool, body: &
         req = req
             .header(
                 "cookie",
-                format!("cowork_session={SESSION}; cowork_csrf={CSRF}"),
+                format!("__Host-noevia_session={SESSION}; __Host-noevia_csrf={CSRF}"),
             )
             .header("x-csrf-token", CSRF)
             .header("origin", ORIGIN);
@@ -353,7 +353,7 @@ async fn the_gate_comes_first_and_the_addon_switch_second() {
     let req = Request::builder()
         .method("POST")
         .uri("/api/diary/storage-import")
-        .header("cookie", format!("cowork_session={SESSION}"))
+        .header("cookie", format!("__Host-noevia_session={SESSION}"))
         .header("origin", ORIGIN)
         .body(Body::from("{}"))
         .unwrap();
@@ -1043,23 +1043,26 @@ async fn a_working_connector_is_never_locked_out_by_unknown_credentials_and_has_
 
 #[tokio::test]
 async fn moved_proxy_headers_survive_the_front_response_adapter() {
-    for (upstream, expected, delay) in [(200, 200, 0), (503, 503, 0), (200, 503, 300)] {
+    // Only the slow sidecar meets the short limit: on a busy machine a healthy answer can take longer than
+    // 100 ms too, and was then a 503 (noevia#4512). The slow one does answer, after five seconds: a front that
+    // forgot its limit would pass that 200 on.
+    for (upstream, expected, answers) in [(200, 200, true), (503, 503, true), (200, 503, false)] {
+        let delay = std::time::Duration::from_secs(if answers { 0 } else { 5 });
         let dir = tempfile::tempdir().unwrap();
         seed(dir.path(), true);
-        let base = fixed_sidecar_delay(
-            upstream,
-            r#"{"detail":"synthetic failure"}"#,
-            std::time::Duration::from_millis(delay),
-        )
-        .await;
+        let base = fixed_sidecar_delay(upstream, r#"{"detail":"synthetic failure"}"#, delay).await;
         let mut app = app(dir.path(), &base);
         let config = server_diary::DiaryConfig::new(base, BEARER, KEY, String::new);
         Arc::get_mut(&mut app).unwrap().diary = Some(Arc::new(
             server_diary::Diary::with_limits(
                 config,
-                server_diary::Limits {
-                    proxy_timeout: std::time::Duration::from_millis(100),
-                    ..server_diary::Limits::default()
+                if answers {
+                    server_diary::Limits::default()
+                } else {
+                    server_diary::Limits {
+                        proxy_timeout: std::time::Duration::from_millis(100),
+                        ..server_diary::Limits::default()
+                    }
                 },
             )
             .unwrap(),
@@ -1162,7 +1165,7 @@ async fn call_with(
         .uri(path)
         .header(
             "cookie",
-            format!("cowork_session={SESSION}; cowork_csrf={CSRF}"),
+            format!("__Host-noevia_session={SESSION}; __Host-noevia_csrf={CSRF}"),
         )
         .header("x-csrf-token", CSRF)
         .header("origin", ORIGIN);

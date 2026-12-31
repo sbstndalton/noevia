@@ -240,10 +240,45 @@ fn main() -> ExitCode {
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
         return operator_invitation_cli(args, data_dir, now, &mut io::stdout().lock());
     }
+    // Novie's key for her door (novie_door/key.rs): the same way in, no listener, no route.
+    if command.as_deref() == Some(OsStr::new(noevia_server::novie_door::key::COMMAND)) {
+        if let Err(e) = noevia_server::store_token::harden_process_memory() {
+            eprintln!("noevia-server: {e}");
+            return ExitCode::from(2);
+        }
+        return ExitCode::from(noevia_server::novie_door::key::run(
+            |k| std::env::var(k).ok(),
+            args,
+            noevia_server::identity::now_ms(),
+            &mut io::stderr().lock(),
+        ));
+    }
     // Track R12: core secrets.cjs's first-start key, for the start-up once Node no longer runs first (the
     // removal release calls it from the web supervisor). Before the runtime and any listener.
     if command.as_deref() == Some(OsStr::new("--ensure-secrets-key")) {
         return ensure_secrets_key_cli(std::env::var_os("UI_DATA_DIR"), &mut io::stderr().lock());
+    }
+    // Generates an Ed25519 signing key for the second-host fork door (DOOR-SIGNATURE.md).
+    // Writes the 0400 private seed file and prints ONLY the public key (base64url) to stdout.
+    if command.as_deref() == Some(OsStr::new("--generate-fork-door-key")) {
+        let Some(target) = args.next() else {
+            eprintln!("noevia-server: usage: --generate-fork-door-key <absolute-path>");
+            return ExitCode::from(64);
+        };
+        if args.next().is_some() {
+            eprintln!("noevia-server: unexpected extra argument");
+            return ExitCode::from(64);
+        }
+        return match noevia_server::fork_door::generate_signing_key_file(std::path::Path::new(&target)) {
+            Ok(pubkey_b64) => {
+                println!("{pubkey_b64}");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("noevia-server: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     // Track R12: core's boot of cowork.db (crates/boot-schema), for the start-up once Node no longer runs
     // first (the removal release calls it from the web supervisor). Before the runtime and any listener.
@@ -641,6 +676,13 @@ async fn server_main(
                 return ExitCode::from(1);
             }
         };
+    let _novie_door = match noevia_server::novie_door::start(&app, stop_rx.clone()).await {
+        Ok(handle) => handle,
+        Err(e) => {
+            eprintln!("noevia-server: {e}");
+            return ExitCode::from(1);
+        }
+    };
     // sbstndalton/noevia#1264: Node's projects.json / free-chats.json writes, loopback only.
     let switch = app.config.rust_projects;
     if let (Some(cfg), Some(data_dir)) = (

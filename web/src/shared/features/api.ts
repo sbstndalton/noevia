@@ -1,7 +1,7 @@
 import { apiFetch } from '../api';
 import { cached, invalidateCached } from '../request-cache';
 
-export type FeatureName = 'stepSupervision' | 'systemOneRouting' | 'toolGate' | 'previews' | 'diaryMcpWrite' | 'deepResearch' | 'offsiteBackup' | 'toolRouter' | 'codeHarness' | 'plannerReview' | 'browserExecutor' | 'kiwix' | 'chatgptOAuth' | 'nativeClientAuth' | 'chatFraming' | 'routingModes' | 'engineView' | 'enginePlacementApply' | 'perChatModel' | 'specialistRuns' | 'agents' | 'aiProviders' | 'aiPane' | 'modelCatalog' | 'cliSignIn' | 'generativeUi' | 'steerQueue' | 'memorySettings' | 'workspaceHermes' | 'workspaceN8n' | 'agentMissions' | 'nativeWorkflows' | 'workspaceNovieHand' | 'novieTab' | 'novieHears';
+export type FeatureName = 'nextPage' | 'stepSupervision' | 'systemOneRouting' | 'toolGate' | 'previews' | 'diaryMcpWrite' | 'deepResearch' | 'offsiteBackup' | 'toolRouter' | 'codeHarness' | 'plannerReview' | 'browserExecutor' | 'kiwix' | 'chatgptOAuth' | 'nativeClientAuth' | 'chatFraming' | 'routingModes' | 'engineView' | 'enginePlacementApply' | 'perChatModel' | 'specialistRuns' | 'agents' | 'aiProviders' | 'aiPane' | 'modelCatalog' | 'cliSignIn' | 'generativeUi' | 'steerQueue' | 'memorySettings' | 'workspaceHermes' | 'workspaceN8n' | 'workspaceNovieHand' | 'novieTab' | 'novieHears' | 'tryNew' | 'signInHistory' | 'mail' | 'taskOffer' | 'drawBlocks';
 export type FeatureFlags = Partial<Record<FeatureName, boolean>>;
 /** `id` is the flag name and the stable key the label and description are translated by
  *  (features.item.<id>.*, #618); `label`, `description` and `unavailable` are the server's English,
@@ -28,14 +28,18 @@ async function read<T>(response: Response, fallback: string): Promise<T> {
   if (!response.ok) {
     let message = fallback;
     let id: string | undefined;
-    try { const body = await response.json(); message = body.error || fallback; if (typeof body.errorId === 'string') id = body.errorId; } catch { /* keep fallback */ }
+    let code: string | undefined;
+    try { const body = await response.json(); message = body.error || fallback; if (typeof body.errorId === 'string') id = body.errorId; if (typeof body.code === 'string') code = body.code; } catch { /* keep fallback */ }
     // `id` is the server's stable name for the message (#624), so the page can word it in the interface language.
-    throw Object.assign(new Error(message), { id, status: response.status });
+    throw Object.assign(new Error(message), { id, code, status: response.status });
   }
   return response.json() as Promise<T>;
 }
 
-export const fetchFeatureFlags = () => cached(FEATURES_KEY, () => apiFetch('/api/features').then(r => read<{ flags?: FeatureFlags }>(r, 'Could not load features')).then(b => (b && b.flags && typeof b.flags === 'object' ? b.flags : {})));
+const fetchFeatures = () => cached(FEATURES_KEY, () => apiFetch('/api/features').then(r => read<{ flags?: FeatureFlags; continue?: { origin?: unknown } } | null>(r, 'Could not load features')));
+export const fetchFeatureFlags = (): Promise<FeatureFlags> => fetchFeatures().then(b => (b && b.flags && typeof b.flags === 'object' ? b.flags : {}));
+/** Where #/continue leads, said only to the one account it is for. As the server wrote it: v2/lib/continue-model.ts checks it. It is never stored. */
+export const fetchContinueOrigin = (): Promise<unknown> => fetchFeatures().then(b => b?.continue?.origin);
 export const fetchFeatureSettings = () => apiFetch('/api/admin/features').then(r => read<{ features: FeatureInfo[] }>(r, 'Could not load features')).then(b => b.features);
 export const saveFeature = (name: FeatureName, enabled: boolean) => apiFetch(`/api/admin/features/${encodeURIComponent(name)}`, {
   method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
