@@ -517,7 +517,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
-                app.notices.is_some(),
+                app.notices.is_some() && viewer_talks_to_novie,
                 &request.method,
                 &request.path,
                 crate::notices::FLAG,

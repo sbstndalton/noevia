@@ -76,6 +76,10 @@ const DOOR_IDLE_RECHECK: Duration = Duration::from_secs(60);
 /// Per-device backoff after delivery failure (ms), doubling up to [`DEVICE_BACKOFF_MAX_MS`].
 pub const DEVICE_BACKOFF_INITIAL_MS: i64 = 60_000;
 pub const DEVICE_BACKOFF_MAX_MS: i64 = 30 * 60_000;
+/// Rate limit for DNS-resolving `POST /api/notices/devices` calls per user.
+const REGISTER_RATE_LIMIT: u64 = 10;
+/// Rate limit window for `POST /api/notices/devices` (ms).
+const REGISTER_RATE_WINDOW_MS: i64 = 60_000;
 
 /// Notice kinds this server can send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -288,6 +292,7 @@ pub struct Service {
     store: Store,
     policy: Policy,
     presence: Mutex<Presence>,
+    register_rate: Mutex<server_account::rate::RateLimiter>,
     queue_tx: mpsc::Sender<Job>,
     queue_rx: Mutex<Option<mpsc::Receiver<Job>>>,
     /// Something is owed to a device.
@@ -346,6 +351,7 @@ impl Service {
             store,
             policy,
             presence: Mutex::new(Presence::default()),
+            register_rate: Mutex::new(server_account::rate::RateLimiter::new(identity::now_ms())),
             queue_tx,
             queue_rx: Mutex::new(Some(queue_rx)),
             owed: Notify::new(),
@@ -420,10 +426,17 @@ impl Service {
         let sent = futures_util::future::join_all(sending).await;
         for (o, outcome) in due.iter().zip(sent) {
             self.emit_log(o.kind, outcome.word(), 1);
-            let tries = pauses.get(&key(o)).map_or(0, |(n, _)| *n);
-            let pause = OWED_FIRST.saturating_mul(1 << tries.min(10)).min(OWED_MOST);
-            let until = Instant::now() + self.retry_delay * pause;
-            pauses.insert(key(o), (tries + 1, until));
+            match outcome {
+                SendOutcome::Ok | SendOutcome::Gone => {
+                    pauses.remove(&key(o));
+                }
+                SendOutcome::Failed | SendOutcome::BadEndpoint => {
+                    let tries = pauses.get(&key(o)).map_or(0, |(n, _)| *n);
+                    let pause = OWED_FIRST.saturating_mul(1 << tries.min(10)).min(OWED_MOST);
+                    let until = Instant::now() + self.retry_delay * pause;
+                    pauses.insert(key(o), (tries + 1, until));
+                }
+            }
         }
         let next = pauses.values().map(|(_, until)| *until).min();
         next.map_or(DOOR_IDLE_RECHECK * 60, |at| {
@@ -559,6 +572,26 @@ impl Service {
         if let Ok(mut p) = self.presence.lock() {
             p.device_backoff.remove(device_id);
         }
+    }
+
+    /// Charge one DNS-resolving `POST /api/notices/devices` attempt for `user_id`.
+    /// Returns `Err(retry_after_s)` when rate-limited (or if the limiter lock is poisoned).
+    fn charge_register(&self, user_id: &str, now_ms: i64) -> Result<(), u64> {
+        let Ok(mut rate) = self.register_rate.lock() else {
+            return Err((REGISTER_RATE_WINDOW_MS / 1000).max(1) as u64);
+        };
+        let charge = rate.charge(
+            user_id,
+            REGISTER_RATE_LIMIT,
+            REGISTER_RATE_WINDOW_MS,
+            now_ms,
+        );
+        if charge.limited {
+            let remaining_ms = charge.window.saturating_sub(now_ms);
+            let retry_after_s = ((remaining_ms + 999) / 1000).max(1) as u64;
+            return Err(retry_after_s);
+        }
+        Ok(())
     }
 
     fn record_device_failure(&self, device_id: &str, now_ms: i64) {
@@ -886,15 +919,18 @@ fn note_log(kind: Kind, outcome: &str, devices: usize) {
 // HTTP routing & authentication
 // ---------------------------------------------------------------------------
 
+/// Whether `path` is `/api/notices` or under `/api/notices/`.
+pub fn owns(path: &str) -> bool {
+    path == PREFIX
+        || path
+            .strip_prefix(PREFIX)
+            .is_some_and(|r| r.starts_with('/'))
+}
+
 /// `Some(creds)` if notices are enabled AND path is `/api/notices` or `/api/notices/...`.
 pub fn knock(app: &App, req: &Request<Body>) -> Option<Creds> {
     app.notices.as_ref()?;
-    let path = req.uri().path();
-    let matches = path == PREFIX
-        || path
-            .strip_prefix(PREFIX)
-            .is_some_and(|r| r.starts_with('/'));
-    matches.then(|| creds(req.method(), req.headers()))
+    owns(req.uri().path()).then(|| creds(req.method(), req.headers()))
 }
 
 pub fn creds(method: &Method, headers: &HeaderMap) -> Creds {
@@ -1091,19 +1127,31 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             {
                 return reply::error(StatusCode::BAD_REQUEST, "bad_request", true);
             }
-            let url = match svc.policy.check_for_save(&input.endpoint).await {
+            let url = match svc.policy.parse(&input.endpoint) {
                 Ok(u) => u,
-                Err(endpoint::ResolveErr::Tainted) => {
-                    return reply::error(
-                        StatusCode::FORBIDDEN,
-                        crate::egress::TAINTED_ERR_CODE,
-                        true,
-                    );
-                }
-                Err(endpoint::ResolveErr::Refused) => {
+                Err(_) => {
                     return reply::error(StatusCode::BAD_REQUEST, "not_a_push_service", true);
                 }
             };
+            if let Err(retry_after_s) = svc.charge_register(&user_id, now_ms) {
+                let mut res = reply::error(StatusCode::TOO_MANY_REQUESTS, "rate_limited", true);
+                if let Ok(v) = header::HeaderValue::from_str(&retry_after_s.to_string()) {
+                    res.headers_mut().insert(header::RETRY_AFTER, v);
+                }
+                return res;
+            }
+            if let Err(err) = svc.policy.resolve_checked(&url).await {
+                return match err {
+                    endpoint::ResolveErr::Tainted => reply::error(
+                        StatusCode::FORBIDDEN,
+                        crate::egress::TAINTED_ERR_CODE,
+                        true,
+                    ),
+                    endpoint::ResolveErr::Refused => {
+                        reply::error(StatusCode::BAD_REQUEST, "not_a_push_service", true)
+                    }
+                };
+            }
             let normalized_endpoint = url.to_string();
             let uid = user_id.clone();
             let sh = session_hash.clone();
@@ -1149,10 +1197,12 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             empty(StatusCode::NO_CONTENT)
         }
         ("DELETE", rest) if rest.starts_with("/devices/") => {
-            let id = &rest["/devices/".len()..];
-            if !is_valid_device_id(id) {
+            let Some(id) = rest
+                .strip_prefix("/devices/")
+                .filter(|id| is_valid_device_id(id))
+            else {
                 return reply::error(StatusCode::NOT_FOUND, "not_found", true);
-            }
+            };
             let uid = user_id.clone();
             let id_owned = id.to_owned();
             match svc
@@ -1169,8 +1219,14 @@ pub async fn serve(app: &Arc<App>, creds: Creds, req: Request<Body>) -> Response
             }
         }
         ("POST", rest) if rest.starts_with("/devices/") && rest.ends_with("/test") => {
-            let id = &rest["/devices/".len()..rest.len() - "/test".len()];
-            if !is_valid_device_id(id) {
+            let Some(id) = rest
+                .strip_prefix("/devices/")
+                .and_then(|s| s.strip_suffix("/test"))
+                .filter(|id| is_valid_device_id(id))
+            else {
+                return reply::error(StatusCode::NOT_FOUND, "not_found", true);
+            };
+            if offered.is_empty() {
                 return reply::error(StatusCode::NOT_FOUND, "not_found", true);
             }
             let uid = user_id.clone();

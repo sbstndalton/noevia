@@ -1742,7 +1742,17 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         None => None,
     };
     // Phone push notices (notices.rs; off unless NOEVIA_FEATURE_NOTICES=1).
-    let notice_creds = notices::knock(&app, &req);
+    let (notice_matches, notice_canonical) = {
+        let raw = req.uri().path();
+        let raw_hit = notices::owns(raw);
+        let whatwg = identity::whatwg_pathname_of(req.uri());
+        let whatwg_hit = whatwg.as_deref().is_some_and(notices::owns);
+        let canonical = raw_hit && whatwg.as_deref() == Some(raw);
+        (raw_hit || whatwg_hit, canonical)
+    };
+    let notice_creds = notice_canonical
+        .then(|| notices::knock(&app, &req))
+        .flatten();
     // His side of her door into Noevia (novie_door.rs), the same way.
     let door = match novie_door::knock(&app, &req) {
         Some(creds) => {
@@ -1790,8 +1800,11 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     if let Some((him, creds)) = talker {
         return novie_tab::serve(&app, him, creds, req).await;
     }
-    if let Some(creds) = notice_creds {
-        return notices::serve(&app, creds, req).await;
+    if notice_matches {
+        if let Some(creds) = notice_creds {
+            return notices::serve(&app, creds, req).await;
+        }
+        return reply::error(StatusCode::NOT_FOUND, "Not found", true);
     }
     if door {
         return novie_door::serve(&app, req).await;

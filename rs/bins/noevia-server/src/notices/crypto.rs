@@ -272,7 +272,7 @@ pub fn decode_p256dh(b64: &str) -> Result<[u8; PUBLIC_KEY_BYTES], &'static str> 
     let arr: [u8; PUBLIC_KEY_BYTES] = bytes
         .try_into()
         .map_err(|_| "p256dh must be 65 bytes uncompressed")?;
-    if arr[0] != 0x04 {
+    if arr.first() != Some(&0x04) {
         return Err("p256dh must be uncompressed");
     }
     PublicKey::from_sec1_bytes(&arr).map_err(|_| "p256dh is not a valid P-256 point")?;

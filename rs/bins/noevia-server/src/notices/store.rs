@@ -140,7 +140,7 @@ impl Store {
     }
 
     /// Delete subscriptions whose VAPID key no longer matches or whose session/user is gone,
-    /// expired, idle, or disabled.
+    /// expired, idle, disabled, or no longer an admin.
     fn sweep_dead(conn: &Connection, now_ms: i64, vapid_fp: &str) -> Result<usize, StoreErr> {
         let n = conn.execute(
             "DELETE FROM push_subscriptions
@@ -151,6 +151,7 @@ impl Store {
                     WHERE s.id_hash = push_subscriptions.session_hash
                       AND s.user_id = push_subscriptions.user_id
                       AND (u.disabled_at IS NULL OR u.disabled_at = 0)
+                      AND u.role = 'admin'
                       AND s.expires_at > ?2
                       AND (s.last_seen_at + ?3) > ?2
                 )",
@@ -177,6 +178,7 @@ impl Store {
              WHERE p.user_id = ?1
                AND p.vapid_fp = ?2
                AND (u.disabled_at IS NULL OR u.disabled_at = 0)
+               AND u.role = 'admin'
                AND s.expires_at > ?3
                AND (s.last_seen_at + ?4) > ?3
              ORDER BY p.created_at ASC, p.id ASC",
@@ -308,6 +310,7 @@ impl Store {
                    AND p.user_id = ?2
                    AND p.vapid_fp = ?3
                    AND (u.disabled_at IS NULL OR u.disabled_at = 0)
+                   AND u.role = 'admin'
                    AND s.expires_at > ?4
                    AND (s.last_seen_at + ?5) > ?4",
                 params![device_id, user_id, &self.vapid_fp, now_ms, IDLE_MS as i64],

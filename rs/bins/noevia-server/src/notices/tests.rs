@@ -571,7 +571,23 @@ fn store_lifecycle_caps_isolation_and_rollback_safety() {
         .unwrap();
     assert!(store.list_devices("u1", now + 31_000).unwrap().is_empty());
 
-    // Re-add on u2, then rotate VAPID key -> all subscriptions wiped.
+    // Re-add on member u2 -> swept by role='admin' check; then re-insert and rotate VAPID key.
+    store
+        .upsert_device(
+            "u2",
+            &s3,
+            "https://web.push.apple.com/u2",
+            &p256dh,
+            &auth,
+            "Mac",
+            &kinds,
+            now,
+        )
+        .unwrap();
+    assert!(
+        store.list_devices("u2", now).unwrap().is_empty(),
+        "non-admin user's subscription must be swept"
+    );
     store
         .upsert_device(
             "u2",
@@ -586,7 +602,10 @@ fn store_lifecycle_caps_isolation_and_rollback_safety() {
         .unwrap();
     let rotated = Store::new(dir.path(), "fp_v2".into());
     rotated.ensure().unwrap();
-    assert!(rotated.list_devices("u2", now).unwrap().is_empty());
+    let left_after_rotate: i64 = db
+        .query_row("SELECT count(*) FROM push_subscriptions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left_after_rotate, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1171,7 +1190,8 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     .unwrap();
     std::fs::set_permissions(&host_key, std::fs::Permissions::from_mode(0o444)).unwrap();
 
-    // 1. Switched off: knock returns None and /api/features omits `notices`.
+    // 1. Switched off: knock returns None, Rust front returns direct 404 (never falls through to
+    // legacy_proxy), and /api/features omits `notices`.
     let lookup_off = |k: &str| match k {
         "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
         "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
@@ -1182,8 +1202,29 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     };
     let app_off = App::new(crate::config::Config::from_lookup(lookup_off).unwrap());
     let _ctrl_off = register_features(&app_off);
+    let conn = crate::serve::Conn {
+        peer: "127.0.0.1:12345".parse().unwrap(),
+        local: None,
+    };
     let req_off = Request::get("/api/notices").body(Body::empty()).unwrap();
     assert!(knock(&app_off, &req_off).is_none());
+    let res_off = crate::handle(
+        axum::extract::State(Arc::clone(&app_off)),
+        axum::extract::ConnectInfo(conn),
+        req_off,
+    )
+    .await;
+    assert_eq!(res_off.status(), StatusCode::NOT_FOUND);
+    for path in ["/api/x/../notices", "/api/notices/./devices"] {
+        let req_off_noncanon = Request::get(path).body(Body::empty()).unwrap();
+        let res_off_noncanon = crate::handle(
+            axum::extract::State(Arc::clone(&app_off)),
+            axum::extract::ConnectInfo(conn),
+            req_off_noncanon,
+        )
+        .await;
+        assert_eq!(res_off_noncanon.status(), StatusCode::NOT_FOUND, "{path}");
+    }
 
     let feat_req = Request::get("/api/features")
         .header("origin", "https://noevia.example.test")
@@ -1193,10 +1234,6 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
         )
         .body(Body::empty())
         .unwrap();
-    let conn = crate::serve::Conn {
-        peer: "127.0.0.1:12345".parse().unwrap(),
-        local: None,
-    };
     let feat_res =
         crate::account_routes::serve(&app_off, conn, feat_req, "/api/features".into()).await;
     assert_eq!(feat_res.status(), StatusCode::OK);
@@ -1237,7 +1274,35 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
             .unwrap();
     assert_eq!(feat_json_on["flags"][FLAG], true);
 
-    // Non-owner account u2 sees empty kinds and cannot subscribe to novie-wrote.
+    // Non-canonical path under /api/notices returns direct 404 even when enabled.
+    for path in ["/api/x/../notices", "/api/notices/./devices"] {
+        let req_on_noncanon = Request::get(path).body(Body::empty()).unwrap();
+        let res_on_noncanon = crate::handle(
+            axum::extract::State(Arc::clone(&app_on)),
+            axum::extract::ConnectInfo(conn),
+            req_on_noncanon,
+        )
+        .await;
+        assert_eq!(res_on_noncanon.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+
+    // Non-owner account u2 does not receive `flags.notices`, sees empty kinds, and cannot subscribe.
+    let feat_req_u2 = Request::get("/api/features")
+        .header("origin", "https://noevia.example.test")
+        .header(
+            "cookie",
+            "__Host-noevia_session=s3; __Host-noevia_csrf=csrf3",
+        )
+        .body(Body::empty())
+        .unwrap();
+    let feat_res_u2 =
+        crate::account_routes::serve(&app_on, conn, feat_req_u2, "/api/features".into()).await;
+    assert_eq!(feat_res_u2.status(), StatusCode::OK);
+    let feat_json_u2: serde_json::Value =
+        serde_json::from_slice(&feat_res_u2.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert!(feat_json_u2["flags"].get(FLAG).is_none());
+
     let get_u2 = Request::get("/api/notices")
         .header(
             "cookie",
@@ -1395,6 +1460,36 @@ async fn routes_enforce_switch_account_csrf_origin_ownership_and_cleanup() {
     let c = knock(&app_on, &del_u2).unwrap();
     assert_eq!(
         serve(&app_on, c, del_u2).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Regression: POST /api/notices/devices/test must return 404 (never panic on slicing).
+    let short_test = Request::post("/api/notices/devices/test")
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header(
+            "cookie",
+            "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1",
+        )
+        .body(Body::empty())
+        .unwrap();
+    let c = knock(&app_on, &short_test).unwrap();
+    assert_eq!(
+        serve(&app_on, c, short_test).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    let empty_del = Request::delete("/api/notices/devices/")
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header(
+            "cookie",
+            "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1",
+        )
+        .body(Body::empty())
+        .unwrap();
+    let c = knock(&app_on, &empty_del).unwrap();
+    assert_eq!(
+        serve(&app_on, c, empty_del).await.status(),
         StatusCode::NOT_FOUND
     );
 
@@ -2240,8 +2335,7 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
         StatusCode::PAYLOAD_TOO_LARGE
     );
 
-    // 4. Test route against local fake push: 202 first time, 429 + Retry-After within 30 s, 404 foreign.
-    let (fake_addr, fake_seen) = spawn_fake_push(vec![(201, None)]).await;
+    // 4. Without novie_tab (`offered` empty), /test returns 404 while own DELETE still returns 204.
     let (_, _, _, p256dh_b64, auth_b64) = make_ua();
     let dev_id = app
         .notices
@@ -2251,47 +2345,29 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
         .upsert_device(
             "u1",
             &s1_hash,
-            &format!("http://{fake_addr}/t1"),
+            "http://127.0.0.1:9/t0",
             &p256dh_b64,
             &auth_b64,
-            "D1",
+            "D0",
             &[],
             now,
         )
         .unwrap();
-    let test_req = |sid: &str, csrf: &str| {
-        Request::post(format!("/api/notices/devices/{dev_id}/test"))
-            .header("origin", "https://noevia.example.test")
-            .header("x-csrf-token", csrf)
-            .header(
-                "cookie",
-                format!("__Host-noevia_session={sid}; __Host-noevia_csrf={csrf}"),
-            )
-            .body(Body::empty())
-            .unwrap()
-    };
-    let r1 = test_req("s1", "csrf1");
-    let c = knock(&app, &r1).unwrap();
-    assert_eq!(serve(&app, c, r1).await.status(), StatusCode::ACCEPTED);
-    for _ in 0..50 {
-        if !fake_seen.lock().unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(fake_seen.lock().unwrap().len(), 1);
-    let r2 = test_req("s1", "csrf1");
-    let c = knock(&app, &r2).unwrap();
-    let res2 = serve(&app, c, r2).await;
-    assert_eq!(res2.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(res2
-        .headers()
-        .get(axum::http::header::RETRY_AFTER)
-        .is_some());
-    let r3 = test_req("s3", "csrf3");
-    let c = knock(&app, &r3).unwrap();
-    assert_eq!(serve(&app, c, r3).await.status(), StatusCode::NOT_FOUND);
-    // 5. Own DELETE -> 204.
+    let denied_test = Request::post(format!("/api/notices/devices/{dev_id}/test"))
+        .header("origin", "https://noevia.example.test")
+        .header("x-csrf-token", "csrf1")
+        .header(
+            "cookie",
+            "__Host-noevia_session=s1; __Host-noevia_csrf=csrf1",
+        )
+        .body(Body::empty())
+        .unwrap();
+    let c = knock(&app, &denied_test).unwrap();
+    assert_eq!(
+        serve(&app, c, denied_test).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    // 5. Own DELETE -> 204 (stays available even when `offered` is empty).
     let del_own = Request::delete(format!("/api/notices/devices/{dev_id}"))
         .header("origin", "https://noevia.example.test")
         .header("x-csrf-token", "csrf1")
@@ -2388,6 +2464,62 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     .unwrap();
     cap_svc.start();
     Arc::get_mut(&mut app_cap).unwrap().notices = Some(cap_svc);
+    // 6a. Test route with novie_tab enabled: 202 first time, 429 + Retry-After within 30 s, 404 foreign.
+    let (fake_addr, fake_seen) = spawn_fake_push(vec![(201, None)]).await;
+    let test_dev_id = app_cap
+        .notices
+        .as_ref()
+        .unwrap()
+        .store()
+        .upsert_device(
+            "u1",
+            &s1_hash,
+            &format!("http://{fake_addr}/t1"),
+            &p256dh_b64,
+            &auth_b64,
+            "D1",
+            &["novie-wrote".into()],
+            now,
+        )
+        .unwrap();
+    let test_req = |sid: &str, csrf: &str| {
+        Request::post(format!("/api/notices/devices/{test_dev_id}/test"))
+            .header("origin", "https://noevia.example.test")
+            .header("x-csrf-token", csrf)
+            .header(
+                "cookie",
+                format!("__Host-noevia_session={sid}; __Host-noevia_csrf={csrf}"),
+            )
+            .body(Body::empty())
+            .unwrap()
+    };
+    let r1 = test_req("s1", "csrf1");
+    let c = knock(&app_cap, &r1).unwrap();
+    assert_eq!(serve(&app_cap, c, r1).await.status(), StatusCode::ACCEPTED);
+    for _ in 0..50 {
+        if !fake_seen.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fake_seen.lock().unwrap().len(), 1);
+    let r2 = test_req("s1", "csrf1");
+    let c = knock(&app_cap, &r2).unwrap();
+    let res2 = serve(&app_cap, c, r2).await;
+    assert_eq!(res2.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(res2
+        .headers()
+        .get(axum::http::header::RETRY_AFTER)
+        .is_some());
+    let r3 = test_req("s3", "csrf3");
+    let c = knock(&app_cap, &r3).unwrap();
+    assert_eq!(serve(&app_cap, c, r3).await.status(), StatusCode::NOT_FOUND);
+    let _ = app_cap
+        .notices
+        .as_ref()
+        .unwrap()
+        .store()
+        .delete_by_user("u1");
     for i in 0..MAX_DEVICES_PER_ACCOUNT {
         app_cap
             .notices
@@ -2516,6 +2648,16 @@ async fn routes_enforce_non_session_cross_site_body_cap_test_limit_and_http_clea
     )
     .await;
     assert_eq!(disable_res.status(), StatusCode::OK);
+    // Gone at once via eager cleanup hook (even before list_devices sweeps role='member').
+    let left_u2: i64 = Connection::open(server_store::db_path(dir.path()))
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM push_subscriptions WHERE id = ?1",
+            [&d_u2],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left_u2, 0);
     assert!(!app
         .notices
         .as_ref()
@@ -2889,4 +3031,27 @@ fn a_session_is_known_by_the_cookie_of_this_install() {
     assert_eq!(of("cowork_session=s1", false), None);
     assert_eq!(of("__Host-noevia_session=", true), None);
     assert_eq!(of("theme=dark", true), None);
+}
+
+#[test]
+fn register_rate_limit_caps_at_ten_per_minute() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = 1_700_000_000_000i64;
+    let _db = fixture_db(dir.path(), now);
+    let svc = Service::new_with_policy(
+        Settings::for_test(VapidKey::generate(), "https://app.example"),
+        dir.path(),
+        Policy::for_test_loopback(),
+        Duration::from_millis(5),
+    )
+    .unwrap();
+    for _ in 0..REGISTER_RATE_LIMIT {
+        assert!(svc.charge_register("u1", now).is_ok());
+    }
+    let err = svc.charge_register("u1", now + 1_000).unwrap_err();
+    assert!((1..=60).contains(&err));
+    // Separate user is unaffected.
+    assert!(svc.charge_register("u2", now + 1_000).is_ok());
+    // Window reset after 60 s.
+    assert!(svc.charge_register("u1", now + REGISTER_RATE_WINDOW_MS).is_ok());
 }
