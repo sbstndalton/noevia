@@ -1054,7 +1054,8 @@ mod tests {
         let upgraded = open_claims(d2.path()).unwrap();
         let mut idx_stmt = upgraded
             .prepare(
-                "SELECT name FROM sqlite_master WHERE type = 'index'                  AND name IN ('jobs_pending', 'jobs_pending_index') ORDER BY name",
+                "SELECT name FROM sqlite_master WHERE type = 'index' \
+                 AND name IN ('jobs_pending', 'jobs_pending_index') ORDER BY name",
             )
             .unwrap();
         let indexes: Vec<String> = idx_stmt
@@ -1074,10 +1075,12 @@ mod tests {
                 .unwrap()
         };
         let u337 = up_eqp(
-            "SELECT key, project, payload, generation, attempts FROM jobs              WHERE state = 'pending' AND kind = 'sweep' ORDER BY generation, key",
+            "SELECT key, project, payload, generation, attempts FROM jobs \
+             WHERE state = 'pending' AND kind = 'sweep' ORDER BY generation, key",
         );
         let u447 = up_eqp(
-            "SELECT key,project,file,generation,attempts,kind FROM jobs              WHERE kind IN ('index','unindex') AND state='pending' ORDER BY generation,key",
+            "SELECT key,project,file,generation,attempts,kind FROM jobs \
+             WHERE kind IN ('index','unindex') AND state='pending' ORDER BY generation,key",
         );
         println!("EQP_OUTBOX_UPGRADED_337={u337:?}");
         println!("EQP_OUTBOX_UPGRADED_447={u447:?}");
