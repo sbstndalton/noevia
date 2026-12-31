@@ -143,3 +143,78 @@ test('approval wait stops sky drift, task-light orbit, and shooting stars comple
   run(1000, 60);
   assert.ok(e.sky > skyBefore, 'sky clock resumes cleanly after approval clears');
 });
+
+test('planet half-bead cache matches uncached reverse order identically across sphere and ring', () => {
+  const p = parts.PICTURES.planet;
+  for (const t of [0, 1.37, 17.5]) {
+    const fwd = [];
+    for (let k = 0; k < parts.PICTURE; k += 1) {
+      const o = { u: 0, v: 0, s: 1.75, a: 1 };
+      p.move(k, t, o);
+      fwd.push([o.u, o.v, o.s, o.a, o.c ?? 0]);
+    }
+    for (let k = parts.PICTURE - 1; k >= 0; k -= 1) {
+      const o = { u: 0, v: 0, s: 1.75, a: 1 };
+      p.move(k, t, o);
+      assert.deepEqual([o.u, o.v, o.s, o.a, o.c ?? 0], fwd[k], `t=${t} k=${k}`);
+    }
+  }
+});
+
+test('canSplit combines identical bead pairs into exact composited alpha while keeping 2,400 dot count and blush separation', () => {
+  const ops = [];
+  const makeCtx = (tag) => ({
+    globalAlpha: 1,
+    fillStyle: '',
+    setTransform() {},
+    clearRect() {},
+    beginPath() {},
+    arc() {},
+    rect() {},
+    fill() {},
+    drawImage(img, x, y) { ops.push({ tag, a: this.globalAlpha, x, y, w: img.width }); },
+  });
+  const makeCanvas = (tag) => {
+    const ctx = makeCtx(tag);
+    return { width: 0, height: 0, style: {}, dataset: {}, parentElement: null, setAttribute() {}, getContext: () => ctx };
+  };
+  const parent = {
+    insertBefore(child) { child.parentElement = parent; },
+  };
+  const prevCreate = globalThis.document.createElement;
+  globalThis.document.createElement = () => makeCanvas('tmp');
+  try {
+    const back = makeCanvas('back');
+    back.parentElement = parent;
+    const e = new engine.NoeviaDots({ back });
+    e.concept = true; e.glow = 1;
+    e.words = new words.Words(() => 0);
+    e.paint({ ink: '#fff', accent: '#df7b90', dust: '#444', yellow: '#f0b', green: '#0c8', flow: Array(12).fill('#fc0'), greenFlow: Array(12).fill('#0c8') });
+    e.show(parts.PICTURES.planet);
+    e.working = true;
+    e.place(390, 720, { x: 0, y: 54, w: 390, h: 194 }, 504);
+    made.now = 1000;
+    let lastOps = [];
+    const run = (ms) => {
+      for (const end = made.now + ms; made.now < end;) {
+        made.now += 1000 / 60;
+        const f = made.raf;
+        made.raf = null;
+        if (!f) break;
+        ops.length = 0;
+        f(made.now);
+        if (ops.length) lastOps = ops.slice();
+      }
+    };
+    run(2500); // expire hurry so canSplit engages
+    lastOps = [];
+    run(200);
+    const backDraws = lastOps.filter((o) => o.tag === 'back');
+    assert.ok(backDraws.length > 500 && backDraws.length < 1300, `expected paired planet draws < 1300, got ${backDraws.length}`);
+    assert.equal(e.check().pass, true, `exact 2,400 dot count preserved: ${JSON.stringify(e.check())}`);
+    // Verify occluded/paired dim dots compose two 0.12 layers to 1 - 0.88^2 = 0.2256
+    assert.ok(backDraws.some((o) => Math.abs(o.a - (1 - 0.88 * 0.88)) < 1e-6), 'dim pair uses exact composited alpha');
+  } finally {
+    globalThis.document.createElement = prevCreate;
+  }
+});

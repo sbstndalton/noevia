@@ -770,8 +770,22 @@ export class NoeviaDots {
       let lastAlpha = -1, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (let i = 0; i < PICTURE; i++) {
         let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i];
-        if (y > cover - 26) { const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1; a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z; }
+        const col = this.picColour[i] === 1 ? 1 : 0;
+        const pair = i + 1 < PICTURE && this.x[i + 1] === x && this.y[i + 1] === y && this.s[i + 1] === s && (this.picColour[i + 1] === 1 ? 1 : 0) === col;
+        let a2 = 0;
+        if (y > cover - 26) {
+          const z = clamp((y - cover + 26) / 70, 0, 1);
+          const part = (i * 0.618034) % 1;
+          a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z;
+          if (pair) {
+            const part2 = ((i + 1) * 0.618034) % 1;
+            a2 = this.a[i + 1] * (part2 > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z);
+          }
+        } else if (pair) {
+          a2 = this.a[i + 1];
+        }
         x = clamp(x, 2, maxW); y = clamp(y, 2, maxH); a = Math.max(MOTION.dim, Math.min(1, a));
+        const minA = pair ? Math.min(a, (a2 = Math.max(MOTION.dim, Math.min(1, a2)))) : a;
         const dx = x * d, dy = y * d, pad = Math.max(s + 4, 12) * d;
         if (dx - pad < x0) x0 = dx - pad;
         if (dx + pad > x1) x1 = dx + pad;
@@ -779,24 +793,27 @@ export class NoeviaDots {
         if (dy + pad > y1) y1 = dy + pad;
         const m = hasL && x > lensMinX && x < lensMaxX && y > lensMinY && y < lensMaxY ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
         if (m) {
-          const baseIndex = this.picColour[i] === 1 ? 1 : 0, frostStamp = this.frost[baseIndex];
+          const frostStamp = this.frost[col];
           if (frostStamp) {
-            const z = (m.thick ? 20 : 9) * d, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
+            const z = (m.thick ? 20 : 9) * d;
+            const ma1 = Math.min(1, m.thick ? a * 2 : a * 0.95);
+            const ma = pair ? 1 - (1 - ma1) * (1 - Math.min(1, m.thick ? a2 * 2 : a2 * 0.95)) : ma1;
             if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
             pen.drawImage(frostStamp, dx - z / 2, dy - z / 2, z, z);
-            drawn++; if (a < st.faintest) st.faintest = a; continue;
+            drawn += pair ? 2 : 1; if (minA < st.faintest) st.faintest = minA; if (pair) i++; continue;
           }
         }
         if (words.behind(x, y)) {
-          if (dust === null) continue;
+          if (dust === null) { if (pair) i++; continue; }
           quiet.push(dx, dy, Math.min(s, 1.75) * d);
         } else {
           const sz = Math.max(1, Math.min(18, Math.round(s * d)));
-          const spr = (this.picColour[i] === 1 ? sp1 : sp0)[sz - 1]!;
-          if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
+          const spr = (col === 1 ? sp1 : sp0)[sz - 1]!;
+          const da = pair ? 1 - (1 - a) * (1 - a2) : a;
+          if (da !== lastAlpha) { pen.globalAlpha = da; lastAlpha = da; }
           pen.drawImage(spr, Math.round(dx - sz / 2), Math.round(dy - sz / 2));
         }
-        drawn++; if (a < st.faintest) st.faintest = a;
+        drawn += pair ? 2 : 1; if (minA < st.faintest) st.faintest = minA; if (pair) i++;
       }
       if (quiet.length && dust !== null) {
         pen.globalAlpha = MOTION.dim; pen.fillStyle = dust; pen.beginPath();
