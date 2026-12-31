@@ -343,11 +343,11 @@ test('large letters (320/de/200%): model chat approval and steer/queue buttons w
   assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-main-row > textarea::placeholder')['text-overflow'], 'ellipsis');
   assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-main-row > textarea')['max-height'], 'min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.35))');
   const chips = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer > ul');
-  assert.equal(chips['max-height'], 'calc(var(--visible-viewport-height, 100dvh) * 0.15)');
+  assert.equal(chips['max-height'], 'calc(var(--visible-viewport-height, 100dvh) * 0.12)');
   assert.equal(chips['overflow-y'], 'auto');
   const note = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer > p');
-  assert.equal(note['max-height'], 'calc(var(--visible-viewport-height, 100dvh) * 0.12)');
+  assert.equal(note['max-height'], 'calc(var(--visible-viewport-height, 100dvh) * 0.08)');
   assert.equal(note['overflow-y'], 'auto');
   assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer')['max-height'], 'calc(var(--visible-viewport-height, 100dvh) - 156px)');
-  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(> ul, > p) .nxr-main-row > textarea')['max-height'], 'min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.24))');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(> ul, > p) .nxr-main-row > textarea')['max-height'], 'min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.18))');
 });

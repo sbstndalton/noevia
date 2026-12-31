@@ -626,13 +626,13 @@ html[data-front="next"] [data-next-chat] .nxr-main-row {
 }
 html[data-front="next"] [data-next-chat] .nxr-composer > .composer > ul {
   flex: none;
-  max-height: calc(var(--visible-viewport-height, 100dvh) * 0.15);
+  max-height: calc(var(--visible-viewport-height, 100dvh) * 0.12);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 html[data-front="next"] [data-next-chat] .nxr-composer > .composer > p {
   flex: none;
-  max-height: calc(var(--visible-viewport-height, 100dvh) * 0.12);
+  max-height: calc(var(--visible-viewport-height, 100dvh) * 0.08);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -650,7 +650,7 @@ html[data-front="next"] [data-next-chat] .nxr-main-row > textarea {
   color: var(--text);
 }
 html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(> ul, > p) .nxr-main-row > textarea {
-  max-height: min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.24));
+  max-height: min(12rem, calc(var(--visible-viewport-height, 100dvh) * 0.18));
 }
 html[data-front="next"] [data-next-chat] .nxr-main-row > textarea:placeholder-shown {
   overflow: hidden;
