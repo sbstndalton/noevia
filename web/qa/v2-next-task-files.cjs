@@ -231,6 +231,31 @@ async function run() {
       if (s.phone) check(geom.small.length === 0, `${s.name}: +, Talk, Send >= 44px`, JSON.stringify(geom.small));
       await page.screenshot({ path: path.join(OUT, `tasks-files-${s.name}.png`), fullPage: false });
 
+      if (s.name === '320-de-200') {
+        // Prove useTrayReveal scrolls the voice bar back into sight after scrolling the tray down.
+        const scrolledBefore = await page.evaluate(() => {
+          const tray = document.querySelector('[data-task-tray]');
+          if (!tray) return { ok: false, scrollTop: 0, scrollHeight: 0, clientHeight: 0 };
+          tray.scrollTop = tray.scrollHeight;
+          return { ok: tray.scrollTop > 0, scrollTop: Math.round(tray.scrollTop), scrollHeight: Math.round(tray.scrollHeight), clientHeight: Math.round(tray.clientHeight) };
+        });
+        check(scrolledBefore.ok, `${s.name}: tray scrolled down before Talk`, JSON.stringify(scrolledBefore));
+        await page.locator('[data-task-speak="off"]').click();
+        await page.locator('[data-task-hear-bar]').waitFor({ timeout: 8000 });
+        await wait(120);
+        const revealed = await page.evaluate(() => {
+          const tray = document.querySelector('[data-task-tray]');
+          const bar = document.querySelector('[data-task-hear-bar]');
+          if (!tray || !bar) return { ok: false, reason: 'missing' };
+          const tr = tray.getBoundingClientRect();
+          const br = bar.getBoundingClientRect();
+          return { ok: tray.scrollTop === 0 && br.top >= tr.top - 0.5 && br.bottom <= tr.bottom + 0.5, scrollTop: Math.round(tray.scrollTop), tray: [Math.round(tr.top), Math.round(tr.bottom)], bar: [Math.round(br.top), Math.round(br.bottom)] };
+        });
+        check(revealed.ok, `${s.name}: Talk scrolls voice bar into view inside tray`, JSON.stringify(revealed));
+        await page.locator('[data-task-hear-cancel]').click();
+        await wait(150);
+      }
+
       // Remove one file chip.
       await page.locator('[data-task-file-remove]').first().click();
       await wait(200);
@@ -266,7 +291,8 @@ async function run() {
           return { ok: br.top >= tr.top - 0.5 && br.bottom <= tr.bottom + 0.5, tray: [Math.round(tr.top), Math.round(tr.bottom)], bar: [Math.round(br.top), Math.round(br.bottom)] };
         });
         check(hearInTray.ok, `${s.name}: voice bar visible inside tray`, JSON.stringify(hearInTray));
-        await wait(250);
+        // hearing.ts drops clips shorter than 0.3 s (SHORTEST_BYTES).
+        await wait(900);
         await page.locator('[data-task-speak="listening"]').click();
         let val = '';
         for (let i = 0; i < 80; i += 1) {
@@ -274,7 +300,8 @@ async function run() {
           if (val.includes('Check the garden hose')) break;
           await wait(100);
         }
-        check(val.includes('Check the garden hose'), `${s.name}: voice words land in box`, val);
+        const hearWhy = await page.locator('[data-task-hear-why]').getAttribute('data-task-hear-why').catch(() => null);
+        check(val.includes('Check the garden hose'), `${s.name}: voice words land in box`, JSON.stringify({ val, hearWhy }));
         check(taskPosts.length === postsBefore, `${s.name}: voice does not auto-send`, `${taskPosts.length}`);
       }
 
