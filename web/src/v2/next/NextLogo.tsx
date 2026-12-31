@@ -10,6 +10,7 @@ export function NextLogo({ size }: { size: number }) {
   const { working, asks } = useHer(), { count } = useNavTasks(useSession().user.id), lights = useTaskLights();
   const needs = asks || !!count, ready = lights.known && lights.tasks.some((k) => k.state === 'ready');
   const level = levelFor(size * Math.min(3, typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1));
-  const inside = useMemo(() => ({ __html: logoInside(level, { working, needs, ready }) }), [level, working, needs, ready]);
+  // Keep all three <g class="nx-lit-*"> groups mounted per resolution so opacity transitions play without remounting nodes.
+  const inside = useMemo(() => ({ __html: logoInside(level, { working: true, needs: true, ready: true }) }), [level]);
   return <svg className="nx-logo" width={size} height={size} viewBox="0 0 48 48" aria-hidden="true" data-lit={[working && 'working', needs && 'needs', ready && 'ready'].filter(Boolean).join(' ') || undefined} dangerouslySetInnerHTML={inside} />;
 }

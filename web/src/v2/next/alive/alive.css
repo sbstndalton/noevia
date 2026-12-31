@@ -77,9 +77,14 @@ html[data-front="next"] [data-nx-alive-shot="1"] {
   position: relative;
 }
 
-/* Logo light transitions (300 ms fade, matching prototype .lit). */
+/* Logo light transitions (300 ms ease fade, matching prototype .lit).
+ * Base opacity visibility lives in frame.css (eagerly bundled with NextLogo). */
 html[data-front="next"] .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready) {
-  transition: fill var(--nx-dur-lit, 300ms), opacity var(--nx-dur-lit, 300ms);
+  transition: opacity var(--nx-dur-lit, 300ms) ease;
+}
+/* Pending protection: snap logo lights immediately while a question or approval waits. */
+html[data-front="next"]:has([data-approval="open"], [data-novie-ask], [data-action-end], [data-armed], [data-question], [data-answers]) .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready) {
+  transition: none;
 }
 
 /* Segmented toggle press feedback (matching .chip active scale 0.97 / 120 ms). */
