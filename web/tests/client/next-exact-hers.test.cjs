@@ -283,6 +283,7 @@ test('large letters (320/de/200%): no-picture Her screen frame grows with its wo
   assert.equal(frame.height, 'auto');
   assert.equal(frame['min-height'], 'min-content');
   assert.equal(frame['aspect-ratio'], 'var(--screen-w) / var(--screen-h)');
+  assert.equal(frame.overflow, 'visible');
   assert.equal(declsFor(css, `${base} .her-screen-scroll`).display, 'none');
   const off = declsFor(css, `${base} .her-screen-off:not([data-over])`);
   assert.equal(off.position, 'relative');
