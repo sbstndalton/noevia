@@ -1,0 +1,483 @@
+/* Chat with a model in the next front end (html[data-front="next"]).
+ * Matches the concept's talk look (sky + living Saturn, burgundy glass user bubbles, answers on the sky,
+ * frosted glass message box with +, Talk when hearing works, Send, quiet model chip, large title + 3 glass chips).
+ * Blur, stacking and transparent foot live in tokens.css so this file stays clean of forbidden rules.
+ * Approval cards (.nv-approval, [data-approval="open"]) and guard files are intentionally untouched.
+ */
+
+/* Let the dots run behind Chat's whole ground. */
+html[data-front="next"] [data-next-chat] {
+  background: transparent;
+}
+
+/* On empty chat, fade only the top 34 px under the header so the sticky glass composer at the bottom is never faded. */
+html[data-front="next"] [data-nav="next"] .run [data-next-chat-ground] [data-next-chat] [data-home-docked][data-sky-scroll] {
+  mask-image: linear-gradient(transparent, var(--text) 34px);
+}
+
+/* ── Empty chat home: large title + 3 glass chips right under the living Saturn, composer floating at bottom ── */
+html[data-front="next"] [data-next-chat] .chat-home {
+  max-width: min(100%, 720px);
+  min-height: 100%;
+  padding: var(--sky-h, 14px) max(16px, calc((100% - 680px) / 2)) 0;
+  justify-content: stretch;
+}
+@media (min-width: 900px) {
+  html[data-front="next"] [data-next-chat] .chat-home {
+    padding-inline: max(24px, calc((100% - 720px) / 2));
+  }
+}
+html[data-front="next"] [data-next-chat] .chat-home-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+html[data-front="next"] [data-next-chat] .greet {
+  align-items: flex-start;
+  text-align: start;
+  gap: 6px;
+  margin-block: 0 14px;
+  padding-block: 0;
+}
+html[data-front="next"] [data-next-chat] .greet .logo {
+  display: none;
+}
+html[data-front="next"] [data-next-chat] .greet h1 {
+  font-family: var(--nx-font-display);
+  font-size: 2rem;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+@media (max-height: 620px) {
+  html[data-front="next"] [data-next-chat] .greet h1 {
+    font-size: 1.625rem;
+  }
+}
+html[data-front="next"] [data-next-chat] .greet-more {
+  margin-top: 0;
+  font-size: 1rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-next-chat] .chat-home-body > p[role="status"] {
+  text-align: start;
+  margin-top: 0;
+  margin-bottom: 10px;
+  text-shadow: var(--nx-text-glow);
+}
+
+/* Three starter suggestions as calm burgundy glass chips right under the title (no outlines). */
+html[data-front="next"] [data-next-chat] .suggest {
+  display: grid;
+  gap: 8px;
+  margin-block: 4px 16px;
+}
+html[data-front="next"] [data-next-chat] .suggest button {
+  align-items: center;
+  min-height: var(--tap);
+  padding: 10px 14px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  transition: transform var(--nx-dur-chip), background-color var(--nx-dur-chip);
+}
+html[data-front="next"] [data-next-chat] .suggest button:hover {
+  background: var(--nx-on2);
+  color: var(--text);
+}
+html[data-front="next"] [data-next-chat] .suggest button:active {
+  transform: scale(0.985);
+}
+html[data-front="next"] [data-next-chat] .suggest .i {
+  color: var(--text-muted);
+}
+
+/* ── Active talk ─────────────────────────────────────────────────────────────────────────────── */
+html[data-front="next"] [data-next-chat] .run-talk {
+  scrollbar-width: none;
+}
+html[data-front="next"] [data-next-chat] .run-talk .thread {
+  max-width: none;
+  gap: 14px;
+  padding: var(--sky-h, 14px) max(16px, calc((100% - 680px) / 2)) 24px;
+}
+@media (min-width: 900px) {
+  html[data-front="next"] [data-next-chat] .run-talk .thread {
+    padding-inline: max(24px, calc((100% - 720px) / 2));
+  }
+}
+
+/* User bubble (.me look from the concept: burgundy glass, generous rounded corner). */
+html[data-front="next"] [data-next-chat] .msg-u {
+  width: fit-content;
+  max-width: 82%;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: var(--nx-radius-bubble);
+  background: var(--nx-me);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 1.45;
+}
+
+/* Assistant reply (plain on the sky, no bubble). */
+html[data-front="next"] [data-next-chat] .msg-a {
+  gap: 10px;
+  font-size: 1rem;
+  line-height: 1.5;
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-next-chat] .msg-by {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+html[data-front="next"] [data-next-chat] .msg-a [data-role="user"] > div {
+  background: var(--nx-card);
+}
+
+/* Inline edit card for user message. */
+html[data-front="next"] [data-next-chat] [data-role="user"] ~ div textarea,
+html[data-front="next"] [data-next-chat] .thread > div:has(> textarea) {
+  border-radius: var(--nx-radius-card);
+}
+
+/* Thinking & live steps: calm muted row, 1px hairline when open, >= 44 px tap target on touch. */
+html[data-front="next"] [data-next-chat] .group\/think {
+  min-height: var(--tap);
+  padding-inline: 4px;
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+html[data-front="next"] [data-next-chat] .group\/think + div {
+  border-inline-start: 1px solid var(--nx-line);
+  color: var(--text-muted);
+}
+html[data-front="next"] [data-next-chat] .nv-step-row {
+  min-height: var(--tap);
+  border-radius: var(--nx-radius-chip);
+}
+html[data-front="next"] [data-next-chat] [data-step-inside] {
+  border-inline-start: 1px solid var(--nx-line);
+}
+
+/* Finished / running tool call cards (never touches .nv-approval / [data-approval="open"]). */
+html[data-front="next"] [data-next-chat] ul[aria-label] > li.nv-list-item:not([data-approval]) {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-next-chat] .group\/tool {
+  min-height: var(--tap);
+  padding: 8px 12px;
+  color: var(--text-muted);
+}
+html[data-front="next"] [data-next-chat] .group\/tool:hover {
+  color: var(--text);
+}
+html[data-front="next"] [data-next-chat] li.nv-list-item:not([data-approval]) [data-slot="collapsible-content"] {
+  border-top: 1px solid var(--nx-line);
+  padding: 10px 12px;
+}
+
+/* Notices, health banner, stopped/error panels inside Chat: calm glass cards without hard borders. */
+html[data-front="next"] [data-next-chat] [data-chat-health-banner="down"],
+html[data-front="next"] [data-next-chat] [data-stopped="true"]:not(p),
+html[data-front="next"] [data-next-chat] [data-role="assistant"] > [role="alert"]:not([data-approval-said]) {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+
+/* Source chips & answered-by-cloud badge. */
+html[data-front="next"] [data-next-chat] [role="group"] > a[data-web-source],
+html[data-front="next"] [data-next-chat] [data-testid="answered-by-cloud"] {
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text-muted);
+}
+
+/* Message action rows: >= 44 px on touch, calm rounded chips. */
+html[data-front="next"] [data-next-chat] [data-reply-actions] button,
+html[data-front="next"] [data-next-chat] [data-role="user"] > div:last-child button {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border-radius: var(--nx-radius-chip);
+}
+@media (pointer: fine) and (min-width: 768px) {
+  html[data-front="next"] [data-next-chat] [data-reply-actions] button,
+  html[data-front="next"] [data-next-chat] [data-role="user"] > div:last-child button {
+    min-width: 34px;
+    min-height: 34px;
+  }
+}
+
+/* Jump to latest button: floating glass chip. */
+html[data-front="next"] [data-next-chat] .chat-jump button {
+  min-height: var(--tap);
+  min-width: var(--tap);
+  border: 0;
+  border-radius: 999px;
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+
+/* ── Waiting messages (QueueStrip) ───────────────────────────────────────────────────────────── */
+html[data-front="next"] [data-next-chat] [data-queue-strip] {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] [data-next-chat] [data-queue-strip] [data-queue-item] {
+  border: 0;
+  border-radius: var(--nx-radius-bubble);
+  background: var(--nx-me);
+  box-shadow: var(--nx-edge);
+  opacity: 0.78;
+  padding: 8px 12px;
+}
+html[data-front="next"] [data-next-chat] [data-queue-strip] [data-queue-item]:focus-within {
+  opacity: 1;
+}
+html[data-front="next"] [data-next-chat] [data-queue-strip] button {
+  min-height: var(--tap);
+  min-width: var(--tap);
+  border-radius: var(--nx-radius-chip);
+}
+@media (pointer: fine) and (min-width: 768px) {
+  html[data-front="next"] [data-next-chat] [data-queue-strip] button {
+    min-height: 32px;
+    min-width: 32px;
+  }
+}
+
+/* ── Floating glass message box (matches concept's #box: +, input, quiet model chip, Talk, Send) ── */
+html[data-front="next"] [data-next-chat] .run-foot {
+  padding-inline: 10px;
+}
+html[data-front="next"] [data-next-chat] .dock {
+  padding: 4px 0 max(8px, env(safe-area-inset-bottom, 0px));
+}
+@media (min-width: 900px) {
+  html[data-front="next"] [data-next-chat] .dock {
+    padding-bottom: 14px;
+  }
+}
+html[data-front="next"] [data-next-chat] [data-home-docked] .home-box {
+  order: 1;
+  position: sticky;
+  bottom: 0;
+  margin-block-start: auto;
+  margin-inline: -6px;
+  padding: 4px 0 8px;
+}
+@media (min-width: 900px) {
+  html[data-front="next"] [data-next-chat] [data-home-docked] .home-box {
+    margin-inline: auto;
+    padding-bottom: 14px;
+  }
+}
+html[data-front="next"] [data-next-chat] .dock > *,
+html[data-front="next"] [data-next-chat] .home-box {
+  max-width: 700px;
+  width: 100%;
+  margin-inline: auto;
+}
+
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer {
+  padding: 7px 8px 8px;
+  border: 0;
+  border-radius: var(--nx-radius-pane);
+  background: var(--nx-pane);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  transition: box-shadow var(--nx-dur-chip);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer:focus-within {
+  box-shadow: var(--nx-focus-ring), var(--nx-drop);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer > textarea {
+  min-height: var(--tap);
+  padding: 8px 8px 4px;
+  font-size: 1rem;
+  line-height: 1.45;
+  color: var(--text);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer > .composer > textarea::placeholder {
+  color: var(--nx-placeholder);
+  opacity: 1;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .comp-row {
+  flex-wrap: wrap;
+  margin-top: 4px;
+  gap: 6px;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .comp-row > div {
+  gap: 6px;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer :is(.icon-btn, .chip-btn) {
+  min-height: var(--tap);
+  min-width: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-box-chip);
+  background: var(--nx-on-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: transform var(--nx-dur-chip), background-color var(--nx-dur-chip);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .icon-btn {
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .icon-btn:hover {
+  background: var(--nx-on-pane);
+  color: var(--text);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .chip-btn {
+  padding: 0 12px;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer [data-control="model"] > button {
+  background: var(--nx-on-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text-muted);
+  border: 0;
+  border-radius: var(--nx-radius-box-chip);
+  min-height: var(--tap);
+  padding-inline: 12px;
+}
+html[data-front="next"] [data-next-chat] .nxr-composer [data-control="model"] > button:hover {
+  color: var(--text);
+  background: var(--nx-on2-pane);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .nxr-talk[aria-pressed="true"] {
+  background: var(--nx-on2-pane);
+  color: var(--text);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer :is(.chip-btn.on, .chip-btn[aria-pressed="true"]) {
+  background: var(--nx-on2-pane);
+  color: var(--text);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer :is(.icon-btn, .chip-btn):active {
+  transform: scale(0.97);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .send {
+  width: auto;
+  min-width: 58px;
+  height: var(--tap);
+  min-height: var(--tap);
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--nx-radius-box-chip);
+  background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 500;
+  transition: transform var(--nx-dur-chip), opacity var(--nx-dur-chip);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .send.stop {
+  width: var(--tap);
+  min-width: var(--tap);
+  padding: 0;
+  background: var(--nx-on2-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .send[disabled] {
+  opacity: 0.48;
+  background: var(--nx-btn-main);
+  color: var(--text);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-next-chat] .nxr-composer .send:active:not([disabled]) {
+  transform: scale(0.95);
+}
+
+/* ── Light theme readability halo over dots ──────────────────────────────────────────────────── */
+html[data-front="next"][data-theme="light"] [data-next-chat] :is(.greet h1, .greet-more, .msg-a) {
+  text-shadow: var(--nx-text-halo);
+}
+
+/* ── Model picker popover & mobile sheet (glass in the prototype's look) ─────────────────────── */
+html[data-front="next"] :is([data-model-picker="desktop"], [data-model-picker="mobile"]) {
+  border: 0;
+  border-radius: var(--nx-radius-top);
+  background: var(--nx-top);
+  box-shadow: var(--nx-edge), var(--nx-drop-menu);
+  color: var(--text);
+}
+html[data-front="next"] [data-model-picker="mobile"] {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+  box-shadow: var(--nx-edge), var(--nx-drop-tray);
+}
+html[data-front="next"] [data-model-picker] :is(.model-picker-search, .model-picker-mobile-search) {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on-pane);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-model-picker] :is(.model-picker-effort, .model-picker-rail, .model-picker-mobile-rail) {
+  border-color: var(--nx-line);
+}
+html[data-front="next"] [data-model-picker] .model-picker-footer {
+  border-top: 1px solid var(--nx-line);
+}
+html[data-front="next"] [data-model-picker] .model-picker-options-card {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-on-pane);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-model-picker] :is(.model-picker-rail-btn, .model-picker-mobile-rail-btn, .model-picker-scope-btn) {
+  border-radius: var(--nx-radius-chip);
+}
+html[data-front="next"] [data-model-picker] :is(.model-picker-rail-btn[aria-pressed="true"], .model-picker-mobile-rail-btn[aria-pressed="true"], .model-picker-scope-btn.is-active) {
+  background: var(--nx-on2-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+
+/* ── Reduced motion & solid fallbacks ────────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] [data-next-chat] :is(.suggest button, .nxr-composer > .composer, .nxr-composer .icon-btn, .nxr-composer .chip-btn, .nxr-composer .send) {
+    transition: none;
+  }
+  html[data-front="next"] [data-next-chat] :is(.suggest button, .nxr-composer .icon-btn, .nxr-composer .chip-btn, .nxr-composer .send):active {
+    transform: none;
+  }
+}
+html[data-front="next"][data-motion="reduce"] [data-next-chat] :is(.suggest button, .nxr-composer > .composer, .nxr-composer .icon-btn, .nxr-composer .chip-btn, .nxr-composer .send) {
+  transition: none;
+}
+html[data-front="next"][data-motion="reduce"] [data-next-chat] :is(.suggest button, .nxr-composer .icon-btn, .nxr-composer .chip-btn, .nxr-composer .send):active {
+  transform: none;
+}
+@media (forced-colors: active) {
+  html[data-front="next"] [data-next-chat] :is(.msg-u, .suggest button, [data-queue-strip], .nxr-composer > .composer),
+  html[data-front="next"] [data-model-picker] {
+    background-color: Canvas;
+    background-image: none;
+    box-shadow: none;
+  }
+}

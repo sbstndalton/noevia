@@ -55,6 +55,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popove
 import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
+import { isNext } from '../front';
+import { ChatWritingContext } from '../next/rooms/ChatSky';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
@@ -626,6 +628,8 @@ const NEW_CHAT_DRAFT = 'new-chat';
 
 function ChatScreen() {
   const t = useT();
+  const next = isNext();
+  const setWriting = useContext(ChatWritingContext);
   const { layout } = useShell();
   const { user } = useSession();
   const { chats, projects, loaded, refresh } = useWorkspace();
@@ -947,6 +951,12 @@ function ChatScreen() {
     </div>
   ) : null;
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
+  useEffect(() => { if (next) viewport.current?.setAttribute('data-sky-scroll', ''); }, [next, empty, missing]);
+  useEffect(() => {
+    if (!next) return undefined;
+    setWriting(chat.streaming);
+    return () => setWriting(false);
+  }, [next, chat.streaming, setWriting]);
   const transcript = () => transcriptCopy(t, messages);
   // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
   const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
@@ -954,7 +964,7 @@ function ChatScreen() {
 
   return (
     <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare runs>
-      <div className="relative flex min-h-0 flex-1 flex-col" data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
+      <div className="relative flex min-h-0 flex-1 flex-col" data-next-chat={next ? '' : undefined} data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
           <p>{t('chat.missing')}</p>
@@ -963,7 +973,7 @@ function ChatScreen() {
       ) : empty ? (
         // One box, one place in the page, on every width: turning a phone keeps its focus, its caret and an open sheet. The styles dock it at the bottom
         // (prototype.css, data-home-docked), where it stays from the first frame through typing and sending.
-        <div className="run-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" onMouseDown={keepMessageFocus}>
+        <div className="run-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain" data-home-docked="" data-sky-scroll={next ? '' : undefined} onMouseDown={keepMessageFocus}>
           <div className="chat-home">
             <div className="chat-home-body">
               <Greet className="greet">
@@ -981,7 +991,7 @@ function ChatScreen() {
               )}
               <div ref={homeBoxHeight} className="home-box">
                 {healthBanner && <div className="mb-2">{healthBanner}</div>}
-                <Composer placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+                <Composer className={next ? 'nxr-composer' : undefined} nextChat={next} placeholder={t('chat.homePlaceholder')} onSend={send} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
               </div>
               {layout.suggestions === 'show' && <ul aria-label={t('chat.suggestions')} className="suggest">
                 {STARTERS.map((g) => {
@@ -1072,7 +1082,7 @@ function ChatScreen() {
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
             {earlier && accountName && <AccountEarlier earlier={earlier} name={accountName} onNewChat={newChatWithAccount} />}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} /><Composer onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+              <ContextMeter state={context} /><Composer className={next ? 'nxr-composer' : undefined} nextChat={next} onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
           </div>
           </div>

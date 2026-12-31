@@ -3574,6 +3574,14 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+  /* In /next's Chat with a model, let the dots run behind the floating glass composer (higher specificity than the line above). */
+  html[data-front="next"] [data-next-chat] :is(.run-foot, .home-box) {
+    border-color: transparent !important;
+    background: none !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
   /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
   html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 }
@@ -3633,6 +3641,8 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
   html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
     & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
+    & [data-next-chat] .nxr-composer > .composer { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
+    & [data-model-picker] { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
     /* Living translucent frost for side bar & whole-screen phone sheet: light CSS blur preserves the engine's 20 px soft double-light frost stamps while dimming bright dots for >= 7:1 contrast. */
     & .nx-side[data-next-side] { -webkit-backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); }
     /* The phone's sheet needs none: behind it the sky itself is soft and dim (next/side/side.css). */
@@ -3742,14 +3752,14 @@ html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"]
   }
   html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
-  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap, [data-settings-modal]) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap, [data-settings-modal], [data-next-chat] .nxr-composer > .composer, [data-model-picker]) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (forced-colors: active) {
   html[data-front="next"] .nx-row[data-restored]::after { background: Canvas; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] .nx-row[aria-selected="true"]::before { background: Canvas; box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
-  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap, [data-settings-modal]) {
+  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap, [data-settings-modal], [data-next-chat] .nxr-composer > .composer, [data-model-picker]) {
     background-color: Canvas;
     background-image: none;
     -webkit-backdrop-filter: none;

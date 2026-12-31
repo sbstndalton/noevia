@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, CornerDownRight, Square, ListPlus, Paperclip } from 'lucide-react';
+import { ArrowUp, CornerDownRight, Square, ListPlus, Paperclip, Plus } from 'lucide-react';
+import { NextChatTalk } from '../next/rooms/ChatTalk';
 import { useLoopAdapter, useLoopDepth } from '../data/loop-depth';
 import { activeModelName } from '../lib/active-model';
 import { LoopDepthSwitch } from './LoopDepthSwitch';
@@ -70,12 +71,16 @@ interface Props {
   steerQueueBusy?: boolean;
   /** Optional hook run right before onStop (e.g., pausing queued auto-drain). */
   onBeforeStop?: () => void;
+  /** /next concept look in Chat with a model: +, Talk (only when hearing works), and Send word pill. */
+  nextChat?: boolean;
   className?: string;
 }
 
 /** C2 composer: 14px box, chip row underneath, quiet model text, G4 round send. No stub voice button (NEON §2 cut list). */
-export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline, showModel = true, toolsChat, streaming = false, onStop, sendWhileStreaming = false, busy = false, project = null, chatModel, attachments, draftKey, draft, exact = false, textareaRef, skillPin, onQueue, onSteer, steerQueueBusy = false, onBeforeStop, className }: Props) {
+export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline, showModel = true, toolsChat, streaming = false, onStop, sendWhileStreaming = false, busy = false, project = null, chatModel, attachments, draftKey, draft, exact = false, textareaRef, skillPin, onQueue, onSteer, steerQueueBusy = false, onBeforeStop, nextChat = false, className }: Props) {
   const t = useT();
+  const ownRef = useRef<HTMLTextAreaElement>(null);
+  const boxRef = textareaRef ?? ownRef;
   const own = useDraft(draft ? undefined : draftKey);
   const { text, setText, clear: clearText } = draft ?? own;
   const { sendKey } = useAccountPreferences();
@@ -168,7 +173,7 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
           </>
         )}
         <Textarea
-          ref={textareaRef}
+          ref={boxRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onPaste={attachments ? (e) => {
@@ -210,12 +215,12 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
           {/* Attach: a chat's own files, or, on a project's page, the project's files. Other surfaces have nowhere to put a file, so nothing is drawn. */}
           {attachments && (
             <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.attach')} title={t('chat.composer.attachHint')} disabled={streaming || attachments.busy} onClick={() => fileInput.current?.click()}>
-              <Paperclip className="i" strokeWidth={1.6} />
+              {nextChat ? <Plus className="i" strokeWidth={1.8} /> : <Paperclip className="i" strokeWidth={1.6} />}
             </button>
           )}
           {project && !attachments && (
             <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.addToProject')} title={t('chat.composer.addToProject')} onClick={() => fileInput.current?.click()}>
-              <Paperclip className="i" strokeWidth={1.6} />
+              {nextChat ? <Plus className="i" strokeWidth={1.8} /> : <Paperclip className="i" strokeWidth={1.6} />}
             </button>
           )}
           {toolsChat && <ToolsSheet chat={toolsChat} />}
@@ -266,9 +271,14 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
             )
           ) : null}
           {(!streaming || (sendWhileStreaming && typed)) && (
-            <button type="button" data-control="send" className="send" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
-              <ArrowUp className="i s" />
-            </button>
+            <>
+              {nextChat && !streaming && (
+                <NextChatTalk getText={() => textRef.current} setText={setText} textareaRef={boxRef} disabled={busy || !!attachments?.busy || steerQueueBusy} />
+              )}
+              <button type="button" data-control="send" className="send" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
+                {nextChat ? <span>{t('common.send')}</span> : <ArrowUp className="i s" />}
+              </button>
+            </>
           )}
           </div>
         </div>
