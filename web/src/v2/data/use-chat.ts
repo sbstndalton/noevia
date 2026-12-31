@@ -4,6 +4,7 @@ import { chatTurnRunning, decideRoute, decideToolApproval, fetchChatHistoryRevis
 import { storablePin } from '../../shared/skill-pin-store';
 import type { SkillPin } from '../../shared/api-contract';
 import { editBase, rerunBase } from '../../shared/applied-writes';
+import { failedReply } from '../../shared/failure-copy';
 import { canRetry } from '../lib/reply-retry';
 import { t as sharedT } from '../../shared/i18n';
 import '../i18n/chat';
@@ -272,7 +273,16 @@ export function useChat(chatId: string, chat: ChatRow | null, existing: boolean,
         persistLocal(chatId, currentMessages());
         return;
       }
-      if (!hasChatStream(chatId)) {
+      if (hasChatStream(chatId)) {
+        // A kept turn cut early while this page stayed open waited as "Still writing this reply";
+        // once the server confirms it is gone or the wait expires, replace it with an honest failure.
+        const shown = getChatStreamMessages(chatId);
+        if (shown?.some((m) => m.keptRunning)) {
+          replaceChatStreamMessages(chatId, shown.map((m) => (m.keptRunning
+            ? failedReply({ ...m, keptRunning: undefined, processingStatus: undefined }, t('chat.generationFailed'))
+            : m)));
+        }
+      } else {
         setMessages((prev) => (kept?.unanswered
           ? prev.map((m) => (m.keptRunning ? { ...m, keptRunning: undefined, processingStatus: undefined, interrupted: true } : m))
           : prev.filter((m) => !m.keptRunning)));
