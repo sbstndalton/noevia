@@ -107,10 +107,11 @@ export function arrange(list: readonly TaskLight[], box: SkyBox, taken: readonly
       let x = one ? words.beside(own[0], own[1], s.x, right) : own[0];
       let y = own[1];
       let aside = x !== own[0];
-      const clearEdge = (px: number, py: number) => there.every(([a, b]) => Math.hypot(px - a, py - b) >= EDGE);
+      // Vertical aside meteors have a 26 px upward tail; keep >= 44 px between heads so two lights never merge into one cluster.
+      const clearEdge = (px: number, py: number) => there.every(([a, b]) => Math.hypot(px - a, py - b) >= Math.max(EDGE, 44));
       if (one && !clearEdge(x, y)) {
         for (let step = 0; step < MAX_TASKS * 2; step++) {
-          const cy = Math.min(H - 24, s.y + 26 + EDGE * step);
+          const cy = Math.min(H - 24, s.y + 26 + 44 * step);
           const cx = words.beside(Math.max(own[0], s.x + 16), cy, s.x, right);
           if (clearEdge(cx, cy)) { x = cx; y = cy; aside = cx !== own[0] || aside; break; }
         }

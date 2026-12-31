@@ -320,6 +320,9 @@ html[data-front="next"] [data-next-chat] .nv-steps[data-open="false"] {
   gap: 2px;
   width: fit-content;
 }
+html[data-front="next"] [data-next-chat] .nv-steps[data-live-steps="over"][data-open="false"] > .nv-steps-window > ol > li:not(:first-child) {
+  display: none;
+}
 html[data-front="next"] [data-next-chat] .nv-steps[data-open="false"] > .nv-steps-window {
   flex: 0 1 auto;
   min-width: 0;
@@ -438,8 +441,8 @@ html[data-front="next"]:root [data-next-chat] .nv-approval [data-allow-around]:f
 }
 @media (forced-colors: active) {
   html[data-front="next"]:root [data-next-chat] .nv-approval {
-    /* design-lint: allow side-tab — the thick edge is how a question for a permission is known where no colour is */
     border: 1px solid CanvasText;
+    /* design-lint: allow side-tab — the thick edge is how a question for a permission is known where no colour is */
     border-left-width: 4px;
   }
 }
