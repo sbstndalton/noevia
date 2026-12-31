@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 'use strict';
 // Browser QA suite for Tasks files & voice (row 10, PLAN-TASKS-FILES.md).
-// Runs ONLY when the UI lead says so on the build PC via pcrun (never on Mac).
-// Checks: older server (no `+`), capability on (`+`, waiting chips, remove, refused kind words),
-// voice dictation lands in box without auto-send, 390/320 phone, 1280 desktop, German 200%,
-// light/Paper mode, reduced motion, 44px touch targets, zero console/page errors, zero external requests.
+// Signs in, unlocks Novie with a virtual passkey, opens #/agents/our-tasks, and verifies:
+// - older server (files off) hides `+` while [data-task-box] is present;
+// - capability on: `+`, adding made-up text + PNG files (chips, >= 44px targets), removing one chip,
+//   PDF refusal wording with no retry button, and voice dictation landing in box without auto-send;
+// - 390-en, 390-light (real noevia.v2.themeNext check), 320-de-200, and 1280-en with chips showing;
+// - reduced motion (320-de-200), zero sideways overflow, zero page errors, zero external requests.
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -15,14 +17,18 @@ const DIST = path.resolve(process.env.QA_DIST || path.join(ROOT, 'dist'));
 const OUT = path.resolve(process.env.QA_SHOTS || path.join(ROOT, 'qa-out', 'v2-next-task-files'));
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 
+const TINYPNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
 const SIZES = [
-  { name: '390x844', width: 390, height: 844, phone: true },
-  { name: '320x568', width: 320, height: 568, phone: true },
-  { name: '1280x720', width: 1280, height: 720 },
+  { name: '390-en', width: 390, height: 844, phone: true, locale: 'en-GB', pdfText: /PDFs can’t go into a task yet/i },
+  { name: '390-light', width: 390, height: 844, phone: true, locale: 'en-GB', light: true, pdfText: /PDFs can’t go into a task yet/i },
+  { name: '320-de-200', width: 320, height: 640, phone: true, locale: 'de-DE', letters: 200, reduce: true, pdfText: /PDFs können noch nicht in eine Aufgabe/i },
+  { name: '1280-en', width: 1280, height: 720, locale: 'en-GB', pdfText: /PDFs can’t go into a task yet/i },
 ];
 
 let passed = 0;
 let failed = 0;
+const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const check = (ok, label, detail = '') => {
   if (ok) { passed += 1; console.log(`PASS ${label}${detail ? `: ${detail}` : ''}`); }
   else { failed += 1; console.log(`FAIL ${label}${detail ? `: ${detail}` : ''}`); }
@@ -43,17 +49,86 @@ async function startStub(withFiles, withHear) {
         QA_NOVIE_TASKS: '1',
         QA_NOVIE_TASK_FILES: withFiles ? '1' : '',
         QA_NOVIE_HEAR: withHear ? '1' : '',
+        QA_TRY_NEW: '1',
+        QA_NEXT: '1',
       },
       stdio: 'ignore',
     },
   );
   const base = `http://localhost:${port}`;
+  const door = async (set) => (await fetch(`${base}/api/qa-novie-tab`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(set ? { set } : {}),
+  })).json();
   for (let i = 0; i < 120; i += 1) {
-    try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch {}
-    await new Promise((r) => setTimeout(r, 100));
+    try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base, door }; } catch {}
+    await wait(100);
   }
   child.kill();
   throw new Error('stub server did not start');
+}
+
+async function openTasksPage(browser, stub, how) {
+  const ctx = await browser.newContext({
+    viewport: { width: how.width, height: how.height },
+    isMobile: !!how.phone,
+    hasTouch: !!how.phone,
+    colorScheme: how.light ? 'light' : 'dark',
+    locale: how.locale || 'en-GB',
+    reducedMotion: how.reduce ? 'reduce' : 'no-preference',
+    deviceScaleFactor: how.phone ? 2 : 1,
+  });
+  if (!(await ctx.request.post(`${stub.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) {
+    throw new Error('login failed');
+  }
+  await ctx.request.put(`${stub.base}/api/account/preferences`, { data: { locale: how.locale || 'en-GB' } });
+  const { user } = await (await ctx.request.get(`${stub.base}/api/auth/session`)).json();
+  await ctx.addInitScript(({ id, light, letters }) => {
+    try {
+      localStorage.setItem(`noevia.v2.tryNew.tasks.${id}`, 'true');
+      localStorage.setItem('noevia.v2.themeNext', JSON.stringify(light ? 'light' : 'dark'));
+    } catch { /* no storage */ }
+    if (letters) {
+      const set = () => { document.documentElement.style.fontSize = `${letters}%`; };
+      if (document.documentElement) set(); else document.addEventListener('DOMContentLoaded', set);
+    }
+  }, { id: user.id, light: !!how.light, letters: how.letters || 0 });
+
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  const external = [];
+  const taskPosts = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('request', (req) => {
+    const u = req.url();
+    if (/^https?:/.test(u) && !u.startsWith(stub.base)) external.push(u);
+    if (req.method() === 'POST' && /\/api\/novie-tab\/task(\?|$)/.test(u)) taskPosts.push(req.postData() || '');
+  });
+  await page.route('**/api/novie-tab/hear', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ text: 'Check the garden hose' }) });
+  });
+
+  const cdp = await ctx.newCDPSession(page);
+  const { key } = await stub.door();
+  await cdp.send('WebAuthn.enable');
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
+    options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+  await cdp.send('WebAuthn.addCredential', {
+    authenticatorId,
+    credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 },
+  });
+
+  await page.goto(`${stub.base}/ui-next.html#/agents/our-tasks`, { waitUntil: 'domcontentloaded' });
+  const unlock = page.locator('[data-novie-unlock]');
+  const taskBox = page.locator('[data-task-box]');
+  await unlock.or(taskBox).first().waitFor({ timeout: 15000 });
+  if (await unlock.count()) await unlock.first().click({ timeout: 4000 }).catch(() => {});
+  await taskBox.waitFor({ timeout: 15000 });
+  await wait(350);
+  return { ctx, page, errors, external, taskPosts };
 }
 
 async function run() {
@@ -64,42 +139,80 @@ async function run() {
   });
   let stub = null;
   try {
-    // 1. Older server: files off, no `+`.
+    // 1. Older server: unlocked Tasks shows [data-task-box] and hides `+`.
     stub = await startStub(false, false);
-    const ctxOff = await browser.newContext({ viewport: { width: 390, height: 844 } });
-    const pageOff = await ctxOff.newPage();
-    const errorsOff = [];
-    pageOff.on('pageerror', (e) => errorsOff.push(String(e)));
-    await pageOff.goto(`${stub.base}/ui-next.html#/agents/our-tasks`, { waitUntil: 'domcontentloaded' });
-    await pageOff.waitForTimeout(400);
-    check((await pageOff.locator('[data-task-plus]').count()) === 0, 'older server hides + in Tasks');
-    check(errorsOff.length === 0, 'older server zero page errors', errorsOff.join('; '));
-    await ctxOff.close();
+    const off = await openTasksPage(browser, stub, { width: 390, height: 844, phone: true, locale: 'en-GB' });
+    check((await off.page.locator('[data-task-box]').count()) === 1, 'older server opens unlocked Tasks box');
+    check((await off.page.locator('[data-task-plus]').count()) === 0, 'older server hides + in Tasks');
+    check(off.errors.length === 0, 'older server zero page errors', off.errors.join('; '));
+    await off.ctx.close();
     stub.child.kill();
     stub = null;
 
-    // 2. Sizes, German 200%, Paper/light, reduced motion.
+    // 2. Files + voice enabled across 390-en, 390-light, 320-de-200, 1280-en.
     stub = await startStub(true, true);
     for (const s of SIZES) {
-      const ctx = await browser.newContext({
-        viewport: { width: s.width, height: s.height },
-        reducedMotion: s.name === '320x568' ? 'reduce' : 'no-preference',
+      const opened = await openTasksPage(browser, stub, s);
+      const { ctx, page, errors, external, taskPosts } = opened;
+      const wantTheme = s.light ? 'light' : 'dark';
+      check((await page.evaluate(() => document.documentElement.dataset.theme)) === wantTheme, `${s.name}: theme is ${wantTheme}`);
+      check((await page.locator('[data-task-box]').count()) === 1, `${s.name}: task box visible`);
+      check((await page.locator('[data-task-plus]').count()) === 1, `${s.name}: + button visible`);
+
+      // Add a made-up text file and a picture; wait for chips to render.
+      await page.locator('[data-task-file-input]').setInputFiles([
+        { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Shelf notes') },
+        { name: 'lemon.png', mimeType: 'image/png', buffer: TINYPNG },
+      ]);
+      await page.locator('[data-task-file="ready"]').first().waitFor({ timeout: 10000 });
+      await wait(250);
+      check((await page.locator('[data-task-file]').count()) === 2, `${s.name}: 2 waiting file chips shown`);
+
+      // Measure touch targets on +, Talk, and Send (plus file chip overflow).
+      const geom = await page.evaluate(() => {
+        const btns = [...document.querySelectorAll('[data-task-plus], [data-task-speak], [data-task-send]')].filter((b) => b.getClientRects().length);
+        const small = btns.map((b) => {
+          const r = b.getBoundingClientRect();
+          return { label: b.getAttribute('aria-label') || b.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) };
+        }).filter((x) => x.h < 43.5 || x.w < 43.5);
+        return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, small };
       });
-      const page = await ctx.newPage();
-      const errors = [];
-      const external = [];
-      page.on('pageerror', (e) => errors.push(String(e)));
-      page.on('request', (req) => {
-        const u = req.url();
-        if (/^https?:/.test(u) && !u.startsWith(stub.base)) external.push(u);
-      });
-      await page.goto(`${stub.base}/ui-next.html#/agents/our-tasks`, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(400);
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1);
-      check(!overflow, `${s.name} no sideways overflow`);
-      check(errors.length === 0, `${s.name} zero page errors`, errors.join('; '));
-      check(external.length === 0, `${s.name} zero external requests`, external.join('; '));
+      check(geom.overflow <= 1, `${s.name}: no sideways overflow with chips`, String(geom.overflow));
+      if (s.phone) check(geom.small.length === 0, `${s.name}: +, Talk, Send >= 44px`, JSON.stringify(geom.small));
       await page.screenshot({ path: path.join(OUT, `tasks-files-${s.name}.png`), fullPage: false });
+
+      // Remove one file chip.
+      await page.locator('[data-task-file-remove]').first().click();
+      await wait(200);
+      check((await page.locator('[data-task-file]').count()) === 1, `${s.name}: removing chip leaves 1`);
+
+      // Refused PDF shows its sentence with no retry button.
+      await page.locator('[data-task-file-input]').setInputFiles([
+        { name: 'receipt.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF\n') },
+      ]);
+      await page.locator('[data-task-file="pdf_not_yet"]').waitFor({ timeout: 8000 });
+      check(s.pdfText.test(await page.locator('[data-task-file="pdf_not_yet"]').innerText()), `${s.name}: PDF refused with clear sentence`);
+      check((await page.locator('[data-task-file="pdf_not_yet"] [data-task-file-retry]').count()) === 0, `${s.name}: PDF refusal offers no retry`);
+
+      // Clear waiting chips before testing voice on 390-en.
+      while (await page.locator('[data-task-file-remove]').count()) {
+        await page.locator('[data-task-file-remove]').first().click();
+        await wait(120);
+      }
+      if (s.name === '390-en') {
+        const postsBefore = taskPosts.length;
+        await page.locator('[data-task-speak="off"]').click();
+        await page.locator('[data-task-hear-bar]').waitFor({ timeout: 8000 });
+        await wait(250);
+        await page.locator('[data-task-speak="listening"]').click();
+        await page.waitForTimeout(400);
+        const val = await page.locator('[data-task-box] textarea').inputValue();
+        check(val.includes('Check the garden hose'), `${s.name}: voice words land in box`, val);
+        check(taskPosts.length === postsBefore, `${s.name}: voice does not auto-send`, `${taskPosts.length}`);
+      }
+
+      check(errors.length === 0, `${s.name}: zero page errors`, errors.join('; '));
+      check(external.length === 0, `${s.name}: zero external requests`, external.join('; '));
       await ctx.close();
     }
   } finally {

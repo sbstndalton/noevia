@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Browser QA suite for piece G (result versions, "Not quite", and reopening a done task).
-// Mounts web/src/v2/next/tasks/versions.tsx directly in Chromium via Vite middleware against made-up-versions.cjs.
+// Mounts web/src/v2/next/tasks/versions.tsx directly in Chromium via Vite middleware against made-up-versions.cjs,
+// using the app's real tokens.css, look.css, and versions.css under html[data-front="next"].
 // Checks 390, 390-light, 320-de, 390-de-200, 1280, 1280-light, 1440-de, reduced motion, no outlines, 44px targets, and no overflow.
 'use strict';
 const fs = require('node:fs');
@@ -37,6 +38,7 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { TaskVersionsStore } from '/src/v2/next/tasks/versions-model.ts';
 import { TaskVersionsSection, TaskVersionActions } from '/src/v2/next/tasks/versions.tsx';
+import '/src/v2/tokens.css';
 import '/src/v2/next/look.css';
 import '/src/v2/next/tasks/versions.css';
 
@@ -117,44 +119,14 @@ createRoot(document.getElementById('root')).render(React.createElement(App));
 `;
 
 const HARNESS_HTML = `<!doctype html>
-<html data-front="next" data-look="burgundy">
+<html data-front="next" data-preset="burgundy" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Task versions QA</title>
 <style>
-  :root {
-    --text: #f6ecef;
-    --text-muted: #c9b5bd;
-    --accent: #df7b90;
-    --warning: #f0c36d;
-    --success: #7fd4a8;
-    --display-font: system-ui, sans-serif;
-    --nx-font-ui: system-ui, sans-serif;
-    --nx-font-display: system-ui, sans-serif;
-    --nx-card: rgba(74, 24, 39, 0.42);
-    --nx-on2: rgba(114, 42, 64, 0.52);
-    --nx-edge: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-    --nx-drop: 0 10px 30px rgba(0, 0, 0, 0.28);
-    --nx-line: rgba(255, 255, 255, 0.12);
-    --nx-radius-card: 20px;
-    --nx-radius-chip: 999px;
-    --nx-text-glow: none;
-  }
-  html[data-scheme="light"] {
-    --text: #2a1219;
-    --text-muted: #64434d;
-    --accent: #8f1d3e;
-    --warning: #7a4c00;
-    --success: #16653c;
-    --nx-card: rgba(255, 246, 249, 0.85);
-    --nx-on2: rgba(242, 218, 226, 0.9);
-    --nx-edge: inset 0 1px 0 rgba(255, 255, 255, 0.7);
-    --nx-drop: 0 6px 20px rgba(42, 18, 25, 0.1);
-    --nx-line: rgba(42, 18, 25, 0.12);
-  }
-  body { margin: 0; background: #1c0b10; color: var(--text); font-family: system-ui, sans-serif; }
-  html[data-scheme="light"] body { background: #f8f0f2; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--nx-font-ui, system-ui, sans-serif); }
+  .nx-page { padding: 16px; box-sizing: border-box; }
 </style>
 </head>
 <body>
@@ -197,7 +169,7 @@ async function startServer() {
     cacheDir,
     plugins: [qaEntryPlugin, reactPlugin()],
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
-    optimizeDeps: { noDiscovery: true, include: [] },
+    optimizeDeps: { noDiscovery: true, include: ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', 'react/jsx-dev-runtime'] },
     appType: 'custom',
   });
 
@@ -264,16 +236,25 @@ async function startServer() {
         locale: size.locale || 'en-US',
       });
       await ctx.addInitScript(({ scheme, letters }) => {
-        document.addEventListener('DOMContentLoaded', () => {
-          document.documentElement.dataset.scheme = scheme;
+        const apply = () => {
+          document.documentElement.dataset.front = 'next';
+          document.documentElement.dataset.preset = 'burgundy';
+          document.documentElement.dataset.theme = scheme;
           if (letters) document.documentElement.style.fontSize = `${letters}%`;
-        });
+        };
+        if (document.documentElement) apply();
+        document.addEventListener('DOMContentLoaded', apply);
       }, { scheme: size.scheme || 'dark', letters: size.letters });
 
       const page = await ctx.newPage();
-      page.on('pageerror', (e) => check(false, `${size.name}: pageerror ${e.message}`));
+      page.on('pageerror', (e) => {
+        if (/WebSocket closed without opened/i.test(String(e.message || e))) return;
+        check(false, `${size.name}: pageerror ${e.message}`);
+      });
       await page.goto(srv.base, { waitUntil: 'networkidle' });
       await page.locator('[data-version-card="2"]').waitFor({ timeout: 10000 });
+      const wantTheme = size.scheme || 'dark';
+      check((await page.evaluate(() => document.documentElement.dataset.theme)) === wantTheme, `${size.name}: theme is ${wantTheme}`);
 
       const metrics = await page.evaluate(() => {
         const overflow = document.documentElement.scrollWidth - window.innerWidth;
@@ -321,10 +302,11 @@ async function startServer() {
     await page.locator('[data-version-stop]').click();
     await page.waitForTimeout(200);
     check(srv.task.state === 'stopped' && srv.task.versions.length === 2, 'flow: Stop always wins and adds no version');
-    srv.finishVersion(srv.task.task, 'Version three after retry.');
+    srv.stub.finishVersion(srv.task.task, 'Version three after retry.');
     await page.evaluate(() => window.__qaRefresh());
     await page.locator('[data-version-done]').click();
     await page.locator('[data-version-reopen]').waitFor({ timeout: 8000 });
+    await page.waitForTimeout(800);
     await page.locator('[data-version-reopen]').click();
     await page.locator('[data-version-note]').fill('Add irrigation notes');
     await page.locator('[data-version-send]').click();

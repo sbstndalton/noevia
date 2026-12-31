@@ -68,6 +68,9 @@
 }
 .nxtf-file-act:hover { background: var(--nx-on2); }
 .nxtf-file-act:focus-visible { outline: none; box-shadow: var(--nx-focus-ring); }
+@media (forced-colors: active) {
+  .nxtf-file-act:focus-visible { outline: 2px solid Highlight; }
+}
 
 .nxtf-plus {
   flex: none;
