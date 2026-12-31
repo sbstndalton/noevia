@@ -1,4 +1,4 @@
-/* View-only screen card in the talk and in a task. Calm, no outlines, no pointer or touch capture. */
+/* View-only screen card in the talk and in a task. Calm, no outlines, no pointer or touch capture on the picture. */
 .nsc-card {
   width: 100%;
   max-width: 680px;
@@ -10,6 +10,23 @@
   box-shadow: var(--nx-edge, none), var(--nx-drop, 0 8px 24px rgba(0, 0, 0, 0.22));
   pointer-events: none;
   user-select: none;
+}
+
+/* Keep the container out of layout until her computer actually sends a picture frame. */
+.nsc-card:not([data-ready]) {
+  position: fixed;
+  width: 0;
+  height: 0;
+  margin: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* In /next quiet talk (.nx-shot), let only the frosted strip link ("Open") receive taps; the picture stays view-only. */
+.nsc-card.nx-shot {
+  position: relative;
+  margin: 8px 0 16px;
 }
 
 .nsc-frame {
@@ -28,8 +45,22 @@
   pointer-events: none;
 }
 
+.nsc-cap {
+  z-index: 1;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  text-decoration: none;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.nsc-cap:focus-visible {
+  outline: 2px solid var(--focus, #fff);
+  outline-offset: 2px;
+}
+
 @media (max-width: 390px) {
-  .nsc-card {
+  .nsc-card:not(.nx-shot) {
     border-radius: var(--radius-md, 10px);
   }
 }

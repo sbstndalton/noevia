@@ -3,10 +3,13 @@
 // Uses the stub server's made-up door and drawn picture only; never touches anything real or any VNC port.
 'use strict';
 const path = require('node:path');
+const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
 
 const DIST = path.resolve(process.env.QA_DIST || path.join(__dirname, '..', 'dist'));
+const SHOT_DIR = process.env.QA_SHOT_DIR ? path.resolve(process.env.QA_SHOT_DIR) : '';
+if (SHOT_DIR) fs.mkdirSync(SHOT_DIR, { recursive: true });
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 let passed = 0, failed = 0;
 const check = (ok, what, seen) => { if (ok) passed += 1; else failed += 1; console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${ok || seen === undefined ? '' : ` ${JSON.stringify(seen)}`}`); };
@@ -86,19 +89,28 @@ async function runSize(browser, cfg) {
     // 1. Default: neither card nor memory percent shown.
     check(await page.locator('[data-novie-screen-card]').count() === 0, `${cfg.name}: card absent by default`);
 
-    // 2. Door puts screen card up -> card appears with canvas, no Take Over / paused / reason.
+    // 2. Door puts screen card up -> card appears with canvas and frosted strip ("Her screen · Live · Open"), no Take Over / paused / reason.
     await door(base, { screenCard: true });
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.locator('[data-novie-screen-card] canvas').waitFor({ timeout: 15000 });
+    await page.locator('[data-novie-screen-card][data-ready] canvas').waitFor({ timeout: 15000 });
+    await page.waitForTimeout(300);
     const cardText = await page.locator('[data-novie-screen-card]').innerText();
     check(!/take over|paused|keyboard|paste/i.test(cardText), `${cfg.name}: card has no takeover or paused words`, cardText);
+    const openLink = page.locator('[data-novie-screen-card-open]');
+    check(await openLink.count() === 1, `${cfg.name}: frosted strip Open link present`);
+    check(await openLink.getAttribute('href') === '#/workspace/novie-computer', `${cfg.name}: Open link targets Her screen`);
     const cardOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(cardOverflow <= 1, `${cfg.name}: no horizontal overflow with card`, { cardOverflow });
+    if (SHOT_DIR && cfg.shot) await page.screenshot({ path: path.join(SHOT_DIR, `${cfg.shot}-shown.png`), fullPage: false });
 
-    // 3. Door takes card back -> card, canvas, and any still are completely gone.
+    // 3. Door takes card back -> card, canvas, frosted strip, and any still are completely gone.
     await door(base, { screenCard: null });
     await page.locator('[data-novie-screen-card]').waitFor({ state: 'detached', timeout: 8000 });
-    check(await page.locator('[data-novie-screen-card] canvas, [data-still]').count() === 0, `${cfg.name}: no canvas or still after card goes`);
+    check(await page.locator('[data-novie-screen-card] canvas, [data-novie-screen-card-open], [data-still]').count() === 0, `${cfg.name}: no canvas, strip, or still after card goes`);
+    if (SHOT_DIR && cfg.shot) {
+      await page.waitForTimeout(150);
+      await page.screenshot({ path: path.join(SHOT_DIR, `${cfg.shot}-gone.png`), fullPage: false });
+    }
 
     // 4. Her place: memory_percent absent draws nothing; present draws meter; German 200% fits.
     await page.goto(`${base}/ui-next.html#/workspace/novies-place`, { waitUntil: 'domcontentloaded' });
@@ -147,8 +159,10 @@ async function runSize(browser, cfg) {
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
-    await runSize(browser, { name: 'desktop-dark', width: 1280, height: 720, scheme: 'dark', reduced: false });
-    await runSize(browser, { name: 'phone-390-light', width: 390, height: 844, scheme: 'light', phone: true, reduced: true });
+    await runSize(browser, { name: 'desktop-1440-dark', width: 1440, height: 900, scheme: 'dark', reduced: false, shot: 'screen-card-1440-dark' });
+    await runSize(browser, { name: 'phone-390-dark', width: 390, height: 844, scheme: 'dark', phone: true, reduced: false, shot: 'screen-card-390-dark' });
+    await runSize(browser, { name: 'phone-390-light', width: 390, height: 844, scheme: 'light', phone: true, reduced: true, shot: 'screen-card-390-light' });
+    await runSize(browser, { name: 'phone-320-dark', width: 320, height: 568, scheme: 'dark', phone: true, reduced: false, shot: 'screen-card-320-dark' });
     await runSize(browser, { name: 'phone-320-de-200', width: 320, height: 568, scheme: 'light', phone: true, reduced: true, locale: 'de-DE', fontScale: 2 });
   } finally {
     await browser.close();

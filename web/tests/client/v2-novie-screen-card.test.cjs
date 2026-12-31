@@ -146,6 +146,21 @@ test('NovieScreenCard is absent when off, view-only when on, wipes canvas and st
     await new Promise((r) => setTimeout(r, 250));
     assert.equal(views.length, 3, 'must not auto-reconnect after hide');
     Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: 'visible' });
+
+    // On /next quiet talk (openHref set): shows concept frosted strip ("Her screen · Live · Open") linking to Her screen
+    // only while a real picture exists, and disappears completely on close with zero reason.
+    await d.mount(d.React.createElement(NovieScreenCard, { shown: false, openHref: '#/workspace/novie-computer', tools }));
+    await d.mount(d.React.createElement(NovieScreenCard, { shown: true, openHref: '#/workspace/novie-computer', tools }));
+    await d.waitFor(() => views.length === 4, { what: 'fourth card viewer', timeout: 3000 });
+    await d.waitFor(() => d.q('[data-novie-screen-card-open]') !== null, { what: 'frosted strip link', timeout: 3000 });
+    const openLink = d.q('[data-novie-screen-card-open]');
+    assert.equal(openLink.getAttribute('href'), '#/workspace/novie-computer');
+    assert.match(openLink.textContent, /Her screen.*Live.*Open/s);
+    assert.ok(d.q('[data-novie-screen-card]').classList.contains('nx-shot'));
+    assert.ok(openLink.classList.contains('nx-shot-cap'));
+    await d.act(() => views[3].line.shut(1000));
+    assert.equal(d.q('[data-novie-screen-card]'), null);
+    assert.equal(d.q('[data-novie-screen-card-open]'), null);
   });
 });
 
