@@ -506,8 +506,10 @@ export class NoeviaDots {
     // What is worked at goes on at full pace. On the next face: 60 s full drift, then 5 min slow drift (~8-10 fps), then rest still (0 frames) until touch/change.
     const works = active || this.taskList.some((k) => k.state === 'working' && k.crew.length > 0), rests = this.concept && !works && this.drift <= 0, idle = rests && this.idleLeft > 0 && !this.reduced && !this.still, stopped = rests && this.idleLeft <= 0, live = active || (!this.reduced && !this.still && (lights || idle) && !stopped);
     const skyTarget = idle ? MOTION.idleFps : this.concept && !this.skySlow ? MOTION.calmFps : MOTION.skyFps;
-    const quietFpsTol = this.picture.planet && !lights && !this.waves.length && !this.finger ? 1 : 4;
-    if (calm && this.last && gap < 1000 / (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps) - quietFpsTol) { this.raf = requestAnimationFrame(this.frame); return; }
+    const quietTurn = active && this.picture.planet === true && !lights && !this.waves.length && !this.going.length && !this.star && !this.finger && this.hurry <= 0 && this.fade >= 1;
+    const targetFps = quietTurn ? (this.W <= 820 ? MOTION.skyFps : 24) : (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps);
+    const quietFpsTol = quietTurn ? 1 : 4;
+    if (calm && this.last && gap < 1000 / targetFps - quietFpsTol) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
     if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; this.pace(gap); }

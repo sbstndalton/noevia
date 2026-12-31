@@ -2,6 +2,7 @@
 // Quiet state shows the living Saturn (never the flat grey half sun). While a model streams,
 // real running tool calls drive the scene (look/read/code/weigh), falling back to write.
 import { createContext, useState, type ReactNode } from 'react';
+import { useHer } from '../../data/novie-mood';
 import { useBehindHer } from '../../lib/dots/shown';
 import type { SceneName } from '../../lib/dots/pictures';
 import type { ToolCallView } from '../../../shared/types';
@@ -40,12 +41,13 @@ export function chatToolScene(
 }
 
 export function NextChatGround({ children }: { children: ReactNode }) {
+  const herState = useHer();
   const her = useBehindHer();
   const [sky, setSky] = useState<ChatSkyState>({ writing: false, picture: null });
   const quietPic: SceneName = her.picture === 'rest' ? 'planet' : her.picture;
   const activePic: SceneName = sky.writing ? (sky.picture ?? 'write') : quietPic;
-  // Honor c64a374ae: Saturn stands still while she asks, checks, or is locked (her.works === false).
-  const activeWorks = sky.writing ? true : (!her.between && her.works);
+  // Novie's lock is hers, not Chat's: in a new or quiet model chat Saturn turns like the quiet talk (still only while an approval waits or under reduced motion).
+  const activeWorks = sky.writing ? true : (herState.asks ? false : activePic === 'planet' ? true : (!her.between && her.works));
   const activeCalm = sky.writing ? false : !!her.between;
   return (
     <div className="nxm-ground" data-next-chat-ground="" data-chat-sky={activePic}>
