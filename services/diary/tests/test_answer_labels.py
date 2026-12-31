@@ -69,3 +69,18 @@ def test_the_parser_of_the_other_half_may_say_that_it_is_hers_and_nothing_else(m
     else:
         [entry] = corpus_parse._frame(raw).days[0].subsections[0].exchanges
         assert (entry.me, entry.claude, entry.by) == ("a", "b", by)
+
+
+@pytest.mark.parametrize("above, below", [("Novie", "Assistant"), ("Novie", "Novie"), ("Assistant", "Novie")])
+def test_two_notes_without_a_mark_between_are_refused_with_her_label(above, below):
+    xid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    text = f"**Me:** earlier\n\n**{above}:** first note\n\nleftover words\n\n**{below}:** second note\n\n<!-- xid:{xid} -->\n"
+    assert fmt.exchange_text(text, xid) is None
+    assert fmt.replace_exchange_text(text, xid, "new", "note") is None
+
+
+def test_her_unescaped_label_directly_under_words_still_allows_editing():
+    xid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    text = f"**Me:** words\n**Novie:** quoted\n\n**Assistant:** note\n\n<!-- xid:{xid} -->\n"
+    assert fmt.exchange_text(text, xid) is not None
+    assert fmt.replace_exchange_text(text, xid, "new", "note") == f"**Me:** new\n\n**Assistant:** note\n\n<!-- xid:{xid} -->\n"

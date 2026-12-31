@@ -372,7 +372,9 @@ fn exchange_bounds<'a>(text: &'a str, xid: &str) -> Option<(Vec<&'a str>, usize,
         // One exchange has one note, an empty line before its label. Two of them are two exchanges,
         // the upper one without a mark. Labels inside saved words are escaped; in an entry from
         // before that, one right under a line of words is still taken for words.
-        let label = (line.starts_with("**Assistant:**") || line.starts_with("**Claude:**"))
+        let label = ["**Assistant:**", "**Claude:**", "**Novie:**"]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
             && index
                 .checked_sub(1)
                 .and_then(|above| lines.get(above))

@@ -291,7 +291,7 @@ def _exchange_bounds(text: str, xid: str):
         # One exchange has one note, an empty line before its label. Two of them are two exchanges,
         # the upper one without a mark. Labels inside saved words are escaped; in an entry from
         # before that, one right under a line of words is still taken for words.
-        notes += bool(i and ASSISTANT_RE.match(lines[i]) and not lines[i - 1].strip())
+        notes += bool(i and (ASSISTANT_RE.match(lines[i]) or NOVIE_RE.match(lines[i])) and not lines[i - 1].strip())
         if notes > 1:
             return None
         if me_re.match(lines[i]):
