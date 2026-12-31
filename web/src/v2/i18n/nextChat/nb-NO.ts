@@ -24,4 +24,12 @@ export const NB_NO_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.notYet": "Ikke ennå",
   "nextChat.findOut": "Finn du det ut",
   "nextChat.acts": "Hva du kan gjøre med denne meldingen",
+  "nextChat.offer.from": "Noevia · Ikke fra Novie",
+  "nextChat.offer.title": "Skal jeg lage en oppgave av dette?",
+  "nextChat.offer.who": "Hvem:",
+  "nextChat.offer.get": "Du får:",
+  "nextChat.offer.start": "Start",
+  "nextChat.offer.justTalking": "Bare snakker",
+  "nextChat.offer.who.novie": "Novie",
+  "nextChat.offer.get.task": "Et svar i Oppgaver",
 };

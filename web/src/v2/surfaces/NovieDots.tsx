@@ -7,6 +7,7 @@ import { isNext } from '../front';
 import { collectGlass } from '../lib/dots/glass';
 import { freeTop, pictureHeight, sky as skyHeight, start as wordStart } from '../lib/dots/room';
 import { useTaskLights } from '../lib/dots/task-lights';
+import { useDrawnPicture } from '../lib/dots/draw-hook';
 import { useShown } from '../lib/dots/shown';
 import { pictureOf, type Behind } from '../lib/dots/steps';
 import { measure, Words } from '../lib/dots/words';
@@ -30,6 +31,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
   const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure(), tasks: lights }), told = useRef<Behind['picture']>('rest');
   if (now) told.current = now.picture;
   const shown = useShown(now ?? { picture: told.current, works: false });
+  const drawn = useDrawnPicture(state, tab, asks);
   const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), went = useRef(-Infinity), stands = useRef(false);
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
@@ -153,5 +155,5 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
-  return <MovingBackground ref={it} picture={shown.picture} works={shown.works} calm={!!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} done={nextFace ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
+  return <MovingBackground ref={it} picture={drawn ?? shown.picture} works={drawn ? !!drawn.move : shown.works} calm={drawn ? false : !!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} done={nextFace ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
 }

@@ -921,6 +921,7 @@ jobs:
           docker run --rm -e DAV_PARSE_WASM_REQUIRED=1 -v "$RUNNER_TEMP/app:/app" \
             -v "$PWD/rs/contracts/features/catalog.json:/rs/contracts/features/catalog.json:ro" \
             -v "$PWD/rs/contracts/project-memory/together.v1.json:/rs/contracts/project-memory/together.v1.json:ro" \
+            -v "$PWD/rs/contracts/novie-door/tasks-79-sample.json:/rs/contracts/novie-door/tasks-79-sample.json:ro" \
             -v "$PWD/rs/crates/server-projects/src/config.rs:/rs/crates/server-projects/src/config.rs:ro" \
             -v "$PWD/THIRD_PARTY_NOTICES.md:/THIRD_PARTY_NOTICES.md:ro" \
             -w /app "$NODE_IMAGE" sh -c "$run" 2>&1 | tee "$RUNNER_TEMP/shard.log"

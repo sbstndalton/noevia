@@ -28,7 +28,7 @@ export const IT_IT_NEXT: Record<NextKey, string> = {
   "next.her.working": "Al lavoro",
   "next.her.awake": "Qui",
   "next.her.asleep": "Dorme",
-  "next.menu.earlierTalks": "Conversazioni e attività precedenti",
+  "next.menu.earlierTalks": "Chat precedenti",
   "next.step.planning": "Sta pianificando",
   "next.step.memory": "Consulta la sua memoria",
   "next.step.reading": "Sta leggendo",

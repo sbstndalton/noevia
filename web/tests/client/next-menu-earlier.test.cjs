@@ -34,7 +34,7 @@ test('earlier page: loading state shows honest loading copy before workspace ans
   await withDom(server, { role: 'admin', hash: '#/agents/more/earlier', handler }, async (d) => {
     await mountEarlier(d);
     await d.waitFor(() => d.q('[data-next-earlier="loading"]'), { what: 'loading state' });
-    assert.equal(d.q('h1.nx-title')?.textContent, 'Earlier');
+    assert.equal(d.q('h1.nx-title')?.textContent, 'Earlier chats');
     assert.equal(d.q('p.nx-subtitle')?.textContent, 'Your chats with a model.');
     assert.equal(d.q('[data-next-earlier-not-yet]'), null);
     release();

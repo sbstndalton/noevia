@@ -24,4 +24,12 @@ export const SV_SE_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.notYet": "Inte ännu",
   "nextChat.findOut": "Ta reda på det du",
   "nextChat.acts": "Vad du kan göra med det här meddelandet",
+  "nextChat.offer.from": "Noevia · Inte från Novie",
+  "nextChat.offer.title": "Ska jag göra en uppgift av det här?",
+  "nextChat.offer.who": "Vem:",
+  "nextChat.offer.get": "Du får:",
+  "nextChat.offer.start": "Starta",
+  "nextChat.offer.justTalking": "Bara pratar",
+  "nextChat.offer.who.novie": "Novie",
+  "nextChat.offer.get.task": "Ett svar i Uppgifter",
 };
