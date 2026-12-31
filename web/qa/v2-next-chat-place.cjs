@@ -100,15 +100,19 @@ async function inspect(page, phone) {
 async function applyLight(page) {
   await page.emulateMedia({ colorScheme: 'light' });
   await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'light';
+    try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify('light')); } catch { /* none */ }
   });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('[data-next-chat]').waitFor({ timeout: 15000 });
 }
 
 async function applyDark(page) {
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.evaluate(() => {
-    document.documentElement.dataset.theme = 'dark';
+    try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify('dark')); } catch { /* none */ }
   });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.locator('[data-next-chat]').waitFor({ timeout: 15000 });
 }
 
 async function walk(browser, at, phone) {

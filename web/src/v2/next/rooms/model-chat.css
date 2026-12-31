@@ -20,9 +20,31 @@ html[data-front="next"] [data-nav="next"] .top:has(+ .run [data-next-chat]) .nx-
   -webkit-line-clamp: unset;
 }
 
-/* On empty chat, fade ONLY the top 34 px under the header so the sticky glass composer's bottom edge is never faded. */
-html[data-front="next"] [data-nav="next"] main .run [data-next-chat-ground] [data-next-chat] .run-scroll[data-home-docked][data-sky-scroll] {
-  mask-image: linear-gradient(transparent, var(--text) 34px);
+/* Empty chat holds the sticky composer inside the scroller: never mask it. */
+html[data-front="next"] [data-nav="next"] main .run [data-next-chat-ground] [data-next-chat] .run-scroll[data-home-docked] {
+  mask-image: none;
+}
+
+/* Narrow phone (320 px): lower Saturn and tighten greeting/starters so all 3 fit and scroll clear of the box. */
+@media (max-width: 359px) {
+  html[data-front="next"] [data-next-chat-ground] {
+    --start: clamp(96px, 19dvh, 140px);
+    --sky: clamp(140px, 28dvh, 210px);
+  }
+  html[data-front="next"] [data-next-chat] .greet {
+    margin-block: 0 10px;
+  }
+  html[data-front="next"] [data-next-chat] .greet h1 {
+    font-size: 1.625rem;
+  }
+  html[data-front="next"] [data-next-chat] .suggest {
+    gap: 6px;
+    margin-block: 2px 12px;
+  }
+  html[data-front="next"] [data-next-chat] .suggest button {
+    padding: 8px 12px;
+    scroll-margin-block-end: 160px;
+  }
 }
 
 /* ── Empty chat home: large title + 3 glass chips under Saturn, message box matching open chat & bar edges ── */
@@ -415,7 +437,7 @@ html[data-front="next"] [data-next-chat] .nxr-end {
   margin-inline-start: auto;
 }
 
-/* Quiet secondary strip beneath: Tools & model as calm ghost chips (no heavy glass boxes crowding row 1). */
+/* Quiet secondary strip beneath: Tools & model as pure calm text chips (beat tokens.css tinted box-shadow; Send stays the only bold button). */
 html[data-front="next"] [data-next-chat] .nxr-quiet-row {
   display: flex;
   flex-wrap: wrap;
@@ -424,7 +446,7 @@ html[data-front="next"] [data-next-chat] .nxr-quiet-row {
   gap: 4px;
   padding: 0 2px 2px;
 }
-html[data-front="next"] [data-next-chat] .nxr-quiet-row :is(.chip-btn, [data-control="model"] > button) {
+html[data-front="next"][data-front="next"] [data-next-chat] .nxr-composer .nxr-quiet-row :is(.chip-btn, [data-control="model"] > button, [data-control="model"] button) {
   min-height: 36px;
   padding: 0 8px;
   border: 0;
@@ -435,13 +457,13 @@ html[data-front="next"] [data-next-chat] .nxr-quiet-row :is(.chip-btn, [data-con
   font-size: 0.8125rem;
   font-weight: 500;
 }
-html[data-front="next"] [data-next-chat] .nxr-quiet-row :is(.chip-btn, [data-control="model"] > button):hover,
-html[data-front="next"] [data-next-chat] .nxr-quiet-row :is(.chip-btn.on, .chip-btn[aria-pressed="true"]) {
+html[data-front="next"][data-front="next"] [data-next-chat] .nxr-composer .nxr-quiet-row :is(.chip-btn:hover, .chip-btn:focus-visible, .chip-btn[aria-expanded="true"], .chip-btn.on, .chip-btn[aria-pressed="true"], [data-control="model"] > button:hover, [data-control="model"] > button:focus-visible, [data-control="model"] button[aria-expanded="true"]) {
   background: var(--nx-on-pane);
+  box-shadow: none;
   color: var(--text);
 }
 @media (pointer: coarse), (max-width: 767px) {
-  html[data-front="next"] [data-next-chat] .nxr-quiet-row :is(.chip-btn, [data-control="model"] > button) {
+  html[data-front="next"][data-front="next"] [data-next-chat] .nxr-composer .nxr-quiet-row :is(.chip-btn, [data-control="model"] > button, [data-control="model"] button) {
     min-height: var(--tap);
   }
 }

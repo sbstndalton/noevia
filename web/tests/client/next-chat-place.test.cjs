@@ -60,7 +60,8 @@ test('ContextMeter hides below 70% in /next chat when not compactable, shows fro
 
 test('model-chat.css stays scoped to /next and clean of forbidden literals or approval overrides', () => {
   const css = read('src/v2/next/rooms/model-chat.css');
-  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|\boklch\(|!important|backdrop-filter|z-index|position:\s*fixed|transition:\s*all|100vh/);
-  assert.doesNotMatch(css, /\.nv-approval|data-approval="open"/);
-  assert.match(css, /html\[data-front="next"\]/);
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(noComments, /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|\boklch\(|!important|backdrop-filter|z-index|position:\s*fixed|transition:\s*all|100vh/);
+  assert.doesNotMatch(noComments, /\.nv-approval|data-approval="open"/);
+  assert.match(noComments, /html\[data-front="next"\]/);
 });

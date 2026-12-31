@@ -3574,8 +3574,8 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
-  /* In /next's Chat with a model, let the dots run behind the floating glass composer (higher specificity than the line above). */
-  html[data-front="next"] [data-next-chat] :is(.run-foot, .home-box) {
+  /* In /next's Chat with a model, let the dots run behind the floating glass composer (higher specificity than line 3570's (0,4,1)). */
+  html[data-front="next"][data-front="next"] [data-next-chat-ground] [data-next-chat] :is(.run-foot, .home-box) {
     border-color: transparent !important;
     background: none !important;
     box-shadow: none !important;
