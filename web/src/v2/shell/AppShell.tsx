@@ -47,6 +47,8 @@ import { NovieHomeContext, keepHome, lastHome, useAskNovieHome, useNovieHome } f
 import { TASKS_SUB, modeOf, navigation, type NavPlace, type NavWho } from './nav-list';
 import { navLook } from './nav-look';
 import { isNext } from '../front';
+import { frontSwitchDecision, isTasksEnabledOnToday, markFrontHop, readFrontChoice, wasRecentFrontHop } from '../lib/front-switch';
+import { rememberNonSettingsHash } from '../next/side/model';
 import { FILTER_TAG_EVENT } from '../components/ChatLinks';
 import { MORE_SUB, menuPageOf } from '../next/menu/pages';
 import { NextBar, NextSide } from '../next/Frame';
@@ -295,6 +297,27 @@ function Shell() {
   // Settings on a computer is a dialog over the page you came from; on a phone it is a tab, a page like the others. Either way the page before it stays mounted and
   // keeps its own address. Which of the two is settled when Settings opens and holds until it closes, so turning the device does not take down a half-filled form.
   const beneath = useBeneathHash();
+  useEffect(() => { rememberNonSettingsHash(beneath); }, [beneath]);
+  // Honor persisted front choice on `/` without breaking opt-in gating:
+  // - Pre-cutover (`/` = Today): only routes to `/next` once `nextPage` is confirmed on by the server and this account opted in.
+  // - Post-cutover (`/` = Next): routes to `/ui-v2.html` immediately if this account chose "Today's Noevia".
+  useEffect(() => {
+    if (!userId) return;
+    if (!next && !flagsSettled) return;
+    const decision = frontSwitchDecision({
+      pathname: window.location.pathname,
+      hash: window.location.hash,
+      isNextPage: next,
+      nextPageOffered: featureFlags.nextPage === true,
+      choice: readFrontChoice(userId),
+      recentHop: wasRecentFrontHop(),
+      tasksEnabledOnToday: isTasksEnabledOnToday(userId),
+    });
+    if (decision.action === 'navigate') {
+      markFrontHop();
+      window.location.replace(decision.url);
+    }
+  }, [userId, next, flagsSettled, featureFlags.nextPage]);
   const overlaid = surface === 'settings' && !activeApp;
   const settingsTab = useRef(isMobile);
   if (!overlaid) settingsTab.current = isMobile;

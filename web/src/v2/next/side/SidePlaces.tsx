@@ -34,7 +34,8 @@ import { adminKeywords, searchSettingsPages, SETTINGS_ADMIN_ONLY, SETTINGS_GROUP
 import { useIsMobile } from '../../lib/use-mobile';
 import { CodeList } from '../../shell/CodeList';
 import { RECENT_RUNS, useRecentRuns } from '../../shell/agent-recent';
-import { useSubroute, type Surface } from '../../shell/routes';
+import { useHash, useSubroute, type Surface } from '../../shell/routes';
+import { activeRouteForSwitch, isCutoverAtRoot, isTasksEnabledOnToday, recordFrontChoice, todayFrontUrl } from '../../lib/front-switch';
 import { NovieThingsRailRows } from '../../surfaces/NovieThings';
 import { TASKS_SUB } from '../../shell/nav-list';
 import { selectSettingsPage, settingsSlug } from '../../shell/settings-nav';
@@ -43,7 +44,7 @@ import { onDiaryDay, openDiary } from '../diary/open';
 import { requestNewChannel } from '../menu/channels';
 import { NextIcon, type NextIconName } from '../icons';
 import { MORE_SUB, menuPageOf, type MenuPage } from '../menu/pages';
-import { diaryDatesOnly, groupChatsByDay, matchesQuery, taskCountsOf } from './model';
+import { diaryDatesOnly, getSettingsBackHash, groupChatsByDay, matchesQuery, taskCountsOf } from './model';
 import { openTasksTarget, type TasksTarget } from './tasks-nav';
 
 export interface SidePlacesProps {
@@ -593,7 +594,15 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
   const t = useT();
   const isMobile = useIsMobile();
   const slug = useSubroute();
-  const isAdmin = useContext(SessionContext)?.user.role === 'admin';
+  const session = useContext(SessionContext);
+  const userId = session?.user.id ?? '';
+  const isAdmin = session?.user.role === 'admin';
+  const currentHash = useHash();
+  const fromRootCutover = isCutoverAtRoot();
+  const todayHref = todayFrontUrl(activeRouteForSwitch(currentHash, getSettingsBackHash()), {
+    cutoverAtRoot: fromRootCutover,
+    tasksEnabledOnToday: isTasksEnabledOnToday(userId),
+  });
   const mailOn = useFeature('mail').on;
   const switches = useServerSwitches(isAdmin);
   const canSee = (p: SettingsPageName) => (p === 'Mods' ? false : p === 'Mail' ? mailOn : isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(p));
@@ -665,7 +674,17 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
       })}
       <h2 className="nx-cat">{t('next.menu.you')}</h2>
       {matchesQuery(t('next.menu.today'), query, t.locale) && (
-        <a href="/" className="nx-line nx-side-line" data-next-line="today" onClick={onGo}>
+        <a
+          href={todayHref}
+          className="nx-line nx-side-line"
+          data-next-line="today"
+          onClick={(e) => {
+            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+              recordFrontChoice(userId, 'today', { fromRootCutover });
+            }
+            onGo?.();
+          }}
+        >
           <span className="nx-side-lead" aria-hidden="true" />
           <span className="nx-side-label">{t('next.menu.today')}</span>
         </a>
