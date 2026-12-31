@@ -34,22 +34,22 @@ function validateInAppRules({ frameCss, sideCss, frameTsx, sideTsx, shellTsx }) 
   }
 
   // 2. Freed space returned (bar margin, --nx-bar, --bar-bottom, margin-bottom, .nx-tray, .pb-safe).
-  if (!/--nx-bar:\s*0px\s*!important/.test(frameCss)) {
+  if (!/--nx-bar:\s*0px\b/.test(frameCss)) {
     errors.push('strip must reset --nx-bar to 0px');
   }
-  if (!/--bar-bottom:\s*0px\s*!important/.test(frameCss)) {
+  if (!/--bar-bottom:\s*0px\b/.test(frameCss)) {
     errors.push('strip must reset --bar-bottom to 0px');
   }
-  if (!/margin-bottom:\s*0\s*!important/.test(frameCss)) {
+  if (!/margin-bottom:\s*0\s*;/.test(frameCss)) {
     errors.push('strip must reset margin-bottom to 0');
   }
-  if (!/margin:\s*0\s*!important/.test(frameCss)) {
+  if (!/margin:\s*0\s*;/.test(frameCss)) {
     errors.push('strip must reset hidden bar margin to 0 so ResizeObserver measures 0');
   }
   if (!/\[data-noevia-app-bar="strip"\]\s+\.nx-tray\s*\{[^}]*bottom:\s*10px/.test(frameCss)) {
     errors.push('strip must reclaim safe-area bottom gap on .nx-tray');
   }
-  if (!/\[data-noevia-app-bar="strip"\]\s+\.pb-safe\s*\{[^}]*padding-bottom:\s*0\s*!important/.test(frameCss)) {
+  if (!/\[data-noevia-app-bar="strip"\]\s+\.pb-safe\s*\{[^}]*padding-bottom:\s*0/.test(frameCss)) {
     errors.push('strip must reclaim safe-area bottom padding on .pb-safe');
   }
 
@@ -77,8 +77,9 @@ function validateInAppRules({ frameCss, sideCss, frameTsx, sideTsx, shellTsx }) 
     errors.push('side.css must not hide anything inside the phone sheet .nx-menu-panel');
   }
 
-  // 5. Never key off NoeviaApp/1 UA alone in CSS or components.
-  for (const [label, src] of [['frame.css', frameCss], ['side.css', sideCss], ['Frame.tsx', frameTsx], ['NextSideBar.tsx', sideTsx], ['AppShell.tsx', shellTsx]]) {
+  // 5. Never key off NoeviaApp/1 UA alone in CSS or components (ignore CSS comments).
+  const stripComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const [label, src] of [['frame.css', stripComments(frameCss)], ['side.css', stripComments(sideCss)], ['Frame.tsx', frameTsx], ['NextSideBar.tsx', sideTsx], ['AppShell.tsx', shellTsx]]) {
     if (/NoeviaApp/.test(src)) {
       errors.push(`${label} must not key bar hiding off NoeviaApp UA`);
     }
@@ -114,7 +115,7 @@ test('planted faults are each caught by the contract validator', () => {
   assert.ok(validateInAppRules(faultB).some((e) => e.includes('NoeviaApp UA')));
 
   // Fault C: missing --bar-bottom: 0px reset
-  const faultC = { ...base, frameCss: base.frameCss.replace(/--bar-bottom:\s*0px\s*!important/g, '--bar-bottom: 71px') };
+  const faultC = { ...base, frameCss: base.frameCss.replace(/--bar-bottom:\s*0px/g, '--bar-bottom: 71px') };
   assert.ok(validateInAppRules(faultC).some((e) => e.includes('--bar-bottom')));
 
   // Fault D: hiding .nx-side-places only under side (breaks 820 px tablet under strip)
@@ -180,6 +181,7 @@ test('shouldPollWhileHidden keeps the Tasks count fresh once a minute only insid
     platform: 'node',
     format: 'cjs',
     external: ['react'],
+    loader: { '.css': 'empty' },
     write: false,
   });
   const mod = { exports: {} };

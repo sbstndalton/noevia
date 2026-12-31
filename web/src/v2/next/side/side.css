@@ -69,7 +69,7 @@ html[data-front="next"] .nx-bar.nx-side[data-next-side] {
 }
 
 /* Inside our Mac app (look only, set by the window once its own bar has answered).
- * Never keyed off NoeviaApp/1 alone, so if no bar answers or it crashes, our row comes right back.
+ * Never keyed off the user-agent mark alone, so if no bar answers or it crashes, our row comes right back.
  * Under "strip" (e.g. 768-899 px tablet), hide only the duplicate 5-place row; keep the brand row.
  * Under "side" (>= 900 px), the app's 246 x 116 px head lies on the top left: hide both the brand
  * row and the 5-place row, and leave 116 px free at the top for the rest of the side list below it. */

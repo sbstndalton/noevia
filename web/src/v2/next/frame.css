@@ -139,21 +139,21 @@ html[data-front="next"][data-motion="reduce"] [data-nav="next"] .nv-route-in { a
  * Keep Hers ([data-hers]: Back, Made, Chat, Tasks, Screen) unless the window also sets data-noevia-app-bar-hers. */
 html[data-front="next"][data-noevia-app-bar="strip"] .nx-bar[data-next-bar]:not([data-hers]),
 html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] .nx-bar[data-next-bar][data-hers] {
-  display: none !important;
-  margin: 0 !important;
+  display: none;
+  margin: 0;
 }
-html[data-front="next"][data-noevia-app-bar="strip"] .phone-page:has(> .nx-bar[data-next-bar]:not([data-hers])),
-html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] .phone-page:has(> .nx-bar[data-next-bar][data-hers]) {
-  --nx-bar: 0px !important;
+html[data-front="next"][data-noevia-app-bar="strip"] [data-nav="next"] .phone-page:has(> .nx-bar[data-next-bar]:not([data-hers])),
+html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] [data-nav="next"] .phone-page:has(> .nx-bar[data-next-bar][data-hers]) {
+  --nx-bar: 0px;
 }
-html[data-front="next"][data-noevia-app-bar="strip"] .phone-page:has(> .nx-bar[data-next-bar]:not([data-hers])) main .run,
-html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] .phone-page:has(> .nx-bar[data-next-bar][data-hers]) main .run {
-  --bar-bottom: 0px !important;
-  margin-bottom: 0 !important;
+html[data-front="next"][data-noevia-app-bar="strip"] [data-nav="next"] .phone-page:has(> .nx-bar[data-next-bar]:not([data-hers])) main .run,
+html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] [data-nav="next"] .phone-page:has(> .nx-bar[data-next-bar][data-hers]) main .run {
+  --bar-bottom: 0px;
+  margin-bottom: 0;
 }
 html[data-front="next"][data-noevia-app-bar="strip"] .nx-tray {
   bottom: 10px;
 }
 html[data-front="next"][data-noevia-app-bar="strip"] .pb-safe {
-  padding-bottom: 0 !important;
+  padding-bottom: 0;
 }

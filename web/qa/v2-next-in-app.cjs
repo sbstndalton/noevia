@@ -53,9 +53,16 @@ async function waitUp(base) {
   throw new Error('stub did not start');
 }
 
+async function loginStub(ctx, base) {
+  const res = await ctx.request.post(`${base}/api/auth/login/password`, {
+    data: { username: 'qa-v2', password: 'qa-v2-password' },
+  });
+  if (!res.ok()) throw new Error(`stub login failed: ${res.status()}`);
+}
+
 async function waitReady(page, selector) {
-  await page.waitForSelector(selector, { state: 'attached', timeout: 15000 });
-  await page.waitForTimeout(250);
+  await page.waitForSelector(selector, { state: 'attached', timeout: 20000 });
+  await page.waitForTimeout(300);
 }
 
 async function inspect(page) {
@@ -115,9 +122,12 @@ async function main() {
     {
       const ctx = await browser.newContext({
         viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
         deviceScaleFactor: 2,
         userAgent: 'Mozilla/5.0 (iPhone) NoeviaApp/1',
       });
+      await loginStub(ctx, base);
       const page = await ctx.newPage();
       attach(page);
       await page.goto(`${base}/next#/chat`);
@@ -154,7 +164,8 @@ async function main() {
 
     // --- 2. Phone 390 x 844: Hers (#/agents) ---
     {
-      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+      const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      await loginStub(ctx, base);
       const page = await ctx.newPage();
       attach(page);
       await page.goto(`${base}/next#/agents`);
@@ -177,6 +188,7 @@ async function main() {
     // --- 3. Tablet 820 x 1180: Side bar under strip ---
     {
       const ctx = await browser.newContext({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2 });
+      await loginStub(ctx, base);
       const page = await ctx.newPage();
       attach(page);
       await page.goto(`${base}/next#/chat`);
@@ -198,6 +210,7 @@ async function main() {
     // --- 4. Desktop 1440 x 900: Side bar under side ---
     {
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+      await loginStub(ctx, base);
       const page = await ctx.newPage();
       attach(page);
       await page.goto(`${base}/next#/chat`);
