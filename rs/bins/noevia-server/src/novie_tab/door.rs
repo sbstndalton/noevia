@@ -1066,6 +1066,9 @@ pub enum Event {
         /// How full her two memory notes are (integer 0..=100). Absent when it can't be told.
         #[serde(default, deserialize_with = "if_memory_percent")]
         memory_percent: Option<u8>,
+        /// Whether the door says the screen may be shown right now. Absent or unreadable is treated as closed.
+        #[serde(default, deserialize_with = "if_good")]
+        screen_open: Option<bool>,
     },
     /// A new device asks to open her. Only this answer holds the number.
     KeyAsked {

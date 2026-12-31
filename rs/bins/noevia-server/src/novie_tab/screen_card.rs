@@ -6,8 +6,9 @@
 //! keys, pointer, and clipboard from the page via `screen_view::show_card`. Every refusal is an empty `404`; every
 //! ending closes with normal code `1000` and an empty reason. Zero log lines, times, or counts are kept or printed.
 
-use super::door::{self, Ask, Event, Pass, ScreenCard};
-use super::{is_uuid, only, pass_of, tasks, Him, Settings};
+use super::door::{Event, Pass, ScreenCard};
+use super::door_check;
+use super::{is_uuid, pass_of, tasks, Him, Settings};
 use crate::{egress, novie_screen, workspace_proxy, App};
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Request, Response, StatusCode};
@@ -24,10 +25,10 @@ pub const PATH: &str = "/screen-card";
 /// Capability name the door includes in `own_has` when task-scoped screen cards are supported.
 pub const OWN_HAS: &str = "screen_card";
 
-/// How often an open card re-asks the door (twice per second so each check stays well within 1 s).
-pub const POLL_EVERY: Duration = Duration::from_millis(500);
+/// How often an open card re-asks the door (shared with `door_check`).
+pub const POLL_EVERY: Duration = door_check::POLL_EVERY;
 /// Hard deadline for a single door check and for the gap since the last confirmed `shown: true`.
-pub const LATE_AFTER: Duration = Duration::from_millis(1000);
+pub const LATE_AFTER: Duration = door_check::LATE_AFTER;
 
 const MAX_VIEWERS: usize = 3;
 const CONNECT_SIGN_IN: Duration = Duration::from_secs(10);
@@ -123,11 +124,7 @@ pub(super) async fn check_shown(
         Some(own) => json!({"pass": pass.secret(), "own": own}),
         None => json!({"pass": pass.secret()}),
     };
-    let ask = Ask::new("status", fields);
-    let Ok(events) = door::once_within(settings, ask, wait).await else {
-        return false;
-    };
-    let Ok(event) = only(events) else {
+    let Some(event) = door_check::ask_state(settings, fields, wait).await else {
         return false;
     };
     state_allows_card(event, own.is_some())

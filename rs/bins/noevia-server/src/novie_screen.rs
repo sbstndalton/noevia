@@ -276,6 +276,27 @@ pub fn serve(app: &Arc<App>, asks: Asks, creds: Creds, mut req: Request<Body>) -
 
 pub(crate) type Page = screen_view::PageSocket<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>;
 
+/// Whether the door says the screen may be shown right now. Missing door settings or any failure is `false`.
+pub(crate) async fn door_allows(app: &App) -> bool {
+    let Some(tab) = app.config.novie_tab.as_ref() else {
+        return false;
+    };
+    crate::novie_tab::door_check::screen_open(tab, crate::novie_tab::door_check::LATE_AFTER).await
+}
+
+/// Completes as soon as the door stops saying the screen may be shown (false, missing, late, or unreachable).
+pub(crate) async fn until_door_closes(app: &App) {
+    let Some(tab) = app.config.novie_tab.as_ref() else {
+        return;
+    };
+    crate::novie_tab::door_check::until_closed(
+        crate::novie_tab::door_check::POLL_EVERY,
+        crate::novie_tab::door_check::LATE_AFTER,
+        |wait| crate::novie_tab::door_check::screen_open(tab, wait),
+    )
+    .await;
+}
+
 async fn watch(app: &Arc<App>, creds: &Creds, page: Page) -> Why {
     let Some(settings) = app.config.novie_screen.as_ref() else {
         return Why::Ended;
@@ -284,20 +305,34 @@ async fn watch(app: &Arc<App>, creds: &Creds, page: Page) -> Why {
         screen_view::turn_away(page, Why::TooMany).await;
         return Why::TooMany;
     };
-    let screen = match timeout(SIGN_IN, sign_in(settings)).await {
-        Ok(Ok(screen)) => screen,
-        Ok(Err(why)) => {
-            screen_view::turn_away(page, why).await;
-            return why;
+    if !door_allows(app).await {
+        screen_view::turn_away(page, Why::ScreenClosed).await;
+        return Why::ScreenClosed;
+    }
+    let screen = tokio::select! {
+        biased;
+        () = until_door_closes(app) => {
+            screen_view::turn_away(page, Why::ScreenClosed).await;
+            return Why::ScreenClosed;
         }
-        Err(_) => {
-            screen_view::turn_away(page, Why::Unreachable).await;
-            return Why::Unreachable;
+        got = timeout(SIGN_IN, sign_in(settings)) => match got {
+            Ok(Ok(screen)) => screen,
+            Ok(Err(why)) => {
+                screen_view::turn_away(page, why).await;
+                return why;
+            }
+            Err(_) => {
+                screen_view::turn_away(page, Why::Unreachable).await;
+                return Why::Unreachable;
+            }
         }
     };
     let until_over = async {
-        settings.until_over(app, creds).await;
-        Why::Ended
+        tokio::select! {
+            biased;
+            () = until_door_closes(app) => Why::ScreenClosed,
+            () = settings.until_over(app, creds) => Why::Ended,
+        }
     };
     screen_view::show(screen, page, Pace::default(), until_over).await
 }

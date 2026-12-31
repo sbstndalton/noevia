@@ -113,6 +113,7 @@ export function watchScreenCard(
     const s = socket;
     viewer = null;
     socket = null;
+    wipeCanvases(target);
     if (v && !shut) {
       try { v.disconnect(); } catch { /* ignore */ }
     }

@@ -19,6 +19,7 @@ use futures_util::{SinkExt, StreamExt};
 use screen_hand::wire::{to_sign, FromHand, Reader, ToHand, Wire};
 use screen_view::Why;
 use server_auth::Creds;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -62,13 +63,27 @@ async fn attempt(app: &Arc<App>, creds: &Creds, page: &mut Page) -> &'static str
     if locked().await {
         return DIARY;
     }
-    let line = match settings.reach(hand.at).await {
-        Ok(line) => line,
-        Err(Why::Refused) => return NOT_HER,
-        Err(_) => return UNREACHABLE,
+    if !crate::novie_screen::door_allows(app).await {
+        return UNREACHABLE;
+    }
+    let line = tokio::select! {
+        biased;
+        () = crate::novie_screen::until_door_closes(app) => return UNREACHABLE,
+        got = settings.reach(hand.at) => match got {
+            Ok(line) => line,
+            Err(Why::Refused) => return NOT_HER,
+            Err(_) => return UNREACHABLE,
+        }
     };
+    let screen_ok = Arc::new(AtomicBool::new(true));
+    let gate_ok = Arc::clone(&screen_ok);
     tokio::select! {
-        word = both_ways(line, page) => word,
+        biased;
+        () = async {
+            crate::novie_screen::until_door_closes(app).await;
+            gate_ok.store(false, Ordering::Release);
+        } => LINE_LOST,
+        word = both_ways(line, page, screen_ok) => word,
         () = settings.until_over(app, creds) => ENDED,
     }
 }
@@ -78,7 +93,7 @@ async fn locked() -> bool {
     egress::check_external_egress_allowed_async().await.is_err()
 }
 
-async fn both_ways(line: Inside, page: &mut Page) -> &'static str {
+async fn both_ways(line: Inside, page: &mut Page, screen_ok: Arc<AtomicBool>) -> &'static str {
     let (mut from_hand, mut to_hand) = tokio::io::split(line);
     let mut reader = Reader::<FromHand>::default();
     let mut piece = [0u8; 4096];
@@ -96,6 +111,9 @@ async fn both_ways(line: Inside, page: &mut Page) -> &'static str {
                 };
                 if locked().await {
                     return DIARY;
+                }
+                if !screen_ok.load(Ordering::Acquire) {
+                    return LINE_LOST;
                 }
                 let bytes = zeroize::Zeroizing::new(message.bytes());
                 let sent = async {
