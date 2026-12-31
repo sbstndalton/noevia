@@ -1,4 +1,3 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '../../components/ui/button';
 import { shiftDay } from '../../../shared/diary-data';
 import { useSharingHidden } from '../../data/diary-sharing';
@@ -15,15 +14,15 @@ export type DiaryPlace = 'talk' | 'calendar' | 'list' | 'day' | 'files' | 'shari
 const FILES: readonly DiaryPlace[] = ['files', 'sharing', 'extras'];
 const at = (day: string) => new Date(`${day}T12:00:00`);
 
-/** On top of the Diary, on every page of it: the day before, the day after, calendar, list, search, files. The same handlers as today's Diary; nothing here reads or keeps a word of his. */
-export function DiaryTop({ place, day, today, talks, onDay, onBack, onCalendar, onList, onSearch }: {
+/** On top of the Diary, on every page of it: the day before, the day after, calendar, files, search. The same handlers as today's Diary; nothing here reads or keeps a word of his. */
+export function DiaryTop({ place, day, today, talks, onDay, onBack, onCalendar, onSearch }: {
   place: DiaryPlace; day: string; today: string;
   /** The Diary is a conversation. Without it (an older Diary service) the calendar is its first page. */
   talks: boolean;
   onDay: (day: string) => void;
   /** From the day's page to its talk, as it was. */
   onBack: () => void;
-  onCalendar: () => void; onList: () => void; onSearch: () => void;
+  onCalendar: () => void; onSearch: () => void;
 }) {
   const t = useT();
   const hidden = useSharingHidden();
@@ -40,17 +39,16 @@ export function DiaryTop({ place, day, today, talks, onDay, onBack, onCalendar, 
       <h1 className="nx-title nd-title" data-diary-heading={place}>{title}</h1>
       {place === 'talk' && day === today && <p className="nd-date">{formatLongDay(at(day), false, t.locale)}</p>}
       <p className="nx-subtitle">{t('nextDiary.private')}</p>
-      {place === 'talk' ? <nav className="nx-actions" aria-label={t('diary.talk.days')}>
-        <Button className="nx-btn" data-day-before="" disabled={day <= '0001-01-01'} onClick={() => onDay(shiftDay(day, -1))}><ChevronLeft /> {name(shiftDay(day, -1))}</Button>
-        {day < today && <Button className="nx-btn" data-day-after="" onClick={() => onDay(shiftDay(day, 1))}>{name(shiftDay(day, 1))} <ChevronRight /></Button>}
-      </nav> : (talks || inFiles) && <div className="nx-actions">
-        <Button className="nx-btn" data-back-talk="" onClick={then(place === 'day' ? onBack : () => { if (talks) onDay(today); })}><ChevronLeft /> {t(place === 'day' ? 'diary.talk.back' : 'nextDiary.today')}</Button>
-      </div>}
+      {/* One row, as wide as a phone. The list stands beside the calendar on their own page (Diary.tsx). */}
       <nav className="nx-actions" aria-label={t('nextDiary.parts')}>
+        {place === 'talk' ? <>
+          <Button className="nx-btn" data-day-before="" disabled={day <= '0001-01-01'} onClick={() => onDay(shiftDay(day, -1))}>{name(shiftDay(day, -1))}</Button>
+          {day < today && <Button className="nx-btn" data-day-after="" onClick={() => onDay(shiftDay(day, 1))}>{name(shiftDay(day, 1))}</Button>}
+        </> : place === 'day' ? <Button className="nx-btn" data-back-talk="" onClick={onBack}>{t('diary.talk.back')}</Button>
+          : (talks || inFiles) && <Button className="nx-btn" data-back-talk="" aria-label={t('nextDiary.today')} onClick={then(() => { if (talks) onDay(today); })}>{t('diary.cal.today')}</Button>}
         <Button className="nx-btn" data-diary-calendar="" aria-current={place === 'calendar' ? 'page' : undefined} onClick={then(onCalendar)}>{t('diary.cal.calendar')}</Button>
-        <Button className="nx-btn" data-journal-list="" aria-current={place === 'list' ? 'page' : undefined} onClick={then(onList)}>{t('diary.cal.list')}</Button>
         <Button className="nx-btn" data-diary-files="" aria-current={place === 'files' ? 'page' : undefined} onClick={() => goPath('diary', 'files')}>{t('diary.tab.files')}</Button>
-        <Button className="nx-btn" data-diary-find="" onClick={then(onSearch)}>{t('nextDiary.search')}</Button>
+        <Button className="nx-btn nx-btn-quiet" data-diary-find="" onClick={then(onSearch)}>{t('nextDiary.search')}</Button>
       </nav>
       {inFiles && (
         <nav className="nx-actions" aria-label={t('nextDiary.files')} data-diary-files-more="">

@@ -24,7 +24,7 @@ function madeUp(more = {}) {
       asked.push({ step, body });
       const ok = (v) => (v instanceof Response ? v : new Response(JSON.stringify(v), { status: 200 }));
       if (she.down) throw new TypeError('Failed to fetch');
-      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null, ...(she.keys ? { keys: she.keys } : {}), password: { set: she.set }, with: 'passkey', session: 's_me', signins: 0 } : { unlocked: false });
+      if (p === '/status') return ok(she.unlocked ? { unlocked: true, until: soon(), novie: 'awake', wakes: null, runs: [], waiting: [], approval: null, ...(she.keys ? { keys: she.keys } : {}), ...(she.can ? { password: { set: she.set }, with: 'passkey', session: 's_me', signins: 0 } : {}) } : { unlocked: false });
       if (p.startsWith('/history')) return ok({ messages: [], older: null });
       if (step === '/unlock begin') return ok({ challenge_id: 'c_0', options: {} });
       if (step === '/unlock answer') { she.unlocked = true; return ok({ until: soon() }); }
@@ -33,6 +33,7 @@ function madeUp(more = {}) {
       if (step === '/password open') { she.unlocked = true; return ok({ until: soon(), with: 'password' }); }
       if (step === '/sessions list') return ok({ list: she.list });
       if (step === '/sessions close') { she.list = she.list.filter((s) => s.session !== body.session); return ok({ list: she.list }); }
+      if (step === '/sessions not_me') { she.list = she.list.filter((s) => s.session !== body.session); she.set = false; return ok({ list: she.list }); }
       return refuse('not_found');
     },
     touch: async (options, phone) => { touches.push(phone === true); if (she.noTouch) throw Object.assign(new Error('no'), { name: she.noTouch }); return { id: 'k' }; },
@@ -60,6 +61,10 @@ test('locked, nothing of the page behind is there; the passkey is first, then th
   assert.ok(passkey && phone && password);
   assert.ok(passkey.compareDocumentPosition(phone) & 4 && phone.compareDocumentPosition(password) & 4, 'in this order');
   assert.equal(d.qa('[data-nx-locked] input').length, 0, 'no box before he asks for it');
+  assert.equal(d.q('[data-agent-stop]'), null, 'Stop earlier tasks is not on the locked page');
+  const deny = d.q('[data-novie-first]');
+  assert.ok(deny && /press Deny\./.test(deny.textContent));
+  assert.ok(password.compareDocumentPosition(deny) & 4, 'Deny line stands below the buttons');
   await d.click(passkey);
   await d.waitFor(() => d.q('[data-hers]'), { what: 'the page behind' });
   assert.equal(!!d.q('[data-nx-locked]'), false);
@@ -113,19 +118,78 @@ test('that she can’t be reached is no lock: the page behind says that itself',
   assert.deepEqual([!!d.q('[data-hers]'), !!d.q('[data-nx-locked]')], [true, false]);
 }));
 
-test('what opens her: her keys, the password and what is open, and "Close all others" closes the others', () => withDom(server, {}, async (d) => {
+test('what opens her: three rows in one card; each opens its own page; "Close all others" closes the others; older door hides rows 2 and 3', () => withDom(server, {}, async (d) => {
   const m = madeUp({ unlocked: true }), tab = await mount(d, m, opens(d));
   assert.equal(d.q('[data-nx-opens] h1').textContent, 'What opens her');
+  assert.deepEqual(d.qa('[data-nx-opens-rows] .nx-row-title').map((e) => e.textContent), ['Add a device, or your phone', 'A password where no passkey works', 'What is open now, and close all others']);
+  await d.click(d.q('[data-nx-opens-row="devices"]'));
+  await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'devices view' });
+  assert.equal(d.w.document.activeElement, d.q('[data-nx-opens-back]'), 'focus moves to Back');
   assert.deepEqual(d.qa('[data-novie-keys] .nx-row-title').map((e) => e.textContent), ['Set up on Novie’s machine', 'iPhone']);
+  assert.doesNotMatch(d.q('[data-novie-keys]').textContent, /No day was noted/);
   assert.match(d.q('[data-nx-opens-add]').textContent, /it offers “Add this device”/);
+  await d.click(d.q('[data-nx-opens-back]'));
+  assert.equal(d.w.document.activeElement, d.q('[data-nx-opens-row="devices"]'), 'focus returns to row');
+  await d.click(d.q('[data-nx-opens-row="password"]'));
+  await d.waitFor(() => d.q('[data-novie-password-change]'), { what: 'password view' });
+  await d.click(d.q('[data-nx-opens-back]'));
+  await d.click(d.q('[data-nx-opens-row="open"]'));
   await d.waitFor(() => d.q('[data-novie-sessions="3"]'), { what: 'what is open' });
-  assert.ok(d.q('[data-novie-password-change]'));
   await d.click(d.q('[data-novie-close-others]')); await d.settle(30);
   assert.deepEqual(m.steps('/sessions close').map((b) => b.session), ['s_pc', 's_tab']);
   assert.ok(d.q('[data-novie-sessions="1"]'));
-  // Today's notices ask for the list with `show`: that ends here and opens no window over the page.
+  // Today's notices ask for the list with `show`: that opens "What is open" without a window over it.
   await d.act(async () => { tab.keys.show(); }); await d.settle(20);
-  assert.deepEqual([tab.keys.snapshot().listed, !!d.q('[role="dialog"]')], [false, false]);
+  assert.deepEqual([tab.keys.snapshot().listed, !!d.q('[role="dialog"]'), !!d.q('[data-novie-sessions]')], [false, false, true]);
+  // Older door without passwords: only row 1 is shown; `show()` goes to devices.
+  const oldTab = await mount(d, madeUp({ unlocked: true, can: false }), opens(d));
+  assert.deepEqual(d.qa('[data-nx-opens-rows] .nx-row-title').map((e) => e.textContent), ['Add a device, or your phone']);
+  await d.act(async () => { oldTab.keys.show(); }); await d.settle(20);
+  assert.ok(d.q('[data-novie-keys]'));
+}));
+
+test('a new device notice stands above the rows and on a row’s page; "That wasn’t me" shows the sentence and form here and anew', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ unlocked: true, list: [MINE, session('s_new', { new: true, name: 'Phone, Safari' })] });
+  await mount(d, m, opens(d));
+  await d.waitFor(() => d.q('[data-novie-new-sign-in]'), { what: 'new device notice' });
+  const notice = d.q('[data-novie-new-sign-in]'), rows = d.q('[data-nx-opens-rows]');
+  assert.ok(notice.compareDocumentPosition(rows) & 4, 'notice stands before the rows');
+  await d.click(d.q('[data-nx-opens-row="devices"]'));
+  await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'devices view' });
+  const noticeOnRow = d.q('[data-novie-new-sign-in]'), keysSection = d.q('[data-novie-keys]');
+  assert.ok(noticeOnRow && (noticeOnRow.compareDocumentPosition(keysSection) & 4), 'notice stays above the row page');
+  await d.click(d.q('[data-novie-not-me]'));
+  await d.waitFor(() => d.q('[data-novie-password-said="closed"]'), { what: 'closed sentence on this page' });
+  assert.ok(d.q('[data-novie-password-new]'), 'form is open on this page');
+  // Opened anew after the answer was given on another page (as when coming from Chat after `show()` was already cleared).
+  const n = madeUp({ unlocked: true, list: [MINE, session('s_new', { new: true })] });
+  const other = await mount(d, n, covered(d));
+  await d.act(() => other.password.list());
+  await d.act(() => other.password.notMe('s_new')); await d.settle(20);
+  await d.act(async () => { other.keys.show(false); });
+  await d.mount(await opens(d)(other));
+  await d.waitFor(() => d.q('[data-novie-password-said="closed"]'), { what: 'the sentence on a page opened anew' });
+  assert.ok(d.q('[data-novie-password-new]'), 'form is open on a page opened anew');
+}));
+
+test('Back wipes a typed new password and closes the form', () => withDom(server, {}, async (d) => {
+  const m = madeUp({ unlocked: true });
+  const tab = await mount(d, m, opens(d));
+  await d.click(d.q('[data-nx-opens-row="password"]'));
+  await d.waitFor(() => d.q('[data-novie-password-change]'), { what: 'password view' });
+  await d.click(d.q('[data-novie-password-change]'));
+  await d.waitFor(() => d.q('[data-novie-word="first"]'), { what: 'new password box' });
+  await d.setValue(d.q('[data-novie-word="first"]'), 'unfinished secret');
+  assert.equal(tab.password.typed('first'), 'unfinished secret');
+  await d.click(d.q('[data-nx-opens-back]'));
+  await d.waitFor(() => d.q('[data-nx-opens-rows]'), { what: 'rows again' });
+  assert.equal(tab.password.typed('first'), '');
+  await d.click(d.q('[data-nx-opens-row="password"]'));
+  await d.waitFor(() => d.q('[data-novie-password-change]'), { what: 'form is closed' });
+  assert.equal(d.q('[data-novie-password-new]'), null);
+  await d.click(d.q('[data-novie-password-change]'));
+  await d.waitFor(() => d.q('[data-novie-word="first"]'), { what: 'new password box again' });
+  assert.equal(d.q('[data-novie-word="first"]').value, '');
 }));
 
 test('what opens her, while she is locked or nobody can say it', () => withDom(server, {}, async (d) => {
@@ -134,9 +198,24 @@ test('what opens her, while she is locked or nobody can say it', () => withDom(s
   for (const more of [{ unlocked: true, keys: null }, { down: true }]) {
     const m = madeUp(more); await mount(d, m, opens(d));
     assert.match(d.q('[data-nx-opens-unknown]').textContent, /Can’t tell right now what opens her/);
-    assert.equal(d.qa('[data-novie-keys] li').length, 0);
+    assert.equal(d.qa('[data-nx-opens-rows] button').length, 0);
     Object.assign(m.she, { unlocked: true, down: false, keys: madeUp().she.keys });
     await d.click(d.q('[data-nx-opens-unknown] button'));
-    await d.waitFor(() => d.qa('[data-novie-keys] li').length === 2, { what: 'the keys' });
+    await d.waitFor(() => d.qa('[data-nx-opens-rows] button').length === 3, { what: 'the three rows' });
   }
+}));
+
+test('what opens her leaves room for the sky only when open, not when locked', () => withDom(server, {}, async (d) => {
+  await mount(d, madeUp(), opens(d));
+  assert.equal(d.q('[data-sky-scroll]'), null);
+  assert.equal(d.q('[data-sky-stage]'), null);
+
+  await mount(d, madeUp({ unlocked: true }), opens(d));
+  const scroller = d.q('[data-sky-scroll]');
+  const stage = d.q('[data-sky-stage]');
+  const page = d.q('[data-nx-opens]');
+  assert.ok(scroller && stage && page);
+  assert.equal(scroller.firstElementChild, stage);
+  assert.ok(scroller.contains(page));
+  assert.ok(stage.compareDocumentPosition(page) & 4, 'stage precedes the page heading');
 }));

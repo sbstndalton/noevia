@@ -1,18 +1,22 @@
-//! Files she made and gave him (`GET /api/novie-tab/made`, section 16 of her door's format).
+//! Files she made and gave him (`GET /api/novie-tab/made`, section 16 of her door's format), and the list of all of them
+//! (`GET /api/novie-tab/made-all`): read at her door each time, and kept nowhere.
 //!
 //! Whatever is in one, it leaves here as something to save: `attachment`, `nosniff`, a policy that lets nothing run or
 //! load, and a `Content-Type` from the short list in [`served_as`], told by the bytes themselves. A web page or a
 //! drawing of hers is plain text in that list, never `text/html` and never `image/svg+xml`: the page draws those behind
 //! its wall. Nothing of a file is written to a disk here, and no log line has a name, an id or a size.
 
-use super::door::{self, Ask, Code, Event, Id, Pass, Picture, Refusal};
-use super::{bad_request, need, place, Reply, Settings, FILE_HEADER};
+use super::door::{self, Ask, Code, Event, Id, Pass, Picture, Refusal, Time};
+use super::tasks::Tasks;
+use super::{bad_request, need, ok, only, place, Reply, Settings, FILE_HEADER};
 use crate::reply;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderValue, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Under one message.
@@ -242,4 +246,95 @@ pub async fn get(
         HeaderValue::from_static("default-src 'none'; sandbox"),
     );
     Ok(res)
+}
+
+/// Entries for one page of the list, when the page doesn't say how many, and the most her door gives at once.
+const PAGE: u64 = 30;
+const PAGE_MOST: u64 = 50;
+
+/// One file in the list of all of them.
+#[derive(Deserialize)]
+struct Given {
+    made: Id,
+    name: FileName,
+    /// Of a file that is gone neither of these says anything.
+    #[serde(rename = "type", default)]
+    kind: Value,
+    #[serde(default)]
+    size: Value,
+    at: Time,
+    #[serde(default)]
+    gone: bool,
+    /// The key of the talk it was given in, when that is a task's.
+    #[serde(default, deserialize_with = "door::if_good")]
+    own: Option<Id>,
+}
+
+impl Given {
+    /// What the page is told. The talk of a task is named by the task: its key at her door never leaves this server.
+    fn told(self, tasks: &HashMap<String, String>) -> Value {
+        let kind = serde_json::from_value(self.kind).unwrap_or(Kind::Other);
+        let task = self.own.and_then(|own| tasks.get(&String::from(own)));
+        json!({"made": self.made, "name": self.name, "type": kind, "size": self.size.as_u64().unwrap_or(0), "at": self.at,
+            "gone": self.gone, "task": task})
+    }
+}
+
+/// Everything she gave him, a page at a time, the newest first. Her door leaves out what isn't for this list, and says
+/// nothing of it; nothing is added here. An entry that can't be read is left out, and then the list isn't complete.
+pub async fn all(
+    settings: &Settings,
+    tasks: Option<&Arc<Tasks>>,
+    pass: Option<Pass>,
+    query: &str,
+) -> Reply {
+    let pass = need(pass)?;
+    let (mut limit, mut before) = (PAGE, None);
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "limit" => limit = v.parse().map_err(|_| bad_request())?,
+            "before" => before = Some(Id::try_from(v.into_owned()).map_err(|_| bad_request())?),
+            _ => return Err(bad_request()),
+        }
+    }
+    if !(1..=PAGE_MOST).contains(&limit) {
+        return Err(bad_request());
+    }
+    let mut fields = json!({"pass": pass.secret(), "limit": limit});
+    if let (Some(before), Some(o)) = (before, fields.as_object_mut()) {
+        o.insert("before".into(), json!(before));
+    }
+    let said = {
+        let _place = place(&settings.shorts).await?;
+        door::once(settings, Ask::new("made_all", fields)).await?
+    };
+    let Event::MadeAll {
+        list,
+        older,
+        complete,
+    } = only(said)?
+    else {
+        return Err(Refusal::Odd);
+    };
+    let came = list.len();
+    let list: Vec<Given> = list
+        .into_iter()
+        .filter_map(|one| serde_json::from_value(one).ok())
+        .collect();
+    let complete = complete && list.len() == came;
+    let mut there = HashSet::new();
+    let list: Vec<Given> = list
+        .into_iter()
+        .filter(|one| there.insert(String::from(one.made.clone())))
+        .collect();
+    let owns: Vec<String> = list
+        .iter()
+        .filter_map(|one| one.own.clone().map(String::from))
+        .collect();
+    let named = match tasks {
+        Some(tasks) if !owns.is_empty() => tasks.named(&settings.account, owns).await,
+        _ => HashMap::new(),
+    };
+    let list: Vec<Value> = list.into_iter().map(|one| one.told(&named)).collect();
+    ok(json!({"list": list, "older": older, "complete": complete}))
 }

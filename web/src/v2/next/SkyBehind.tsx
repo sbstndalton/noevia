@@ -9,6 +9,8 @@ import { collectGlass } from '../lib/dots/glass';
 import { useTaskLights } from '../lib/dots/task-lights';
 import { measure, Words } from '../lib/dots/words';
 import { listenFinger } from '../lib/dots/finger';
+import { useShown } from '../lib/dots/shown';
+import { behindTask } from '../lib/dots/steps';
 import type { SkyPicture, SkyProps } from './Sky';
 
 const EMPTY_TASKS: readonly TaskItem[] = [];
@@ -43,11 +45,14 @@ export function resolveSkyTasks(want: SkyPicture, tasks: readonly TaskItem[] | u
 /** The parts of a page that he sees now. A page's own scroller can stand inside the frame's, and a list beside a task be put away: it is the scroller round the room for the picture, else the innermost. */
 export function skyParts(el: HTMLElement): { scroll: HTMLElement | null; stage: HTMLElement | null; floor: HTMLElement | null } {
   const seen = (name: string) => [...el.querySelectorAll<HTMLElement>(`[data-sky-${name}]`)].filter((e) => e.getClientRects().length > 0);
-  const stage = seen('stage')[0] ?? null;
+  // Her screen (data-sky-cover) stands in the place of a page's room for the picture.
+  const stage = seen('stage')[0] ?? seen('cover')[0] ?? null;
   return { stage, scroll: stage?.closest<HTMLElement>('[data-sky-scroll]') ?? seen('scroll').at(-1) ?? null, floor: seen('floor')[0] ?? null };
 }
 
 export interface SkyWatchDeps {
+  /** Where glass can stand that isn't in the page. */
+  root?: HTMLElement;
   words: Words;
   measureWords: (words: Words, el: HTMLElement, sc: HTMLElement, x: number, y: number) => boolean;
   ground: () => { el: HTMLElement; x: number; y: number; width: number; height: number } | null;
@@ -115,12 +120,15 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   const both = () => { syncTargets(); deps.place(); again(); };
 
   const changes = new MutationObserver(again);
+  // The phone's sheet and the side bar stand beside the page, not in it.
+  const outside = deps.root && deps.root !== el ? new MutationObserver(glassSoon) : null;
+  outside?.observe(deps.root!, { subtree: true, attributes: true, attributeFilter: ['data-sky-glass', 'data-sky-sheet'] });
   changes.observe(el, {
     subtree: true,
     childList: true,
     characterData: true,
     attributes: true,
-    attributeFilter: ['data-sky-scroll', 'data-sky-stage', 'data-sky-floor'],
+    attributeFilter: ['data-sky-scroll', 'data-sky-stage', 'data-sky-cover', 'data-sky-floor'],
   });
 
   const scrolls = (e: Event) => {
@@ -140,6 +148,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   return () => {
     sizes.disconnect();
     changes.disconnect();
+    outside?.disconnect();
     if (asked) cancelAnimationFrame(asked);
     if (glassAsked) cancelAnimationFrame(glassAsked);
     el.removeEventListener('scroll', scrolls, { capture: true });
@@ -147,7 +156,7 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   };
 }
 
-export default function SkyBehind({ picture, works = false, tasks, done, known = true, asks = false }: SkyProps) {
+export default function SkyBehind({ picture: rawPicture, works: rawWorks = false, calm = false, task, tasks, done, known = true, asks = false }: SkyProps) {
   const it = useRef<MovingBackgroundRef>(null);
   const talk = useRef<HTMLElement | null>(null);
   const asksRef = useRef(asks);
@@ -158,6 +167,10 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
   const storeLights = useTaskLights();
   asksRef.current = asks;
 
+  const taskNow = useShown(behindTask(task ?? null, rawWorks));
+  const picture = task !== undefined ? taskNow.picture : rawPicture;
+  const works = task !== undefined ? taskNow.works : rawWorks;
+
   const isDiary = picture === 'moon';
   const effectiveTasks = tasks !== undefined ? tasks : storeLights.tasks;
   const effectiveKnown = tasks !== undefined ? known : known && storeLights.known;
@@ -165,7 +178,7 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
   const shownTasks = resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
   const shownWorks = known && !isDiary && picture !== 'last' && works;
   const quiet = isDiary || wasDiary.current || (!wasKnown.current && effectiveKnown);
-  const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? EMPTY_DONE;
+  const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? (tasks === undefined ? storeLights.done : EMPTY_DONE);
 
   useEffect(() => {
     wasDiary.current = isDiary;
@@ -193,7 +206,11 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     const edge = scroll ? scroll.getBoundingClientRect().top - g.y : 0;
     const floor = g.whole ? g.height : floorEl ? Math.min(g.height, floorEl.getBoundingClientRect().top - g.y) : g.height;
     const free = Math.max(0, floor - edge);
-    if (stageEl) {
+    if (stageEl?.hasAttribute('data-sky-cover')) {
+      // Her screen stands where the picture would: the picture keeps behind it, so only the stars are seen. None with large letters, as on every page.
+      const at = stageEl.getBoundingClientRect();
+      it.current?.place({ x: at.left - g.x, width: at.width, top: at.top - g.y, height: skyH ? at.height : 0, floor, edge });
+    } else if (stageEl) {
       // From the top of what scrolls, as on his page; the room only says where the words begin.
       const sr = stageEl.getBoundingClientRect();
       const top = Math.max(0, scroll ? edge : sr.top - g.y);
@@ -213,6 +230,7 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
     if (!g || typeof ResizeObserver === 'undefined') return undefined;
     const { el } = g;
     const unwatch = watchSky(el, {
+      root: g.root,
       words,
       measureWords: (w, page, sc, ox, oy) => measure(w, page, sc, ox, oy, g.root),
       ground: () => it.current?.ground() ?? null,
@@ -249,6 +267,7 @@ export default function SkyBehind({ picture, works = false, tasks, done, known =
       ref={it}
       picture={shownPic}
       works={shownWorks}
+      calm={calm}
       asks={null}
       words={words}
       tasks={shownTasks}

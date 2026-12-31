@@ -34,6 +34,7 @@ import { DiaryOnThisDay } from './DiaryOnThisDay';
 import { front } from '../front';
 import { DiaryTop, type DiaryPlace } from '../next/diary/DiaryTop';
 import { DiaryUnder } from '../next/diary/DiaryUnder';
+import { onDiaryWish, takeDiaryWish, tellDiaryDay } from '../next/diary/open';
 import { safeSession, type SafeStorage } from '../../shared/safe-storage';
 import { useT } from '../i18n';
 import '../i18n/diary';
@@ -68,7 +69,9 @@ export function DiarySurface() {
   const view = chosen === 'talk' && !talkOn ? 'calendar' : chosen;
   const [talkDay, setDay] = useState(today);
   const [evening, setEvening] = useState<string | null>(null);
-  const setTalkDay = (day: string) => { setDay(day); setEvening(null); };
+  // "On this day" under today, in the new front.
+  const [earlier, setEarlier] = useState(false);
+  const setTalkDay = (day: string) => { setDay(day); setEvening(null); setEarlier(false); };
   const [restore, setRestore] = useState<string | null>(null);
   const back = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => { if (view === 'day') back.current?.focus(); }, [view]);
@@ -179,6 +182,7 @@ export function DiarySurface() {
   const next = shiftDay(editing, 1);
   const saved = async (day: string) => {
     justSaved.current = day;
+    tellDiaryDay(day, true);
     setOpen(day.slice(0, 7));
     setTick((n) => n + 1);
     setRevision((n) => n + 1);
@@ -258,14 +262,30 @@ export function DiarySurface() {
   // The new front (front.ts): the same page with its own top and foot. In today's, both are left out.
   const topFor = front() === 'next' && ((place: DiaryPlace, day: string) => <DiaryTop place={place} day={day} today={today} talks={talkOn} onDay={selectDay} onBack={() => setView('talk')}
     onCalendar={() => { changeMonth(day.slice(0, 7)); setRestore(day === today ? null : day); setView('calendar'); }}
-    onList={openList} onSearch={() => { find.current = true; openList(); if (view === 'list' && tab === 'journal') searchBox.current?.focus(); }} />);
+    onSearch={() => { find.current = true; openList(); if (view === 'list' && tab === 'journal') searchBox.current?.focus(); }} />);
+
+  // What was asked for outside of this page (next/diary/open.ts), as soon as it is known which of the two pages this is.
+  const known = shownAs.current !== null;
+  useEffect(() => {
+    if (!known || tab !== 'journal') return undefined;
+    const run = () => {
+      const wish = takeDiaryWish();
+      if (!wish) return;
+      if (typeof wish === 'object') { if (wish.day <= today) selectDay(wish.day); return; }
+      if (wish === 'calendar' || !talkOn) { changeMonth(today.slice(0, 7)); setRestore(null); setView('calendar'); return; }
+      selectDay(today);
+      if (wish === 'earlier') setEarlier(true);
+    };
+    run();
+    return onDiaryWish(run);
+  });
 
   // Until the server has said which of the two it is, neither is shown: no page that is gone a moment later.
   if (shownAs.current === null && tab === 'journal') return <SurfaceLayout title={t('diary.title')}><p role="status" data-diary-wait="" className="text-sm text-fg-muted">{t('diary.reading')}</p></SurfaceLayout>;
   if (view === 'talk' && tab === 'journal') {
     return <>
       <DiaryTalk userId={userId} day={talkDay} today={today} evening={evening} onDay={setTalkDay}
-        top={topFor ? topFor('talk', talkDay) : undefined} under={topFor ? (talk, state) => <DiaryUnder key={talkDay} day={talkDay} today={today} talk={talk} state={state} refresh={revision} onPage={openPage} onDay={selectDay} /> : undefined}
+        top={topFor ? topFor('talk', talkDay) : undefined} under={topFor ? (talk, state) => <DiaryUnder key={talkDay} day={talkDay} today={today} talk={talk} state={state} refresh={revision} earlier={earlier} onEarlier={setEarlier} onPage={openPage} onDay={selectDay} /> : undefined}
         onNewDay={(now, before) => { setToday(now); setEditing((d) => (d === today ? now : d)); setDay(now); setEvening(before); }} onPage={openPage}
         offers={<><StorageBanner storage={storage} /><ImportOfferNote storage={storage} onOpen={() => openSettingsPage('Integrations')} />{offers}</>}
         onCalendar={() => { changeMonth(talkDay.slice(0, 7)); setRestore(talkDay === today ? null : talkDay); setView('calendar'); }} />
@@ -312,7 +332,7 @@ export function DiarySurface() {
           </div>
         )}
         {writing}
-        {!topFor && view !== 'day' && (
+        {view !== 'day' && (
           <div className="journal-view" role="group" aria-label={t('diary.entries')}>
             <button type="button" aria-pressed={view === 'calendar'} onClick={() => {
               setRestore(null);

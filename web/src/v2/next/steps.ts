@@ -14,6 +14,7 @@ const put = (w: Window, deep: number, hash?: string) => w.history.replaceState({
 export const hashIsHers = (hash: string): boolean => { const { known, surface, rest } = parseHash(hash), app = workspaceFromHash(hash); return isHers(app || !known ? null : surface, rest, app); };
 
 let last = 0, going: { to: string; timer: number } | null = null, leaving = 0;
+const left = (w: Window): void => { w.clearTimeout(leaving); leaving = 0; };
 
 /** Puts another of her places in the stead of this one, without a step. */
 function swap(w: Window, to: string): void {
@@ -28,8 +29,9 @@ function arrive(w: Window): void {
   going = null; w.clearTimeout(timer);
   swap(w, to);
 }
-/** To one of her places from another. */
+/** To one of her places from another. The browser goes back a moment later: a second press until then changes where to, and goes no step further. */
 export function toHers(to: string, w: Window = window): void {
+  if (going) { going.to = to; return; }
   const deep = read(w)?.deep ?? 0;
   if (deep === 0 || !hashIsHers(w.location.hash)) { w.location.hash = to; return; }
   if (deep === 1) { swap(w, to); return; }
@@ -37,14 +39,14 @@ export function toHers(to: string, w: Window = window): void {
   going = { to, timer: w.setTimeout(() => arrive(w), 400) };
   w.history.go(1 - deep);
 }
-/** To the everyday page he came from. */
+/** To the everyday page he came from. Pressed twice quickly it is one press: the browser is on its way already. */
 export function backToDay(day: string, w: Window = window): void {
+  if (leaving) return;
   const deep = read(w)?.deep ?? 0;
   if (deep === 0) { w.location.hash = day; return; }
   w.history.go(-deep);
   // Whatever became of the steps behind him: he doesn't stay here. Any step that comes says that he has left.
-  w.clearTimeout(leaving);
-  leaving = w.setTimeout(() => { if (hashIsHers(w.location.hash)) w.location.hash = day; }, 600);
+  leaving = w.setTimeout(() => { leaving = 0; if (hashIsHers(w.location.hash)) w.location.hash = day; }, 600);
 }
 
 /** Where this step stands among the browser's, where it says so: a step that came in the stead of another has its number. */
@@ -55,7 +57,7 @@ export function watchSteps(day: string, w: Window = window): () => void {
   let behind = false, number = numberOf(w);
   last = 0;
   const mark = () => {
-    w.clearTimeout(leaving);
+    left(w);
     const { hash } = w.location, known = read(w), was = number;
     number = numberOf(w);
     if (known) { last = known.deep; behind = true; return; }
@@ -68,9 +70,9 @@ export function watchSteps(day: string, w: Window = window): () => void {
     last = read(w)!.deep;
     behind = true;
   };
-  const pop = () => { w.clearTimeout(leaving); last = read(w)?.deep ?? last; arrive(w); };
+  const pop = () => { left(w); last = read(w)?.deep ?? last; arrive(w); };
   mark();
   w.addEventListener('popstate', pop);
   w.addEventListener('hashchange', mark, true);
-  return () => { w.clearTimeout(leaving); w.removeEventListener('popstate', pop); w.removeEventListener('hashchange', mark, true); };
+  return () => { left(w); w.removeEventListener('popstate', pop); w.removeEventListener('hashchange', mark, true); };
 }

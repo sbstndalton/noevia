@@ -35,13 +35,13 @@ test('she answers and no step is open: the scales; a step in his Diary, or one w
 test('her quiet, her private time and her night are as before, and so is what comes before and after an answer', () => {
   face = 'next';
   assert.deepEqual(is({}), REST); assert.deepEqual(is({}, { doing: { kind: 'own', step: null } }), REST, 'her private time looks like any quiet moment');
-  assert.deepEqual(is({ mood: 'asleep' }), { picture: 'sleep', works: false });
+  assert.deepEqual(is({ mood: 'asleep' }), { picture: 'sleep', works: true, between: true });
   for (const live of [{ ...LIVE, stopping: true }, { ...LIVE, run: null }, { ...LIVE, began: false }]) assert.deepEqual(is({ live }), REST);
   assert.deepEqual(is({ live: LIVE, card: { request: 'a' } }), REST, 'her question'); assert.equal(is({ live: { ...LIVE, lost: true } }), null, 'nobody can tell');
 });
 test('today\'s face knows nothing of it', () => { face = 'today'; for (const live of [LIVE, at('diary')]) assert.deepEqual(is({ live }), REST); face = 'next'; });
 test('the last picture goes on for 0.6 s, and only the scales that stand for an answer are calm', () => {
-  const page = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
+  const page = ['lib/dots/shown.ts', 'surfaces/NovieDots.tsx'].map((f) => fs.readFileSync(path.join(__dirname, '../../src/v2', f), 'utf8')).join('');
   assert.match(page, /BETWEEN_MS = 600;/); assert.match(page, /Math\.max\(now\.between \? BETWEEN_MS : 0, SHOWN_MS - /);
   assert.match(page, /now\.between && now\.picture === picture \? \{ between: true as const \} : \{\}/); assert.match(page, /calm=\{!!shown\.between\}/);
 });
@@ -68,7 +68,7 @@ test('she works at a task of his while he is in the talk: the planet, turning; n
   for (const tasks of [undefined, lights(true), lights(true, 'needs', 'ready'), lights(false)]) { assert.deepEqual(is({}, { tasks }), REST); assert.deepEqual(is({}, { doing: { kind: 'own', step: null }, tasks }), REST); }
   assert.equal(is({}, { tasks: lights(false, 'working') }), null, 'nobody can tell now: the last picture, still');
   assert.deepEqual(is({ live: LIVE }, { tasks: lights(true, 'working') }), ANSWERS, 'what she does here comes first'); assert.deepEqual(is({ card: { request: 'a' } }, { tasks: lights(true, 'working') }), REST, 'her question, still');
-  assert.deepEqual(is({ mood: 'asleep' }, { tasks: lights(true, 'working') }), { picture: 'sleep', works: false }); assert.equal(is({ mood: 'away' }, { tasks: lights(true, 'working') }), null);
+  assert.deepEqual(is({ mood: 'asleep' }, { tasks: lights(true, 'working') }), { picture: 'sleep', works: true, between: true }); assert.equal(is({ mood: 'away' }, { tasks: lights(true, 'working') }), null);
   face = 'today'; assert.deepEqual(is({}, { tasks: lights(true, 'working') }), REST, 'today\'s face stays as it is'); face = 'next';
   assert.match(fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8'), /sure: tab\.sure\(\), tasks: lights \}\)/);
 });

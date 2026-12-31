@@ -33,7 +33,7 @@ test('on top: the day before and after, calendar, list, search and files', async
     await press(t, '[data-day-before]'); await t.waitFor(() => t.bubbles()[0] === `Said on ${y}.`);
     await press(t, '[data-day-after]'); await t.waitFor(() => t.q(`[data-diary-talk="${localDay()}"]`));
     await press(t, '[data-diary-top] [data-diary-calendar]'); await t.waitFor(() => place(t) === 'calendar' && t.q(`[data-day="${localDay()}"]`));
-    await press(t, '[data-diary-top] [data-journal-list]'); await t.waitFor(() => place(t) === 'list');
+    await press(t, '.journal-view [data-journal-list]'); await t.waitFor(() => place(t) === 'list');
     await press(t, '[data-back-talk]'); await t.waitFor(() => place(t) === 'talk');
     await press(t, '[data-diary-find]'); await t.waitFor(() => t.w.document.activeElement?.getAttribute('role') === 'searchbox', { what: 'the search box, ready to type' });
   });
@@ -80,7 +80,7 @@ test('every control of today’s page is there in the new front, on each of its 
     await run(p, async (t) => {
       await press(t, '[data-day-before]'); await t.waitFor(() => t.bubbles().length === 1); await t.settle(200); of[face].talk = names(t);
       await press(t, '[data-diary-calendar]'); await t.waitFor(() => t.q('.journal-days [data-day]')); await t.settle(300); of[face].calendar = names(t);
-      await press(t, face === 'next' ? '[data-diary-top] [data-journal-list]' : '.journal-view [data-journal-list]'); await t.waitFor(() => t.q('[role=searchbox]')); await t.settle(200); of[face].list = names(t);
+      await press(t, '.journal-view [data-journal-list]'); await t.waitFor(() => t.q('[role=searchbox]')); await t.settle(200); of[face].list = names(t);
     });
   }
   const instead = (n) => n === 'Back to the conversation' /* the new top's "Back to today" */ || /Open the calendar$|^Calendar, older days, search$/.test(n); // the day in the head opens the calendar, as the top's own button does
@@ -120,6 +120,32 @@ test('the box: one panel with Send in words, never sent twice, not emptied when 
 
 test('the header has the page’s name only: the day is the page’s own title, the calendar one button', async () => {
   await next(play(), async (t) => { assert.equal(t.q('.dt-day'), null); assert.equal(t.qa('[data-diary-calendar]').length, 1); assert.ok(t.q('[data-diary-top] .nd-date').textContent.length > 6); });
+});
+
+test('opened from outside: at a day, at the calendar, at "On this day", also before the page is there', async () => {
+  const p = play(), y = yest(); day(p, y);
+  await next(p, async (t) => {
+    const { openDiary, takeDiaryWish } = await t.ssr('/src/v2/next/diary/open.ts'), at = (what) => t.act(async () => { openDiary(what); });
+    await at({ day: y }); await t.waitFor(() => t.q(`[data-diary-talk="${y}"]`) && t.bubbles()[0] === `Said on ${y}.`);
+    await at('today'); await t.waitFor(() => t.q(`[data-diary-talk="${localDay()}"]`)); assert.equal(t.q('[data-diary-on-this-day]'), null);
+    await at('earlier'); await t.waitFor(() => t.q('[data-diary-on-this-day]')); assert.equal(t.q('[data-diary-earlier]').getAttribute('aria-expanded'), 'true');
+    await at('calendar'); await t.waitFor(() => place(t) === 'calendar');
+    await press(t, '[data-diary-files]'); await t.waitFor(() => place(t) === 'files'); await at({ day: y }); await t.waitFor(() => t.q(`[data-diary-talk="${y}"]`)); assert.equal(t.w.location.hash, '#/diary');
+    await at({ day: 'violet' }); await at({ day: '2999-01-01' }); await t.settle(100); assert.ok(t.q(`[data-diary-talk="${y}"]`), 'no day, or one to come: nothing happens');
+    await t.mount(null); await at({ day: y }); await t.show(); await t.waitFor(() => t.q(`[data-diary-talk="${y}"]`), { what: 'the day that was asked for before the page was there' });
+    assert.equal(takeDiaryWish(), null, 'once'); await t.show(); await t.waitFor(() => t.q(`[data-diary-talk="${localDay()}"]`));
+  });
+});
+
+test('a list of days hears that a day has something now, and never a word', async () => {
+  const p = play(), y = yest(), heard = []; day(p, y);
+  await next(p, async (t) => {
+    const { onDiaryDay } = await t.ssr('/src/v2/next/diary/open.ts'), end = onDiaryDay((...told) => heard.push(told));
+    await t.write('The violet lantern.'); await t.waitFor(() => t.q('[data-saved]')); await t.waitFor(() => heard.some(([d, has]) => d === localDay() && has));
+    await press(t, '[data-day-before]'); await t.waitFor(() => heard.some(([d, has]) => d === y && has)); end();
+    for (const told of heard) { assert.equal(told.length, 2); assert.match(told[0], /^\d{4}-\d\d-\d\d$/); assert.equal(typeof told[1], 'boolean'); }
+    const n = heard.length; await press(t, '[data-day-after]'); await t.settle(200); assert.equal(heard.length, n, 'nobody is told who has gone');
+  });
 });
 
 test('the moon behind every place of it is one fixed line: it gets nothing from the Diary', async () => {

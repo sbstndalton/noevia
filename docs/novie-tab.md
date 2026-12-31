@@ -297,15 +297,17 @@ those switches them on for a device in Settings. Without both the routes answer 
   **A limit:** what she copies from a page or a file she has opened herself can't be told apart. Then a wrong question stands there, and its buttons can only answer.
 - **An answer is never an "Allow".** A press sends the place of a choice for that one round. A command she wants to run in a task is asked with the card of Our talk
   (`ApprovalCard`), on the page of that task. `POST /approval` then names the `task`; the server and her door both check that the run is one of that talk.
-- **The state is the server's.** `waiting` (she has it and hasn't begun, with why where her door says it), `working` (from her first sign on), `needs_you` (`question` or `approval`), `ready`, `checking`, `unclear`, `failed`, `stopped`, `done`. Only he makes it
+- **The state is the server's.** `waiting` (she has it and hasn't begun, with why where her door says it), `working` (from her first sign on), `needs_you` (`question` or `approval`), `ready`, `put_off` (she ended with exactly one final line `TASK-NOT-NOW: <her words>`: no light, not counted in `needs_you`, doesn't block other tasks, words kept in memory only; both a question and `TASK-NOT-NOW:` in one answer is a plain answer), `checking`, `unclear`, `failed`, `stopped`, `done`. Only he makes it
   `done`. One task is with her at a time; a second is refused (`one_at_a_time`) and stays in the box.
+- **In the file** "put off" is an answer of hers (`ready`) with `put_off` as its reason. No table was changed for it: an older app opens the file as ever and shows such a task as answered, with all its buttons.
 - **When nobody read along.** After a broken line or a restart of the app a task is `checking` until her door has said what became of that message (`answer`).
   That takes his unlock, which is stored nowhere, so it waits until he opens her page. What her door can't say either is `unclear`, never `ready`, and it is
   asked again now and then. Nothing is sent to find out.
-- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so. It wins against an answer of his in the same moment. When he had allowed a command in that
+- **Stop** needs no unlock; the page then hears only `stopping`. It counts when her door has said so, and with that first word the route has answered, in a task and in the talk; what the door says after it is not waited for. A door whose `own_has` names `stop_helpers` is asked with a Stop of a task (`"helpers": true`, with his unlock) what became of her helpers, and the task has it in `helpers` once it is said: `ended`, and `left`, where only 0 says that no helper works any more and null that nobody can say. A command she started is not counted there, and the page says nothing of one. It is kept in memory alone. One that doesn't name it is never asked: it would refuse the Stop. It wins against an answer of his in the same moment. When he had allowed a command in that
   run, the time of it is kept (`allowed`), and the page says that it may already have run. It ends her turn and no helper she has sent out: while her door says that one is still at it, so does
   the page (`stopped`, `helpers`); when nobody can say for 30 seconds, nothing is said, and Done takes it away. Whether she has a helper after a Stop
   of her question is asked only by the app that heard the Stop: after a restart in between nothing is said of it.
+- **`step`** is the kind of the step she is at right now, from the door's fixed list (`searching`, `writing`, …), for a picture. Null when nobody reads along, when she is at none, and for the Diary and a kind without a name. Never a title or a word, and never on the disk.
 
 ## What is kept
 

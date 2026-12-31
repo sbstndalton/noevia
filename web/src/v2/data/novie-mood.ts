@@ -57,6 +57,16 @@ function endsAt(at: number): boolean {
 export function asksOver(): void { if (her.asks && until <= Date.now()) put({ ...her, asks: false }); }
 /** While nobody else speaks for her: only that she asks. */
 export function tellAsks(at: number, asksIn: string | null = null): void { if (!held) put({ ...her, asks: endsAt(at), asksIn }); }
+/** While nobody else speaks for her: what the quiet status check tells. Never marks her talk held or open, and never reveals private time or locks. */
+export function tellQuiet(next: Pick<Her, 'mood' | 'working' | 'step'>, at: number, asksIn: string | null = null): void {
+  if (held) return;
+  clearTimeout(stale);
+  if (next.mood) {
+    stale = setTimeout(() => { if (!held) put({ ...her, mood: null, working: false, step: null }); }, STALE_MS);
+    (stale as { unref?: () => void }).unref?.();
+  }
+  put({ ...her, ...next, asks: endsAt(at), asksIn });
+}
 export function tellHer(next: HerTold | null): void {
   held = next?.at === 'open';
   clearTimeout(stale);
@@ -72,6 +82,7 @@ function put(to: Her): void {
   her = to;
   for (const fn of [...readers]) fn();
 }
-export function useHer(): Her {
-  return useSyncExternalStore((fn) => { readers.add(fn); return () => { readers.delete(fn); }; }, () => her, () => NOBODY);
-}
+const subscribe = (fn: () => void) => { readers.add(fn); return () => { readers.delete(fn); }; };
+export function useHer(): Her { return useSyncExternalStore(subscribe, () => her, () => NOBODY); }
+/** Only where the talk stands, for the shell: a step of hers is no reason to draw all of it again. */
+export function useHerAt(): Her['at'] { return useSyncExternalStore(subscribe, () => her.at, () => NOBODY.at); }

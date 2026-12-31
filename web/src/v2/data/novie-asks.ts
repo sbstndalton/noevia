@@ -2,7 +2,7 @@
 // ask her door then. Only that she asks, and until when, is kept; the question itself is dropped here. Her page's code is not fetched for it. Once she is open there, that object asks, and this is still.
 import { useEffect } from 'react';
 import { apiFetch } from '../../shared/api';
-import { asksOver, herIsHeld, tellAsks } from './novie-mood';
+import { asksOver, herIsHeld, tellQuiet, type Her } from './novie-mood';
 import { switchedOn } from './try-new';
 import { tellNavTasks } from '../shell/nav-tasks';
 
@@ -21,6 +21,16 @@ export function asksUntil(status: unknown, serverDate: string | null, now: numbe
 
 /** The task in whose talk she asks, or null for her open one. */
 const taskOf = (status: unknown): string | null => { const task = (status as { approval?: { task?: unknown } | null } | null)?.approval?.task; return typeof task === 'string' ? task : null; };
+
+/** Quiet state from `status`, without ever revealing private time or locks. */
+function statusQuiet(said: unknown, asks: boolean): Pick<Her, 'mood' | 'working' | 'step'> {
+  const s = (said ?? {}) as { unlocked?: unknown; novie?: unknown; runs?: unknown; doing?: { step?: unknown } | null };
+  if (s.unlocked !== true || s.novie === 'away') return { mood: null, working: false, step: null };
+  const mood = s.novie === 'asleep' ? 'asleep' : s.novie === 'awake' ? 'awake' : null;
+  const step = mood === 'awake' && typeof s.doing?.step === 'string' ? s.doing.step : null;
+  const working = mood === 'awake' && Array.isArray(s.runs) && s.runs.length > 0 && !asks;
+  return { mood, working, step };
+}
 
 /** What her door says now; null when it gave no answer in time. One that comes too late counts no more. */
 async function status(): Promise<{ said: { unlocked?: unknown }; date: string | null } | null> {
@@ -52,7 +62,8 @@ export function useNovieAsks(on: boolean, userId: string): void {
           // How many of his tasks wait for him, for the menu: her page may never have been opened in this window. Locked or without them it says nothing.
           if (typeof tasks === 'number' && switchedOn('tasks', userId)) tellNavTasks({ on: true, count: typeof need === 'number' ? need : null });
           // Where he has tasks switched off, nothing of one is said.
-          tellAsks(task && !switchedOn('tasks', userId) ? 0 : asksUntil(got.said, got.date, Date.now()), task);
+          const until = task && !switchedOn('tasks', userId) ? 0 : asksUntil(got.said, got.date, Date.now());
+          tellQuiet(statusQuiet(got.said, until > 0), until, task);
           if (got.said.unlocked === false) next = ASKS_MS.shut;
         }
       }
@@ -67,7 +78,7 @@ export function useNovieAsks(on: boolean, userId: string): void {
     return () => {
       live = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', back);
       for (const e of ['focus', 'pageshow', 'online']) window.removeEventListener(e, awake);
-      tellAsks(0);
+      tellQuiet({ mood: null, working: false, step: null }, 0);
     };
   }, [on, userId]);
 }

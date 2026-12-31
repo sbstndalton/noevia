@@ -52,7 +52,7 @@ interface Hit {
   run: () => void;
 }
 
-/** `tasks`: Novie tasks already held by the page. When omitted or null, the group is left out and the notice adds "her tasks". */
+/** `tasks`: Novie tasks already held by the page. When omitted or null, that group is left out. */
 export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null }) {
   const t = useT();
   const shell = useContext(ShellContext);
@@ -63,6 +63,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
   const { chats, projects, loaded, error: workspaceError, again: retryWorkspace } = useWorkspace();
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const [moved, setMoved] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [more, setMore] = useState<{ query: string; steps: Partial<Record<Listed, number>> }>({ query: '', steps: {} });
   const [chatText, setChatText] = useState<{ query: string; ids: Set<string>; truncated: boolean; failed: boolean } | null>(null);
@@ -183,26 +184,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
       out.push({ id: kind, label, items: [...items.slice(0, shown), ...moreRow] });
     };
 
-    if (!q) {
-      out.push({
-        id: 'places',
-        label: t('nextMenu.search.groupPlaces'),
-        items: [
-          newChatHit,
-          ...places.map((id): Hit => ({
-            key: `place:${id}`,
-            label: names.place(id),
-            kindLabel: t('nextMenu.search.kindPlace'),
-            href: `#/${id}`,
-            run: () => go(id),
-          })),
-          settingsRootHit,
-        ],
-      });
-      const recent = [...liveChats].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map(chatHit);
-      add('chats', t('nextMenu.search.groupChats'), recent, MAX_CHATS, (n) => t.plural('rail.moreChats', n));
-      return [out, false];
-    }
+    if (!q) return [[], false];
 
     const has = (s: string | undefined) => searchText(s || '').includes(textQuery);
     const chatMatches = (c: (typeof chats)[number]) =>
@@ -271,8 +253,9 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
   const flat = groups.flatMap((g) => g.items);
   const safeActive = Math.min(active, Math.max(0, flat.length - 1));
   useEffect(() => {
+    if (!q || !flat.length) return;
     listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
-  }, [safeActive, flat.length]);
+  }, [q, safeActive, flat.length]);
 
   const failures = [
     workspaceError,
@@ -299,6 +282,9 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
     <SurfaceLayout title={t('nextMenu.search.title')} ownHeading>
       <div className="nx-page" data-next-page="search">
         <h1 className="nx-title">{t('nextMenu.search.title')}</h1>
+        <p className="nx-subtitle" data-next-search-never-diary="">
+          {t(hasTasks ? 'nextMenu.search.subtitleWithTasks' : 'nextMenu.search.subtitle')} {t('nextMenu.search.neverDiary')}
+        </p>
 
         <div className="nxm-find">
           <input
@@ -307,26 +293,22 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
             className="nx-box-input nxm-find-input"
             data-next-search-input=""
             role="combobox"
-            aria-expanded={flat.length > 0}
+            aria-expanded={!!q && flat.length > 0}
             aria-controls="next-search-results"
-            aria-activedescendant={flat.length ? `next-search-opt-${safeActive}` : undefined}
+            aria-activedescendant={q && flat.length ? `next-search-opt-${safeActive}` : undefined}
             aria-label={t('nextMenu.search.label')}
             placeholder={t('nextMenu.search.placeholder')}
             value={query}
-            onChange={(e) => { setQuery(e.target.value); setActive(0); }}
+            onChange={(e) => { setQuery(e.target.value); setActive(0); setMoved(false); }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'ArrowDown') { e.preventDefault(); setActive((safeActive + 1) % Math.max(1, flat.length)); }
-              else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((safeActive - 1 + flat.length) % Math.max(1, flat.length)); }
+              if (!q || !flat.length) return;
+              if (e.key === 'ArrowDown') { e.preventDefault(); setMoved(true); setActive((safeActive + 1) % flat.length); }
+              else if (e.key === 'ArrowUp') { e.preventDefault(); setMoved(true); setActive((safeActive - 1 + flat.length) % flat.length); }
               else if (e.key === 'Enter') { e.preventDefault(); choose(flat[safeActive]); }
             }}
           />
         </div>
-        <p className="nx-row-meta" data-next-search-never-diary="">{t('nextMenu.search.neverDiary')}</p>
-
-        <p className="nx-not-yet" data-next-search-not-yet="">
-          {t(hasTasks ? 'nextMenu.search.notYet' : 'nextMenu.search.notYetWithTasks')}
-        </p>
 
         {failures.length > 0 && (
           <div className="nx-unknown" role="alert" data-next-search-error="">
@@ -343,7 +325,7 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
         {pending && <p className="nx-empty" role="status" data-next-search-pending="">{t('nextMenu.search.searching')}</p>}
 
         {!pending && q && flat.length === 0 && failures.length === 0 && (
-          <p className="nx-empty" role="status" data-next-search-empty="">
+          <p className="nx-reply" role="status" data-next-search-empty="">
             {truncated
               ? t('rail.noMatchPart', { query: shortQuery })
               : cut
@@ -356,10 +338,11 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
           <p className="nx-empty" role="status" data-next-search-archived-skipped="">{t('rail.archivedFilesSkipped')}</p>
         )}
 
-        <div id="next-search-results" ref={listRef} role="listbox" aria-label={t('nextMenu.search.title')}>
+        {q && (
+          <div id="next-search-results" ref={listRef} role="listbox" aria-label={t('nextMenu.search.title')} data-moved={moved ? '' : undefined}>
           {groups.map((g) => (
             <div key={g.id} role="group" aria-label={g.label}>
-              <div className="nx-menu-cat">{g.label}</div>
+              <div className="nx-heading">{g.label}</div>
               <div className="nx-group">
                 {g.items.map((item) => {
                   cursor += 1;
@@ -414,7 +397,8 @@ export function NextSearchPage({ tasks }: { tasks?: readonly TaskRow[] | null })
               </div>
             </div>
           ))}
-        </div>
+          </div>
+        )}
 
         {flat.length > 0 && (truncated || cut) && (
           <p className="nx-empty" role="status">
