@@ -52,7 +52,7 @@ export const ACTION_STALE_MS = 15_000;
 
 const KIND_SET: ReadonlySet<string> = new Set(ACTION_KINDS);
 const STATE_SET: ReadonlySet<string> = new Set(ACTION_STATES);
-const UNSAFE_WHO_RE = /(?:https?:\/\/|file:\/\/|[\\/]|\r|\n)/i;
+const UNSAFE_WHO_RE = /(?:https?:\/\/|file:\/\/|[\\/@]|[\x00-\x1f\x7f])/i;
 const MAX_WHO_LEN = 64;
 
 export const isKnownActionKind = (kind: string): kind is ActionKind => KIND_SET.has(kind);
@@ -63,10 +63,10 @@ export function isActionStale(ev: Pick<ActionEvent, 'at'>, now: number): boolean
   return now - ev.at > ACTION_STALE_MS;
 }
 
-/** Rejects URLs, file paths, multiline strings, or oversized labels in `who`. */
+/** Rejects URLs, file paths, `@` handles, ASCII control chars, or oversized labels in `who`. */
 export function isSafeWho(who: string): boolean {
   const trimmed = who.trim();
-  return trimmed.length > 0 && trimmed.length <= MAX_WHO_LEN && !UNSAFE_WHO_RE.test(trimmed);
+  return trimmed.length > 0 && trimmed.length <= MAX_WHO_LEN && !UNSAFE_WHO_RE.test(who);
 }
 
 /**

@@ -73,5 +73,7 @@ export function sceneForAction(
       }
       return { picture, works: true };
     }
+    default:
+      return { picture: quiet, works: false };
   }
 }

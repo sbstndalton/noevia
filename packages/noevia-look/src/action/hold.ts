@@ -13,6 +13,8 @@ export const QUIET_PICS: ReadonlySet<SceneName> = new Set<SceneName>(['rest', 'p
 export interface HoldState {
   picture: SceneName;
   since: number;
+  /** Pending `between` transition target and when it first arrived (prevents BETWEEN_MS livelock). */
+  pending?: { picture: SceneName; since: number };
 }
 
 export const createHoldState = (picture: SceneName, now: number): HoldState => ({ picture, since: now });
@@ -32,7 +34,10 @@ export function holdDelayMs(
     !next.between &&
     !QUIET_PICS.has(next.picture);
   if (stepArrived) return 0;
-  return Math.max(0, Math.max(next.between ? BETWEEN_MS : 0, SHOWN_MS - (now - state.since)));
+  const betweenLeft = next.between
+    ? BETWEEN_MS - (now - (state.pending?.picture === next.picture ? state.pending.since : now))
+    : 0;
+  return Math.max(0, Math.max(betweenLeft, SHOWN_MS - (now - state.since)));
 }
 
 /**
@@ -54,8 +59,21 @@ export function stepHold(
       waitMs: 0,
     };
   }
+  const updated: HoldState =
+    state.picture !== next.picture && next.between
+      ? {
+          picture: state.picture,
+          since: state.since,
+          pending:
+            state.pending?.picture === next.picture
+              ? state.pending
+              : { picture: next.picture, since: now },
+        }
+      : state.pending
+        ? { picture: state.picture, since: state.since }
+        : state;
   return {
-    state,
+    state: updated,
     shown: {
       picture: state.picture,
       works: next.works,

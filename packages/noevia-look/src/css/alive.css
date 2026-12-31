@@ -37,7 +37,7 @@
 }
 
 /* State wash tokens for semantic cards/rows. */
-:is(.nx-card-needs, .nx-card-ready, .nx-wash)::before,
+:is(.nx-card-needs, .nx-card-ready, .nx-box)::before,
 .nx-wash::after {
   --nx-state-colour: var(--warning);
   --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--nx-state-colour) var(--nx-glow, 20%), transparent), transparent 78%);
@@ -115,8 +115,8 @@
     animation: none;
   }
   .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready),
-  .nx-seg-item,
-  .nxt-row {
+  .nx-seg-item:not(:disabled),
+  .nxt-row:not(:disabled) {
     transition: none;
   }
   .nx-seg-item:active:not(:disabled),

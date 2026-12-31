@@ -221,12 +221,24 @@ test('ACTION-MOVEMENT event contract, scene mapping, hold machine, and lights st
   assert.equal(look.sanitizeActionEvent({ run: '', at: now, kind: 'code', state: 'working' }, now), null);
   const unsafe = look.sanitizeActionEvent({ run: 'r1', at: now, kind: 'code', state: 'working', who: 'https://example.test/secret', n: 1 }, now);
   assert.equal(unsafe.who, undefined);
+  for (const badWho of ['user@example.test', 'helper\x00name', 'helper\x1b[31m', 'helper\x7f', 'helper\r\n', 'helper\tname']) {
+    assert.equal(look.isSafeWho(badWho), false, `expected unsafe who rejected: ${JSON.stringify(badWho)}`);
+    assert.equal(
+      look.sanitizeActionEvent({ run: 'r1', at: now, kind: 'code', state: 'working', who: badWho }, now).who,
+      undefined,
+    );
+  }
+  assert.equal(look.isSafeWho(' helper-a '), true);
+  assert.deepEqual(
+    look.sceneForAction({ run: 'r1', at: now, kind: 'code', state: 'unexpected' }, now),
+    { picture: 'planet', works: false },
+  );
   const safe = look.sanitizeActionEvent({ run: 'r1', at: now, kind: 'code', state: 'working', who: 'helper-a', n: 2 }, now);
   assert.equal(safe.who, 'helper-a');
   assert.equal(look.shouldAcceptEvent(unsafe, safe), true);
   assert.equal(look.shouldAcceptEvent(safe, unsafe), false);
 
-  // Pure hold state machine: instant from quiet, 1200 ms min hold, 600 ms between steps, immediate stop.
+  // Pure hold state machine: instant from quiet, 1200 ms min hold, 600 ms between steps (counting down!), immediate stop.
   const h0 = look.createHoldState('planet', 0);
   const instant = look.stepHold(h0, { picture: 'code', works: true }, 100);
   assert.equal(instant.shown.picture, 'code');
@@ -240,6 +252,32 @@ test('ACTION-MOVEMENT event contract, scene mapping, hold machine, and lights st
   const between = look.stepHold(instant.state, { picture: 'planet', works: true, between: true }, 2000);
   assert.equal(between.shown.picture, 'code');
   assert.equal(between.waitMs, 600);
+  assert.deepEqual(between.state.pending, { picture: 'planet', since: 2000 });
+  const betweenStillWaiting = look.stepHold(between.state, { picture: 'planet', works: true, between: true }, 2599);
+  assert.equal(betweenStillWaiting.shown.picture, 'code');
+  assert.equal(betweenStillWaiting.waitMs, 1);
+  assert.deepEqual(betweenStillWaiting.state.pending, { picture: 'planet', since: 2000 });
+  const betweenDone = look.stepHold(betweenStillWaiting.state, { picture: 'planet', works: true, between: true }, 2600);
+  assert.equal(betweenDone.shown.picture, 'planet');
+  assert.equal(betweenDone.shown.works, true);
+  assert.equal(betweenDone.shown.between, true);
+  assert.equal(betweenDone.waitMs, 0);
+  assert.equal(betweenDone.state.pending, undefined);
+  const betweenEarly = look.stepHold(instant.state, { picture: 'planet', works: true, between: true }, 200);
+  assert.equal(betweenEarly.shown.picture, 'code');
+  assert.equal(betweenEarly.waitMs, 1100);
+  assert.deepEqual(betweenEarly.state.pending, { picture: 'planet', since: 200 });
+  const betweenEarlyDone = look.stepHold(betweenEarly.state, { picture: 'planet', works: true, between: true }, 1300);
+  assert.equal(betweenEarlyDone.shown.picture, 'planet');
+  assert.equal(betweenEarlyDone.waitMs, 0);
+  assert.equal(betweenEarlyDone.state.pending, undefined);
+  const betweenReset = look.stepHold(between.state, { picture: 'rest', works: true, between: true }, 2300);
+  assert.equal(betweenReset.shown.picture, 'code');
+  assert.equal(betweenReset.waitMs, 600);
+  assert.deepEqual(betweenReset.state.pending, { picture: 'rest', since: 2300 });
+  const betweenCleared = look.stepHold(betweenEarly.state, { picture: 'read', works: true }, 500);
+  assert.equal(betweenCleared.shown.picture, 'code');
+  assert.equal(betweenCleared.state.pending, undefined);
 
   // Framework-free lights store.
   let notified = 0;
@@ -268,7 +306,18 @@ test('extracted CSS covers --nx-* tokens, OLED ground, reduced motion, approval 
   assert.match(pkgTokens, /\[data-theme="dark"\]\[data-oled\]/);
   assert.match(pkgTokens, /--bg:\s*#000000/);
 
+  assert.match(pkgAlive, /:is\(\.nx-card-needs,\s*\.nx-card-ready,\s*\.nx-box\)::before/);
+  assert.doesNotMatch(pkgAlive, /:is\([^)]*\.nx-wash[^)]*\)::before/);
   assert.match(pkgAlive, /prefers-reduced-motion:\s*reduce/);
+  const rmMatch = pkgAlive.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(rmMatch, 'missing @media (prefers-reduced-motion: reduce) block');
+  const rmBlock = rmMatch[1];
+  assert.match(rmBlock, /\.nx-seg-item:not\(:disabled\)/);
+  assert.match(rmBlock, /\.nxt-row:not\(:disabled\)/);
+  assert.match(rmBlock, /\.nx-seg-item:active:not\(:disabled\)/);
+  assert.match(rmBlock, /\.nxt-row:active:not\(:disabled\)/);
+  assert.doesNotMatch(rmBlock, /\.nx-seg-item\s*[,{]/);
+  assert.doesNotMatch(rmBlock, /\.nxt-row\s*[,{]/);
   assert.match(pkgAlive, /\[data-motion="reduce"\]/);
   for (const guard of ['data-novie-ask', 'data-approval', 'data-action-end', 'data-armed']) {
     assert.ok(pkgAlive.includes(guard), `alive.css missing approval guard ${guard}`);
