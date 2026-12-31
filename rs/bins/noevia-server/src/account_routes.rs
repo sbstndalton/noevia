@@ -1060,11 +1060,11 @@ mod tests {
             let now = crate::identity::now_ms();
             let uid = "00000000-0000-4000-8000-000000000077";
             db.execute(
-                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,Synthetic,synthetic,Synthetic,member,unused,wa,?2,?2)",
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) VALUES(?1,'Synthetic','synthetic','Synthetic','member','unused','wa',?2,?2)",
                 (uid, now),
             )?;
             db.execute(
-                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,Synthetic,127.0.0.1)",
+                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?4,?5,'Synthetic','127.0.0.1')",
                 (
                     server_auth::js::digest("synthetic-session"),
                     uid,
