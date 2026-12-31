@@ -2717,7 +2717,7 @@ test('how often she is asked: every few seconds while she does something elsewhe
     await asks(10); let was = looks(); await tab.back(); assert.equal(looks(), was + 1, 'he comes back to the app, on another page');
     now += 5000; const hers = tab.subscribe(() => {}); was = looks(); await tab.back(); assert.equal(looks(), was, 'her own page asks by itself'); hers();
     const away = tab.subscribe(() => {});
-    assert.equal(await asks(120), 6, 'she is awake');
+    assert.equal(await asks(120), 24, 'she is awake (open talk checks every 5 s for screen cards)');
     m.she.doing = { kind: 'elsewhere', words: null, done: null, of: null, since: null };
     await tab.open();
     assert.equal(await asks(60), 12, 'she is busy elsewhere');

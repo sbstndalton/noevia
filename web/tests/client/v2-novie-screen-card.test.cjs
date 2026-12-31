@@ -178,3 +178,152 @@ test('taskOf sets screenShown only for exact {"shown":true}', async () => {
   assert.equal(taskOf({ ...base, screen: { shown: true, extra: 1 } }).screenShown, false);
   assert.equal(taskOf({ ...base, screen: { shown: true } }).screenShown, true);
 });
+
+test('open talk polls status every 5s when idle (2s while streaming), nothing when hidden/locked/away, at once on return, and keeps card on transient status error', async () => {
+  await withDom(server, {}, async (d) => {
+    const { NovieTab } = await d.ssr('/src/v2/data/novie-tab.ts');
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    let now = Date.now();
+    let visible = true;
+    let statusBody = { unlocked: true, novie: 'awake', runs: [], waiting: [], doing: null };
+    let statusError = false;
+    let statusCalls = 0;
+    const timers = [];
+    let streamController = null;
+    const deps = {
+      fetch: async (path) => {
+        if (path === '/api/novie-tab/status') {
+          statusCalls += 1;
+          if (statusError) throw new Error('boom');
+          return new Response(JSON.stringify(statusBody), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (path.startsWith('/api/novie-tab/history')) {
+          return new Response(JSON.stringify({ messages: [], older: null }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (path === '/api/novie-tab/send') {
+          const body = new ReadableStream({
+            start(c) {
+              streamController = c;
+              c.enqueue(new TextEncoder().encode('data: {"event":"accepted","run":"r_1"}\n\n'));
+            },
+          });
+          return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+        }
+        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+      },
+      touch: async () => ({}),
+      make: async () => ({}),
+      uuid: () => 'e2b1c3d4-2222-4a5b-8c6d-7e8f9a0b1c04',
+      tab: () => 'tab-1',
+      now: () => now,
+      later: (fn, ms) => {
+        const entry = { fn, ms, cancelled: false };
+        timers.push(entry);
+        return () => { entry.cancelled = true; };
+      },
+      visible: () => visible,
+      opening: { take: () => false, still: () => false },
+    };
+    const tab = new NovieTab('u1', deps);
+    const unsub = tab.subscribe(() => {});
+
+    // Initial open (idle, unlocked, awake, visible)
+    await tab.open();
+    await tick();
+    assert.equal(tab.snapshot().at, 'open');
+    assert.equal(tab.snapshot().screenShown, false);
+
+    // Every 5 s while idle on screen (no round of his visible) picks up screen.shown
+    const beforeIdle = statusCalls;
+    statusBody = { unlocked: true, novie: 'awake', runs: [], waiting: [], doing: null, screen: { shown: true } };
+    for (let i = 0; i < 6; i += 1) {
+      now += 5000;
+      await tab.glance();
+      await tick();
+    }
+    assert.equal(statusCalls - beforeIdle, 6, 'idle open talk polls status every 5s via glance()');
+    assert.equal(tab.snapshot().screenShown, true, 'picks up screen.shown outside his round');
+
+    // Transient /status error must NOT cut screenShown (server cut owns gone)
+    statusError = true;
+    now += 5000;
+    await tab.glance();
+    await tick();
+    assert.equal(tab.snapshot().screenShown, true, 'transient status error leaves card decision to server');
+    statusError = false;
+
+    // Hidden: nothing polled
+    visible = false;
+    const beforeHidden = statusCalls;
+    now += 60000;
+    await tab.glance();
+    await tick();
+    assert.equal(statusCalls, beforeHidden, 'nothing polled while hidden');
+
+    // At once when he comes back
+    visible = true;
+    await tab.open();
+    await tick();
+    assert.equal(statusCalls, beforeHidden + 1, 'checks status immediately on return');
+
+    // Away: nothing polled by glance
+    statusBody = { unlocked: true, novie: 'away', wakes: new Date(now + 600000).toISOString(), runs: [], waiting: [], doing: null };
+    now += 5000;
+    await tab.glance();
+    await tick();
+    const beforeAway = statusCalls;
+    now += 60000;
+    await tab.glance();
+    await tick();
+    assert.equal(statusCalls, beforeAway, 'nothing polled while away');
+
+    // Back to awake and start a streaming round -> polls every 2 s
+    statusBody = { unlocked: true, novie: 'awake', runs: [], waiting: [], doing: null, screen: { shown: true } };
+    await tab.open();
+    await tick();
+    timers.length = 0;
+    tab.type('Hello');
+    const sendPromise = tab.send();
+    await tick();
+    await tick();
+    const streamTimer = timers.find((t) => !t.cancelled && t.ms === 2000);
+    assert.ok(streamTimer, 'schedules 2s status poll while round streams');
+
+    // Transient error during stream leaves screenShown true
+    statusError = true;
+    const beforeStreamErr = statusCalls;
+    streamTimer.fn();
+    await tick();
+    assert.equal(statusCalls, beforeStreamErr + 1);
+    assert.equal(tab.snapshot().screenShown, true, 'transient stream status error does not cut card');
+    statusError = false;
+
+    // Returning while streaming checks immediately
+    const beforeReturnStream = statusCalls;
+    await tab.open();
+    await tick();
+    assert.equal(statusCalls, beforeReturnStream + 1, 'return while streaming checks status at once');
+
+    // Locked: nothing polled
+    statusBody = { unlocked: false };
+    await tab.open();
+    await tick();
+    // Force lock via refresh when stream finishes
+    if (streamController) {
+      streamController.enqueue(new TextEncoder().encode('data: {"event":"end"}\n\n'));
+      streamController.close();
+    }
+    await sendPromise.catch(() => {});
+    await tick();
+    assert.equal(tab.snapshot().at, 'locked');
+    assert.equal(tab.snapshot().screenShown, false);
+    const beforeLocked = statusCalls;
+    now += 60000;
+    await tab.glance();
+    await tick();
+    assert.equal(statusCalls, beforeLocked, 'nothing polled while locked');
+
+    unsub();
+    tab.close();
+  });
+});

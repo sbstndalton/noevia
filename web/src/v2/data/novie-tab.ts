@@ -452,7 +452,7 @@ export class NovieTab {
     const lines = [...this.going(), ...this.told].filter((t) => t.stream);
     // Her line is still being read, unless this device slept through it.
     if (lines.length && this.deps.now() - this.lastHeard > QUIET_MS) { for (const t of lines) t.stream?.abort(); return; }
-    if (this.now?.stream) { this.sendRest(); this.lookAfterHints(0); return; }
+    if (this.now?.stream) { this.sendRest(); this.lookAfterHints(0); this.checkScreenDuringStreamNow(); return; }
     this.age();
     this.polls = 0;
     this.fails = 0;
@@ -523,13 +523,15 @@ export class NovieTab {
     this.drawn = now;
     this.set({});
   }
-  /** The same, more often while her page is in view: every few seconds while she does something elsewhere. What it says about his last message stays for a while. */
+  /** Reuses the existing 5 s glance timer: every 5 s while the open talk is on screen, visible, unlocked, and awake (so a screen card from her own round or elsewhere appears without a second timer); nothing when hidden, locked, or away. */
   glance(): Promise<void> {
     this.age();
-    const { doing, mood, note } = this.state, busy = doing?.kind === 'elsewhere' || doing?.kind === 'own', now = this.deps.now();
-    const every = !this.listeners.size ? PASSING_MS : mood === 'asleep' || this.awayUntil() ? LOOK_MS : busy ? GLANCE_MS : AWAKE_MS;
+    if (this.state.at !== 'open' || !this.deps.visible()) return Promise.resolve();
+    const { mood, note } = this.state, now = this.deps.now();
     // A new device waits five minutes at most: it is seen also while she answers, sleeps or is away.
-    if (this.listeners.size && this.state.at === 'open' && now - this.askedAt >= AWAKE_MS - 500) void this.keys.glance(AWAKE_MS - 500);
+    if (this.listeners.size && now - this.askedAt >= AWAKE_MS - 500) void this.keys.glance(AWAKE_MS - 500);
+    if (this.listeners.size && (mood === 'away' || this.awayUntil())) return Promise.resolve();
+    const every = !this.listeners.size ? PASSING_MS : mood === 'asleep' ? LOOK_MS : GLANCE_MS;
     // From the asking, not from the answer: one that takes a second would let every other look go by.
     return now - this.askedAt >= every - 500 ? this.look(!!note && now - this.noted < LOOK_MS) : Promise.resolve();
   }
@@ -609,7 +611,8 @@ export class NovieTab {
       this.asking = false;
       const { code, retryAfter } = codeOf(e);
       if (code === 'locked') { this.lock(); return; }
-      this.set({ doing: null, screenShown: false, memoryPercent: null });
+      // Card gone stays the server's WebSocket cut, never a transient /status error on the page.
+      this.set({ doing: null, memoryPercent: null });
       this.tasks.unreachable();
       const first = this.fails === 0;
       this.fails += 1;
@@ -780,27 +783,39 @@ export class NovieTab {
   }
 
   private stopScreenWatch(): void { this.screenWait?.(); this.screenWait = null; }
-  /** While her answer stream is open, poll status lightly for screen.shown and memory_percent without disturbing the stream. */
+  private canWatchScreenStream(): boolean {
+    return !this.closed && this.state.at === 'open' && this.state.mood !== 'away' && this.state.mood !== 'asleep' && !this.awayUntil() && !!this.now?.stream && this.listeners.size > 0 && this.deps.visible();
+  }
+  /** Checks status immediately when returning to an open talk while a round is streaming. */
+  private checkScreenDuringStreamNow(): void {
+    if (!this.canWatchScreenStream() || this.screenInFlight) return;
+    this.stopScreenWatch();
+    this.pollScreenDuringStream();
+  }
+  private pollScreenDuringStream(): void {
+    this.screenInFlight = true;
+    const turn = this.turn;
+    void this.ask<Status>('GET', '/status').then((status) => {
+      if (this.closed || this.turn !== turn) return;
+      if (!status.unlocked) { this.lock(); return; }
+      const screenShown = isScreenCardShown(status.screen), memoryPercent = memoryPercentOf(status.memory_percent);
+      if (screenShown !== this.state.screenShown || memoryPercent !== this.state.memoryPercent) this.set({ screenShown, memoryPercent });
+    }).catch((e) => {
+      if (this.closed || this.turn !== turn) return;
+      if (codeOf(e).code === 'locked') { this.lock(); return; }
+      // Card gone stays the server's cut, never a transient /status error on the page.
+    }).finally(() => {
+      this.screenInFlight = false;
+      if (this.canWatchScreenStream()) this.watchScreenDuringStream();
+    });
+  }
+  /** While her answer stream is open, poll status every 2 s for screen.shown and memory_percent without disturbing the stream. */
   private watchScreenDuringStream(): void {
-    if (this.closed || this.screenWait || !this.now?.stream || !this.listeners.size || !this.deps.visible()) return;
+    if (this.screenWait || !this.canWatchScreenStream()) return;
     this.screenWait = this.deps.later(() => {
       this.screenWait = null;
-      if (this.closed || !this.now?.stream || !this.listeners.size || !this.deps.visible() || this.screenInFlight) return;
-      this.screenInFlight = true;
-      const turn = this.turn;
-      void this.ask<Status>('GET', '/status').then((status) => {
-        if (this.closed || this.turn !== turn) return;
-        if (!status.unlocked) { this.lock(); return; }
-        const screenShown = isScreenCardShown(status.screen), memoryPercent = memoryPercentOf(status.memory_percent);
-        if (screenShown !== this.state.screenShown || memoryPercent !== this.state.memoryPercent) this.set({ screenShown, memoryPercent });
-      }).catch((e) => {
-        if (this.closed || this.turn !== turn) return;
-        if (codeOf(e).code === 'locked') { this.lock(); return; }
-        if (this.state.screenShown) this.set({ screenShown: false });
-      }).finally(() => {
-        this.screenInFlight = false;
-        if (!this.closed && this.now?.stream && this.listeners.size && this.deps.visible()) this.watchScreenDuringStream();
-      });
+      if (!this.canWatchScreenStream() || this.screenInFlight) return;
+      this.pollScreenDuringStream();
     }, SCREEN_WATCH_MS);
   }
 
