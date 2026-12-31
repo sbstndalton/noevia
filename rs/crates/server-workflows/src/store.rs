@@ -229,10 +229,26 @@ impl Store {
         if version < SCHEMA {
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
-        tx.execute_batch(
-            "CREATE INDEX IF NOT EXISTS runs_active ON runs(state) WHERE state IN ('queued','running');
-             CREATE INDEX IF NOT EXISTS run_steps_running ON run_steps(state) WHERE state = 'running';",
-        )?;
+        let table_exists = |name: &str| -> rusqlite::Result<bool> {
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                [name],
+                |r| r.get(0),
+            )?;
+            Ok(count > 0)
+        };
+        if table_exists("runs")? {
+            tx.execute(
+                "CREATE INDEX IF NOT EXISTS runs_active ON runs(state) WHERE state IN ('queued','running')",
+                [],
+            )?;
+        }
+        if table_exists("run_steps")? {
+            tx.execute(
+                "CREATE INDEX IF NOT EXISTS run_steps_running ON run_steps(state) WHERE state = 'running'",
+                [],
+            )?;
+        }
         tx.commit()?;
         let _ = conn.execute_batch("PRAGMA optimize=0x10002;");
         Ok(Store {
