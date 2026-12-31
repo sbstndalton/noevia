@@ -2632,22 +2632,34 @@ mod tests {
         assert!(diary_text_is_tainted("repo/noevia-diary"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn recover_excluding_preserves_live_linked_code_run_and_stop_cancels_code_task() {
-        let (app, dir, svc) = make_h30_app().await;
+        let (dir, app) = seed_test_app(&[]);
+        warm_code_tenant(&app, dir.path(), QA_ADMIN).await;
+        let svc = app.agents.as_ref().unwrap().clone();
         let now = identity::now_ms();
         let ch =
             ensure_work_type_channel(&svc.store, QA_ADMIN, TaskWorkType::Code, "code", now)
                 .unwrap();
 
         let code_tid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-        let events = vec![
-            json!({"type":"job.created","at":now - 10_000,"prompt":"Emergency stop test"}),
-            json!({"type":"job.started","at":now - 9_000,"stage":"coding"}),
-        ];
-        write_code_journal(dir.path(), QA_ADMIN, "proj-h30", code_tid, &events);
-        let user_dir = server_projects::store::user_dir(dir.path(), QA_ADMIN).unwrap();
-        warm_code_tenant(&app, user_dir.to_str().unwrap(), "proj-h30").await;
+        write_journal(
+            dir.path(),
+            QA_ADMIN,
+            code_tid,
+            &[
+                json!({
+                    "job": code_tid, "seq": 1, "at": now - 10_000,
+                    "type": "job.created",
+                    "data": { "kind": "code", "projectId": "proj-h30", "capabilities": ["read"] }
+                }),
+                json!({
+                    "job": code_tid, "seq": 2, "at": now - 9_000,
+                    "type": "job.started",
+                    "data": { "request": "Emergency stop test" }
+                }),
+            ],
+        );
 
         let link = CodeTaskLink {
             project_id: "proj-h30".to_owned(),
@@ -2695,9 +2707,10 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn unauthorized_code_task_request_does_not_create_code_channel() {
-        let (app, _dir, svc) = make_h30_app().await;
+        let (_dir, app) = seed_test_app(&[]);
+        let svc = app.agents.as_ref().unwrap().clone();
         assert!(svc.store.channel_by_name(QA_MEMBER, "code").unwrap().is_none());
         let (st, _v) = serve_cookie(
             &app,
@@ -2705,6 +2718,7 @@ mod tests {
             "/api/agents/runs",
             "sess-member",
             json!({
+                "kind": "task",
                 "prompt": "Try to start code as non-admin member",
                 "workType": "code",
                 "projectId": "proj-h30",
