@@ -11,6 +11,10 @@ use js_json::JValue;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
+/// How long a streamed answer waits for a stalled client to accept socket writes or drain a full
+/// frame buffer before detaching and freeing the upstream slot (matches chat's 15 s bound).
+pub const CLIENT_SEND_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// `SERVER_LIMITS` (#1876): the sandbox shares the relay's network, so slow or token-less
 /// connections must not pin it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +26,8 @@ pub struct Limits {
     pub keep_alive_timeout: Duration,
     pub max_connections: usize,
     pub connections_checking_interval: Duration,
+    /// Waiting on a stalled client to drain buffered response frames or accept socket writes.
+    pub client_send_timeout: Duration,
 }
 
 pub const SERVER_LIMITS: Limits = Limits {
@@ -30,6 +36,7 @@ pub const SERVER_LIMITS: Limits = Limits {
     keep_alive_timeout: Duration::from_secs(5),
     max_connections: 32,
     connections_checking_interval: Duration::from_secs(1),
+    client_send_timeout: CLIENT_SEND_TIMEOUT,
 };
 
 /// The address a name that does not resolve binds.

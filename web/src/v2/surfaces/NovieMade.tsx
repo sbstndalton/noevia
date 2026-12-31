@@ -20,7 +20,7 @@ const KIND = {
   'image/png': PICTURE, 'image/jpeg': PICTURE, 'image/gif': PICTURE, 'image/webp': PICTURE, 'application/pdf': { icon: FileText, word: 'novie.made.pdf' }, 'image/svg+xml': { icon: Shapes, word: 'novie.made.drawing' },
   'text/html': { icon: Globe, word: 'novie.made.page' }, 'text/markdown': { icon: FileText, word: 'novie.made.markdown' }, 'text/plain': { icon: FileText, word: 'novie.made.text' }, 'application/octet-stream': { icon: File, word: 'novie.made.file' },
 } as const satisfies Record<MadeType, unknown>;
-const useMade = (store: NovieMadeStore): MadeState => useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
+export const useMade = (store: NovieMadeStore): MadeState => useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
 const useAbout = () => { const t = useT(); return (it: Made) => `${t(KIND[it.type].word)} · ${formatSize(it.size).replace(/\s/g, '\u00a0')}`; };
 /** A long name is cut in the middle: how it ends says what opens it. The whole of it is in its label and in its window. */
 const short = (name: string) => { const all = [...name]; return all.length > 64 ? `${all.slice(0, 44).join('')}…${all.slice(-16).join('')}` : name; };
