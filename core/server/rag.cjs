@@ -522,9 +522,11 @@ function openIndex(projectId, userId) {
     // text vectors and whose `body` is only its label. `meta` is that row's JSON (source, page, figure).
     if (!columns.some((c) => c.name === 'kind')) db.exec('ALTER TABLE chunks ADD COLUMN kind TEXT');
     if (!columns.some((c) => c.name === 'meta')) db.exec('ALTER TABLE chunks ADD COLUMN meta TEXT');
+    db.exec("CREATE INDEX IF NOT EXISTS idx_chunks_media ON chunks(content_hash) WHERE kind = 'image'");
     // #1636: vectors live in per-model slots; `slot` is the active model's (null until it has one).
     const active = embeddingConfig.active();
     slots.adoptLegacy(db, active);
+    try { db.pragma('optimize=0x10002'); } catch {}
     return { db, active, slot: slots.findSlot(db, active) };
   } catch (err) {
     console.warn(`[rag] index unavailable for ${projectId} (${err.message}) — falling back to direct injection`);

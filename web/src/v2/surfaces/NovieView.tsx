@@ -18,6 +18,17 @@ function lead(): boolean {
   return !!el;
 }
 
+/** The same line for a small sheet that lies over the page (how much she thinks). It gives the focus back to its own button when it has gone; the way to the question comes after that. */
+export function BehindLine({ close }: { close: () => void }) {
+  const t = useT(), behind = useContext(BehindContext);
+  return (
+    <div role="alert">
+      {behind && <button type="button" data-novie-behind={behind} className="nt-behind" onClick={() => { close(); window.setTimeout(lead, SHEET_GONE_MS); }}><ArrowDown aria-hidden className="size-4 flex-none" /> {t(behind === 'question' ? 'novie.newQuestion' : 'novie.new.title')}</button>}
+    </div>
+  );
+}
+const SHEET_GONE_MS = 600;
+
 export function NovieView({ title, about, close, children, ...rest }: { title: ReactNode; about?: ReactNode; close: () => void; children: ReactNode } & Omit<ComponentProps<typeof DialogContent>, 'title' | 'about' | 'children'>) {
   const t = useT();
   const behind = useContext(BehindContext), goes = useRef(false);

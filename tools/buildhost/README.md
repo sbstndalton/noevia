@@ -50,13 +50,19 @@ backdated one is pruned; the busy, the fresh, the protected one and a symlink ar
 
 ## sccache-slot.sh (shared compile cache with cap, never a shared Cargo target dir)
 
-`sccache-slot.sh [--cache-dir DIR] [--max-size SIZE] [--target-root DIR] [--lock-dir DIR] [--slots N] [--disable] -- <command...>`
+`sccache-slot.sh [--cache-dir DIR] [--max-size SIZE] [--target-root DIR] [--lock-dir DIR] [--slots N] [--no-cache-evict | --offline-evict] [--disable] -- <command...>`
 
 Runs Rust builds and tests with a shared, size-limited `sccache` cache (default `/cache/sccache`, cap `32G`) and an
 exclusive, freshly wiped per-slot `CARGO_TARGET_DIR` (`slot-1` .. `slot-3`). The target directory is deleted before
 the command starts and again on `EXIT` (including failures), so two builds never share a Cargo target folder and old
 source mtimes can never produce stale binaries. Starting the shared `sccache` server before opening the slot `flock`
 prevents the daemon from holding the slot lock, and enforcing `--max-size` keeps the cache bounded on disk.
+
+When a live `sccache` daemon already manages the cache (detected via the configured user systemd unit, `SCCACHE_SERVER_UDS`,
+or `SCCACHE_SERVER_HOST:SCCACHE_SERVER_PORT` without starting a server) or when `--no-cache-evict` /
+`SCCACHE_SLOT_NO_EVICT=1` is passed, manual file eviction is skipped so files are never unlinked out from under the
+running daemon. Manual pruning runs only when no live daemon owns the cache (or in standalone/offline mode via
+`--offline-evict`, which still refuses to unlink if a live daemon is detected).
 
 Way back: pass `--disable` or set `NOEVIA_SCCACHE_SLOT=0` to unset `RUSTC_WRAPPER` and use a unique wiped target dir.
 Self-test: `bash tools/buildhost/test-sccache-slot.sh`.

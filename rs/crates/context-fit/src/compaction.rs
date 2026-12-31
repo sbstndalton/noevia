@@ -561,23 +561,14 @@ fn shrink_tail_tool_results_to_ceiling(
     if measure_current(&out) <= ceiling {
         return (out, false);
     }
-    let mut indices: Vec<usize> = out
+    let indices: Vec<usize> = out
         .iter()
         .enumerate()
         .filter(|(_, m)| role(m) == Some("tool") && m.get("content").as_str().is_some())
         .map(|(i, _)| i)
         .collect();
-    indices.sort_by(|&a, &b| {
-        let la = out
-            .get(a)
-            .and_then(|m| m.get("content").as_str())
-            .map_or(0, str::len);
-        let lb = out
-            .get(b)
-            .and_then(|m| m.get("content").as_str())
-            .map_or(0, str::len);
-        lb.cmp(&la)
-    });
+    // Shrink tool results oldest-first (preserving newest active tool result(s) until older
+    // entries have reached `TOOL_RESULT_FLOOR`).
     for i in indices {
         let used = measure_current(&out);
         if used <= ceiling {
@@ -853,5 +844,60 @@ where
         checkpoint,
         compacted: chosen_cut > 0 || trimmed,
         used_extractive_fallback,
+    })
+}
+
+/// Remaps an overflow compaction's [`Saved`] state (computed over an in-flight `messages` slice)
+/// back onto the replay-normalized non-system history `raw_original` so [`crate::apply_summary`]
+/// accepts it on the next turn.
+///
+/// Returns `None` when no new raw messages were covered or when the newly covered slice does not
+/// match `raw_original` byte-for-byte (for example, it crosses into unfolded in-flight tool calls
+/// or a mutated message), so callers never overwrite a valid snapshot with an unmatchable prefix.
+pub fn remap_saved_to_raw_history(
+    in_flight_messages: &[JValue],
+    compacted: &Saved,
+    raw_original: &[JValue],
+    prior_covered: usize,
+) -> Option<Saved> {
+    let summary = compacted.summary.as_ref().filter(|s| !s.is_empty())?;
+    if compacted.covered == 0 {
+        return None;
+    }
+    let sys_len = in_flight_messages
+        .iter()
+        .take_while(|m| role(m) == Some("system"))
+        .count();
+    let in_flight_original = in_flight_messages.get(sys_len..)?;
+    let in_flight_start = if prior_covered > 0 {
+        let first_is_summary = in_flight_original.first().is_some_and(|m| {
+            role(m) == Some("assistant")
+                && m.get("content")
+                    .as_str()
+                    .is_some_and(|c| c.starts_with(crate::SUMMARY_HEAD))
+        });
+        if !first_is_summary {
+            return None;
+        }
+        1
+    } else {
+        0
+    };
+    let raw_delta = compacted.covered.checked_sub(in_flight_start)?;
+    if raw_delta == 0 {
+        return None;
+    }
+    let total_covered = prior_covered.checked_add(raw_delta)?;
+    let newly_covered = in_flight_original.get(in_flight_start..compacted.covered)?;
+    let raw_slice = raw_original.get(prior_covered..total_covered)?;
+    if newly_covered != raw_slice {
+        return None;
+    }
+    let raw_prefix = raw_original.get(..total_covered)?;
+    Some(Saved {
+        summary: Some(summary.clone()),
+        covered: total_covered,
+        prefix: Some(fingerprint(&JValue::Arr(raw_prefix.to_vec()))),
+        compacted_at: compacted.compacted_at,
     })
 }

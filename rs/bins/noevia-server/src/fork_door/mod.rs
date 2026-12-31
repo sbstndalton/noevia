@@ -32,13 +32,15 @@ pub use settings::{
     DESKTOP_TICKET_HASH_PREFIX, DESKTOP_TICKET_PATH, DESKTOP_TICKET_PURPOSE, DESKTOP_TICKET_TTL_MS,
     DOOR_AUTH_FIRST_RETRY_MS, DOOR_AUTH_RETRY_MS,
     DOOR_COOKIE, ENABLE_ENV, EXCHANGE_CONTINUE_HTML, EXCHANGE_PAGE_CSP, EXCHANGE_PATH, HOST_ALIAS,
-    HOST_ENV, HOST_KEY_FILE_ENV, KEY_FILE_ENV,
+    HOST_ENV, HOST_KEY_FILE_ENV, GLOBAL_POOL_MAX_IDLE, HTTP_MAX_ADMITTED, HTTP_MAX_OPEN,
+    HTTP_MAX_QUEUE, KEY_FILE_ENV,
     LOGOUT_PATH, MAIN_ORIGIN_ENV, NONCE_COOKIE,
     NONCE_COOKIE_MAX_AGE_S, ORIGIN_ENV,
     RATE_EXCHANGE_TOTAL_PER_MIN, RATE_SIGNED_OUT_TOTAL_PER_MIN, RATE_START_TOTAL_PER_MIN,
     RATE_WINDOW_MS, RECHECK_MS_ENV, ROUTE_MODE_ENV, SIGNED_OUT_ENV, SIGNING_KEY_FILE_ENV,
-    SESSIONS_END_PREFIX, SIGN_OUT_PATH, SSH_ENV, START_PATH, T3_DOOR_SESSION_PATH, TICKET_PATH, TICKET_TTL_MS,
-    TRUSTED_PROXY_ENV, ALLOWED_WS_PATHS, VOICE_WS_PATH, MAX_URI_LEN,
+    SESSIONS_END_PREFIX, SIGN_OUT_PATH, SSE_MAX_OPEN, SSH_ENV, START_PATH, T3_DOOR_SESSION_PATH,
+    TICKET_PATH, TICKET_TTL_MS,
+    TOO_MANY_RETRY_AFTER, TRUSTED_PROXY_ENV, ALLOWED_WS_PATHS, VOICE_WS_PATH, MAX_URI_LEN, WS_MAX_OPEN,
 };
 pub use session::vault_or_delete_t3_cookie;
 #[cfg(test)]
@@ -47,7 +49,7 @@ use {
     headers::is_t3_session_cookie_name,
     session::{run_guard_loop, CutOnGuardExit, DoorAuthClock, DoorSession, LiveSet},
     settings::{decode_canonical_b64url_64, UPSTREAM_HOST},
-    wire::{is_ws_handshake, ws_origin_ok},
+    wire::{acquire_http_slot, is_ws_handshake, ws_origin_ok, HttpSlotReject},
 };
 
 use crate::{identity, novie_tab, reply, serve, App};
@@ -135,6 +137,9 @@ pub struct State {
     /// Its own table: any stranger path writes here, and must not push out sign-in entries.
     signed_out_backoff: Mutex<FailureBackoff>,
     pub http_slots: Arc<Semaphore>,
+    pub http_admitted: Arc<Semaphore>,
+    pub sse_slots: Arc<Semaphore>,
+    pub global_idle_pool: Arc<Semaphore>,
     pub ws_slots: Arc<Semaphore>,
     down_since_ms: AtomicI64,
     pub disabled: AtomicBool,
@@ -160,6 +165,9 @@ impl State {
             backoff: Mutex::new(FailureBackoff::new()),
             signed_out_backoff: Mutex::new(FailureBackoff::new()),
             http_slots: Arc::new(Semaphore::new(settings::HTTP_MAX_OPEN)),
+            http_admitted: Arc::new(Semaphore::new(settings::HTTP_MAX_ADMITTED)),
+            sse_slots: Arc::new(Semaphore::new(settings::SSE_MAX_OPEN)),
+            global_idle_pool: Arc::new(Semaphore::new(settings::GLOBAL_POOL_MAX_IDLE)),
             ws_slots: Arc::new(Semaphore::new(settings::WS_MAX_OPEN)),
             down_since_ms: AtomicI64::new(0),
             disabled: AtomicBool::new(false),

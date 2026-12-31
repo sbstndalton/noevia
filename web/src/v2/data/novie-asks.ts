@@ -3,12 +3,18 @@
 import { useEffect } from 'react';
 import { apiFetch } from '../../shared/api';
 import { asksOver, herIsHeld, tellQuiet, type Her } from './novie-mood';
+import { memoryPercentOf } from './novie-screen-card';
 import { switchedOn } from './try-new';
-import { tellNavTasks } from '../shell/nav-tasks';
+import { clearNavTasksCount, tellNavTasks } from '../shell/nav-tasks';
 
 /** How often: while she is unlocked here or nobody could say, and after a clear "locked". One asking is given up after `patience`, or one that hangs would end them all. A question waits
- *  five minutes at most. Tests shorten them. */
-export const ASKS_MS = { open: 20_000, shut: 120_000, patience: 15_000, most: 5 * 60_000 };
+ *  five minutes at most. While hidden inside our Mac app (`data-noevia-app-bar`), keep only the Tasks count fresh once a minute and drop it if overdue. Tests shorten them. */
+export const ASKS_MS = { open: 20_000, hidden: 60_000, overdue: 150_000, shut: 120_000, patience: 15_000, most: 5 * 60_000 };
+
+/** Whether the hidden room should keep polling her status once a minute for the app bar's Tasks count. */
+export function shouldPollWhileHidden(visibilityState: string, appBarAttr: string | null): boolean {
+  return visibilityState === 'hidden' && (appBarAttr === 'strip' || appBarAttr === 'side');
+}
 
 /** Until when her question can be answered, by this device's clock. Zero: none, or she is locked, and then nothing is said. */
 export function asksUntil(status: unknown, serverDate: string | null, now: number): number {
@@ -23,13 +29,15 @@ export function asksUntil(status: unknown, serverDate: string | null, now: numbe
 const taskOf = (status: unknown): string | null => { const task = (status as { approval?: { task?: unknown } | null } | null)?.approval?.task; return typeof task === 'string' ? task : null; };
 
 /** Quiet state from `status`, without ever revealing private time or locks. */
-function statusQuiet(said: unknown, asks: boolean): Pick<Her, 'mood' | 'working' | 'step'> {
-  const s = (said ?? {}) as { unlocked?: unknown; novie?: unknown; runs?: unknown; doing?: { step?: unknown } | null };
-  if (s.unlocked !== true || s.novie === 'away') return { mood: null, working: false, step: null };
+function statusQuiet(said: unknown, asks: boolean): Pick<Her, 'mood' | 'working' | 'step' | 'memoryPercent'> {
+  const s = (said ?? {}) as { unlocked?: unknown; novie?: unknown; runs?: unknown; doing?: { step?: unknown } | null; memory_percent?: unknown };
+  if (s.unlocked !== true) return { mood: null, working: false, step: null, memoryPercent: null };
+  const memoryPercent = memoryPercentOf(s.memory_percent);
+  if (s.novie === 'away') return { mood: null, working: false, step: null, memoryPercent };
   const mood = s.novie === 'asleep' ? 'asleep' : s.novie === 'awake' ? 'awake' : null;
   const step = mood === 'awake' && typeof s.doing?.step === 'string' ? s.doing.step : null;
   const working = mood === 'awake' && Array.isArray(s.runs) && s.runs.length > 0 && !asks;
-  return { mood, working, step };
+  return { mood, working, step, memoryPercent };
 }
 
 /** What her door says now; null when it gave no answer in time. One that comes too late counts no more. */
@@ -48,23 +56,34 @@ async function status(): Promise<{ said: { unlocked?: unknown }; date: string | 
 export function useNovieAsks(on: boolean, userId: string): void {
   useEffect(() => {
     if (!on) return undefined;
-    let live = true, timer = 0, out = false;
+    let live = true, timer = 0, out = false, lastGoodAt = 0;
     const ask = async () => {
       window.clearTimeout(timer);
-      let next = ASKS_MS.open;
-      if (!out && !herIsHeld() && document.visibilityState === 'visible') {
+      const hiddenInApp = shouldPollWhileHidden(document.visibilityState, document.documentElement.getAttribute('data-noevia-app-bar'));
+      let next = hiddenInApp ? ASKS_MS.hidden : ASKS_MS.open;
+      if (!out && ((document.visibilityState === 'visible' && !herIsHeld()) || hiddenInApp)) {
         out = true;
         const got = await status();
         out = false;
         // What gave no answer takes nothing back (a question that was there ends with its own time), and is asked again soon.
         if (live && got) {
           const task = taskOf(got.said), { tasks, tasks_need_him: need } = got.said as { tasks?: unknown; tasks_need_him?: unknown };
-          // How many of his tasks wait for him, for the menu: her page may never have been opened in this window. Locked or without them it says nothing.
-          if (typeof tasks === 'number' && switchedOn('tasks', userId)) tellNavTasks({ on: true, count: typeof need === 'number' ? need : null });
-          // Where he has tasks switched off, nothing of one is said.
-          const until = task && !switchedOn('tasks', userId) ? 0 : asksUntil(got.said, got.date, Date.now());
-          tellQuiet(statusQuiet(got.said, until > 0), until, task);
-          if (got.said.unlocked === false) next = ASKS_MS.shut;
+          lastGoodAt = Date.now();
+          // How many of his tasks wait for him, for the menu and app bar: her page may never have been opened in this window, or may be hidden behind Chat/Code. Locked or without them it says nothing.
+          if (got.said.unlocked === false) {
+            if (switchedOn('tasks', userId)) clearNavTasksCount();
+            next = ASKS_MS.shut;
+          } else if (typeof tasks === 'number' && switchedOn('tasks', userId)) {
+            tellNavTasks({ on: true, count: typeof need === 'number' ? need : null });
+          }
+          // Where he has tasks switched off, nothing of one is said. Only update mood when her talk isn't already holding it.
+          if (!herIsHeld()) {
+            const until = task && !switchedOn('tasks', userId) ? 0 : asksUntil(got.said, got.date, Date.now());
+            tellQuiet(statusQuiet(got.said, until > 0), until, task);
+          }
+        } else if (live && hiddenInApp && (lastGoodAt === 0 || Date.now() - lastGoodAt > ASKS_MS.overdue)) {
+          // Drop stale Tasks count if an answer is overdue while hidden inside the app.
+          if (switchedOn('tasks', userId)) clearNavTasksCount();
         }
       }
       if (live) { window.clearTimeout(timer); timer = window.setTimeout(() => void ask(), next); }
@@ -78,7 +97,7 @@ export function useNovieAsks(on: boolean, userId: string): void {
     return () => {
       live = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', back);
       for (const e of ['focus', 'pageshow', 'online']) window.removeEventListener(e, awake);
-      tellQuiet({ mood: null, working: false, step: null }, 0);
+      tellQuiet({ mood: null, working: false, step: null, memoryPercent: null }, 0);
     };
   }, [on, userId]);
 }

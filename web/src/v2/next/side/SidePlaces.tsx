@@ -3,16 +3,17 @@
 // - Locked Novie: ONLY names of places, zero channel names, zero talk titles, zero passkey/task counts, zero mood/state.
 // - Diary: strictly dates only (never a word, title, or word count), fetched only while inside Diary, discarded immediately.
 // - Tasks: true counts only when unlocked and loaded; 0 or unknown = no number at all.
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { fetchDiaryMonth, fetchDiarySource } from '../../../shared/api';
 import { splitDays } from '../../../shared/diary-data';
 import { useAgentChannels } from '../../data/agents-channels';
-import { useCodeTasks, useCodeTasksFeed } from '../../data/code-tasks';
+import { useCodeTasksFeed } from '../../data/code-tasks';
 import { useEngineStats } from '../../data/engine-status';
 import { useFeature } from '../../data/features';
 import { useHer } from '../../data/novie-mood';
 import { novieTabOf } from '../../data/novie-tab';
 import { useTasksOf } from '../../data/novie-tasks';
+import { switchName, useServerSwitches } from '../../data/server-switches';
 import { SessionContext } from '../../data/session';
 import { shortAge, useWorkspace } from '../../data/workspace';
 import { workspaceHash, type Workspace, type WorkspaceId } from '../../data/workspaces';
@@ -27,9 +28,14 @@ import '../../i18n/projects';
 import '../../i18n/settings';
 import '../../i18n/shell';
 import { useTaskLights } from '../../lib/dots/task-lights';
-import { SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, type SettingsGroupId, type SettingsPageName } from '../../lib/settings-search';
+import { requestArchivedList } from '../../lib/entry-routes';
+import { isFeaturePlace, switchesFor } from '../../lib/feature-places';
+import { adminKeywords, searchSettingsPages, SETTINGS_ADMIN_ONLY, SETTINGS_GROUPS, SETTINGS_KEYWORDS, withLocalWords, type AppearanceGroup, type SettingsGroupId, type SettingsPageName } from '../../lib/settings-search';
 import { useIsMobile } from '../../lib/use-mobile';
-import { goPath, useSubroute, type Surface } from '../../shell/routes';
+import { CodeList } from '../../shell/CodeList';
+import { RECENT_RUNS, useRecentRuns } from '../../shell/agent-recent';
+import { useSubroute, type Surface } from '../../shell/routes';
+import { NovieThingsRailRows } from '../../surfaces/NovieThings';
 import { TASKS_SUB } from '../../shell/nav-list';
 import { selectSettingsPage, settingsSlug } from '../../shell/settings-nav';
 import { herState } from '../her-state';
@@ -38,6 +44,7 @@ import { requestNewChannel } from '../menu/channels';
 import { NextIcon, type NextIconName } from '../icons';
 import { MORE_SUB, menuPageOf, type MenuPage } from '../menu/pages';
 import { diaryDatesOnly, groupChatsByDay, matchesQuery, taskCountsOf } from './model';
+import { openTasksTarget, type TasksTarget } from './tasks-nav';
 
 export interface SidePlacesProps {
   hers: boolean;
@@ -61,6 +68,7 @@ function Row({
   to,
   lit,
   onGo,
+  onPress,
   small,
   trailing,
   children,
@@ -71,6 +79,7 @@ function Row({
   to: string;
   lit?: boolean;
   onGo?: () => void;
+  onPress?: (e: MouseEvent<HTMLAnchorElement>) => void;
   small?: string;
   trailing?: ReactNode;
   children: ReactNode;
@@ -81,7 +90,10 @@ function Row({
       className="nx-line nx-side-line"
       data-next-line={id}
       aria-current={lit ? 'page' : undefined}
-      onClick={onGo}
+      onClick={(e) => {
+        onPress?.(e);
+        onGo?.();
+      }}
     >
       <span className="nx-side-lead" aria-hidden="true">{lead ?? (icon ? <NextIcon name={icon} /> : null)}</span>
       <span className="nx-side-label">{children}</span>
@@ -206,68 +218,106 @@ export function DiarySideBody({ locked, page, sub, query, onGo }: { locked: bool
 }
 
 /** Chat (a model): New chat, pinned and recent chats by day, folders (Projects, Spaces, Assistants, Make, other apps), Models. */
-export function ChatSideBody({ page, sub, app, places, apps, query, onGo }: SidePlacesProps) {
+export function ChatSideBody({ hers, page, sub, app, places, apps, query, onGo }: SidePlacesProps) {
   const t = useT();
   const engine = useEngineStats();
   const { chats, projects } = useWorkspace();
+  const [allProjects, setAllProjects] = useState(false);
+  const [openBuckets, setOpenBuckets] = useState<Partial<Record<'pinned' | 'today' | 'yesterday' | 'earlier', boolean>>>({});
   const buckets = useMemo(() => {
     const filtered = chats.filter((c) => !c.archived && c.title && matchesQuery(c.title, query, t.locale));
     return groupChatsByDay(filtered);
   }, [chats, query, t.locale]);
   const openChatId = page === 'chat' ? sub[0] ?? null : null;
   const on = (surface: Surface) => page === surface;
-  const visibleProjects = projects.filter((p) => !p.archived && matchesQuery(p.name, query, t.locale)).slice(0, 6);
+  const searching = Boolean(query.trim());
+  const matchingProjects = projects.filter((p) => !p.archived && matchesQuery(p.name, query, t.locale));
+  const PROJECT_CAP = 6;
+  const CHAT_CAP = 12;
+  const visibleProjects = allProjects || searching ? matchingProjects : matchingProjects.slice(0, PROJECT_CAP);
+  const moreProjects = !searching && matchingProjects.length > PROJECT_CAP;
 
-  const renderChats = (list: typeof chats) =>
-    list.slice(0, 12).map((c) => (
-      <Row
-        key={c.id}
-        id={`chat:${c.id}`}
-        to={`#/chat/${encodeURIComponent(c.id)}`}
-        lit={openChatId === c.id}
-        small={shortAge(c.updatedAt)}
-        onGo={onGo}
-      >
-        {c.title}
-      </Row>
-    ));
+  const renderBucket = (key: 'pinned' | 'today' | 'yesterday' | 'earlier', heading: string, list: typeof chats) => {
+    if (list.length === 0) return null;
+    const expanded = Boolean(openBuckets[key]) || searching;
+    const shown = expanded ? list : list.slice(0, CHAT_CAP);
+    const hasMore = !searching && list.length > CHAT_CAP;
+    return (
+      <>
+        <h2 className="nx-cat">{heading}</h2>
+        {shown.map((c) => (
+          <Row
+            key={c.id}
+            id={`chat:${c.id}`}
+            to={`#/chat/${encodeURIComponent(c.id)}`}
+            lit={openChatId === c.id}
+            small={shortAge(c.updatedAt)}
+            onGo={onGo}
+          >
+            {c.title}
+          </Row>
+        ))}
+        {hasMore && (
+          <button
+            type="button"
+            className="nx-line nx-side-line nx-side-more"
+            data-next-line={`chat-more:${key}`}
+            aria-expanded={Boolean(openBuckets[key])}
+            onClick={() => setOpenBuckets((prev) => ({ ...prev, [key]: !prev[key] }))}
+          >
+            <span className="nx-side-lead" aria-hidden="true" />
+            <span className="nx-side-label">{openBuckets[key] ? t('rail.agent.showLessSessions') : t('shell.workspaces.noviesPlace.showMore')}</span>
+          </button>
+        )}
+      </>
+    );
+  };
 
   return (
     <div data-side-body="chat">
       <Row id="model" icon="chat" to="#/chat" lit={on('chat') && !openChatId} onGo={onGo}>{t('rail.newChat')}</Row>
 
-      {buckets.pinned.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('next.side.pinned')}</h2>
-          {renderChats(buckets.pinned)}
-        </>
+      {renderBucket('pinned', t('next.side.pinned'), buckets.pinned)}
+      {renderBucket('today', t('diary.cal.today'), buckets.today)}
+      {renderBucket('yesterday', t('next.side.yesterday'), buckets.yesterday)}
+      {renderBucket('earlier', t('next.menu.earlier'), buckets.earlier)}
+
+      {hers && matchesQuery(t('next.menu.earlierTalks'), query, t.locale) && (
+        <Row id="chat-earlier" to={more('earlier')} lit={page === 'agents' && sub[0] === MORE_SUB && sub[1] === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
       )}
-      {buckets.today.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('diary.cal.today')}</h2>
-          {renderChats(buckets.today)}
-        </>
-      )}
-      {buckets.yesterday.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('next.side.yesterday')}</h2>
-          {renderChats(buckets.yesterday)}
-        </>
-      )}
-      {buckets.earlier.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('next.menu.earlier')}</h2>
-          {renderChats(buckets.earlier)}
-        </>
+      {hers && matchesQuery(t('rail.archivedChats'), query, t.locale) && (
+        <Row
+          id="chat-archived"
+          to={more('earlier')}
+          onPress={() => { requestArchivedList(); }}
+          onGo={onGo}
+        >
+          {t('rail.archivedChats')}
+        </Row>
       )}
 
       <h2 className="nx-cat">{t('next.menu.workspace')}</h2>
       {places.projects && matchesQuery(surfaceLabel(t, 'projects'), query, t.locale) && (
-        <Row id="projects" to="#/projects" lit={on('projects')} onGo={onGo}>{surfaceLabel(t, 'projects')}</Row>
+        <Row id="projects" to="#/projects" lit={on('projects') && !sub[0]} onGo={onGo}>{surfaceLabel(t, 'projects')}</Row>
       )}
       {visibleProjects.map((p) => (
         <Row key={p.id} id={`project:${p.id}`} to={`#/projects/${encodeURIComponent(p.id)}`} lit={page === 'projects' && sub[0] === p.id} onGo={onGo}>{p.name}</Row>
       ))}
+      {moreProjects && (
+        <button
+          type="button"
+          className="nx-line nx-side-line nx-side-more"
+          data-next-line="projects-more"
+          aria-expanded={allProjects}
+          onClick={() => setAllProjects((v) => !v)}
+        >
+          <span className="nx-side-lead" aria-hidden="true" />
+          <span className="nx-side-label">{allProjects ? t('rail.agent.showLessSessions') : t('shell.workspaces.noviesPlace.showMore')}</span>
+        </button>
+      )}
+      {!hers && places.agents && matchesQuery(surfaceLabel(t, 'agents'), query, t.locale) && (
+        <Row id="agents" to="#/agents" lit={page === 'agents' && !sub[0]} onGo={onGo}>{surfaceLabel(t, 'agents')}</Row>
+      )}
       {places.spaces && matchesQuery(surfaceLabel(t, 'spaces'), query, t.locale) && (
         <Row id="spaces" to="#/spaces" lit={on('spaces')} onGo={onGo}>{surfaceLabel(t, 'spaces')}</Row>
       )}
@@ -328,8 +378,49 @@ function UnlockedHerFoot() {
   return <div className="nx-menu-foot" data-next-menu-foot=""><b>{t(her)}</b></div>;
 }
 
-/** Novie place: Our talk, earlier talks, Channels, What she made, Her screen, Her place, What she's been doing (log), What opens her.
- *  LOCKED: ONLY names of places, NEVER channel names, talk titles, passkey counts, Live badge, or mood/state footer. */
+function AgentsRecentSessions({ activeRun, query, onGo }: { activeRun: string | null; query: string; onGo?: () => void }) {
+  const t = useT();
+  const recent = useRecentRuns();
+  const [showAll, setShowAll] = useState(false);
+  const filtered = useMemo(() => (recent ?? []).filter((r) => matchesQuery(r.title, query, t.locale)), [recent, query, t.locale]);
+  if (filtered.length === 0) return null;
+  const searching = Boolean(query.trim());
+  const visible = showAll || searching ? filtered : filtered.slice(0, RECENT_RUNS);
+  const hasMore = !searching && filtered.length > RECENT_RUNS;
+  return (
+    <section aria-label={t('rail.agent.sessions')} data-agent-recent="" data-agent-sessions="">
+      <h2 className="nx-cat">{t('rail.agent.sessions')}</h2>
+      {visible.map((r) => (
+        <Row
+          key={r.id}
+          id={`run:${r.id}`}
+          to={`#/agents/tasks/${encodeURIComponent(r.id)}`}
+          lit={activeRun === r.id}
+          small={r.createdAt ? shortAge(r.createdAt) : undefined}
+          onGo={onGo}
+        >
+          {r.title}
+        </Row>
+      ))}
+      {hasMore && (
+        <button
+          type="button"
+          className="nx-line nx-side-line nx-side-more"
+          data-next-line="sessions-more"
+          aria-expanded={showAll}
+          onClick={() => setShowAll((v) => !v)}
+        >
+          <span className="nx-side-lead" aria-hidden="true" />
+          <span className="nx-side-label">{showAll ? t('rail.agent.showLessSessions') : t('rail.agent.showAllSessions')}</span>
+        </button>
+      )}
+    </section>
+  );
+}
+
+/** Novie place: Our talk, open Things (NovieThingsRailRows), earlier talks, Channels, What she made, Her screen, Her place, What opens her.
+ *  Non-Novie agents accounts (!hers && places.agents): Tasks, Channels, Recent sessions (item 6).
+ *  LOCKED: ONLY names of places, NEVER channel names, talk titles, open things, passkey counts, Live badge, or mood/state footer. */
 export function NovieSideBody({ hers, locked, page, sub, app, places, query, onGo }: SidePlacesProps) {
   const t = useT();
   const { keys } = useHer();
@@ -337,11 +428,17 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
   const keep = (label: string) => matchesQuery(label, query, t.locale);
 
   if (!hers) {
+    if (!places.agents) return <div data-side-body="novie" />;
+    const activeChannel = page === 'agents' && sub[0] === 'channels' ? (sub[1] ?? '').toLowerCase() : null;
+    const activeRun = page === 'agents' && sub[0] === 'tasks' && sub[1] ? sub[1] : null;
     return (
-      <div data-side-body="novie">
-        {places.agents && keep(surfaceLabel(t, 'agents')) && (
-          <Row id="agents" to="#/agents" lit={page === 'agents'} onGo={onGo}>{surfaceLabel(t, 'agents')}</Row>
+      <div data-side-body="agents">
+        {keep(t('rail.agent.tasks')) && (
+          <Row id="agents-tasks" icon="tasks" to="#/agents/tasks" lit={page === 'agents' && sub[0] === 'tasks' && !activeRun} onGo={onGo}>{t('rail.agent.tasks')}</Row>
         )}
+        <h2 className="nx-cat">{t('next.menu.channels')}</h2>
+        <UnlockedChannels open={activeChannel} query={query} onGo={onGo} />
+        <AgentsRecentSessions activeRun={activeRun} query={query} onGo={onGo} />
       </div>
     );
   }
@@ -351,6 +448,7 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
       {keep(t('rail.hers.talk')) && (
         <Row id="our-talk" icon="chat" to="#/agents" lit={page === 'agents' && sub.length === 0} onGo={onGo}>{t('rail.hers.talk')}</Row>
       )}
+      {!locked && <NovieThingsRailRows onNavigate={() => onGo?.()} />}
       {!locked && <UnlockedEarlierTalks query={query} onGo={onGo} />}
       {keep(t('next.menu.earlierTalks')) && (
         <Row id="earlier" to={more('earlier')} lit={at === 'earlier'} onGo={onGo}>{t('next.menu.earlierTalks')}</Row>
@@ -410,18 +508,25 @@ export function TasksSideBody({ locked, query, onGo }: { locked: boolean; query:
 
 function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?: () => void; counts?: ReturnType<typeof taskCountsOf> }) {
   const t = useT();
-  const rows: { id: string; label: string; count: number | null; tone?: 'needs' | 'ready'; to: string }[] = [
-    { id: 'tasks-needs', label: t('nextTasks.g.needs_you'), count: counts?.needsYou ?? null, tone: 'needs', to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-working', label: t('nextTasks.g.working'), count: counts?.working ?? null, to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-waiting', label: t('nextTasks.g.waiting'), count: counts?.waiting ?? null, to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-ready', label: t('nextTasks.g.ready'), count: counts?.ready ?? null, tone: 'ready', to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-done', label: t('nextTasks.g.done'), count: counts?.done ?? null, to: `#/agents/${TASKS_SUB}` },
+  const baseHash = `#/agents/${TASKS_SUB}`;
+  const rows: { id: string; target: TasksTarget; label: string; count: number | null; tone?: 'needs' | 'ready' }[] = [
+    { id: 'tasks-needs', target: 'needs_you', label: t('nextTasks.g.needs_you'), count: counts?.needsYou ?? null, tone: 'needs' },
+    { id: 'tasks-working', target: 'working', label: t('nextTasks.g.working'), count: counts?.working ?? null },
+    { id: 'tasks-waiting', target: 'waiting', label: t('nextTasks.g.waiting'), count: counts?.waiting ?? null },
+    { id: 'tasks-ready', target: 'ready', label: t('nextTasks.g.ready'), count: counts?.ready ?? null, tone: 'ready' },
+    { id: 'tasks-done', target: 'done', label: t('nextTasks.g.done'), count: counts?.done ?? null },
   ];
   const visible = rows.filter((r) => matchesQuery(r.label, query, t.locale));
-  const extra = [
-    { id: 'tasks-schedule', label: t('nextTasks.g.schedule'), to: `#/agents/${TASKS_SUB}` },
-    { id: 'tasks-add', label: t('nextTasks.add'), to: `#/agents/${TASKS_SUB}` },
-  ].filter((r) => matchesQuery(r.label, query, t.locale));
+  const extraRows: { id: string; target: TasksTarget; label: string }[] = [
+    { id: 'tasks-schedule', target: 'schedule', label: t('nextTasks.g.schedule') },
+    { id: 'tasks-add', target: 'add', label: t('nextTasks.add') },
+  ];
+  const extra = extraRows.filter((r) => matchesQuery(r.label, query, t.locale));
+
+  const jump = (target: TasksTarget) => (e: MouseEvent<HTMLAnchorElement>) => {
+    e.preventDefault();
+    openTasksTarget(target);
+  };
 
   return (
     <>
@@ -429,8 +534,9 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
         <Row
           key={r.id}
           id={r.id}
-          to={r.to}
+          to={baseHash}
           onGo={onGo}
+          onPress={jump(r.target)}
           trailing={r.count !== null && r.count > 0 ? (
             <span className="nx-side-count" data-tone={r.tone} data-task-count-for={r.id}>{formatCount(r.count)}</span>
           ) : null}
@@ -439,7 +545,11 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
         </Row>
       ))}
       {extra.length > 0 && <div className="nx-side-sep" aria-hidden="true" />}
-      {extra.map((r) => <Row key={r.id} id={r.id} to={r.to} onGo={onGo}>{r.label}</Row>)}
+      {extra.map((r) => (
+        <Row key={r.id} id={r.id} to={baseHash} onGo={onGo} onPress={jump(r.target)}>
+          {r.label}
+        </Row>
+      ))}
     </>
   );
 }
@@ -450,30 +560,11 @@ function TasksCountsList({ store, locked, query, onGo }: { store: ReturnType<typ
   return <TasksStaticList query={query} onGo={onGo} counts={counts} />;
 }
 
-/** Code place: New thread, projects with their threads and states, settled ones. */
+/** Code place: New thread, Open Code, and the full shared CodeList (waiting-first order, project filter, waitsElsewhere, Show all, notes, Try again). */
 export function CodeSideBody({ page, sub, query, onGo }: { page: Surface | null; sub: readonly string[]; query: string; onGo?: () => void }) {
   const t = useT();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
   useCodeTasksFeed(true);
-  const { tasks, loaded, failed } = useCodeTasks();
-  const [activeProject = '', activeTask = ''] = page === 'code' ? sub : ['', ''];
-
-  const filtered = useMemo(() => tasks.filter((x) => matchesQuery(`${x.title} ${x.projectName}`, query, t.locale)), [tasks, query, t.locale]);
-  const openByProject = useMemo(() => {
-    const map = new Map<string, { name: string; rows: typeof tasks }>();
-    for (const row of filtered) {
-      if (row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled') continue;
-      const entry = map.get(row.projectId) ?? { name: row.projectName, rows: [] };
-      entry.rows.push(row);
-      map.set(row.projectId, entry);
-    }
-    return [...map.entries()].sort((a, b) => a[1].name.localeCompare(b[1].name));
-  }, [filtered]);
-
-  const settled = useMemo(
-    () => filtered.filter((row) => row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled').slice(0, 10),
-    [filtered],
-  );
 
   return (
     <div data-side-body="code" data-next-code-list="">
@@ -481,44 +572,8 @@ export function CodeSideBody({ page, sub, query, onGo }: { page: Surface | null;
         <Row id="code-new" icon="code" to="#/code/new" lit={page === 'code' && (!sub[0] || sub[0] === 'new')} onGo={onGo}>{t('projects.code.newTask')}</Row>
       )}
       <Row id="code-room" to="#/agents/more/code" lit={page === 'agents' && sub[0] === 'more' && sub[1] === 'code'} onGo={onGo}>{t('next.side.codeHome')}</Row>
-      {!loaded && <p className="nx-side-note">{t('common.loading')}</p>}
-      {failed && <p className="nx-side-note">{t('next.unknown')}</p>}
-      {openByProject.map(([projectId, group]) => (
-        <div key={projectId}>
-          <h2 className="nx-cat">{group.name}</h2>
-          {group.rows.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              className="nx-line nx-side-line"
-              data-next-line={`code-thread:${row.id}`}
-              aria-current={activeProject === row.projectId && activeTask === row.id ? 'page' : undefined}
-              onClick={() => { goPath('code', row.projectId, row.id); onGo?.(); }}
-            >
-              <span className="nx-side-lead" aria-hidden="true"><span className="nx-side-state" data-state={row.status} /></span>
-              <span className="nx-side-label">{row.title || t('projects.active.codeTask')}</span>
-            </button>
-          ))}
-        </div>
-      ))}
-      {settled.length > 0 && (
-        <>
-          <h2 className="nx-cat">{t('projects.code.earlier')}</h2>
-          {settled.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              className="nx-line nx-side-line"
-              data-next-line={`code-settled:${row.id}`}
-              aria-current={activeProject === row.projectId && activeTask === row.id ? 'page' : undefined}
-              onClick={() => { goPath('code', row.projectId, row.id); onGo?.(); }}
-            >
-              <span className="nx-side-lead" aria-hidden="true"><span className="nx-side-state" data-state={row.status} /></span>
-              <span className="nx-side-label">{row.title || t('projects.active.codeTask')}</span>
-            </button>
-          ))}
-        </>
-      )}
+      <div className="nx-side-sep" aria-hidden="true" />
+      <CodeList surface={page} onNavigate={onGo} member={!isAdmin} />
     </div>
   );
 }
@@ -532,14 +587,33 @@ const GROUP_LABEL: Record<SettingsGroupId, V2Key> = {
   system: 'settings.cat.system',
 };
 
-/** Settings lives in the side bar: Back on top returns to the previous place; sections match SETTINGS_GROUPS with old addresses preserved. */
+/** Settings lives in the side bar: Back on top returns to the previous place; sections match SETTINGS_GROUPS with old addresses preserved.
+ *  Reuses searchSettingsPages + keywords + local words + admin switch-name search from SettingsPage.tsx (item 3). */
 export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBack: () => void; onGo?: () => void }) {
   const t = useT();
   const isMobile = useIsMobile();
   const slug = useSubroute();
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
   const mailOn = useFeature('mail').on;
-  const canSee = (p: SettingsPageName) => (p === 'Mail' ? mailOn : isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(p));
+  const switches = useServerSwitches(isAdmin);
+  const canSee = (p: SettingsPageName) => (p === 'Mods' ? false : p === 'Mail' ? mailOn : isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(p));
+  const pageLabel = (p: SettingsPageName) => settingsPageLabel(t, p);
+
+  const localWords: Record<AppearanceGroup, string> = {
+    themes: t('settings.words.themes'),
+    colors: t('settings.words.colors'),
+    fonts: t('settings.words.fonts'),
+    shape: t('settings.words.shape'),
+    transparency: t('settings.words.transparency'),
+  };
+  const switchWords = (page: string) => (isFeaturePlace(page) ? switchesFor(page, switches.list) : []).flatMap((f) => [switchName(f), f.label, t('settingsPage.features')]);
+  const keywords = withLocalWords(
+    isAdmin ? adminKeywords((page) => switchWords(page)) : SETTINGS_KEYWORDS,
+    { Appearance: Object.values(localWords).join(' '), General: t('settings.words.motion'), Mail: t('settings.words.mail') },
+  );
+  const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSee);
+  const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel, keywords);
+  const matchByPage = new Map(pageMatches.map((m) => [m.page, m]));
 
   const pick = (pageName: SettingsPageName) => {
     selectSettingsPage(pageName);
@@ -554,12 +628,19 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
       </button>
       {SETTINGS_GROUPS.map((group) => {
         const groupLabel = t(GROUP_LABEL[group.id]);
-        const visiblePages = group.pages.filter((p) => canSee(p) && matchesQuery(`${groupLabel} ${settingsPageLabel(t, p)}`, query, t.locale));
-        if (!visiblePages.length) return null;
+        const groupMatches = group.pages
+          .filter((p) => canSee(p))
+          .flatMap((p) => {
+            const hit = matchByPage.get(p);
+            if (hit) return [hit];
+            if (query.trim() && matchesQuery(groupLabel, query, t.locale)) return [{ page: p, byName: false, via: null }];
+            return [];
+          });
+        if (!groupMatches.length) return null;
         return (
           <div key={group.id} data-side-settings-group={group.id}>
             <h2 className="nx-cat">{groupLabel}</h2>
-            {visiblePages.map((p) => {
+            {groupMatches.map(({ page: p, via }) => {
               const id = settingsSlug(p);
               return (
                 <button
@@ -568,10 +649,14 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
                   className="nx-line nx-side-line"
                   data-next-line={`settings:${id}`}
                   aria-current={slug === id ? 'page' : undefined}
+                  aria-describedby={via ? `nx-settings-match-${id}` : undefined}
                   onClick={() => pick(p)}
                 >
                   <span className="nx-side-lead" aria-hidden="true" />
-                  <span className="nx-side-label">{settingsPageLabel(t, p)}</span>
+                  <span className="nx-side-label">
+                    {pageLabel(p)}
+                    {via && <small id={`nx-settings-match-${id}`} className="nx-side-match">{t('rail.matchesWord', { word: via })}</small>}
+                  </span>
                 </button>
               );
             })}

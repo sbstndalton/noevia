@@ -1,0 +1,28 @@
+/* Forced-colors (high contrast) rules: hide dot/glow canvases, strip glass blur/gradients, keep Highlight outlines. */
+@media (forced-colors: active) {
+  [data-moving-background],
+  .noevia-glow-canvas,
+  .noevia-dots-canvas {
+    display: none;
+  }
+  .nx-row[data-restored]::after,
+  .nx-row[aria-selected="true"]::before {
+    background: Canvas;
+    box-shadow: none;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  :is(.nx-card-needs, .nx-card-ready, .nx-box)::before,
+  .nx-wash::after,
+  .nx-alive-wash::after {
+    display: none;
+  }
+  :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap) {
+    background-color: Canvas;
+    background-image: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+    border-color: CanvasText;
+  }
+}

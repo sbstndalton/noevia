@@ -1,0 +1,84 @@
+/* View-only screen card in the talk and in a task. Calm, no outlines, no pointer or touch capture on the picture. */
+.nsc-card {
+  width: 100%;
+  max-width: 680px;
+  margin: 4px 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--nx-card, var(--surface));
+  box-shadow: var(--nx-edge, none), var(--nx-drop, var(--shadow-raised));
+  pointer-events: none;
+  user-select: none;
+}
+
+html[data-front="next"] .nsc-card {
+  border-radius: var(--nx-radius-card);
+}
+
+/* Keep the container out of layout until her computer actually sends a picture frame. */
+.nsc-card:not([data-ready]) {
+  position: absolute;
+  width: 0;
+  height: 0;
+  margin: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* In /next quiet talk (.nx-shot), let only the frosted strip link ("Open") receive taps; the picture stays view-only. */
+.nsc-card.nx-shot[data-ready] {
+  position: relative;
+  margin: 4px 0 16px;
+}
+
+.nsc-card.nx-shot .nsc-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--nx-shot-h, clamp(118px, 19dvh, 210px));
+  max-height: var(--nx-shot-h, clamp(118px, 19dvh, 210px));
+  aspect-ratio: auto;
+  background: var(--nx-base, var(--surface));
+}
+
+.nsc-card.nx-shot .nsc-frame > div {
+  width: 100%;
+  height: 100%;
+}
+
+.nsc-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.nsc-frame canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.nsc-cap {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  text-decoration: none;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.nsc-cap:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 390px) {
+  html:not([data-front="next"]) .nsc-card:not(.nx-shot) {
+    border-radius: var(--radius-md);
+  }
+}
