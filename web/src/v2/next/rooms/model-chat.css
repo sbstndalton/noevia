@@ -85,12 +85,10 @@ html[data-front="next"] [data-nav="next"] main [data-next-chat-ground] .run [dat
   mask-image: none;
 }
 
-/* Narrow phone (320 px): lower Saturn and tighten greeting/starters so all 3 fit and scroll clear of the box. */
+/* Narrow phone (320 px): keep --start synced to SkyBehind/room.ts (never below Saturn; SkyBehind ignores --sky),
+ * lift short narrow phones (<= 620 px) from 118 px to 138 px for >= 8 px pixel clearance below Saturn's globe,
+ * and tighten greeting/starters so all 3 fit and scroll clear of the box. */
 @media (max-width: 359px) {
-  html[data-front="next"] [data-next-chat-ground] {
-    --start: clamp(96px, 19dvh, 140px);
-    --sky: clamp(140px, 28dvh, 210px);
-  }
   html[data-front="next"] [data-next-chat] .greet {
     margin-block: 0 10px;
   }
@@ -104,6 +102,11 @@ html[data-front="next"] [data-nav="next"] main [data-next-chat-ground] .run [dat
   html[data-front="next"] [data-next-chat] .suggest button {
     padding: 8px 12px;
     scroll-margin-block-end: 160px;
+  }
+}
+@media (max-width: 359px) and (max-height: 620px) {
+  html[data-front="next"] [data-next-chat-ground] {
+    --start: 138px;
   }
 }
 
