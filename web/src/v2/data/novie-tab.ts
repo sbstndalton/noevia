@@ -474,7 +474,7 @@ export class NovieTab {
     }, ms);
   }
   /** What is on its way no longer counts, and nothing is asked until somebody says so. */
-  private hush(): void { this.turn += 1; this.asking = false; this.waiting?.(); this.waiting = null; }
+  private hush(): void { this.turn += 1; this.asking = false; this.waiting?.(); this.waiting = null; this.stopScreenWatch(); }
 
   /** How she is, now and then: "Awake" must not stand there from hours ago. Not while something else asks or waits; the wait until she wakes doesn't count, she may wake sooner. */
   look(quiet = false): Promise<void> {

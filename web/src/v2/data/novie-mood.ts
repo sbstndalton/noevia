@@ -72,7 +72,7 @@ export function tellQuiet(next: Pick<Her, 'mood' | 'working' | 'step' | 'memoryP
 export function tellHer(next: HerTold | null): void {
   held = next?.at === 'open';
   clearTimeout(stale);
-  if (next?.mood || typeof next.memoryPercent === 'number') {
+  if (next?.mood || typeof next?.memoryPercent === 'number') {
     stale = setTimeout(() => { put({ ...her, mood: null, working: false, running: false, asleepOver: false, wrote: false, step: null, memoryPercent: null }); }, STALE_MS);
     (stale as { unref?: () => void }).unref?.();
   }

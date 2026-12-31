@@ -27,7 +27,10 @@ async fn fake_screen() -> FakeScreen {
     let at = listener.local_addr().unwrap();
     let pin = {
         use sha2::{Digest, Sha256};
-        hex(&Sha256::digest(CERT))
+        Sha256::digest(CERT)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     };
     let calls = Arc::new(std::sync::Mutex::new(0));
     let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -194,7 +197,7 @@ fn card_env(data: &Path, door: &ScriptDoor, screen: &FakeScreen) -> HashMap<&'st
 
 fn seal_for(session_token: &str) -> String {
     use sha2::{Digest, Sha256};
-    let id_hash = hex(&Sha256::digest(session_token.as_bytes()));
+    let id_hash = hex(session_token);
     let digest = Sha256::digest(format!("novie-tab\0{id_hash}").as_bytes());
     digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }

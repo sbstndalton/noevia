@@ -134,7 +134,7 @@ async function runSize(browser, cfg) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     await runSize(browser, { name: 'desktop-dark', width: 1280, height: 720, scheme: 'dark', reduced: false });
     await runSize(browser, { name: 'phone-390-light', width: 390, height: 844, scheme: 'light', phone: true, reduced: true });

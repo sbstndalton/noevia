@@ -91,12 +91,12 @@ test('NovieScreenCard is absent when off, view-only when on, wipes canvas and st
     const { views, tools } = madeUp(d);
 
     // Off: nothing drawn, no socket opened.
-    const view = await d.mount(d.React.createElement(NovieScreenCard, { shown: false, tools }));
+    await d.mount(d.React.createElement(NovieScreenCard, { shown: false, tools }));
     assert.equal(d.q('[data-novie-screen-card]'), null);
     assert.equal(views.length, 0);
 
     // On (scoped to a task): opens /api/novie-tab/screen-card?task=... view-only, no Take Over.
-    await d.act(() => view.rerender(d.React.createElement(NovieScreenCard, { shown: true, task: 't-1', tools })));
+    await d.mount(d.React.createElement(NovieScreenCard, { shown: true, task: 't-1', tools }));
     await d.waitFor(() => views.length === 1, { what: 'card viewer', timeout: 3000 });
     const [v1] = views;
     assert.equal(v1.line.url, '/api/novie-tab/screen-card?task=t-1');
@@ -124,8 +124,8 @@ test('NovieScreenCard is absent when off, view-only when on, wipes canvas and st
     assert.equal(views.length, 1, 'must not auto-reconnect after close');
 
     // Reset happens only after shown transitions false -> true; error also never reconnects.
-    await d.act(() => view.rerender(d.React.createElement(NovieScreenCard, { shown: false, task: 't-1', tools })));
-    await d.act(() => view.rerender(d.React.createElement(NovieScreenCard, { shown: true, task: 't-1', tools })));
+    await d.mount(d.React.createElement(NovieScreenCard, { shown: false, task: 't-1', tools }));
+    await d.mount(d.React.createElement(NovieScreenCard, { shown: true, task: 't-1', tools }));
     await d.waitFor(() => views.length === 2, { what: 'second card viewer', timeout: 3000 });
     await d.act(() => views[1].line.fail());
     assert.equal(views[1].canvas.width, 0);
@@ -135,8 +135,8 @@ test('NovieScreenCard is absent when off, view-only when on, wipes canvas and st
     assert.equal(views.length, 2, 'must not auto-reconnect after error');
 
     // Reset again, then hiding the tab immediately wipes and removes the card.
-    await d.act(() => view.rerender(d.React.createElement(NovieScreenCard, { shown: false, task: 't-1', tools })));
-    await d.act(() => view.rerender(d.React.createElement(NovieScreenCard, { shown: true, task: 't-1', tools })));
+    await d.mount(d.React.createElement(NovieScreenCard, { shown: false, task: 't-1', tools }));
+    await d.mount(d.React.createElement(NovieScreenCard, { shown: true, task: 't-1', tools }));
     await d.waitFor(() => views.length === 3, { what: 'third card viewer', timeout: 3000 });
     Object.defineProperty(d.w.document, 'visibilityState', { configurable: true, value: 'hidden' });
     await d.act(() => d.w.document.dispatchEvent(new d.w.Event('visibilitychange')));
