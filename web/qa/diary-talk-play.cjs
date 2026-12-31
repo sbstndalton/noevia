@@ -7,7 +7,7 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const longDate = (day) => { const [y, m, d] = day.split('-').map(Number); return `${MONTHS[m - 1]} ${d}, ${y}`; };
 /** services/diary/agent/corpus.py escape_entry_text */
-const escapeText = (text) => text.replace(/<!--(?=\s*xid:)/g, '<\\!--').split('\n').map((line, i) => (i && /^#{1,6}(?:[ \t]|$)/.test(line) ? `\\${line}` : line.replace(/^\*\*(?=(?:Me|Assistant|Claude):\*\*)/, '\\*\\*'))).join('\n');
+const escapeText = (text) => text.replace(/<!--(?=\s*xid:)/g, '<\\!--').split('\n').map((line, i) => (i && /^#{1,6}(?:[ \t]|$)/.test(line) ? `\\${line}` : line.replace(/^\*\*(?=(?:Me|Assistant|Claude|Novie):\*\*)/, '\\*\\*'))).join('\n');
 /** As it stands in the file: not a blank of his is trimmed (corpus.py render_words). The hash is of the stripped block. */
 const block = (e) => `**Me:** ${escapeText(e.me)}\n\n**Assistant:** ${escapeText(e.assistant.trim())}`;
 const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });

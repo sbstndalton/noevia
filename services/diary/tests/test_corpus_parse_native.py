@@ -95,6 +95,19 @@ def test_transport_cleanup_on_setup_failure_and_caller_cancellation(tmp_path, mo
     assert all(pipe.closed for pipe in (process.stdin, process.stdout, process.stderr))
 
 
+def _wire_days(days):
+    """Normalize exchanges to the native wire contract (`by` is emitted only for ``Novie``)."""
+    from agent import corpus as fmt
+    return [fmt.DaySection(
+        d.header, d.date,
+        [fmt.SubSection(
+            sub.header,
+            [fmt.Exchange(ex.me, ex.claude, ex.xid, ex.by if ex.by == 'Novie' else '')
+             for ex in sub.exchanges])
+         for sub in d.subsections])
+        for d in days]
+
+
 @pytest.mark.skipif(not BIN, reason='paired Rust CLI path required')
 def test_actual_cli_days_chunks_and_both_callers(tmp_path, monkeypatch):
     use(monkeypatch, BIN)
@@ -102,7 +115,10 @@ def test_actual_cli_days_chunks_and_both_callers(tmp_path, monkeypatch):
     python = cp.parse(text)
     monkeypatch.delenv('DIARY_CORPUS_PARSE_IMPL')
     reference = cp.parse(text)
-    assert python == reference
+    assert python.days == _wire_days(reference.days)
+    assert [ex.shown_by for d in python.days for sub in d.subsections for ex in sub.exchanges] == [
+        ex.shown_by for d in reference.days for sub in d.subsections for ex in sub.exchanges]
+    assert python.chunks == reference.chunks
     use(monkeypatch, BIN)
     retriever = Retriever(tmp_path / 'idx.db', StubLLM())
     assert retriever._parse_chunks(text) == reference.chunks
@@ -123,9 +139,13 @@ def test_actual_cli_455_synthetic_python_differential(monkeypatch):
     use(monkeypatch, BIN)
     for case in fixture['fixtures']:
         actual = cp.parse(case['input'])
+        # Match rs/crates/diary-corpus-parse/tests/differential.rs against the frozen 3-key fixture;
+        # keep any non-empty `by` so an unexpected label on the wire still fails loudly.
         days = [{'header': d.header, 'date': d.date.isoformat() if d.date else None,
                  'subsections': [{'header': sub.header, 'time': sub.time, 'topic': sub.topic,
-                                  'exchanges': [vars(ex) for ex in sub.exchanges]}
+                                  'exchanges': [{'me': ex.me, 'claude': ex.claude, 'xid': ex.xid,
+                                                 **({'by': ex.by} if ex.by else {})}
+                                                for ex in sub.exchanges]}
                                  for sub in d.subsections]}
                 for d in actual.days]
         assert days == case['days'], case['name']

@@ -1,6 +1,8 @@
 """Opt-in, bounded transport for the native Diary parser.
 
 The complete response is staged and checked before any caller sees days or chunks.
+Only ``shown_by`` (in chunks) and ``by == "Novie"`` cross the native wire; Rust omits
+``by`` for older labels (``"Assistant"``, ``"Claude"``), which default to ``""`` here.
 """
 from __future__ import annotations
 

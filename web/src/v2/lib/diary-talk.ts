@@ -18,13 +18,13 @@ const MARKER = /^\s*<!--\s*xid:([0-9a-fA-F-]+)\s*-->\s*$/;
 const TIME = /^#{2,3} (\d{1,2}:\d{2})(?:\s*[—–-]\s*(.*?))?\s*$/;
 const ADDED = /^Added [A-Z][a-z]+ \d{1,2}, \d{4}$/;
 const ME = '**Me:**';
-const HIS = ['**Assistant:**', '**Claude:**'];
+const HIS = ['**Assistant:**', '**Claude:**', '**Novie:**'];
 /** Old days have a part of the day where new ones have the time. It is shown as it stands; no time is made up for it. */
 const PART = /^### (?:Morning|Noon|Afternoon|Evening|Night)(?:\s*[—–-].*)?\s*$/i;
 
 // A line ends for the Diary service wherever Python's splitlines() ends one, not only at a newline.
 const ESCAPED_HEADING = /([\n\r\v\f\u001c-\u001e\u0085\u2028\u2029])\\(?=#{1,6}(?:[ \t\n\r\v\f\u001c-\u001e\u0085\u2028\u2029]|$))/g;
-const ESCAPED_LABEL = /(^|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029])\\\*\\\*(?=(?:Me|Assistant|Claude):\*\*)/g;
+const ESCAPED_LABEL = /(^|[\n\r\v\f\u001c-\u001e\u0085\u2028\u2029])\\\*\\\*(?=(?:Me|Assistant|Claude|Novie):\*\*)/g;
 /** Undoes what the Diary puts before lines that look like its own structure (services/diary/agent/corpus.py escape_entry_text). */
 export function plainEntryText(text: string): string {
   return text.replace(/<\\!--(?=\s*xid)/g, '<!--').replace(ESCAPED_HEADING, '$1').replace(ESCAPED_LABEL, '$1**');
