@@ -23,6 +23,8 @@ html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="
 }
 html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame { position: relative; padding: 8px; border-radius: var(--nx-radius-shot); background: var(--bg); box-shadow: var(--nx-drop) }
 html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--nx-edge); pointer-events: none }
+/* On a touch screen her picture is placed by itself, so room inside the frame does nothing and 20 px would cut its corners, where her clock stands. */
+html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-frame { padding: 0; border-radius: var(--radius-md) }
 @media (max-width: 767px) {
   html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-line { align-items: center; min-height: 0 }
 }
