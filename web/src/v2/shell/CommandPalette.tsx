@@ -7,6 +7,7 @@ import { FILE_RESULTS_MAX, SEARCH_MAX_QUERY, highlightSegments, mergeProjectFile
 import { useWorkspace } from '../data/workspace';
 import { isNext } from '../front';
 import { MORE_SUB } from '../next/menu/pages';
+import { consumeSearchFocus, requestSearchFocus } from '../next/menu/search/focus';
 import { useNavFacts } from './nav-facts';
 import { useNovieHome } from './novie-home';
 import { ShellContext } from './shell-context';
@@ -59,11 +60,16 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    // The next front end has a page for it. Pressed again there, its field has the focus.
+    // The next front end has a page for it. Request focus before navigating so a lazy/unmounted Search page focuses on mount.
     const page = () => {
       if (!isNext() || !novie) return false;
+      requestSearchFocus();
+      const modalOpen = !!document.querySelector('[data-settings-modal]');
       goPath('agents', MORE_SUB, 'search');
-      document.querySelector<HTMLInputElement>('main [data-next-search-input]')?.focus();
+      if (!modalOpen) {
+        const field = document.querySelector<HTMLInputElement>('main [data-next-search-input]');
+        if (field) { consumeSearchFocus(); field.focus(); }
+      }
       return true;
     };
     const show = () => { if (page()) return; setQuery(''); setActive(0); setOpen(true); };
