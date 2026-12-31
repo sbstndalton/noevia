@@ -1420,4 +1420,98 @@ mod tests {
         settle().await;
         assert!(dropped.load(Ordering::SeqCst));
     }
+
+    /// A Stop racing the turn's `done` leaves `State::Stopped` with `d.done()` true; the drain
+    /// still must bound the stalled send both on entry and across `state.changed()`.
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_after_done_stalled_client_is_let_go_and_keeps_draining() {
+        // Case 1: entering `Full` already in `State::Stopped` with `d.done()` true.
+        let d = kept_turn("qa-user-stop-done-a", "qa-chat-stop-done-a");
+        let completed = not_done();
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), Arc::clone(&completed));
+        let _client = res.into_body();
+        completed.store(true, Ordering::SeqCst);
+        d.state.send_replace(State::Stopped);
+        yield_all().await;
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(20), d.client_gone())
+                .await
+                .is_ok(),
+            "stalled client after Stopped+done must be dropped within 20 s"
+        );
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+
+        // Case 2: blocked as `Kept` with the timer running when `Stopped+done` arrives.
+        let d = kept_turn("qa-user-stop-done-b", "qa-chat-stop-done-b");
+        let completed = not_done();
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), Arc::clone(&completed));
+        let _client = res.into_body();
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!d.is_client_gone());
+        completed.store(true, Ordering::SeqCst);
+        d.state.send_replace(State::Stopped);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(14), d.client_gone())
+                .await
+                .is_ok(),
+            "Stopped+done during send must keep the running timer instead of clearing it"
+        );
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+    }
+
+    /// A Stop before `done` while blocked sending with the stall timer running ends the turn at
+    /// once instead of waiting for the timer.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_while_blocked_with_timer_running_ends_at_once() {
+        let d = kept_turn("qa-user-stop-blocked", "qa-chat-stop-blocked");
+        let (res, feed, dropped) = scripted();
+        let (tx, mut client) = mpsc::channel(CLIENT_FRAMES);
+        DRAINS.fetch_add(1, Ordering::SeqCst);
+        let draining = tokio::spawn(run(res.into_body(), tx, Arc::clone(&d), not_done()));
+        for i in 0..(CLIENT_FRAMES + 4) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!dropped.load(Ordering::SeqCst));
+
+        let at_stop = tokio::time::Instant::now();
+        assert!(stop("qa-user-stop-blocked", "qa-chat-stop-blocked", None).stopped);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+        assert!(
+            at_stop.elapsed() < Duration::from_secs(5),
+            "Stop must not wait for the 15 s stall timer"
+        );
+        let mut closed = false;
+        while let Ok(next) = tokio::time::timeout(Duration::from_secs(1), client.recv()).await {
+            if next.is_none() {
+                closed = true;
+                break;
+            }
+        }
+        assert!(closed, "client channel must close after Stop");
+        d.saved(true);
+        tokio::time::timeout(Duration::from_secs(5), draining)
+            .await
+            .unwrap()
+            .unwrap();
+        drop(feed);
+    }
 }
