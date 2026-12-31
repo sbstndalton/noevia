@@ -32,4 +32,11 @@ export const IT_IT_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.offer.justTalking": "Solo chiacchiere",
   "nextChat.offer.who.novie": "Novie",
   "nextChat.offer.get.task": "Una risposta in Attività",
+  "nextChat.writing": "Sta scrivendo",
+  "nextChat.waitsForAnswer": "Attende la tua risposta",
+  "nextChat.copyFailed": "Impossibile copiare",
+  "nextChat.attachFiles": "Allega file",
+  "nextChat.moreOptions": "Allegati e strumenti",
+  "nextChat.toolsActive": "strumenti modificati",
+  "nextChat.replyPlaceholder": "Messaggio",
 };

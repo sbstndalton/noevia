@@ -84,7 +84,8 @@ async function sheAsks(page, base, at, size, shot) {
   const both = () => page.evaluate(() => { const p = document.querySelector('.nt [data-moving-background]'); return `${p?.dataset.movingBackground} ${p?.hasAttribute('data-works') ? 'moves' : 'still'}, ${document.querySelector('main [data-next-her]')?.dataset.nextHer}`; });
   const becomes = async (want) => { let is = ''; for (let i = 0; i < 70; i += 1) { /* On a phone in Chat the page asks for the tasks every 20 seconds. */ is = await both(); if (is === want) break; await page.waitForTimeout(500); } return is; };
   await go('#/agents'); const works = await becomes('planet moves, next.her.onTask'); check(works === 'planet moves, next.her.onTask', `${at}: she works at a task and he is in Chat: planet and line say so`, works); await shot(page, '9-works-at-a-task');
-  await door(base, { tasks: [['is', 'Frost plan', 'stopped']] }); const rests = await becomes('rest still, next.her.awake'); check(rests === 'rest still, next.her.awake', `${at}: stopped: the sun, and "Here"`, rests);
+  // On /next (c64a374ae), quiet awake state with a stopped task keeps Saturn turning (never the flat grey half sun).
+  await door(base, { tasks: [['is', 'Frost plan', 'stopped']] }); const rests = await becomes('planet moves, next.her.awake'); check(rests === 'planet moves, next.her.awake', `${at}: stopped: living Saturn, and "Here"`, rests);
 }
 
 /** The button that unlocks her, before anybody has scrolled: whole between the header and the bar, large enough for a finger, and a press on it lands there. Empty: all well. */

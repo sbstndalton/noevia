@@ -297,7 +297,7 @@ test('large letters (320/de/200%): no-picture Her screen frame grows with its wo
   const over = declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-off[data-over]');
   assert.equal(over['overflow-y'], 'auto');
   // Framed offline box with no picture must not receive inline left/top/width/height from useHerFingers.
-  assert.match(read('src/v2/surfaces/NovieComputer.tsx'), /style=\{live \|\| still \|\| mine \|\| !framed \? frame : undefined\}/);
+  assert.match(read('src/v2/surfaces/NovieComputer.tsx'), /style=\{live \|\| mine \|\| !framed \? frame : undefined\}/);
 });
 
 test('large letters (320/de/200%): message box textarea truncates placeholder with an ellipsis instead of chopping off its last letter', () => {
@@ -321,4 +321,23 @@ test('large letters (320/de/200%): menu pages cap long titles and wrap long butt
   assert.equal(mediaDeclsFor(opens, /max-width:\s*480px/, 'html[data-front="next"] .nx-opens > .nx-title')['font-size'], 'min(2rem, 36px)');
   assert.equal(mediaDeclsFor(opens, /max-width:\s*480px/, 'html[data-front="next"] .nx-opens :is(.nx-btn, .nx-chip)')['white-space'], 'normal');
   assert.equal(declsFor(menu, 'html[data-front="next"] .nxm-find-input:placeholder-shown')['text-overflow'], 'ellipsis');
+});
+
+test('large letters (320/de/200%): model chat approval and steer/queue buttons wrap cleanly while keeping 44 px min-height', () => {
+  const css = parse('src/v2/next/rooms/model-chat.css');
+  const approve = declsFor(css, 'html[data-front="next"]:root [data-next-chat] .nv-approval [data-slot="button"]');
+  assert.equal(approve['min-height'], 'var(--tap)');
+  assert.equal(approve['max-width'], '100%');
+  assert.equal(approve.height, 'auto');
+  assert.equal(approve['white-space'], 'normal');
+  assert.equal(approve['text-align'], 'start');
+  const endBtn = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer .nxr-end [data-slot="button"]');
+  assert.equal(endBtn['min-height'], 'var(--tap)');
+  assert.equal(endBtn['max-width'], '100%');
+  assert.equal(endBtn.height, 'auto');
+  assert.equal(endBtn['white-space'], 'normal');
+  const endSpan = declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-composer .nxr-end [data-slot="button"] > span');
+  assert.equal(endSpan['white-space'], 'normal');
+  assert.equal(endSpan.overflow, 'visible');
+  assert.equal(declsFor(css, 'html[data-front="next"] [data-next-chat] .nxr-main-row > textarea:placeholder-shown')['text-overflow'], 'ellipsis');
 });

@@ -102,8 +102,23 @@ export function arrange(list: readonly TaskLight[], box: SkyBox, taken: readonly
     if (!k.crew.length) continue;
     const one = k.state !== 'working', own = taskSpot(k.place, k.state, one, box), far = reach(k.state);
     k.behind = !one && own[2]; k.hidden = k.aside = false;
-    if (planet) { // round the planet each has its own already; words there are beside it
-      const x = one ? words.beside(own[0], own[1], s.x, right) : own[0]; k.slot = 0; k.aside = x !== own[0]; k.spot = [x, own[1]]; continue;
+    const apart = ([x, y]: [number, number], more: number): boolean => there.every(([a, b, r]) => Math.hypot(x - a, y - b) >= far + r + more);
+    if (planet) { // round the planet each has its own already; when words push waiting/ready lights to the edge, keep them EDGE apart so none stacks or merges on another
+      let x = one ? words.beside(own[0], own[1], s.x, right) : own[0];
+      let y = own[1];
+      let aside = x !== own[0];
+      // Vertical aside meteors have a 26 px upward tail; keep >= 44 px between heads so two lights never merge into one cluster.
+      const clearEdge = (px: number, py: number) => there.every(([a, b]) => Math.hypot(px - a, py - b) >= Math.max(EDGE, 44));
+      if (one && !clearEdge(x, y)) {
+        for (let step = 0; step < MAX_TASKS * 2; step++) {
+          const cy = Math.min(H - 24, s.y + 26 + 44 * step);
+          const cx = words.beside(Math.max(own[0], s.x + 16), cy, s.x, right);
+          if (clearEdge(cx, cy)) { x = cx; y = cy; aside = cx !== own[0] || aside; break; }
+        }
+      }
+      k.slot = 0; k.aside = aside; k.spot = [x, y];
+      if (one) there.push([x, y, far]);
+      continue;
     }
     const lo = s.x + (k.state === 'ready' ? 50 : 24), wide = Math.min(W, right) - 38 - lo, home = s.x + s.w * (0.07 + 0.86 * ((k.place * 0.618034 + 0.17) % 1));
     // Only at its own place does it wander far; elsewhere it stays nearly still, or they would push each other about.
@@ -112,7 +127,6 @@ export function arrange(list: readonly TaskLight[], box: SkyBox, taken: readonly
       const n = slot % ACROSS, m = Math.floor(slot / ACROSS);
       return [slot && wide > 0 ? lo + (((home - lo + n * 0.381966 * wide) % wide) + wide) % wide + 5 * Math.sin(t * 0.13 + slot) : own[0], m ? s.y + 26 + ((m - 1) * s.h * 0.8) / (ROWS - 1) + 3 * Math.cos(t * 0.11 + slot) : own[1]];
     };
-    const apart = ([x, y]: [number, number], more: number): boolean => there.every(([a, b, r]) => Math.hypot(x - a, y - b) >= far + r + more);
     const free = ([x, y]: [number, number]): boolean => (one ? [x] : [x - 20, x, x + 20]).every((v) => words.beside(v, y, s.x, right) === v);
     const good = (slot: number, more: number): boolean => { const p = where(slot); return apart(p, more) && (slot >= SLOTS || free(p)); };
     // The one it has may come a little nearer (still 27 px between two lights); a new one has to have room to drift.
