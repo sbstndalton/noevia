@@ -116,7 +116,7 @@ test('leaving the page ends the view, and an older line can no longer speak', as
   });
 });
 
-test('a phone that goes away and comes back keeps the last picture and says that it connects, never a blank "live"', async () => {
+test('a phone that goes away or loses the line clears every canvas with no still, and every close uses the same words and retry rhythm', async () => {
   await withDom(server, {}, async (d) => {
     const { NovieComputer } = await d.ssr('/src/v2/surfaces/NovieComputer.tsx');
     const { views, tools } = madeUp(d);
@@ -129,62 +129,51 @@ test('a phone that goes away and comes back keeps the last picture and says that
     await until(d, views, 1);
     await d.act(() => views[0].line.say(2));
     assert.equal(d.q('[role=status]').textContent, "Live. You're watching.");
-    for (let round = 1; round <= 3; round += 1) {
-      await turn('hidden');
-      assert.equal(d.q('[role=status]').textContent, 'Connecting to her computer…', 'nothing is live while nobody looks');
-      assert.equal(stills(), 1, 'the last picture stays, and only that one');
-      assert.ok(d.q('.her-screen-picture').hasAttribute('data-seen'));
-      await turn('visible');
-      await until(d, views, round + 1);
-      assert.equal(stills(), 1);
-      await d.act(() => views[round].line.say(2));
-      assert.equal(d.q('[role=status]').textContent, "Live. You're watching.");
-      await d.waitFor(() => stills() === 0, { what: 'the old picture is gone once the new one is drawn', timeout: 3000 });
-    }
-    // A break keeps it too; a computer that lets nobody in shows nothing old.
-    await d.act(() => views[3].line.shut(1006));
-    assert.equal(stills(), 1);
+    await turn('hidden');
+    assert.equal(d.q('[role=status]').textContent, 'Connecting to her computer…', 'nothing is live while nobody looks');
+    assert.equal(stills(), 0, 'no still left behind');
+    assert.equal(d.qa('canvas').length, 0, 'canvas removed');
+    assert.equal(views[0].canvas.width, 0, 'canvas width zeroed');
+    assert.equal(views[0].canvas.height, 0, 'canvas height zeroed');
+    assert.ok(!d.q('.her-screen-picture').hasAttribute('data-seen'));
+    await turn('visible');
+    await until(d, views, 2);
+    await d.act(() => views[1].line.say(2));
+    assert.equal(d.q('[role=status]').textContent, "Live. You're watching.");
+    await d.act(() => views[1].line.shut(1006));
+    assert.equal(stills(), 0, 'no still after break');
+    assert.equal(d.qa('canvas').length, 0);
+    assert.equal(views[1].canvas.width, 0);
+    assert.equal(views[1].canvas.height, 0);
     assert.equal(d.q('.her-screen-off b').textContent, 'The connection was lost');
-    await until(d, views, 5);
-    await d.act(() => views[4].line.shut(4002));
+    await until(d, views, 3);
+    await d.act(() => views[2].line.shut(4003));
     assert.equal(stills(), 0);
+    assert.equal(d.qa('canvas').length, 0);
     assert.ok(!d.q('.her-screen-picture').hasAttribute('data-seen'));
   });
 });
 
-test('a view is live only once something is drawn on it; until then the last picture covers it', async () => {
+test('every close reason uses the same backoff and cooldown and leaves no canvas or still behind', async () => {
   await withDom(server, {}, async (d) => {
     const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
     const { views, tools } = madeUp(d);
-    let light = 0;
-    d.w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(640).fill(light) }) });
     const box = d.w.document.createElement('div');
-    const stills = () => box.querySelectorAll('canvas[data-still]').length;
     const told = [];
-    const { stop } = watchScreen(box, (s) => told.push(s.at), tools);
+    const { stop } = watchScreen(box, (s) => told.push(s), tools);
     await until(d, views, 1);
     views[0].line.say(2);
-    views[0].line.shut(1006);
-    assert.equal(stills(), 0, 'a view that never drew anything leaves no black frame behind');
+    // 4005 (formerly immediate reconnect) now uses the exact same 1s wait as 4001/4003/4002.
+    const t0 = Date.now();
+    views[0].line.shut(4005);
+    assert.equal(box.querySelectorAll('canvas').length, 0);
+    assert.equal(views[0].canvas.width, 0);
+    assert.equal(views[0].canvas.height, 0);
+    assert.equal(told.at(-1).at, 'off');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(views.length, 1, '4005 waits like every other reason');
     await until(d, views, 2);
-    light = 200;
-    views[1].line.say(2);
-    assert.equal(told.at(-1), 'live');
-    views[1].line.shut(1006);
-    assert.equal(stills(), 1);
-    await until(d, views, 3);
-    light = 0;
-    views[2].line.say(2);
-    await new Promise((r) => setTimeout(r, 900));
-    assert.equal(stills(), 1, 'the new view is still black');
-    assert.notEqual(told.at(-1), 'live', 'and a black view is not called live');
-    views[2].line.shut(1006);
-    assert.equal(stills(), 1, 'a view that never drew anything leaves the older picture');
-    await until(d, views, 4);
-    views[3].line.say(2);
-    light = 200;
-    await d.waitFor(() => stills() === 0, { what: 'the old picture gives way', timeout: 3000 });
-    assert.equal(told.at(-1), 'live');
+    assert.ok(Date.now() - t0 >= 900);
     stop();
     assert.equal(box.children.length, 0);
   });
@@ -288,7 +277,7 @@ test('while he has her computer a look elsewhere keeps the view, and after a bre
     assert.equal(views.length, 1, 'the same view goes on');
     assert.equal(told.at(-1), 'live');
     views[0].line.shut(1006);
-    assert.equal(box.querySelectorAll('canvas[data-still]').length, 1);
+    assert.equal(box.querySelectorAll('canvas').length, 0, 'no still left behind');
     await until(d, views, 2);
     assert.equal(views[1].viewOnly, false, 'the next view is his too');
     views[1].line.say(2);
@@ -301,9 +290,9 @@ test('while he has her computer a look elsewhere keeps the view, and after a bre
   });
 });
 
-test('a phone that slept shows no picture older than a minute, however it wakes', async () => {
+test('a phone that slept shows no picture after waking, however it wakes', async () => {
   for (const [name, asleep, wake, grip] of [['hidden, then shown', 'hidden', 'visible', false], ['woken without a word', null, 'pageshow', false], ['while he has it', 'hidden', 'visible', true]]) {
-    for (const [hours, left] of [[3, 0], [40 / 3600, 1]]) {
+    for (const hours of [3, 40 / 3600]) {
       await withDom(server, {}, async (d) => {
         const { watchScreen } = await d.ssr('/src/v2/data/novie-screen.ts');
         const { views, tools } = madeUp(d);
@@ -322,8 +311,8 @@ test('a phone that slept shows no picture older than a minute, however it wakes'
           if (asleep) turn(asleep);
           later = hours * 3600_000;
           turn(wake);
-          assert.equal(box.querySelectorAll('canvas[data-still]').length, left, `${name}, ${hours} hours`);
-          assert.deepEqual([told.at(-1).at, !!told.at(-1).still], ['connecting', !!left], `${name}, ${hours} hours`);
+          assert.equal(box.querySelectorAll('canvas[data-still]').length, 0, `${name}, ${hours} hours`);
+          assert.equal(told.at(-1).at, 'connecting', `${name}, ${hours} hours`);
         } finally { watching.stop(); Date.now = clock; }
       });
     }
