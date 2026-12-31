@@ -5546,7 +5546,7 @@ printf 'NOEVIA_SHA=%s\nNOEVIA_WEB_SHA=%s\nNOEVIA_CORE_SHA=%s\nNOEVIA_SERVICES_SH
 # The web image's build needs two files of noevia/: its entrypoint, and the notices a client test reads.
 # Runtime state must never enter an assembled release, even from an old source archive.
 find "$tree" -type d -path '*/server/ui-data' -prune -exec rm -rf {} +
-printf 'noevia\n!noevia/build/web-supervisor.sh\n!noevia/THIRD_PARTY_NOTICES.md\nservices\n**/server/ui-data\n' > "$tree/.dockerignore"
+printf 'noevia\n!noevia/build/web-supervisor.sh\n!noevia/THIRD_PARTY_NOTICES.md\n!noevia/packages/noevia-look\nservices\n**/server/ui-data\n' > "$tree/.dockerignore"
 if [ "$layout" = monorepo ]; then
   # Only the dav-parse snapshot belongs in the web image context; the other rs-pins/ serve sidecar builds. Each is
   # named (no negated pattern), so the context holds exactly rs-pins/<dav-parse ref>/.

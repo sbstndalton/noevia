@@ -7,9 +7,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createServer } = require('./vite-ssr-server.cjs');
 
-const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
-const WEB_ROOT = path.join(REPO_ROOT, 'web');
-const PKG_ROOT = path.join(REPO_ROOT, 'packages', 'noevia-look');
+const WEB_ROOT = path.resolve(__dirname, '..', '..');
+const PKG_ROOT = path.resolve(__dirname, '..', '..', '..', 'packages', 'noevia-look');
 const PKG_SRC = path.join(PKG_ROOT, 'src');
 const WEB_V2 = path.join(WEB_ROOT, 'src', 'v2');
 
@@ -38,7 +37,7 @@ test.before(async () => {
   server = await createServer({
     configFile: false,
     root: WEB_ROOT,
-    server: { fs: { allow: [REPO_ROOT] } },
+    server: { fs: { allow: [WEB_ROOT, PKG_ROOT] } },
     appType: 'custom',
     plugins: [(await import('@vitejs/plugin-react')).default()],
   });
