@@ -4,7 +4,10 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { EMBEDDED, NO_APPS_UP, probeAll, workspaceFromHash, workspaceHash, type Health, type Workspace, type WorkspaceId } from '../data/workspaces';
+import { HeaderEnd } from './HeaderEnd';
 import { MenuButton } from './MenuButton';
+import { useNovieHome } from './novie-home';
+import { goPath } from './routes';
 import { ShellContext } from './shell-context';
 import { useT } from '../i18n';
 import '../i18n/shell';
@@ -28,7 +31,7 @@ export function useWorkspaceHealth(
   const offeredKey = offered === undefined ? '*' : offered === null ? '?' : offered.join(',');
   useEffect(() => {
     if (offeredKey === '?') return undefined;
-    if (offeredKey === '') { setHealth((was) => (EMBEDDED.some((w) => was[w.id]) ? NO_APPS_UP : was)); setSettled(true); return undefined; }
+    if (offeredKey === '') { setHealth((was) => (EMBEDDED.some((w) => was[w.id]) || was.noPage ? NO_APPS_UP : was)); setSettled(true); return undefined; }
     let alive = true;
     let running = false;
     let timer: number | undefined;
@@ -41,7 +44,7 @@ export function useWorkspaceHealth(
       try {
         const next = await probeRef.current(offeredRef.current ?? undefined);
         if (!alive) return;
-        setHealth((was) => (EMBEDDED.every((w) => Boolean(was[w.id]) === Boolean(next[w.id])) ? was : next));
+        setHealth((was) => (EMBEDDED.every((w) => Boolean(was[w.id]) === Boolean(next[w.id])) && was.noPage === next.noPage ? was : next));
         setSettled(true);
       } finally {
         running = false;
@@ -76,6 +79,7 @@ export function WorkspaceHead({ workspace }: { workspace: Workspace }) {
       <a data-workspace-new-tab="" href={workspace.sandboxed ? workspaceHash(workspace.id) : workspace.path} target="_blank" rel="noopener">
         <ExternalLink className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden /> {t('shell.workspaces.newTab')}
       </a>
+      <HeaderEnd />
     </div>
   );
 }
@@ -125,8 +129,9 @@ function formatSize(bytes: number): string {
   return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
+function SandboxedWorkspaceFrame({ workspace, framed }: { workspace: Workspace; framed: boolean }) {
   const t = useT();
+  const novie = useNovieHome().on;
   // On a phone its own caption line is the bar as well: a second bar over it would take the page's room on a phone held sideways.
   const isMobile = useContext(ShellContext)?.isMobile === true;
   const [meta, setMeta] = useState<SnapshotMeta | null>(null);
@@ -205,7 +210,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   if (loading && !meta) {
     return (
       <div data-workspace-sandbox={workspace.id} data-snapshot-state="loading" className="flex min-h-0 flex-1 flex-col bg-bg">
-        {isMobile && <WorkspaceHead workspace={workspace} />}
+        {isMobile && !framed && <WorkspaceHead workspace={workspace} />}
         <div className="flex h-10 shrink-0 items-center border-b border-border bg-surface px-4">
           <span className="h-3 w-48 rounded bg-hover" aria-hidden="true" />
         </div>
@@ -219,7 +224,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   const state = meta?.state ?? 'invalid';
   if (state === 'missing' || state === 'invalid') {
     return (<>
-      {isMobile && <WorkspaceHead workspace={workspace} />}
+      {isMobile && !framed && <WorkspaceHead workspace={workspace} />}
       <div
         data-workspace-sandbox={workspace.id}
         data-snapshot-state={state}
@@ -233,6 +238,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
           <p className="mt-1.5 text-sm leading-relaxed text-fg-muted">
             {t(state === 'missing' ? 'shell.workspaces.noviesPlace.empty' : 'shell.workspaces.noviesPlace.invalid')}
           </p>
+          {novie && <Button variant="secondary" size="sm" className="mt-4 pointer-coarse:min-h-touch" data-novies-place-back="" onClick={() => goPath('agents')}>{t('rail.hers.talk')}</Button>}
         </div>
       </div>
     </>);
@@ -267,7 +273,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
         data-novies-place-caption=""
         className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border bg-surface px-4 py-2 text-xs text-fg-muted sm:flex-nowrap sm:gap-x-3 [@media(max-height:480px)]:flex-nowrap [@media(max-height:480px)]:py-1.5"
       >
-        <MenuButton />
+        {!framed && <MenuButton />}
         <span className="order-1 shrink-0 font-medium text-fg">
           {t('shell.workspaces.noviesPlace.captionLabel')}<span className="hidden sm:inline">:</span>
         </span>
@@ -281,6 +287,7 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
           {isMobile && (
             <a data-workspace-new-tab="" href={workspaceHash(workspace.id)} target="_blank" rel="noopener" className="icon-btn" aria-label={t('shell.workspaces.newTab')}><ExternalLink className="i s" strokeWidth={1.75} aria-hidden /></a>
           )}
+          {!framed && <HeaderEnd />}
         </div>
         {longCaption ? (
           <button
@@ -351,13 +358,14 @@ function SandboxedWorkspaceFrame({ workspace }: { workspace: Workspace }) {
   );
 }
 
-export function WorkspaceFrame({ workspace, onKey }: { workspace: Workspace; onKey?: (e: KeyboardEvent) => void }) {
+/** `framed`: a header stands above it already, with the way to the menu. */
+export function WorkspaceFrame({ workspace, onKey, framed = false }: { workspace: Workspace; onKey?: (e: KeyboardEvent) => void; framed?: boolean }) {
   const t = useT();
   const frame = useRef<HTMLIFrameElement>(null);
   const keyRef = useRef(onKey);
   keyRef.current = onKey;
   if (workspace.sandboxed) {
-    return <SandboxedWorkspaceFrame workspace={workspace} />;
+    return <SandboxedWorkspaceFrame workspace={workspace} framed={framed} />;
   }
   return (
     <iframe

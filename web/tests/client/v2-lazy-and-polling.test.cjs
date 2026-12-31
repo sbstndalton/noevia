@@ -15,10 +15,10 @@ test.after(async () => { await server.close(); });
 
 test('main.tsx fetches only the sign-in up front: the signed-in app, the setup steps and the /device page are lazy', () => {
   const main = read('main.tsx');
-  for (const [name, file] of [['SignedInApp', './shell/SignedIn'], ['SetupWizard', './shell/SetupWizard'], ['PasskeyOffer', './shell/SetupWizard'], ['DeviceApprovalPage', './shell/DeviceApprovalPage']]) {
+  for (const [name, file] of [['SignedInApp', './shell/SignedIn'], ['SetupWizard', './shell/SetupWizard'], ['PasskeyOffer', './shell/SetupWizard'], ['DeviceApprovalPage', './shell/DeviceApprovalPage'], ['ContinuePage', './shell/ContinuePage']]) {
     assert.match(main, new RegExp(`const ${name} = lazyNamed\\(\\(\\) => import\\('${file.replace(/[./]/g, '\\$&')}'\\), '${name}'\\)`), name);
   }
-  assert.doesNotMatch(main, /^import \{[^}]*\} from '\.\/shell\/(AppShell|SetupWizard|DeviceApprovalPage)'/m, 'no static import of them');
+  assert.doesNotMatch(main, /^import \{[^}]*\} from '\.\/shell\/(AppShell|SetupWizard|DeviceApprovalPage|ContinuePage)'/m, 'no static import of them');
 });
 
 test('the shell keeps Chat in the first chunk and fetches every other surface and the Settings dialog when first opened', () => {
@@ -29,7 +29,7 @@ test('the shell keeps Chat in the first chunk and fetches every other surface an
     assert.doesNotMatch(shell, new RegExp(`^import \\{[^}]*\\} from '\\.\\./surfaces/${file}';`, 'm'), `${file} is not imported statically`);
   }
   assert.match(shell, /const SettingsPage = lazyNamed\(\(\) => import\('\.\/SettingsPage'\), 'SettingsPage'\)/);
-  assert.match(shell, /surface === 'settings' && \(\s*<Later [^>]*><SettingsPage key="settings"/, 'the Settings code is only rendered (so fetched) when its route is open, inside the lazy boundary');
+  assert.match(shell, /surface === 'settings' && \([\s\S]{0,120}<Later [^>]*><SettingsPage key="settings"/, 'the Settings code is only rendered (so fetched) when its route is open, inside the lazy boundary');
   const tabs = read('surfaces', 'ProjectTabs.tsx');
   for (const [name, file] of [['ResearchTab', 'ProjectResearch'], ['BrowserTab', 'ProjectBrowser']]) assert.match(tabs, new RegExp(`const ${name} = lazyNamed\\(\\(\\) => import\\('\\./${file}'\\), '${name}'\\)`), name);
 });

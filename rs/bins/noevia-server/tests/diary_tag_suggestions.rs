@@ -163,7 +163,7 @@ async fn call(
     let mut req = Request::builder().method(method).uri(PATH);
     if let Some(session) = session {
         req = req
-            .header("cookie", format!("cowork_session={session}; cowork_csrf={CSRF}"))
+            .header("cookie", format!("__Host-noevia_session={session}; __Host-noevia_csrf={CSRF}"))
             .header("x-csrf-token", CSRF)
             .header("origin", ORIGIN);
     }

@@ -36,6 +36,8 @@ function fresh({ storage = fakeLocalStorage(), apiFetch = async () => { throw Er
     './last-view': { readLastPlace: () => null, clearLastPlace() {}, guardLastPlaceWrites() {} },
     './page-drafts': { clearAllPageDrafts() {}, guardPageDraftWrites() {} },
     './favorite-models': { claimFavoriteModels() {}, clearFavoriteModels() {}, guardFavoriteWrites() {} },
+    './continue-hold': { dropContinue() {} },
+    './diary-draft-keys': { DIARY_DRAFT_PREFIXES: {} },
     './novie-hints': { claimNovieHints() {}, clearNovieHints() {}, guardNovieHintWrites() {} },
     './new-chat-files': { claimNewChatFiles() {}, clearNewChatFiles() {}, guardNewChatFiles() {} },
     './user-preferences': prefs,

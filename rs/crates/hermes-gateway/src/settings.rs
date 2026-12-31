@@ -87,8 +87,11 @@ impl Settings {
         }
 
         required("PUBLIC_ORIGIN")?;
-        let auth = AuthConfig::from_lookup(&get).map_err(|e| format!("sign-in settings: {e}"))?;
-        let login = Login::new(auth, PathBuf::from(required("UI_DATA_DIR")?));
+        let mut auth =
+            AuthConfig::from_lookup(&get).map_err(|e| format!("sign-in settings: {e}"))?;
+        let data_dir = PathBuf::from(required("UI_DATA_DIR")?);
+        auth.settle_old_cookie_names(&get, &data_dir);
+        let login = Login::new(auth, data_dir);
 
         let secret = |name: &str| read_secret(Path::new(&required(name)?));
         let scope_secret = secret("NOEVIA_HERMES_SCOPE_SECRET_FILE")?;

@@ -1,0 +1,70 @@
+/* Her screen and her place in the next front end: today's parts, under the frame's own header and without a bar of their own. */
+/* The header has the notch already; full, the picture has the whole window and nothing of the frame lies over it. */
+html[data-front="next"] .her-screen:not([data-full]) { --edge-top: 0px; padding-block-start: var(--sp-3) }
+html[data-front="next"] .nx-screen-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
+html[data-front="next"] .nxm-ground[data-sky-on] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) { flex: 0 0 auto; padding-block-start: 0 }
+html[data-front="next"] .nx-screen-scroll:has(.her-screen:is([data-full], [data-has-it="mine"])) { display: flex; flex-direction: column; overflow: hidden }
+html[data-front="next"] .nx-screen-scroll:has(.her-screen:is([data-full], [data-has-it="mine"])) > :is([data-sky-stage], .nx-screen-under) { display: none }
+/* Below her screen while watching: working task card and recent talk lines in the same reading column. */
+html[data-front="next"] .nx-screen-under { padding: 0 max(16px, calc((100% - 680px) / 2)) var(--sp-5) }
+@media (min-width: 900px) {
+  html[data-front="next"] .nx-screen-under { padding-inline: max(24px, calc((100% - 860px) / 2)) }
+}
+html[data-front="next"] .nx-screen-under a.nx-row { text-decoration: none }
+html[data-front="next"] .nx-screen-talk { margin-top: 14px }
+:root[data-front="next"]:has(.her-screen[data-full]) :is([data-next-head], .nx-bar, .nx-side) { visibility: hidden }
+html[data-front="next"] .her-screen-act .her-screen-go { min-width: 0; padding: 0 14px; border: 0; border-radius: var(--nx-radius-chip); background: var(--nx-btn-main); box-shadow: var(--nx-edge), var(--nx-btn-glow); color: var(--text) }
+/* While he watches: 20 px rounded frame with glass edge and drop shadow; picture inset 8 px so no clock or panel corner is clipped.
+   Taken over it is square and has all the room there is, for his fingers. */
+html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-room { order: -1 }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) { padding-inline: max(16px, calc((100% - 680px) / 2)) }
+@media (min-width: 900px) {
+  html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) { padding-inline: max(24px, calc((100% - 860px) / 2)) }
+}
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame { position: relative; padding: 8px; border-radius: var(--nx-radius-shot); background: var(--bg); box-shadow: var(--nx-drop) }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--nx-edge); pointer-events: none }
+/* On a touch screen her picture is placed by itself, so room inside the frame does nothing and 20 px would cut its corners, where her clock stands. */
+html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-frame { padding: 0; border-radius: var(--radius-md) }
+/* When there is no picture or still frame yet, let the frame grow with its words so large letters are never clipped. */
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen])) { flex: none; height: auto; min-height: 0; aspect-ratio: auto; container-type: normal }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen])) .her-screen-frame { position: relative; display: grid; width: 100%; height: auto; aspect-ratio: var(--screen-w) / var(--screen-h) }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen])) .her-screen-scroll { display: none }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen])) .her-screen-off:not([data-over]) { position: relative; inset: auto; padding: var(--sp-5) var(--sp-4); overflow-wrap: break-word }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-off[data-over] { max-height: calc(100% - var(--sp-3)); overflow-y: auto; overflow-wrap: break-word }
+@media (max-width: 767px) {
+  html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-line { align-items: center; min-height: 0 }
+}
+html[data-front="next"] .her-screen[data-framed] .her-screen-act { align-items: stretch }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-act { justify-content: flex-start }
+/* Concept rule: no round dot in rows or status lines. */
+html[data-front="next"] .her-screen[data-framed] .her-screen-line > .contents { display: none }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) :is(.her-screen-before, .her-screen-note) { text-align: start }
+/* What he should know before he takes over stands before the button, also with letters so large that the page scrolls. */
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) :is(.her-screen-act, .her-screen-note) { order: 1 }
+html[data-front="next"] .her-screen[data-framed] .her-screen-go { height: auto; min-height: var(--tap); font-size: 0.9375rem }
+/* What stands under her picture lines up at the start of the concept column. */
+@media (min-width: 768px) and (min-height: 480.16px) {
+  html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-head { width: 100%; max-width: 860px; margin-inline: 0; gap: var(--sp-4) }
+  html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-room { max-width: 860px; margin-inline: 0 }
+}
+html[data-front="next"] .her-screen-back { text-align: center }
+@media (max-width: 767px) and (min-height: 480.16px) {
+  html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-room { flex: none; aspect-ratio: var(--screen-w) / var(--screen-h) }
+  /* With very large letters the page scrolls, and her picture stays as wide as the window. */
+  html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) { overflow-y: auto; overscroll-behavior: contain }
+  /* Side by side; one under the other where the letters are too large for that. */
+  html[data-front="next"] .her-screen[data-framed]:not([data-has-it="mine"]) .her-screen-act { flex-wrap: wrap }
+  html[data-front="next"] .her-screen[data-framed]:not([data-has-it="mine"]) .her-screen-act > * { flex: 1 1 9em; min-width: 0; height: auto; min-height: var(--tap); white-space: normal }
+}
+/* Her place: what is said about her page stands on the page's own ground, and her page is one card in the concept's reading column. */
+html[data-front="next"] .nx-place-head { flex: none; padding-bottom: 0 }
+html[data-front="next"] .nx-place-scroll > [data-workspace-sandbox="novies-place"] { flex: none; min-height: clamp(420px, 60dvh, 720px) }
+html[data-front="next"] [data-workspace-sandbox="novies-place"] { padding: 0 max(16px, calc((100% - 680px) / 2)) var(--sp-2); background: none }
+html[data-front="next"] .nx-place-scroll > .nx-under { padding-inline: max(16px, calc((100% - 680px) / 2)) }
+@media (min-width: 900px) {
+  html[data-front="next"] [data-workspace-sandbox="novies-place"] { padding-inline: max(24px, calc((100% - 720px) / 2)) }
+  html[data-front="next"] .nx-place-scroll > .nx-under { padding-inline: max(24px, calc((100% - 720px) / 2)) }
+}
+html[data-front="next"] [data-workspace-sandbox="novies-place"] > :is(header, footer, [data-novies-place-notes]) { padding-inline: 0; border: 0; background: none }
+html[data-front="next"] [data-workspace-frame="novies-place"] { border-radius: var(--nx-radius-card); box-shadow: var(--nx-edge), var(--nx-drop) }
+html[data-front="next"] .phone-page [data-novies-place-caption] > .order-3 { padding-inline: 0 }

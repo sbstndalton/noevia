@@ -11,7 +11,7 @@ export const HOLD = { ms: 150 };
 const LOOK = 100;
 /** Where the last line is touched to see what lies there: along its width, and up its height. */
 const ACROSS = [0.05, 0.25, 0.5, 0.75, 0.95];
-const UP = [2, 12, 22];
+const UP = (): [number, number, number] => { const grown = Math.max(1, parseFloat(getComputedStyle(document.documentElement).fontSize) / 16 || 1); return [2 * grown, 12 * grown, 22 * grown]; }; // a line is as much higher as his letters are larger
 
 /** The part of the page he sees. His own zoom hides nothing for good: the height is taken back to the page's, so that only a keyboard counts. */
 function band(): { top: number; bottom: number } {
@@ -38,14 +38,14 @@ function overIt({ start, end }: Marks, x: number, y: number): Element | null {
 function touched(marks: Marks, last: boolean): [number, number][] {
   const { start, end } = marks, r = (last ? end : start!).getBoundingClientRect(), see = band(), b = scrollerOf(end)?.getBoundingClientRect();
   const from = Math.max(see.top, b?.top ?? -Infinity, start?.getBoundingClientRect().bottom ?? -Infinity), to = Math.min(see.bottom, b?.bottom ?? Infinity, end.getBoundingClientRect().top);
-  return ACROSS.flatMap((a) => UP.map((d): [number, number] => [r.left + r.width * a, last ? r.top - d : r.bottom + d])).filter(([, y]) => y > from && y <= to);
+  return ACROSS.flatMap((a) => UP().map((d): [number, number] => [r.left + r.width * a, last ? r.top - d : r.bottom + d])).filter(([, y]) => y > from && y <= to);
 }
 /** Whether one mark stands in the part of the page he sees, with most of the line next to it, and nothing is drawn over that. */
 function isFree(marks: Marks, last: boolean): boolean {
   const { start, end } = marks, r = (last ? end : start!).getBoundingClientRect(), see = band();
   if (r.top < see.top - 1 || r.bottom > see.bottom + 1) return false;
   const b = scrollerOf(end)?.getBoundingClientRect();
-  if (b && (last ? r.top - b.top : b.bottom - r.bottom) < UP[1]) return false;
+  if (b && (last ? r.top - b.top : b.bottom - r.bottom) < UP()[1]) return false;
   return !touched(marks, last).some(([x, y]) => overIt(marks, x, y));
 }
 export const endIsFree = (end: HTMLElement, start: HTMLElement | null = null): boolean => isFree({ start, end }, true);
@@ -119,9 +119,11 @@ function shapeOf(end: HTMLElement, start: HTMLElement | null): Shape {
 }
 /** A rounded pixel, or what his zoom leaves over, is no change. */
 const differs = (a: number, b: number): boolean => Math.abs(a - b) > Math.max(2, 0.01 * Math.abs(b));
-/** Whether something came in between: the text grew or runs differently, the phone was turned, the keyboard came or went, or something took room from the talk. More room
- *  for the talk is no such thing: the line "It goes on below" goes away when the end was seen. */
-const changed = (was: Shape, now: Shape): boolean => Math.abs(now.text - was.text) > 2 || differs(now.wide, was.wide) || now.page.some((x, i) => differs(x, was.page[i])) || was.box - now.box > 2;
+/** Whether the text is laid out another way: it grew or shrank, or it or the page has another width (a turned phone, a wider window, bigger letters). */
+const runsAnew = (was: Shape, now: Shape): boolean => Math.abs(now.text - was.text) > 2 || differs(now.wide, was.wide) || differs(now.page[0], was.page[0]);
+/** Whether only more or less of it is in view: the keyboard came or went, or something took room from the talk. More room for the talk is no such thing: the line "It goes on below" goes
+ *  away when the end was seen. */
+const otherHeight = (was: Shape, now: Shape): boolean => differs(now.page[1], was.page[1]) || differs(now.page[2], was.page[2]) || was.box - now.box > 2;
 
 const behind = (n: Node | null): Node | null => { while (n && !n.nextSibling) n = n.parentNode; return n?.nextSibling ?? null; };
 /** Every word from the start of the text to its end. Read node by node: a range over hundreds of lines is slow. */
@@ -176,8 +178,9 @@ class Mark {
 
 /** Whether he has had the whole of the question `id` before him, its beginning and its end: not known in the first moment, then `below` (the end is still to come), `above`
  *  (only the beginning is) or `seen`. Without a way to tell it stays `below`. Without `start` only the end counts.
- *  Scrolling takes nothing back. But "seen" never sticks (Security, Dec 25, 2026): with another question, other words under the same `id`, a text that grew, or a page that
- *  changed its shape, both must be in view once more. What fits is seen by itself, without any scrolling. `moved`: the marks are other elements now. */
+ *  Scrolling takes nothing back. But "seen" never sticks (Security, Dec 25, 2026): with another question, other words under the same `id`, a text that grew, or one that runs
+ *  another way, both must be in view once more. A page that is only lower or higher now is like scrolling and takes nothing back, once all of it was seen (Security, Dec 29, 2026); before
+ *  that, it does. What fits is seen by itself, without any scrolling. `moved`: the marks are other elements now. */
 export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = false, start?: RefObject<HTMLElement | null>): Seen {
   const [says, setSays] = useState<{ id: string; at: Seen }>({ id: '', at: 'unknown' });
   const check = useRef(() => undefined as void);
@@ -198,8 +201,13 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = 
     let shape = shapeOf(el, from);
     const look = () => {
       const now = shapeOf(el, from);
-      if (changed(shape, now)) { anew(); shape = now; } else if (now.box > shape.box) shape = { ...shape, box: now.box };
+      if (runsAnew(shape, now) || (at !== 'seen' && otherHeight(shape, now))) { anew(); shape = now; }
+      // The heights are taken over, never the widths and the text's own height: many small changes are one big one.
+      else if (at === 'seen') shape = { ...shape, page: [shape.page[0], now.page[1], now.page[2]], box: now.box };
+      else if (now.box > shape.box) shape = { ...shape, box: now.box };
       if (at === 'seen') return;
+      // A page that nobody sees shows nothing: back again, both must stand there for as long as ever. What he has had before him stays.
+      if (document.visibilityState === 'hidden') { for (const m of marks) m.anew(false); return; }
       const down = last.look(), up = first?.look() ?? 'had';
       if (down === 'had' && up === 'had') say('seen');
       else if (down === 'out') say('below');
@@ -223,12 +231,13 @@ export function useSeen(id: string, end: RefObject<HTMLElement | null>, moved = 
     if (box) written?.observe(box, { subtree: true, childList: true, characterData: true });
     const timer = window.setInterval(look, LOOK);
     window.addEventListener('resize', look);
+    document.addEventListener('visibilitychange', look); // also gone and back between two looks
     window.visualViewport?.addEventListener('resize', look);
     return () => {
       for (const o of observers) o.disconnect();
       for (const m of marks) m.stop();
       written?.disconnect(); window.clearInterval(timer); document.removeEventListener('scroll', scrolled, true);
-      window.removeEventListener('resize', look); window.visualViewport?.removeEventListener('resize', look);
+      window.removeEventListener('resize', look); document.removeEventListener('visibilitychange', look); window.visualViewport?.removeEventListener('resize', look);
     };
   }, [id, end, moved, start]);
   // Whatever is drawn anew may be longer: looked at before he sees it.

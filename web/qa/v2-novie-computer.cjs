@@ -391,6 +391,19 @@ async function languages(browser) {
       await page.locator('.her-screen-touch').click();
     }
     await ctx.close();
+    // Without passkeys: no button, and the sentence about it is whole, also where there is least room.
+    for (const p of phone.width > phone.height ? [phone, PHONES[3]] : [phone, { name: 'small-upright', width: 320, height: 568, edge: [0, 0, 0, 0] }]) {
+      const none = await browser.newContext({ viewport: { width: p.width, height: p.height }, colorScheme: 'dark', locale: lang, storageState, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+      await none.addInitScript(() => { delete window.PublicKeyCredential; });
+      const only = await none.newPage(), [t, r, b, l] = p.edge;
+      await (await none.newCDPSession(only)).send('Emulation.setSafeAreaInsetsOverride', { insets: { top: t, right: r, bottom: b, left: l } });
+      await only.goto(`${on.base}/${ADDRESS}`);
+      await live(only); await only.locator('.her-screen-before[data-cannot]').waitFor({ timeout: 8000 }); await only.waitForTimeout(250);
+      const seen = await only.evaluate(() => { const e = document.querySelector('.her-screen-before'), x = e.getBoundingClientRect(), f = document.querySelector('.her-screen-picture canvas').getBoundingClientRect(), bar = document.querySelector('.tabbar')?.getBoundingClientRect(); return { go: document.querySelectorAll('.her-screen-go').length, top: x.top, right: x.right, bottom: x.bottom, left: x.left, over: [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight], side: document.documentElement.scrollWidth - innerWidth, picture: Math.round(f.height), bar: bar?.height && bar.top > 0 ? bar.top : innerHeight, on: document.elementFromPoint((x.left + x.right) / 2, x.bottom - 4) === e }; });
+      check(seen.go === 0 && seen.on && seen.top >= t - 0.5 && seen.bottom <= Math.min(p.height - b, seen.bar) + 0.5 && seen.left >= l - 0.5 && seen.right <= p.width - r + 0.5 && seen.over.every((x) => x <= 1) && seen.side <= 0 && seen.picture >= 120, `words/${p.name}/${lang}: without passkeys: no button, the sentence whole, the picture still there`, seen);
+      if (lang === 'de-DE') await only.screenshot({ path: path.join(OUT, `cannot-${p.name}.png`) });
+      await none.close();
+    }
   } } finally { on.child.kill(); } }));
 }
 
@@ -499,30 +512,22 @@ async function languages(browser) {
       for (const [code, words] of [['4001', "Her computer isn't answering"], ['4002', "Her computer didn't let Noevia in"], ['4004', 'Already open in three places']]) {
         await say(on.base, code);
         await page.locator('.her-screen-off b', { hasText: words }).waitFor({ timeout: 20000 });
-        if (code === '4001') { check(/^Not reachable since \d/.test(await page.locator('[data-novie-computer] [role=status]').innerText()), `${at}: since when`); await page.waitForTimeout(400); await shot('silent');
-          // What is really on the glass, not what the page thinks: the pale last picture around the words has many colours, an empty frame has one.
-          const clip = await page.locator('.her-screen-frame').boundingBox();
-          const png = (await page.screenshot({ clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } })).toString('base64');
-          const glass = await ctx.newPage();
-          const tones = await glass.evaluate(async (b64) => { const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode(); const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; const g = c.getContext('2d'); g.drawImage(img, 0, 0); const d = g.getImageData(0, Math.floor(img.height * 0.08), img.width, Math.floor(img.height * 0.15)).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4) seen.add(`${d[i] >> 2},${d[i + 1] >> 2},${d[i + 2] >> 2}`); return seen.size; }, png);
-          await glass.close();
-          check(tones > 8, `${at}: the last picture can be seen under the words`, tones); }
-        // A break keeps the last picture under the words; somebody who isn't let in sees nothing of it.
-        const kept = await page.evaluate(() => { const c = document.querySelector('.her-screen-picture canvas[data-still]'); if (!c) return 0; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const seen = new Set(); for (let i = 0; i < d.length; i += 4004) seen.add(`${d[i]},${d[i + 1]},${d[i + 2]}`); return seen.size; });
-        check(code === '4001' ? kept > 12 : kept === 0, `${at}: ${code}: ${code === '4001' ? 'the last picture stays' : 'no old picture'}`, kept);
+        if (code === '4001') { check(/^Not reachable since \d/.test(await page.locator('[data-novie-computer] [role=status]').innerText()), `${at}: since when`); await page.waitForTimeout(400); await shot('silent'); }
+        // No still or kept picture is ever left behind after any close.
+        const kept = await page.evaluate(() => document.querySelectorAll('.her-screen-picture canvas').length);
+        check(kept === 0, `${at}: ${code}: no old picture or canvas`, kept);
         check(true, `${at}: ${words}`);
       }
       await say(on.base, 'live');
       await live(page).catch(() => {});
       check(await page.locator('[data-novie-computer="live"]').count() === 1, `${at}: comes back by itself`);
-      await page.locator('.her-screen-picture canvas[data-still]').waitFor({ state: 'detached', timeout: 5000 });
       const back = await look(page);
       check(back && back.colours > 12, `${at}: a moving picture again, nothing lies over it`, back && back.colours);
-      // The app is left and opened again, as a phone does it: the picture stays, and it goes on by itself.
+      // The app is left and opened again, as a phone does it: no still left behind, and it goes on by itself.
       const turn = (to) => page.evaluate((v) => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => v }); document.dispatchEvent(new Event('visibilitychange')); }, to);
       await turn('hidden');
       await page.waitForTimeout(300);
-      check(await page.locator('[data-novie-computer="connecting"] canvas[data-still]').count() === 1, `${at}: left: the last picture, and it doesn't say live`);
+      check(await page.locator('[data-novie-computer="connecting"] canvas').count() === 0, `${at}: left: no still or canvas, and it doesn't say live`);
       await turn('visible');
       await live(page);
       check(await page.locator('.her-screen-picture canvas:not([data-still])').count() === 1, `${at}: back: live again`);

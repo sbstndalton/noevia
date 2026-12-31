@@ -132,6 +132,8 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
     ("/", "Static SPA index from local dist/; zero outbound network I/O"),
     ("/index.html", "Static SPA index HTML from local dist/; zero outbound network I/O"),
     ("/ui-v2.html", "Static v2 SPA shell HTML from local dist/; zero outbound network I/O"),
+    // Reached only by the account next_page::place lets through; for everyone else the request is rewritten before this.
+    ("/ui-next.html", "Static HTML of the new page from local dist/; zero outbound network I/O"),
     ("/v2-boot.js", "Static v2 SPA boot script from local dist/; zero outbound network I/O"),
     ("/layout-mode.js", "Static layout-mode script from local dist/; zero outbound network I/O"),
     ("/version.json", "Static build version JSON from local dist/; zero outbound network I/O"),
@@ -171,6 +173,7 @@ pub const TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES: &[(&str, &str)] = &[
     ("/app/novies-place", "Rust novies_place_routes::serve is strictly read-only local static HTML with zero egress, zero writes, and owner-session-only auth"),
     ("/api/novie-screen/live", "Rust novie_screen::serve, watch only: what goes to the other computer is screen-view's five constant messages, no byte of the browser's; the picture only comes in"),
     ("/api/novie-tab", "Rust novie_tab::serve, the one account's chat with Novie: goes only to her door, at one configured private address with a pinned host key; her side's Diary guard checks every request where it leaves her machine. /hear takes his voice the same way, to one configured private address of his own with a key and a pinned host key of its own, and brings back words for his message box only"),
+    ("/api/novie-door", "Rust novie_door::serve, the one account's switch for Novie's door and what she did last: files in the account's folder and local SQLite; he must be able to turn it off while a lock is on"),
 ];
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -456,6 +459,7 @@ pub type NativeExecutor = Arc<
 pub struct LegacyProxy {
     upstream: Upstream,
     trust_proxy: bool,
+    old_cookie_names: bool,
     native: Option<NativeExecutor>,
 }
 
@@ -464,8 +468,14 @@ impl LegacyProxy {
         LegacyProxy {
             upstream,
             trust_proxy,
+            old_cookie_names: true,
             native: None,
         }
+    }
+
+    pub fn with_old_cookie_names(mut self, old_cookie_names: bool) -> Self {
+        self.old_cookie_names = old_cookie_names;
+        self
     }
 
     /// Replaces every legacy delegation site with the same owned native executor.
@@ -474,6 +484,7 @@ impl LegacyProxy {
         Self {
             upstream,
             trust_proxy,
+            old_cookie_names: true,
             native: Some(native),
         }
     }
@@ -505,7 +516,7 @@ impl LegacyProxy {
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.as_bytes())),
             );
-            if server_auth::identity::forwarded_write_refused(&creds) {
+            if server_auth::identity::forwarded_write_refused_with(&creds, self.old_cookie_names) {
                 return axum::response::IntoResponse::into_response(
                     crate::identity::Rejection::Refused(server_auth::Refusal::Csrf),
                 );

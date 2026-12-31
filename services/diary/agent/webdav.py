@@ -13,9 +13,8 @@ import time
 from typing import Dict, Optional, Tuple
 from urllib.parse import quote, unquote, urlparse
 
-import httpx
-
-from .storage_backoff import StorageReply, gate_for, still_processing
+from .read_again import reading
+from .storage_backoff import StorageReply, gate_for
 from .util import ensure_not_redirect, make_client
 
 log = logging.getLogger(__name__)
@@ -88,22 +87,11 @@ class WebDAVCorpusBackend:
         """Fetch file bytes + ETag. Returns (None, None) if the file does not exist."""
         return self.get_bounded(remote_path, self.DEFAULT_READ_LIMIT)
 
-    # A space server answers 425 to a GET while it still processes an uploaded file. The read asks again after
-    # these pauses (seconds) and then gives the 425 to the caller (noevia#2775).
-    TOO_EARLY_PAUSES = (0.3, 0.7, 1.0)
-
     def get_bounded(self, remote_path: str, limit: int):
-        """Stream bytes with a strict decoded-size budget; asks again while the file is being processed."""
-        for pause in self.TOO_EARLY_PAUSES:
-            try:
-                return self._read_once(remote_path, limit)
-            except httpx.HTTPStatusError as exc:
-                if not still_processing(exc):
-                    raise
-            time.sleep(pause)
-        return self._read_once(remote_path, limit)
+        """Stream bytes with a strict decoded-size budget."""
+        return reading(lambda: self._get_once(remote_path, limit), self.storage_gate)
 
-    def _read_once(self, remote_path: str, limit: int):
+    def _get_once(self, remote_path: str, limit: int):
         with self._client.stream('GET', self._url(remote_path), headers={'Accept': '*/*'}) as resp:
             if resp.status_code == 404:
                 return None, None
@@ -202,6 +190,9 @@ class WebDAVCorpusBackend:
 
     def list_dir(self, remote_dir: str) -> list:
         """PROPFIND (Depth 1) — returns [{'name', 'path', 'etag', 'lastmod', 'is_dir'}]."""
+        return reading(lambda: self._list_once(remote_dir), self.storage_gate)
+
+    def _list_once(self, remote_dir: str) -> list:
         url = self._url(remote_dir.rstrip("/") + "/")
         resp = self._client.request(
             "PROPFIND",

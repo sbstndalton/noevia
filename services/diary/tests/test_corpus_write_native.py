@@ -1,5 +1,7 @@
 """Opt-in native write transport and journal semantics; synthetic backend only."""
 from datetime import date, datetime, timezone
+import json
+import random
 import uuid
 from pathlib import Path
 import os
@@ -257,3 +259,29 @@ def test_local_exchange_native_outage_returns_503_before_model(client, monkeypat
     assert response.status_code == 503
     assert response.json()['code'] == 'writeUnavailable'
     assert not appmod.SESSIONS
+
+
+# ---------------- both halves find the same exchanges ----------------
+
+TABLE = json.loads((Path(__file__).resolve().parents[3] / "rs/crates/diary-corpus-write/tests/entry-without-beginning.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", TABLE, ids=[c["name"] for c in TABLE])
+def test_an_exchange_without_its_beginning_is_not_found(case):
+    text, xid = case["text"], case["xid"]
+    assert (fmt.exchange_text(text, xid) is not None) is case["found"]
+    assert (fmt.replace_exchange_text(text, xid, "NEW WORDS", "NEW NOTE") is not None) is case["found"]
+
+
+def test_the_native_half_finds_the_same_in_the_table_and_in_random_files(rust):
+    a, b = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    lines = ["**Me:** words", f"**Me:** words <!-- xid:{b} -->", "", "", "<!--xid:a--->", "<!--xid:-->", "**Assistant:** note", "**Claude:** old note", f"<!-- xid:{b} -->", f"<!--xid:{b}-->", "<!-- xid:zz -->", "## Garden", "### 09:00", "# 2026-09-03", "# Thursday, September 3, 2026",
+             "# S\u00f8ndag 2026-09-03", "# \u00b2\u00b3 2026-09-03", "# \u0663 2026-09-03", "# Key points", "# May 4, 20305", "# x. May 4, 2030 (rain)", "his line", "", "his line\r"]
+    rnd, found = random.Random(11), 0
+    texts = [(c["text"], c["xid"]) for c in TABLE] + [("\n".join([*rnd.choices(lines, k=rnd.randint(0, 7)), f"<!-- xid:{a} -->", *rnd.choices(lines, k=2)]), a) for _ in range(800)]
+    for text, xid in texts:
+        theirs = native.transform("inspect_edit", current=text, xid=xid, new_me="new", new_assistant="note")
+        ours = fmt.replace_exchange_text(text, xid, "new", "note")
+        assert (theirs["edited_text"], theirs["current_hash"]) == (ours, fmt.exchange_hash(text, xid) if ours is not None else None), repr(text)
+        found += theirs["found"]
+    assert 50 < found < len(texts) - 100, "both answers have to come up often"

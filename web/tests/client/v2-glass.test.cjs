@@ -77,6 +77,7 @@ test('A little is far from More, the same on a phone and a computer', () => {
 test('what is behind is seen: its colour and shape through a blur no word can be read through, and no edge or rim of its own (owner, 2026-12-24)', () => {
   const px = [...css.matchAll(/--glass-blur: (\d+)px/g)].map((m) => Number(m[1]));
   assert.equal(px.length, 2, 'A little, and More'); assert.ok(px.every((x) => x >= 10 && x <= 28), String(px));
+  assert.match(css, /\.glass-mini\[data-t="tinted"\] em \{/);
   assert.match(css, /backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(1\.4\) var\(--see-tame\)/); assert.doesNotMatch(css, /--glass-(?:edge|rim)/);
 });
 
@@ -143,4 +144,47 @@ test('the frames are counted while a sheet is on screen: a closed one decides no
       assert.equal(glass(), 'solid');
     } finally { [global.requestAnimationFrame, global.cancelAnimationFrame] = real; }
   });
+});
+
+test('the frames are counted for Tinted as well: slow frames turn it solid', async () => {
+  // It decides once for a visit, and the test before has decided: a page of its own.
+  const own = await startServer();
+  try { await withDom(own, {}, async (d) => {
+    const { Drawer, DrawerContent, DrawerTitle } = await d.ssr('/src/v2/components/ui/drawer.tsx');
+    const queue = new Map(); let id = 0; let now = 0;
+    const real = [global.requestAnimationFrame, global.cancelAnimationFrame];
+    global.requestAnimationFrame = (f) => { queue.set(++id, f); return id; };
+    global.cancelAnimationFrame = (n) => { queue.delete(n); };
+    const frames = (count, ms) => d.act(async () => { for (let i = 0; i < count; i++) { now += ms; const due = [...queue.values()]; queue.clear(); for (const f of due) f(now); } });
+    const h = d.React.createElement;
+    const root = d.w.document.documentElement;
+    try {
+      await d.mount(h(Drawer, { open: true, onOpenChange() {} }, h(DrawerContent, null, h(DrawerTitle, null, 'More'), 'Hello')));
+      await d.act(async () => { root.dataset.transparency = 'tinted'; await new Promise((r) => setTimeout(r, 0)); });
+      await frames(40, 80);
+      assert.equal(root.dataset.glass, 'solid');
+    } finally { [global.requestAnimationFrame, global.cancelAnimationFrame] = real; }
+  }); } finally { await own.close(); }
+});
+
+test('in the next front end Tinted is the default until another is chosen there, and today\'s choice and that one leave each other alone', async () => {
+  const theme = async (next, saved, fn) => withDom(server, {}, async (d) => {
+    const { useTheme, DEFAULT_APPEARANCE } = await d.ssr('/src/v2/shell/theme.ts');
+    if (next) { const m = d.w.document.createElement('meta'); m.setAttribute('name', 'noevia-front'); m.setAttribute('content', 'next'); d.w.document.head.append(m); }
+    if (saved) d.w.localStorage.setItem('noevia.v2.appearance', JSON.stringify(saved)); else d.w.localStorage.removeItem('noevia.v2.appearance');
+    let state; const Host = () => { state = useTheme(); return null; };
+    await d.mount(d.React.createElement(Host));
+    await fn({ d, now: () => [state.appearance.glass, d.w.document.documentElement.dataset.transparency], set: (part) => d.act(async () => state.setAppearance({ ...state.appearance, ...part })), reset: () => d.act(async () => state.setAppearance(DEFAULT_APPEARANCE)),
+      kept: () => { const a = JSON.parse(d.w.localStorage.getItem('noevia.v2.appearance') || 'null'); return [a?.glass, a?.nextGlass]; },
+      keptNext: () => { const a = JSON.parse(d.w.localStorage.getItem('noevia.v2.appearanceNext') || 'null'); return a?.glass; } });
+  });
+  // Any saved look holds a glass, "off" too, whether it was ever chosen or not: so it says nothing about the new page.
+  for (const saved of [null, {}, { glass: 'off' }, { glass: 'little' }, { glass: 'bogus' }]) await theme(true, saved, async (x) => { assert.deepEqual(x.now(), ['tinted', 'tinted'], JSON.stringify(saved)); });
+  await theme(true, { glass: 'little' }, async (x) => {
+    await x.set({ glass: 'off' }); assert.deepEqual(x.now(), ['off', 'off'], 'Off chosen there stays off'); assert.deepEqual(x.kept(), ['little', undefined]); assert.equal(x.keptNext(), 'off');
+    await x.reset(); assert.deepEqual(x.now(), ['tinted', 'tinted']); assert.equal(x.kept()[0], 'little'); assert.equal(x.keptNext(), 'tinted');
+  });
+  await theme(true, { glass: 'little', nextGlass: 'off' }, async (x) => { assert.deepEqual(x.now(), ['off', 'off']); });
+  await theme(false, null, async (x) => { assert.deepEqual(x.now(), ['off', 'off']); });
+  await theme(false, { glass: 'more', nextGlass: 'off' }, async (x) => { assert.deepEqual(x.now(), ['more', 'more']); await x.set({ glass: 'little' }); assert.deepEqual(x.kept(), ['little', 'off']); });
 });

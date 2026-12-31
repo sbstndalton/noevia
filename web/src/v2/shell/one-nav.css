@@ -1,0 +1,42 @@
+/* The one navigation (OneNav.tsx, HeaderEnd.tsx), only where it is switched on. Its shapes are today's: the flat bar with the short line at the chosen word (.tabbar, tokens.css), bare signs,
+   the app's menu. No outlines. All values of its own are in look.css. */
+/* The places share the width by the length of their names; Code stands a little apart, because it is another mode. */
+.one-bar { grid-auto-columns: minmax(max-content, 1fr); container: one-bar / inline-size }
+.tabbar.one-bar button { min-width: var(--tap); white-space: nowrap }
+.tabbar.one-bar button:focus-visible { outline: var(--look-focus) solid var(--accent); outline-offset: calc(-1 * var(--look-focus)) }
+.one-bar .one-round { margin-inline-start: var(--look-bar-apart) }
+.one-bar .novie-sign { width: var(--look-bar-her-sign); height: var(--look-bar-her-sign); margin-block: var(--look-bar-her-sign-room) }
+.one-bar .novie-sign + span { font-size: var(--look-bar-her-name); line-height: var(--look-bar-her-line) }
+.one-badge { position: absolute; top: var(--look-count-top); left: calc(50% + var(--look-count-beside)); display: grid; place-items: center; min-width: var(--look-count-size); height: var(--look-count-size); padding-inline: var(--look-count-pad); border-radius: var(--radius-look-count); background: var(--look-count); color: var(--look-count-fg); font-size: var(--look-count-letters); font-weight: var(--look-count-weight); line-height: 1; font-variant-numeric: tabular-nums }
+/* Large letters on a small phone: the signs stay, the words are for a screen reader. */
+@container one-bar (max-width: 16rem) { .one-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) } }
+/* A phone on its side: the words stand beside their signs, and the number after the word. */
+@media (max-width: 767px) and (max-height: 30rem) { .one-badge { position: static } }
+@media (forced-colors: active) { .one-badge { border: 1px solid CanvasText; color: CanvasText } }
+/* A page without the bar ends above the phone's home line. */
+.phone-page[data-no-bar] { padding-bottom: env(safe-area-inset-bottom, 0px) }
+
+/* The end of every header: his initial as everywhere in the app (.avatar), and a mark when the models' engine is down. */
+[data-nav="one"] .top[data-mobile] { --look-press: var(--look-ends-size); --look-sign: var(--look-ends-sign) }
+.one-s { position: relative }
+.one-down { position: absolute; top: var(--look-mark-off); inset-inline-end: var(--look-mark-off); width: var(--look-mark); height: var(--look-mark); border-radius: 50%; background: var(--dot-bad) }
+/* A wide page with a heading of its own has no header: Settings stands at the corner by itself. */
+.one-corner { position: absolute; top: var(--look-corner-top); inset-inline-end: var(--look-corner-side) }
+/* Her name stays in the middle: what stands at both ends is equally wide. */
+[data-nav="one"] .phone-page .top[data-mobile] > [data-menu-button] + .title:has(.nt-bar) { padding-inline-end: 0 }
+
+/* The menus. */
+.one-side { width: var(--rail-w); border: 0 }
+[data-nav="one"] :is(.top, .side-stop, .side-foot, [data-agent-stop], .waiting-line) { border-color: transparent }
+/* The page beside the open menu is told from it by its shadow alone. */
+.phone-shell[data-nav="one"][data-menu-out] > .phone-page { box-shadow: var(--look-page-lifted) }
+/* The Diary stands right under the list, not at the foot. */
+.one-side .side-scroll > [data-rail-list] { flex: none }
+.one-first { display: flex; flex: none; flex-direction: column; gap: var(--look-menu-row-gap); padding: 0 var(--look-menu-pad) var(--look-menu-top-gap) }
+.one-side .side-top { padding: var(--look-menu-top-gap) 0 var(--look-menu-line-gap) }
+.one-row { text-decoration: none }
+.one-row .novie-sign { flex: none; width: var(--look-menu-her-sign); height: var(--look-menu-her-sign); margin-inline: var(--look-menu-her-sign-room) }
+.one-places { display: flex; flex-direction: column; gap: var(--look-menu-row-gap); margin-top: var(--look-menu-part-gap) }
+.one-under { padding-inline-start: var(--look-menu-under) }
+.one-line { display: flex; flex: none; gap: var(--look-menu-line-gap); margin-inline: var(--look-menu-pad); padding-block: var(--look-menu-top-gap) }
+.one-line > .one-row { flex: 1 1 auto; width: auto }

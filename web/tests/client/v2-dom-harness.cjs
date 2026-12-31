@@ -118,11 +118,12 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
   };
   // Wait for an outcome instead of sleeping a fixed time: a loaded build machine runs lazy chunks and retry timers late (#160).
   // Returns the first truthy value of `check()`; throws after `timeout` ms so a real failure still reads as one.
+  // Measured by performance.now(): a test may stop `Date`, and by a stopped clock a failing wait would never end.
   const waitFor = async (check, { timeout = 15000, interval = 50, what = 'the expected state' } = {}) => {
-    for (const end = Date.now() + timeout; ; ) {
+    for (const end = performance.now() + timeout; ; ) {
       const v = check();
       if (v) return v;
-      if (Date.now() >= end) throw new Error(`timed out after ${timeout} ms waiting for ${what}`);
+      if (performance.now() >= end) throw new Error(`timed out after ${timeout} ms waiting for ${what}`);
       await settle(interval);
     }
   };
@@ -152,6 +153,8 @@ async function withDom(server, { role = 'admin', hash = '#/chat', search = '', h
     try {
       await Promise.race([act(async () => { root.unmount(); }), new Promise((resolve) => { unmountTimer = setTimeout(resolve, 5000); })]);
     } catch { /* go on to the window teardown so timers and the DOM cannot leak */ } finally { clearTimeout(unmountTimer); }
+    // What React had already planned (its scheduler goes by setImmediate here) still finds the window: on a busy machine it came after the next lines, and the file failed with all its tests passed.
+    for (let i = 0; i < 3; i += 1) await new Promise((resolve) => { setImmediate(resolve); });
     for (const id of rafIds) clearTimeout(id);
     rafIds.clear();
     for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(global, k, d); else delete global[k]; }

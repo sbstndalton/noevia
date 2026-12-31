@@ -473,7 +473,10 @@ async fn native_answer(app: &Arc<App>, dir: &std::path::Path, case: &Case) -> (u
         .uri(&case.path)
         .header(
             "cookie",
-            format!("cowork_session=session-{}; cowork_csrf=csrf", case.role),
+            format!(
+                "__Host-noevia_session=session-{}; __Host-noevia_csrf=csrf",
+                case.role
+            ),
         )
         .header("x-csrf-token", "csrf")
         .header("origin", ORIGIN)
@@ -562,7 +565,10 @@ async fn file_post_with_csrf(app: &Arc<App>, csrf: Option<&str>) -> (u16, String
     let mut req = Request::builder()
         .method("POST")
         .uri("/api/integrations/storage/file")
-        .header("cookie", "cowork_session=session-admin; cowork_csrf=csrf")
+        .header(
+            "cookie",
+            "__Host-noevia_session=session-admin; __Host-noevia_csrf=csrf",
+        )
         .header("origin", ORIGIN)
         .header("content-type", "application/json");
     if let Some(token) = csrf {

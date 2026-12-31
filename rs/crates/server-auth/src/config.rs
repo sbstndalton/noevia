@@ -1,5 +1,9 @@
 //! The environment the Node gate reads, with core index.cjs's names and coercions.
 
+/// Operator switch for the legacy `cowork_*` cookie names. `0`: never read or set, and cleared.
+/// `1`: read and set beside the `__Host-` names. Unset: [`old_cookie_names_needed`] decides.
+pub const OLD_COOKIE_NAMES_ENV: &str = "NOEVIA_OLD_COOKIE_NAMES";
+
 /// What core index.cjs passes to createAuth/createRequestAuth, read the same way.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AuthConfig {
@@ -21,6 +25,9 @@ pub struct AuthConfig {
     /// from [`AuthConfig::from_lookup`] (Rust owns sign-in permanently, sbstndalton/noevia#1071);
     /// `false` only replays the older Node for the recorded differential fixtures.
     pub origin_from_settings: bool,
+    /// `NOEVIA_OLD_COOKIE_NAMES`: `1` is `true`, `0` is `false`; unset or empty, what
+    /// [`old_cookie_names_needed`] says of the own addresses.
+    pub old_cookie_names: bool,
 }
 
 impl std::fmt::Debug for AuthConfig {
@@ -34,6 +41,7 @@ impl std::fmt::Debug for AuthConfig {
             .field("trust_proxy", &self.trust_proxy)
             .field("native_client_auth_env", &self.native_client_auth_env)
             .field("origin_from_settings", &self.origin_from_settings)
+            .field("old_cookie_names", &self.old_cookie_names)
             .finish()
     }
 }
@@ -50,7 +58,59 @@ pub fn parse_feature_env(raw: Option<&str>) -> Result<Option<bool>, String> {
     server_features::parse_env(raw).map_err(str::to_owned)
 }
 
+/// `NOEVIA_OLD_COOKIE_NAMES`: unset or empty => `None`; `1` => `true`; `0` => `false`; anything
+/// else fails.
+pub fn parse_old_cookie_names(raw: Option<&str>) -> Result<Option<bool>, String> {
+    match raw {
+        None | Some("") => Ok(None),
+        Some("1") => Ok(Some(true)),
+        Some("0") => Ok(Some(false)),
+        Some(_) => Err(format!("{OLD_COOKIE_NAMES_ENV} must be unset, 0 or 1")),
+    }
+}
+
+/// Left unset, the old names are needed unless every own address known is `https://`: over plain
+/// http a browser takes no `__Host-` cookie, so there the old names are the only ones. With no
+/// address known yet (before first-run set-up) they stay.
+pub fn old_cookie_names_needed<'a>(addresses: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut https = false;
+    for address in addresses {
+        let address = address.trim().to_ascii_lowercase();
+        if address.starts_with("http://") {
+            return true;
+        }
+        https |= address.starts_with("https://");
+    }
+    !https
+}
+
 impl AuthConfig {
+    /// Settles an unset `NOEVIA_OLD_COOKIE_NAMES` with the addresses kept in the database (set-up,
+    /// Settings, earlier ones), which the environment alone does not show. Called once at start.
+    /// An explicit `0` or `1` stays, and so does the environment's answer when there is no
+    /// readable database yet.
+    pub fn settle_old_cookie_names(
+        &mut self,
+        get: impl Fn(&str) -> Option<String>,
+        data_dir: &std::path::Path,
+    ) {
+        if get(OLD_COOKIE_NAMES_ENV).is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let Ok(store) = server_store::Store::open(data_dir) else {
+            return;
+        };
+        let probe = crate::identity::Authenticator::new(self.clone());
+        if let Ok(stored) = store.read(|r| probe.stored_own_addresses(r)) {
+            self.old_cookie_names = old_cookie_names_needed(
+                std::iter::once(&self.public_origin)
+                    .chain(&self.additional_origins)
+                    .chain(&stored)
+                    .map(String::as_str),
+            );
+        }
+    }
+
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
         let units = |k: &str| {
             get(k)
@@ -61,17 +121,35 @@ impl AuthConfig {
         let compat = get("LEGACY_AUTH_COMPAT").map(|v| v.encode_utf16().collect::<Vec<u16>>());
         // The diary token is not this crate's: an empty one is passed and its warning ignored.
         let tokens = policy_leaves::auth_tokens(&[], &units("UI_AUTH_TOKEN"), compat.as_deref());
+        let public_origin = get("PUBLIC_ORIGIN").unwrap_or_default();
+        let additional_origins: Vec<String> = get("ADDITIONAL_TRUSTED_ORIGINS")
+            .unwrap_or_default()
+            .split(',')
+            .map(|s| {
+                let u: Vec<u16> = s.encode_utf16().collect();
+                String::from_utf16_lossy(policy_leaves::js_trim(&u))
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+        let explicit = parse_old_cookie_names(get(OLD_COOKIE_NAMES_ENV).as_deref())?;
+        let old_cookie_names = explicit.unwrap_or_else(|| {
+            old_cookie_names_needed(
+                std::iter::once(&public_origin)
+                    .chain(&additional_origins)
+                    .map(String::as_str),
+            )
+        });
+        if explicit == Some(false) {
+            let is_http = |o: &str| o.trim().to_ascii_lowercase().starts_with("http://");
+            if is_http(&public_origin) || additional_origins.iter().any(|o| is_http(o)) {
+                return Err(format!(
+                    "{OLD_COOKIE_NAMES_ENV}=0 requires https:// addresses only"
+                ));
+            }
+        }
         Ok(AuthConfig {
-            public_origin: get("PUBLIC_ORIGIN").unwrap_or_default(),
-            additional_origins: get("ADDITIONAL_TRUSTED_ORIGINS")
-                .unwrap_or_default()
-                .split(',')
-                .map(|s| {
-                    let u: Vec<u16> = s.encode_utf16().collect();
-                    String::from_utf16_lossy(policy_leaves::js_trim(&u))
-                })
-                .filter(|s| !s.is_empty())
-                .collect(),
+            public_origin,
+            additional_origins,
             legacy_token: String::from_utf16_lossy(&tokens.ui_auth_token),
             legacy_compat: tokens.legacy_compat,
             trust_proxy: get("TRUST_PROXY").as_deref() == Some("true"),
@@ -81,6 +159,7 @@ impl AuthConfig {
             // Rust owns first-run setup (permanent since sbstndalton/noevia#1071), so Node always
             // re-reads the address from settings.
             origin_from_settings: true,
+            old_cookie_names,
         })
     }
 

@@ -5,11 +5,14 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../compon
 import { projectFileTextSearchOffered, searchChatText, searchProjectFileText } from '../../shared/api';
 import { FILE_RESULTS_MAX, SEARCH_MAX_QUERY, highlightSegments, mergeProjectFileHits, searchQuery, searchText, type ProjectFileTextSearch } from '../../shared/sidebar-search';
 import { useWorkspace } from '../data/workspace';
+import { isNext } from '../front';
+import { MORE_SUB } from '../next/menu/pages';
 import { useNavFacts } from './nav-facts';
 import { useNovieHome } from './novie-home';
 import { ShellContext } from './shell-context';
 import { go, goPath } from './routes';
 import { destinationHits, fileHits, type Place } from '../lib/rail-search';
+import { useFeature } from '../data/features';
 import { SETTINGS_ADMIN_ONLY, SETTINGS_PAGE_LIST } from '../lib/settings-search';
 import { SETTINGS_PAGES } from '../lib/entry-routes';
 import { surfaceVisible } from '../lib/unfinished-model';
@@ -56,16 +59,24 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const show = () => { setQuery(''); setActive(0); setOpen(true); };
+    // The next front end has a page for it. Pressed again there, its field has the focus.
+    const page = () => {
+      if (!isNext() || !novie) return false;
+      goPath('agents', MORE_SUB, 'search');
+      document.querySelector<HTMLInputElement>('main [data-next-search-input]')?.focus();
+      return true;
+    };
+    const show = () => { if (page()) return; setQuery(''); setActive(0); setOpen(true); };
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'k') return;
       e.preventDefault();
+      if (page()) return;
       setOpen((was) => { if (!was) { setQuery(''); setActive(0); } return !was; });
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener(PALETTE_EVENT, show);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener(PALETTE_EVENT, show); };
-  }, []);
+  }, [novie]);
 
   useEffect(() => { if (!open) setMore({ query: '', steps: {} }); }, [open]);
 
@@ -105,9 +116,10 @@ export function CommandPalette() {
   const close = () => setOpen(false);
   const openSettings = (slug: string) => { if (shell) shell.openSettings(SETTINGS_PAGES[slug]); else window.location.hash = `/settings/${slug}`; };
 
+  const mailOn = useFeature('mail').on;
   const [groups, filesCut] = useMemo((): [{ label: string; items: Item[] }[], boolean] => {
     const places = (QUICK_PLACES as Place[]).filter((id) => surfaceVisible(id, facts));
-    const settingsPages = SETTINGS_PAGE_LIST.filter((n) => facts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n));
+    const settingsPages = [...SETTINGS_PAGE_LIST.filter((n) => facts.isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(n)), ...(mailOn ? ['Mail'] : [])];
     const names = { place: (id: Place) => (novie && id === 'agents' ? t('shell.mode.novie') : surfaceLabel(t, id)), settings: (page: string) => t('rail.settingsDestination', { page: settingsPageLabel(t, page) }), page: (page: string) => settingsPageLabel(t, page) };
     const placeIcon = (id: Place) => (novie && id === 'agents' ? Sunrise : PLACE_ICON[id]);
     const live = chats.filter((c) => !c.archived);
@@ -160,7 +172,7 @@ export function CommandPalette() {
     }).concat(chats.filter((c) => c.archived && chatMatches(c)).map(chatItem));
     add('archived', t('rail.headingArchived'), archived, MAX_ARCHIVED, (n) => t.plural('rail.moreArchived', n));
     return [out, found.length > FILE_RESULTS_MAX];
-  }, [q, chats, projects, facts, novie, chatAnswer, fileAnswer, more, t, shell]);
+  }, [q, chats, projects, facts, mailOn, novie, chatAnswer, fileAnswer, more, t, shell]);
 
   const flat = groups.flatMap((g) => g.items);
   const safeActive = Math.min(active, Math.max(0, flat.length - 1));

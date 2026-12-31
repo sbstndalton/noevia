@@ -8,7 +8,7 @@
 // - her question while he reads further up
 // - without the switch nothing of it: no name, no request. No word of a chat in the browser's stores, no request elsewhere, no script of hers
 'use strict';
-const { steady } = require('./steady.cjs');
+const { steady, pressed } = require('./steady.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -98,7 +98,8 @@ async function walk(browser, size, scheme) {
     if (!page.url().endsWith('#/agents')) await page.goto(`${base}/#/agents`);
     await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 20000 });
     await page.waitForTimeout(400);
-    check(await page.locator('.nt-middle button').count() === 1 && await page.locator('.nt-stop button').count() === 1, `${at}: locked: one button, and below it what stops the old tasks`);
+    await page.locator('[data-novie-password]').waitFor({ timeout: 15000 }).catch(() => {}); // it comes once her door has said that it knows passwords; the check below says if it doesn't
+    check(JSON.stringify(await page.locator('.nt-middle button').evaluateAll((all) => all.map((b) => (b.hasAttribute('data-novie-unlock') ? 'passkey' : b.hasAttribute('data-novie-password') ? 'password' : b.textContent)))) === '["passkey","password"]' && await page.locator('.nt-stop button').count() === 1, `${at}: locked: the passkey first, then the password, and below them what stops the old tasks`);
     check(await page.locator('[data-novie-first]').isVisible(), `${at}: the sentence about the finger, before the first use`);
     if (!size.touch) check(/Novie/.test(await page.locator(size.phone ? '[data-phone-tab="agent"]' : '.slim-item').first().innerText()), `${at}: the tab is called Novie`);
     check(await page.locator('.second-menu, main [data-menu-button]').count() === 0, `${at}: locked: no menu`);
@@ -140,7 +141,7 @@ async function walk(browser, size, scheme) {
     await answered(1);
     check(/All good here\./.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: small talk gets an answer`);
     await say('#tool What is my lemon tree called?');
-    await page.getByText('Using: memory').waitFor({ timeout: 8000 });
+    await page.locator('[data-novie-now]', { hasText: 'Looking into her memory' }).waitFor({ timeout: 8000 });
     await shot('3-uses');
     await answered(2);
     await say('#foreign show me');
@@ -161,7 +162,7 @@ async function walk(browser, size, scheme) {
     await fits('question');
     await shot('5-question');
     const before = (await door(base)).touches;
-    await (await steady(page.locator('[data-novie-allow]'))).click();
+    await pressed(page.locator('[data-novie-allow]'));
     await answered(4);
     check((await door(base)).touches === before + 1, `${at}: allowed with a touch of its own`);
     check(/You allowed it, this once\./.test(await page.locator('.nt').innerText()) && /The folder is gone/.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: and it ran`);
@@ -195,14 +196,14 @@ async function walk(browser, size, scheme) {
     const words = await page.evaluate(() => [localStorage, sessionStorage].map((s) => JSON.stringify(s)).join('') + document.title + location.href + document.cookie);
     check(!words.includes(WORD) && !words.includes('lemon') && !words.includes('noevia_novie_pass'), `${at}: nothing of it in the browser's stores`);
     await page.reload();
-    await page.getByText('Still answering.').waitFor({ timeout: 15000 });
+    await page.locator('[data-novie-now]', { hasText: /^Answering · \d+:\d\d · thinking$/ }).waitFor({ timeout: 15000 }); // what her door says
     check(await page.locator('[data-novie-him]').count() === 6, `${at}: a reload finds the chat and the running answer again`, await page.locator('[data-novie-him]').count());
     await page.locator('[data-novie-stop]').click();
     await answered(6);
     check(/word12/.test(await page.locator('[data-novie-said]').last().innerText()), `${at}: Stop, and what she had said is there`);
     check(!(await page.locator('[data-novie-first]').count()), `${at}: no second sentence`);
 
-    await door(base, { wakes: new Date().setHours(5, 0, 0, 0), novie: 'asleep' });
+    await door(base, { wakes: new Date().setHours(29, 0, 0, 0) /* five in the morning, and still to come */, novie: 'asleep' });
     await say('#asleep good night');
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     if (size.phone) check(await page.locator('.nt-bar small').evaluate((e) => e.scrollWidth <= e.clientWidth + 1), `${at}: the bar says it whole`);
@@ -238,7 +239,7 @@ async function walk(browser, size, scheme) {
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 5000 });
     await page.reload();
     await page.getByText(/She’ll find this at/).waitFor({ timeout: 15000 });
-    check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.getByText('Still answering.').count()), `${at}: found again, she still sleeps`);
+    check(/Asleep until|until/.test(await page.locator('.nt-bar small').innerText()) && !(await page.locator('[data-novie-now]', { hasText: /nswering|hinking/ }).count()), `${at}: found again, she still sleeps`);
     await page.locator('[data-novie-stop]').click();
     await answered(10);
     await door(base, { novie: 'awake' });
@@ -253,7 +254,7 @@ async function walk(browser, size, scheme) {
     await answered(11);
     await say('#fail-kept #quiet');
     await page.locator('[data-novie-failed="kept"]').waitFor({ timeout: 8000 });
-    check(/She has your message/.test(await page.locator('[data-novie-failed="kept"]').innerText()) && await box.inputValue() === '', `${at}: kept: she has it, and the box is empty`);
+    check(/^Novie has your message and answers it as soon as she is back\.$/.test((await page.locator('[data-novie-failed="kept"]').innerText()).trim()) && await box.inputValue() === '', `${at}: kept: she has it, and the box is empty`);
     await fits('kept');
     await shot('17-kept');
     await page.waitForTimeout(4500);
@@ -494,6 +495,85 @@ async function still(browser) {
   }
 }
 
+/** She writes first: it is there by itself, with a dot until it was really before him, and her door hears of it only then. On his other device too. */
+async function writesFirst(browser) {
+  for (const [name, view] of [['a phone', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }], ['a computer', { viewport: { width: 1280, height: 720 } }]]) {
+    const { child, base } = await stub(true), at = `writes first, ${name}`, open = [];
+    const device = async () => {
+      const ctx = await browser.newContext({ ...view, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' }); open.push(ctx);
+      await ctx.addInitScript(() => { Document.prototype.hasFocus = () => false; }); // this script presses the button
+      await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      const page = await ctx.newPage(), wrong = []; page.on('pageerror', (e) => wrong.push(String(e)));
+      await page.goto(`${base}/#/agents`); await page.locator('[data-novie-unlock]').waitFor({ timeout: 20000 });
+      await passkey(ctx, page, base); await page.locator('[data-novie-unlock]').click(); await page.locator('[data-novie-box]').waitFor({ timeout: 15000 });
+      return { page, wrong };
+    };
+    const seen = async () => (await door(base)).heard.filter((h) => h.do === 'seen' && h.mark !== '0000000000001').length; // with the very first moment the page only asks how far he has seen
+    const look = (page) => page.evaluate(() => window.dispatchEvent(new Event('online'))); // she is asked at once
+    const state = (page, text) => page.evaluate((x) => { const el = document.querySelector('.nt-scroll'), it = [...document.querySelectorAll('[data-novie-began]')].find((e) => e.textContent.includes(x)), r = it?.getBoundingClientRect(), v = el.getBoundingClientRect(), dot = it?.querySelector('[data-novie-new]')?.getBoundingClientRect(); return { there: !!it, dot: !!dot, drawn: !!dot && dot.width > 0 && dot.left >= 0, top: r ? Math.round(r.top - v.top) : null, high: r ? Math.round(r.height) : null, below: Math.round(el.scrollHeight - el.scrollTop - el.clientHeight), pill: document.querySelector('[data-novie-below]')?.dataset.novieBelow ?? null, menu: document.querySelectorAll('[data-novie-wrote]').length }; }, text);
+    try {
+      await door(base, { history: Array.from({ length: 30 }, (_, i) => ({ message: `m_${i}`, at: new Date(Date.now() - (90 - i) * 60000).toISOString(), who: i % 2 ? 'novie' : 'him', text: `Number ${i}. ${'she reads what stands here and goes on with it '.repeat(3)}`, cut: false, pictures: 0 })) });
+      const { page, wrong } = await device();
+      await page.waitForTimeout(600);
+      // In a round of her own, as it will be. Nobody presses anything and nothing is loaded again.
+      await door(base, { doing: { kind: 'own', words: null, done: null, of: null, since: null } }); await look(page); await page.waitForTimeout(600);
+      const t0 = Date.now();
+      await door(base, { begins: 'Bertha has her **first bud**.' });
+      const came = await page.locator('[data-novie-began]').waitFor({ timeout: 12000 }).then(() => true, () => false);
+      check(came && Date.now() - t0 < 9000, `${at}: it is there by itself after ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+      await page.waitForFunction(() => !document.querySelector('[data-novie-new]'), null, { timeout: 4000 }).catch(() => {});
+      await page.waitForTimeout(300);
+      const read = await state(page, 'first bud');
+      check(!read.dot && read.menu === 0 && read.below < 48 && await seen() === 1, `${at}: it was before him, so the dot is gone and her door knows`, { read, seen: await seen() });
+      check(/^(Today|Yesterday), /.test(await page.evaluate(() => document.querySelector('[data-novie-began]').closest('[data-novie-message]').previousElementSibling?.textContent ?? '')), `${at}: when that was stands above it`);
+      await page.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-1-read.png`) });
+
+      // He reads further up.
+      await page.locator('.nt-scroll').evaluate((el) => { el.dispatchEvent(new WheelEvent('wheel', { deltaY: -400, bubbles: true })); el.scrollTop = 200; }); await page.waitForTimeout(500);
+      await door(base, { begins: 'And the lime has two.' }); await look(page); await page.waitForFunction(() => document.querySelectorAll('[data-novie-began]').length === 2, null, { timeout: 8000 }); await page.waitForTimeout(900);
+      const away = await state(page, 'the lime');
+      check(away.dot && away.menu > 0 && away.pill === 'new' && away.below > 200 && await seen() === 1, `${at}: he reads further up: he stays there, a line says that there is something new, and nobody claims that he has seen it`, { away, seen: await seen() });
+      await page.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-2-away.png`) });
+      // His other device shows it as new; there he sees it, and here the dot goes.
+      const second = await device(); await second.page.locator('[data-novie-began]').first().waitFor({ timeout: 9000 }); await second.page.waitForTimeout(1500);
+      check(await seen() === 2 && !(await state(second.page, 'the lime')).dot, `${at}: seen on his other device`, { seen: await seen() });
+      await look(page); await page.waitForTimeout(700);
+      const here = await state(page, 'the lime');
+      check(!here.dot && here.menu === 0, `${at}: and the dot goes here too`, here);
+
+      // A long one: met at its beginning, and seen only with its end.
+      await page.locator('.nt-scroll').evaluate((el) => { el.dispatchEvent(new WheelEvent('wheel', { deltaY: 9000, bubbles: true })); el.scrollTop = el.scrollHeight; }); await second.page.goto('about:blank'); await page.waitForTimeout(500);
+      await door(base, { begins: `This is a long one.\n\n${Array.from({ length: 40 }, (_, i) => `Part ${i + 1}. ${'A few words about the garden. '.repeat(3)}`).join('\n\n')}\n\nThat was all.` }); await look(page); await page.waitForFunction(() => document.querySelectorAll('[data-novie-began]').length === 3, null, { timeout: 8000 }); await page.waitForTimeout(1200);
+      const long = await state(page, 'That was all');
+      check(long.top >= 0 && long.top < 80 && long.dot && long.drawn && await seen() === 2, `${at}: a long one is met at its beginning, and is not seen yet`, { long, seen: await seen() });
+      await page.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-3-long.png`) });
+      await page.locator('.nt-scroll').evaluate(async (el) => { for (let i = 0; i < 200 && el.scrollHeight - el.scrollTop - el.clientHeight > 1; i += 1) { el.dispatchEvent(new WheelEvent('wheel', { deltaY: 300, bubbles: true })); el.scrollTop += 300; await new Promise((r) => { setTimeout(r, 20); }); } }); await page.waitForTimeout(1200);
+      const end = await state(page, 'That was all');
+      check(!end.dot && await seen() === 3, `${at}: read to its end`, { end, seen: await seen() });
+
+      // Two at once, a long one and a short one after it: met at the beginning of the first, and the short one alone tells nothing.
+      await door(base, { begins: [`Two at once.\n\n${Array.from({ length: 40 }, (_, i) => `Bit ${i + 1}. ${'A few words about the harbour. '.repeat(3)}`).join('\n\n')}`, 'And a short one.'] }); await look(page); await page.waitForFunction(() => document.body.innerText.includes('And a short one.'), null, { timeout: 8000 }); await page.waitForTimeout(900);
+      const [one, two] = [await state(page, 'Two at once'), await state(page, 'And a short one')];
+      check(one.top >= 0 && one.top < 80 && one.dot && two.dot && await seen() === 3, `${at}: two at once: met at the beginning of the first, and none is seen yet`, { one, two, seen: await seen() });
+      await page.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-5-two.png`) });
+      await page.locator('.nt-scroll').evaluate(async (el) => { for (let i = 0; i < 200 && el.scrollHeight - el.scrollTop - el.clientHeight > 1; i += 1) { el.dispatchEvent(new WheelEvent('wheel', { deltaY: 300, bubbles: true })); el.scrollTop += 300; await new Promise((r) => setTimeout(r, 30)); } }); await page.waitForTimeout(900);
+      const both = await seen();
+      check(!(await state(page, 'Two at once')).dot && !(await state(page, 'And a short one')).dot && both > 3, `${at}: and both once he has read to the end`, { both });
+
+      // Elsewhere in the app the sign in the menu says it. Locked, nothing does.
+      await page.evaluate(() => { window.location.hash = '#/chat'; }); await page.waitForTimeout(500);
+      await door(base, { begins: 'One more thing.' });
+      await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.waitForTimeout(100); await page.evaluate(() => { window.location.hash = '#/chat'; }); await page.waitForTimeout(1200);
+      const menu = await page.evaluate(() => { const c = document.querySelector('[data-novie-wrote]'), r = c?.getBoundingClientRect(); return { dot: !!c && r.width > 3, says: c?.closest('button, a')?.textContent ?? '' }; });
+      check(menu.dot && /has written to you/.test(menu.says) && await seen() === both, `${at}: on another page the sign in the menu says that she has written`, { menu, seen: await seen() });
+      await page.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-4-menu.png`) });
+      await door(base, { forget: true }); await page.evaluate(() => { window.location.hash = '#/agents'; }); await page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 9000 }); await page.waitForTimeout(500);
+      check(await page.locator('[data-novie-wrote], [data-novie-new], [data-novie-began]').count() === 0 && !/One more thing/.test(await page.locator('body').innerText()) && await seen() === both, `${at}: locked, nothing says anything about it`);
+      check(wrong.length === 0, `${at}: no error on the page`, wrong);
+    } catch (e) { check(false, `${at}: ${String(e).split('\n')[0]}`); await open[0]?.pages()[0]?.screenshot({ path: path.join(OUT, `first-${name.slice(2)}-broken.png`) }).catch(() => {}); } finally { for (const c of open) await c.close(); child.kill(); }
+  }
+}
+
 /** Two real tabs of one browser, with its own storage and locks: each keeps its own draft over a reload, and one that is closed leaves its draft to the next new one. */
 async function tabs(browser) {
   const { child, base } = await stub(true), at = 'two tabs', ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' }), wrong = [];
@@ -590,7 +670,7 @@ async function turned(browser) {
       await page.setViewportSize({ width: w, height: h });
       await page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
     }
-    // Seen is what stands there now. Read to the end, then something changes: the end has to be in view again.
+    // Seen is this text as it runs now. Read to the end, then it runs another way: the end has to be in view again. A page that is only lower takes nothing back.
     const row = () => page.evaluate(() => { const e = document.querySelector('[data-novie-end]').getBoundingClientRect(), f = document.querySelector('.nt-foot').getBoundingClientRect(), v = document.querySelector('.nt-scroll').getBoundingClientRect(); return { on: !document.querySelector('[data-novie-allow]').disabled, more: !!document.querySelector('[data-novie-more]'), inView: e.bottom <= f.top + 2 && e.top >= v.top - 1 && e.bottom <= v.bottom + 1 && (document.querySelector('[data-request-start]')?.getBoundingClientRect().top ?? v.top) >= v.top - 1 }; });
     const settled = async (what, want) => { await page.waitForTimeout(1300); const now = await row(); check(now.on === now.inView && now.more === !now.inView && (want === undefined || now.on === want), `seen, then ${what}: as it stands there`, now); };
     const read = async () => { await all(); check(await allow.isEnabled(), 'seen: all of it read, it can be allowed'); };
@@ -613,7 +693,7 @@ async function turned(browser) {
     await read(); await up();
     await letters('22px'); await settled('larger letters', false);
     await read();
-    await page.setViewportSize({ width: 844, height: 300 }); await settled('the keyboard');
+    await page.setViewportSize({ width: 844, height: 300 }); await page.waitForTimeout(1300); { const now = await row(); check(now.on && !now.more, 'seen, then the keyboard: that takes nothing back', now); }
     await page.setViewportSize({ width: 390, height: 844 }); await letters('');
     await page.locator('[data-novie-deny]').tap(); n += 1;
     await page.waitForFunction((k) => document.querySelectorAll('[data-novie-said]').length >= k && !document.querySelector('[data-novie-live]'), n, { timeout: 20000 });
@@ -626,9 +706,17 @@ async function turned(browser) {
       await page.evaluate(() => { window.qaSeen.length = 0; });
       await change(); await settled(`${what}, and it fits`, true);
       const was = await page.evaluate(() => window.qaSeen);
+      if (/keyboard/.test(what)) { check(was.length === 0, `seen, then ${what}: on all the time`, was); continue; }
       check(was.every(([x]) => x !== 'more') && was.at(-1)?.[0] === 'on' && was.at(-1)[1] - was.at(-2)[1] >= 140, `seen, then ${what}, and it fits: off until it has stood still, no flicker`, was);
     }
-    await page.locator('[data-novie-deny]').tap();
+    // He has read it, and then writes to her: the keyboard comes and his box grows. What he has read stays read, and one press allows it, once.
+    await letters(''); await settled('smaller letters again', true); await page.setViewportSize({ width: 393, height: 852 }); await settled('another width, and it fits', true);
+    await page.evaluate(() => { window.qaSeen.length = 0; }); await box.focus();
+    for (const [what, change] of [['the keyboard comes', () => openKeyboard(page, 369)], ['his box grows', () => box.fill('one\ntwo\nthree\nfour')], ['his box is empty', () => box.fill('')], ['the keyboard goes', () => openKeyboard(page, 0)]]) {
+      await change(); await page.waitForTimeout(700); const now = await row(), was = await page.evaluate(() => window.qaSeen);
+      check(now.on && !now.more && was.length === 0, `he has read it, then ${what}: it can still be allowed, all the time`, { now, was });
+    }
+    await page.waitForTimeout(700); await allow.tap(); await page.waitForFunction(() => !document.querySelector('[data-novie-ask]'), null, { timeout: 10000 }).then(() => check(true, 'and one press allows it'), () => check(false, 'and one press allows it'));
     // The keyboard is open when her long question comes. As on an iPhone it only takes room from what he sees, and the page hears of it through the visual viewport: a smaller
     // window would switch the low view on as well, and with the height alone the tab bar would stay. "It goes on below" is the page's own way to the answers, so they have to be
     // there afterwards. Looked at where they stand: a press by the script scrolls to them first.
@@ -875,15 +963,17 @@ async function off(browser) {
   const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH || undefined });
   try {
     const wanted = SIZES.filter((s) => (process.env.QA_SIZE ? process.env.QA_SIZE.split(',').includes(s.name) : !s.asked));
+    // QA_ONLY=first: only what she writes first.
+    if (process.env.QA_ONLY === 'first') await writesFirst(browser);
     // QA_ONLY=tabs: only two tabs with a draft each.
-    if (process.env.QA_ONLY === 'tabs') await tabs(browser);
+    else if (process.env.QA_ONLY === 'tabs') await tabs(browser);
     // QA_ONLY=waits: only the line that stands for what waits, where there is least room.
     else if (process.env.QA_ONLY === 'waits') await lowWaits(browser);
     // QA_ONLY=still: only that nothing he reads moves when her line comes and goes.
     else if (process.env.QA_ONLY === 'still') await still(browser);
     // QA_ONLY=turned: only what "Allow once" does when the phone is turned, also against an older page.
     else if (process.env.QA_ONLY === 'turned') await turned(browser);
-    else await Promise.all([off(browser), narrow(browser), elsewhere(browser), still(browser), lowWaits(browser), tabs(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
+    else await Promise.all([off(browser), narrow(browser), elsewhere(browser), still(browser), writesFirst(browser), lowWaits(browser), tabs(browser), turned(browser), ...wanted.map(async (size) => { for (const scheme of ['dark', 'light']) await walk(browser, size, scheme); })]);
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
