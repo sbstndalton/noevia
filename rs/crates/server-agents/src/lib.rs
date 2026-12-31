@@ -555,7 +555,19 @@ impl Store {
     /// is flagged `reason='needs_reconcile'` and audited as `held` so external effects are verified
     /// rather than replayed. Returns how many runs it ended.
     pub fn recover(&self, now: i64) -> Result<usize> {
-        self.recover_inner(now, false, STALE_RESUME_MAX_AGE_MS)
+        self.recover_inner(now, false, STALE_RESUME_MAX_AGE_MS, None)
+            .map(|(n, _)| n)
+    }
+
+    /// Like [`Store::recover`], skipping any active run IDs present in `exclude_run_ids`
+    /// (for example, externally-driven linked Code tasks that run outside `agents_runner`'s
+    /// local LLM lock). Orphaned runs whose channel was deleted are still cancelled cleanly.
+    pub fn recover_excluding(
+        &self,
+        now: i64,
+        exclude_run_ids: &std::collections::HashSet<String>,
+    ) -> Result<usize> {
+        self.recover_inner(now, false, STALE_RESUME_MAX_AGE_MS, Some(exclude_run_ids))
             .map(|(n, _)| n)
     }
 
@@ -582,7 +594,7 @@ impl Store {
         now: i64,
         max_age_ms: i64,
     ) -> Result<(usize, Vec<(String, String)>)> {
-        self.recover_inner(now, true, max_age_ms)
+        self.recover_inner(now, true, max_age_ms, None)
     }
 
     fn recover_inner(
@@ -590,6 +602,7 @@ impl Store {
         now: i64,
         resume: bool,
         max_age_ms: i64,
+        exclude_run_ids: Option<&std::collections::HashSet<String>>,
     ) -> Result<(usize, Vec<(String, String)>)> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -669,7 +682,9 @@ impl Store {
                 .map(|(u, i)| (u.as_str(), i.as_str()))
                 .collect();
             for (id, user, had_tool, waiting, created, trig) in &active {
-                if kept_set.contains(&(user.as_str(), id.as_str())) {
+                if kept_set.contains(&(user.as_str(), id.as_str()))
+                    || exclude_run_ids.is_some_and(|ex| ex.contains(id.as_str()))
+                {
                     continue;
                 }
                 let (had_tool, waiting, created) = (*had_tool, *waiting, *created);
