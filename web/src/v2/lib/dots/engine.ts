@@ -40,6 +40,7 @@ export const MOTION = {
   idleRest: 300, // 5 more minutes of slow drift without use, then rest still (0 frames) until touch or real change
   quietRest: 45, // s after which quiet Saturn slows down softly and stands still (0 frames)
   quietEase: 4, // s of soft ease-down before standing still
+  quietWake: 1, // s of soft ease-in when waking from rest
   dim: 0.12, // no dot is ever fainter than this but one that goes out, and none right behind a word is brighter
   fewer: 0.58, // so many of the picture's dots step back where the talk lies over it
   under: 0.36, // and the others lose so much of their brightness
@@ -112,6 +113,7 @@ export class NoeviaDots {
   private drift = 0;
   private idleLeft = 0;
   private quietLeft = MOTION.quietRest;
+  private quietAge = MOTION.quietWake;
   private waitTimer = 0;
   /** When the talk last went over it. With a finger on it as well, thirty drawings a second are enough: scrolling comes first. */
   private scrolled = -Infinity;
@@ -514,8 +516,11 @@ export class NoeviaDots {
     }
   }
   /** Something came or changed, or he is there: the lights drift at full pace for a minute again, then slow drift for five more; quiet Saturn wakes softly for 45 s. */
-  private stir(): void { this.drift = MOTION.drifts; this.idleLeft = MOTION.idleRest; this.quietLeft = MOTION.quietRest; }
-  private nudged = (): void => { if (this.started && !this.away && !document.hidden) { this.stir(); this.wake(); } };
+  private stir(): void {
+    if (this.quietLeft <= 0) this.quietAge = 0;
+    this.drift = MOTION.drifts; this.idleLeft = MOTION.idleRest; this.quietLeft = MOTION.quietRest;
+  }
+  private nudged = (): void => { if (!this.concept || this.reduced || this.still) return; if (this.started && !this.away && !document.hidden) { this.stir(); this.wake(); } };
   /** For a change of `working` or `reduced`. */
   go(): void { this.wake(); }
   private turned = (): void => { this.last = 0; this.wake(); };
@@ -531,11 +536,12 @@ export class NoeviaDots {
     this.raf = 0; if (document.hidden || this.away) return;
     const gap = this.last ? now - this.last : 16.7, calm = (this.hurry <= 0 || (this.finger !== null && performance.now() - this.scrolled < 200)) && !this.waves.length && this.fade >= 1;
     const active = !this.reduced && !this.still && this.working && !!this.picture.move && !(this.gentle && this.tired), lights = !!this.waits || this.taskList.some((k) => k.crew.length > 0);
-    const quietPlanet = this.concept && active && this.picture.planet === true && !lights;
+    const workingTask = this.taskList.some((k) => k.state === 'working' && k.crew.length > 0);
+    const quietPlanet = this.concept && active && this.picture.planet === true && !workingTask;
     const hasMoment = this.waves.length > 0 || this.going.length > 0 || !!this.star || !!this.finger || this.hurry > 0 || this.fade < 1;
     const quietStopped = quietPlanet && this.quietLeft <= 0 && !hasMoment;
-    // What is worked at goes on at full pace. On the next face: quiet Saturn rests after 45 s (0 frames); lights drift 60 s full, 5 min slow, then rest.
-    const works = (active && !quietPlanet) || this.taskList.some((k) => k.state === 'working' && k.crew.length > 0);
+    // What is worked at goes on at full pace. On the next face: quiet Saturn (with no working task) rests after 45 s (0 frames); lights drift 60 s full, 5 min slow, then rest.
+    const works = (active && !quietPlanet) || workingTask;
     const rests = this.concept && !works && !quietPlanet && this.drift <= 0;
     const idle = rests && this.idleLeft > 0 && !this.reduced && !this.still, stopped = quietStopped || (rests && this.idleLeft <= 0);
     const live = (active && !quietStopped) || (!this.reduced && !this.still && (lights || idle) && !stopped);
@@ -544,10 +550,15 @@ export class NoeviaDots {
     const targetFps = quietTurn ? (this.W <= 820 ? MOTION.skyFps : 24) : (live && (!active || this.gentle || idle) ? skyTarget : MOTION.calmFps);
     const quietFpsTol = quietTurn ? 1 : 4;
     const minGap = 1000 / targetFps;
-    if (calm && this.last && gap < minGap - quietFpsTol) { this.waitThenWake(minGap - gap - 4); return; }
+    if (calm && this.last && gap < minGap - quietFpsTol) {
+      if (quietTurn || idle) this.waitThenWake(minGap - gap - 8);
+      else this.raf = requestAnimationFrame(this.frame);
+      return;
+    }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
-    const quietEase = quietPlanet ? smooth(this.quietLeft / MOTION.quietEase) : 1;
+    if (quietPlanet && !quietStopped && this.quietAge < MOTION.quietWake) this.quietAge = Math.min(MOTION.quietWake, this.quietAge + dt);
+    const quietEase = quietPlanet ? Math.min(smooth(this.quietLeft / MOTION.quietEase), smooth(this.quietAge / MOTION.quietWake)) : 1;
     if (active && !quietStopped) { this.clock += (this.gentle ? dt * MOTION.gentle : dt) * quietEase; if (quietTurn) this.span = this.shown = 0; else this.pace(gap); }
     else if (this.concept && live && !idle && !this.skySlow) { this.pace(gap); }
     this.words.look();
@@ -558,9 +569,9 @@ export class NoeviaDots {
     else if (lights && stopped && !this.reduced && !this.still) this.aim();
     // With reduced motion too the light of her question or a task is never under words that have come over it: it is simply elsewhere then.
     else if (!this.still && (this.waits || this.taskList.length)) { this.aim(); if (this.waits) this.stand(this.waits.crew); for (const k of this.taskList) this.stand(k.crew); }
-    const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; this.draw();
+    const moves = this.move(dt), follows = this.follow(dt), busy = moves || follows; if (follows) this.dustDirty = true; this.draw();
     if (live || busy || this.waves.length || this.going.length || this.fade < 1) {
-      if (quietTurn && !busy) this.waitThenWake(minGap - 4);
+      if ((quietTurn || idle) && !busy) this.waitThenWake(minGap - (performance.now() - now) - 8);
       else this.wake();
     } else this.last = this.hurry = 0;
   }
