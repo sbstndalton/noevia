@@ -5,8 +5,10 @@
 //! an event that is not named here goes nowhere, whatever the door sends. Her words are never in a log, an error or
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
+use super::made;
+use super::things::{By, ThingRefs, ThingRevs};
 use super::Settings;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -15,19 +17,22 @@ use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
+use zeroize::Zeroizing;
 
 /// The door says something at least every 15 s; after this long without a word the line counts as broken.
 pub const SILENCE: Duration = Duration::from_secs(45);
 /// A short request is over by then or not at all.
-const SHORT: Duration = Duration::from_secs(30);
-/// The longest line for ordinary events: 4 MiB.
+pub const SHORT: Duration = Duration::from_secs(30);
+/// The longest line: 512 KiB of her text with every byte escaped.
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
 /// Headroom above 4 MiB solely for `do: "notes"` (JSON envelope + metadata around a 4 MiB `notes` payload).
 const LONGEST_NOTES_LINE: usize = LONGEST_LINE + 64 * 1024;
 /// The most one short answer may hold (a page of history ends at 4 MiB of text by itself).
 const LONGEST_ANSWER: usize = 32 * 1024 * 1024;
+/// How much of a file goes in one line.
+pub const PIECE: usize = 256 * 1024;
 /// The name the pinned host key is filed under, so it does not depend on the address.
 pub const HOST_ALIAS: &str = "novie-door";
 
@@ -120,12 +125,34 @@ impl From<Mark> for String {
     }
 }
 
+/// The number that the new device shows and he types on one that opens her: six digits. It goes to the page that
+/// asked for it and to the door, and has neither `Debug` nor `Serialize`.
+#[derive(Clone, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Number(String);
+
+impl TryFrom<String> for Number {
+    type Error = &'static str;
+    fn try_from(v: String) -> Result<Self, Self::Error> {
+        let good = v.len() == 6 && v.bytes().all(|b| b.is_ascii_digit());
+        good.then_some(Number(v)).ok_or("not six digits")
+    }
+}
+
+impl Number {
+    pub fn digits(&self) -> &str {
+        &self.0
+    }
+}
+
 /// What a touch is for.
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Purpose {
     Unlock,
     Once,
+    #[serde(rename = "add-key")]
+    AddKey,
 }
 
 impl Purpose {
@@ -134,6 +161,7 @@ impl Purpose {
         match self {
             Purpose::Unlock => "noevia/agents-door/unlock/v1",
             Purpose::Once => "noevia/agents-door/once/v1",
+            Purpose::AddKey => "noevia/agents-door/add-key/v1",
         }
     }
 }
@@ -170,6 +198,23 @@ pub enum Ending {
     Failed,
 }
 
+/// What became of a message. A word this version doesn't know says nothing about it.
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Became {
+    Waiting,
+    Running,
+    Answered,
+    Stopped,
+    /// He stopped it before she read it.
+    TakenBack,
+    Failed,
+    /// Her door noted it, and it never reached her.
+    NeverCame,
+    #[serde(other)]
+    Unknown,
+}
+
 /// Why an answer of hers failed. The page has the words; what it may offer depends on it.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -189,7 +234,7 @@ pub enum Why {
 }
 
 /// What kind of thing she is doing.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Planning,
@@ -253,13 +298,13 @@ impl<const MOST: usize> From<String> for Words<MOST> {
 }
 
 /// Signs that show nothing and can turn or hide what stands beside them.
-fn is_invisible(c: char) -> bool {
+pub(super) fn is_invisible(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
 /// A field that is only an extra: when it isn't what it should be, it is left out and her answer isn't lost for it.
-fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+pub(super) fn if_good<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned,
@@ -472,7 +517,93 @@ pub struct Began {
     seen: bool,
 }
 
+/// What became of a new device's request.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    Waiting,
+    Added,
+    Over,
+}
+
+/// The new device that asks to open her. Its name is its own word for itself. The number is in no field here: he
+/// reads it on that device.
 #[derive(Serialize, Deserialize)]
+pub struct Asking {
+    ask: Id,
+    name: Option<Words<40>>,
+    since: Time,
+    until: Time,
+}
+
+/// A passkey that opens her. One that was set by hand on her machine has only `noted`.
+#[derive(Serialize, Deserialize)]
+pub struct Held {
+    ask: Option<Id>,
+    name: Option<Words<40>>,
+    at: Option<Time>,
+    /// He has read that it was added.
+    noted: bool,
+}
+
+/// Everything that opens her, and the request that waits. Not there with an older door.
+#[derive(Serialize, Deserialize)]
+pub struct Keys {
+    most: u8,
+    /// One that can't be read is none: the list still counts.
+    #[serde(default, deserialize_with = "if_good")]
+    asking: Option<Asking>,
+    list: Vec<Held>,
+}
+
+/// What opened a session.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum With {
+    Passkey,
+    Password,
+}
+
+/// Whether a password is set. Said only to a page that is open.
+#[derive(Serialize, Deserialize)]
+pub struct HasPassword {
+    set: bool,
+    /// "That was me" can be said for named sessions. Without it, `seen` counts for every new device there is.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    seen_names: Option<bool>,
+}
+
+/// One open session of hers, as the door says it. `name` and `from` are foreign words.
+#[derive(Serialize, Deserialize)]
+pub struct Session {
+    session: Id,
+    with: With,
+    here: bool,
+    opened: Time,
+    last: Time,
+    until: Time,
+    name: Option<Words<60>>,
+    from: Option<Words<60>>,
+    /// A device that has never opened her before, and he hasn't said that he knows it.
+    new: bool,
+}
+
+/// Why a password is too weak. `Noevia` is this server's own word: the door can't know that one.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Weakness {
+    Short,
+    Long,
+    Common,
+    #[serde(skip_deserializing)]
+    Noevia,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Who {
     Him,
@@ -486,6 +617,50 @@ pub enum Mood {
     Answering,
     Asleep,
     Away,
+}
+
+/// The kinds of picture that are shown, by their content and never by what somebody says of them.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Picture {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/webp")]
+    Webp,
+    #[serde(rename = "image/gif")]
+    Gif,
+}
+
+impl Picture {
+    pub fn of(bytes: &[u8]) -> Option<Self> {
+        let webp = bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP");
+        match bytes {
+            b if b.starts_with(b"\x89PNG\r\n\x1a\n") => Some(Picture::Png),
+            b if b.starts_with(b"\xff\xd8\xff") => Some(Picture::Jpeg),
+            b if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") => Some(Picture::Gif),
+            _ if webp => Some(Picture::Webp),
+            _ => None,
+        }
+    }
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Picture::Png => "image/png",
+            Picture::Jpeg => "image/jpeg",
+            Picture::Webp => "image/webp",
+            Picture::Gif => "image/gif",
+        }
+    }
+}
+
+/// A picture of this chat that can be fetched by its id.
+#[derive(Serialize, Deserialize)]
+pub struct Shown {
+    picture: Id,
+    #[serde(rename = "type")]
+    kind: Picture,
+    size: u64,
 }
 
 /// What she is up to. `Own` is something of her own: what she writes about it herself is told, and a step if her door says one; never where it is or in which chat.
@@ -550,12 +725,14 @@ pub struct Doing {
 }
 
 impl Doing {
-    /// Only what belongs to its kind, whatever her door says: nothing of a night, and no place and no thread for something of her own.
+    /// Only what belongs to its kind, whatever her door says: nothing of a night, no place and no thread for something of her own,
+    /// and of an answer to him only since when she is at it and the step, from the closed list.
     pub fn told(self) -> Self {
         let said = |w: Option<Words<60>>| w.filter(|w| !w.0.trim().is_empty());
-        let (hers, elsewhere) = (
+        let (hers, elsewhere, here) = (
             matches!(self.kind, UpTo::Own | UpTo::Elsewhere),
             self.kind == UpTo::Elsewhere,
+            self.kind == UpTo::Here,
         );
         let words = said(self.words).filter(|_| hers);
         let counted = words.is_some();
@@ -564,8 +741,8 @@ impl Doing {
             done: self.done.filter(|_| counted),
             of: self.of.filter(|_| counted),
             words,
-            since: self.since.filter(|_| hers),
-            step: self.step.filter(|_| hers),
+            since: self.since.filter(|_| hers || here),
+            step: self.step.filter(|_| hers || here),
             place: self.place.filter(|_| elsewhere),
             thread: said(self.thread).filter(|_| elsewhere),
         }
@@ -584,6 +761,14 @@ pub enum NotYet {
     Behind,
 }
 
+/// A file of his that is with her: its id, good for the next message, and what it is called.
+#[derive(Serialize, Deserialize)]
+pub struct Kept {
+    file: Id,
+    name: Words<120>,
+    size: u64,
+}
+
 /// A message of his that she has and hasn't read, with his own words.
 #[derive(Serialize, Deserialize)]
 pub struct Waits {
@@ -593,6 +778,19 @@ pub struct Waits {
     why: NotYet,
     text: String,
     cut: bool,
+    /// Not with an older door.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    files: Option<Vec<Kept>>,
+}
+
+impl Waits {
+    pub fn is(&self, message_id: &str) -> bool {
+        self.message_id.0 == message_id
+    }
 }
 
 /// When she can read a hint: after the step she is at, or, in the middle of one long thought, at the next one or the end.
@@ -682,14 +880,43 @@ pub enum Code {
     TooLarge,
     Locked,
     TouchRefused,
+    /// "Once" without a touch, and here it takes one; or something that a session opened with the password can't do.
+    NeedPasskey,
     ChallengeOver,
     NotFound,
     ApprovalOver,
     AlreadySent,
     TooMany,
     Away,
+    /// A file isn't all there.
+    Unfinished,
+    /// All of it came, and it is another one than was said.
+    FileBroken,
+    NoRoom,
+    /// Only pictures work: there is no place for other files.
+    NoFolder,
     /// She was stopped before she read a hint: it went nowhere.
     NotRead,
+    /// Another device asks already.
+    Busy,
+    /// Not the number the new device shows.
+    WrongNumber,
+    /// This passkey opens her already.
+    KeyKnown,
+    KeysFull,
+    /// A thing description or value failed format checks.
+    BadThing,
+    /// That isn't the password, or none is set: the door doesn't say which.
+    Wrong,
+    /// The door doesn't take this password.
+    Weak,
+    #[serde(skip_deserializing)]
+    WeakBy(Weakness),
+    /// A second step, which this version doesn't have.
+    CodeNeeded,
+    /// This server's own word: a password isn't taken on a page that isn't https.
+    #[serde(skip_deserializing)]
+    NeedHttps,
     /// Also every code this version does not know.
     #[serde(other)]
     DoorFailed,
@@ -702,14 +929,35 @@ impl Code {
             Code::TooLarge => "too_large",
             Code::Locked => "locked",
             Code::TouchRefused => "touch_refused",
+            Code::NeedPasskey => "need_passkey",
             Code::ChallengeOver => "challenge_over",
             Code::NotFound => "not_found",
             Code::ApprovalOver => "approval_over",
             Code::AlreadySent => "already_sent",
             Code::TooMany => "too_many",
             Code::Away => "away",
+            Code::Unfinished => "unfinished",
+            Code::FileBroken => "file_broken",
+            Code::NoRoom => "no_room",
+            Code::NoFolder => "no_folder",
             Code::NotRead => "not_read",
+            Code::Busy => "busy",
+            Code::WrongNumber => "wrong_number",
+            Code::KeyKnown => "key_known",
+            Code::KeysFull => "keys_full",
+            Code::BadThing => "bad_thing",
+            Code::Wrong => "wrong",
+            Code::Weak | Code::WeakBy(_) => "weak",
+            Code::CodeNeeded => "code_needed",
+            Code::NeedHttps => "need_https",
             Code::DoorFailed => "door_failed",
+        }
+    }
+
+    fn because(self, why: Option<Weakness>) -> Self {
+        match (self, why) {
+            (Code::Weak, Some(why)) => Code::WeakBy(why),
+            (code, _) => code,
         }
     }
 }
@@ -727,6 +975,17 @@ pub enum Event {
     Unlocked {
         pass: Pass,
         until: Time,
+        /// Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        with: Option<With>,
+    },
+    /// Whether there is a password now.
+    Password {
+        set: bool,
+    },
+    /// Everything that is open, the newest first.
+    Sessions {
+        list: Vec<Session>,
     },
     Locked,
     Accepted {
@@ -778,17 +1037,65 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        /// The pictures that can be fetched. Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        shown: Option<Vec<Shown>>,
+        /// Live things attached to this message (at most 4). Not with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        things: Option<ThingRefs>,
+        /// Files she gave him in this answer. Not with an older door, and not when there are none.
+        #[serde(default, deserialize_with = "if_good")]
+        made: Option<made::List>,
         #[serde(default, deserialize_with = "if_good")]
         code: Option<Why>,
         #[serde(default, deserialize_with = "if_good")]
         steps: Option<u32>,
         #[serde(default, deserialize_with = "if_good")]
         seconds: Option<u32>,
+        /// Helpers she has sent out are still at it, though her answer is over.
+        #[serde(default, deserialize_with = "if_good")]
+        helpers: Option<u32>,
+        /// Whether the Diary has been touched in this talk so far. Only a clear `false` says that it hasn't.
+        #[serde(default, deserialize_with = "if_good")]
+        diary: Option<bool>,
+        /// Nothing of his Diary can have come into this talk by any way the door knows. Only `true` is a yes.
+        #[serde(default, deserialize_with = "if_good")]
+        clean: Option<bool>,
+    },
+    /// What became of one message of a task's own talk.
+    Answer {
+        state: Became,
+        #[serde(default, deserialize_with = "if_good")]
+        run: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        why: Option<NotYet>,
+        #[serde(default, deserialize_with = "if_good")]
+        code: Option<Why>,
+        #[serde(default, deserialize_with = "if_good")]
+        helpers: Option<u32>,
+        /// Her answer, by its name in the history. Null when her door can't find it there just now.
+        #[serde(default, deserialize_with = "if_good")]
+        message: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        diary: Option<bool>,
+        /// Nothing of his Diary can have come into this talk by any way the door knows. Only `true` is a yes.
+        #[serde(default, deserialize_with = "if_good")]
+        clean: Option<bool>,
     },
     Alive,
     Stopping {
         run: Id,
     },
+    /// After `stopping`, and only when it was asked for: how many of her helpers this Stop ended, and how many still work for
+    /// the talk. Nothing there: nobody can say. Only a clear 0 says that none does.
+    Helpers {
+        #[serde(default, deserialize_with = "if_good")]
+        ended: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        left: Option<u32>,
+    },
+    /// Files he took out of the box again.
+    Dropped,
     Answered {
         request: Id,
         choice: Choice,
@@ -800,12 +1107,59 @@ pub enum Event {
         text: String,
         cut: bool,
         pictures: u32,
+        /// The names of the files he sent with it, pictures left out.
+        #[serde(default, deserialize_with = "if_good")]
+        files: Option<Vec<Words<120>>>,
+        #[serde(default, deserialize_with = "if_good")]
+        shown: Option<Vec<Shown>>,
+        #[serde(default, deserialize_with = "if_good")]
+        things: Option<ThingRefs>,
+        #[serde(default, deserialize_with = "if_good")]
+        made: Option<made::List>,
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
         /// Shared notes laid beside his message. Only for `who: him`.
         #[serde(default, deserialize_with = "if_good")]
         laid: Option<Vec<Id>>,
+        /// The number he sent it with.
+        #[serde(default, deserialize_with = "if_good")]
+        message_id: Option<Id>,
+        /// Small words of hers before a tool, and not her answer.
+        #[serde(default, deserialize_with = "if_good")]
+        note: Option<bool>,
+    },
+    /// A live thing fetched, listed, or updated at her door; checked in `things.rs` (Section 15).
+    Thing {
+        thing: Id,
+        rev: u64,
+        look: Value,
+        values: Value,
+        by: By,
+        at: Time,
+        back: bool,
+        last: Value,
+    },
+    /// A concurrent edit changed the thing before his `base` rev (Section 15).
+    Changed {
+        thing: Id,
+        rev: u64,
+        look: Value,
+        values: Value,
+        by: By,
+        at: Time,
+        back: bool,
+        last: Value,
+    },
+    /// A file on its way to her: how much of it has arrived.
+    File {
+        file: Id,
+        have: u64,
+    },
+    /// A part of a picture, or of a file she made.
+    Piece {
+        at: u64,
+        data: String,
     },
     Page {
         older: Option<Id>,
@@ -829,6 +1183,12 @@ pub enum Event {
         cut: bool,
         #[serde(default, deserialize_with = "note_names")]
         names: BTreeMap<String, Id>,
+    },
+    /// One page of everything she gave him, the newest first. Each entry is read in `made.rs`.
+    MadeAll {
+        list: Vec<Value>,
+        older: Option<Id>,
+        complete: bool,
     },
     State {
         unlocked: bool,
@@ -856,7 +1216,66 @@ pub enum Event {
         /// Shared notes laid beside his newest message. Missing: older door or unknown; null: none.
         #[serde(default, deserialize_with = "if_said")]
         laid: Option<Option<Box<LaidStatus>>>,
-        approval: Option<Card>,
+        /// Revisions of active things in this chat. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        things: Option<ThingRevs>,
+        /// Whether a line of a list can be marked as his or hers. Without it the page offers no such choice.
+        #[serde(default, deserialize_with = "if_good")]
+        whose: Option<bool>,
+        /// Whether files keep their ids when a message is taken back. Without it the page offers none.
+        #[serde(default, deserialize_with = "if_good")]
+        files: Option<bool>,
+        /// `false`: "once" needs no touch of its own just now. Not there, or anything else: it does.
+        #[serde(default, deserialize_with = "if_good")]
+        once_touch: Option<bool>,
+        approval: Option<Box<Card>>,
+        #[serde(default, deserialize_with = "if_good")]
+        keys: Option<Box<Keys>>,
+        /// Not there with an older door, nor are the next three.
+        #[serde(default, deserialize_with = "if_good")]
+        password: Option<HasPassword>,
+        #[serde(default, deserialize_with = "if_good")]
+        with: Option<With>,
+        /// The name of this very session in the list of what is open.
+        #[serde(default, deserialize_with = "if_good")]
+        session: Option<Id>,
+        /// Rises with each device that opens her with the password for the first time.
+        #[serde(default, deserialize_with = "if_good")]
+        signins: Option<u32>,
+        /// Tasks can have talks of their own here. Not there: they can't, and none is sent.
+        #[serde(default, deserialize_with = "if_good")]
+        own: Option<bool>,
+        /// She can say in one list what she gave him. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        made_all: Option<bool>,
+        /// What it can do beyond that, by name.
+        #[serde(default, deserialize_with = "if_good")]
+        own_has: Option<Vec<String>>,
+        /// Whether the door says the screen may be shown right now. Absent or unreadable is treated as closed.
+        #[serde(default, deserialize_with = "if_good")]
+        screen_open: Option<bool>,
+    },
+    /// A new device asks to open her. Only this answer holds the number.
+    KeyAsked {
+        ask: Id,
+        number: Number,
+        until: Time,
+    },
+    KeyState {
+        ask: Id,
+        state: Asked,
+    },
+    KeyAdded {
+        ask: Id,
+        name: Option<Words<40>>,
+        at: Time,
+        count: u32,
+    },
+    KeyRefused {
+        ask: Id,
+    },
+    KeyNoted {
+        ask: Id,
     },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
     Seen {
@@ -868,6 +1287,12 @@ pub enum Event {
         retry_after: Option<u64>,
         #[serde(default)]
         run: Option<Id>,
+        /// How often the number may still be tried.
+        #[serde(default, deserialize_with = "if_good")]
+        left: Option<u8>,
+        /// Why a password is too weak.
+        #[serde(default, deserialize_with = "if_good")]
+        why: Option<Weakness>,
     },
     End,
     /// Something newer than this app: skipped.
@@ -911,14 +1336,27 @@ impl Event {
                 text,
                 cut,
                 pictures,
+                shown,
+                things,
+                made,
                 code,
                 steps,
                 seconds,
+                helpers: _,
+                diary: _,
+                clean: _,
             } => {
                 let failed = matches!(result, Ending::Failed);
                 let code = failed.then(|| code.unwrap_or(Why::Failed));
-                json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
-                    "steps": steps, "seconds": seconds})
+                let mut v = json!({"event": "reply", "run": run, "result": result, "code": code, "text": text, "cut": cut, "pictures": pictures,
+                    "shown": shown.as_deref().unwrap_or_default(), "steps": steps, "seconds": seconds});
+                if let (Some(things), Some(o)) =
+                    (things.as_ref().filter(|t| !t.is_empty()), v.as_object_mut())
+                {
+                    o.insert("things".into(), json!(things));
+                }
+                made::tell(made.as_ref(), &mut v);
+                v
             }
             Event::Alive => json!({"event": "alive"}),
             Event::End => json!({"event": "end"}),
@@ -926,23 +1364,41 @@ impl Event {
                 code,
                 retry_after,
                 run,
+                left,
+                why,
             } => Refusal::Door {
-                code: *code,
+                code: code.because(*why),
                 retry_after: *retry_after,
                 run: run.clone(),
+                left: *left,
             }
             .for_page(),
             Event::Challenge { .. }
             | Event::Unlocked { .. }
+            | Event::Password { .. }
+            | Event::Sessions { .. }
             | Event::Locked
             | Event::Stopping { .. }
+            | Event::Helpers { .. }
+            | Event::Dropped
             | Event::Answered { .. }
             | Event::Message { .. }
+            | Event::Thing { .. }
+            | Event::Changed { .. }
+            | Event::File { .. }
+            | Event::Piece { .. }
             | Event::Page { .. }
             | Event::Notes { .. }
             | Event::Note { .. }
+            | Event::MadeAll { .. }
             | Event::State { .. }
             | Event::Seen { .. }
+            | Event::KeyAsked { .. }
+            | Event::KeyState { .. }
+            | Event::KeyAdded { .. }
+            | Event::KeyRefused { .. }
+            | Event::KeyNoted { .. }
+            | Event::Answer { .. }
             | Event::Unknown => return None,
         })
     }
@@ -959,6 +1415,7 @@ pub enum Refusal {
         code: Code,
         retry_after: Option<u64>,
         run: Option<Id>,
+        left: Option<u8>,
     },
     /// The line didn't come up, broke off, or was silent for too long. What became of the request is not known.
     Lost,
@@ -974,6 +1431,7 @@ impl Refusal {
             code,
             retry_after: None,
             run: None,
+            left: None,
         }
     }
 
@@ -987,24 +1445,41 @@ impl Refusal {
     }
 
     pub fn for_page(&self) -> Value {
-        let (retry_after, run) = match self {
+        let (retry_after, run, left) = match self {
             Refusal::Door {
-                retry_after, run, ..
-            } => (*retry_after, run.clone()),
-            _ => (None, None),
+                retry_after,
+                run,
+                left,
+                ..
+            } => (*retry_after, run.clone(), *left),
+            _ => (None, None, None),
         };
         let mut v = json!({"event": "error", "code": self.word(), "retry_after": retry_after});
         if let (Some(run), Some(o)) = (run, v.as_object_mut()) {
             o.insert("run".into(), json!(run));
         }
+        if let (Some(left), Some(o)) = (left, v.as_object_mut()) {
+            o.insert("left".into(), json!(left));
+        }
+        if let (
+            Refusal::Door {
+                code: Code::WeakBy(why),
+                ..
+            },
+            Some(o),
+        ) = (self, v.as_object_mut())
+        {
+            o.insert("why".into(), json!(why));
+        }
         v
     }
 }
 
-/// One of the six requests. `fields` is put together by this app, never taken over from a page.
+/// One request. `fields` is put together by this app, never taken over from a page. Its line can hold his unlock or
+/// his password, so it is wiped after use.
 pub struct Ask {
     pub id: String,
-    line: Vec<u8>,
+    line: Zeroizing<Vec<u8>>,
     max_line: usize,
 }
 
@@ -1021,7 +1496,7 @@ impl Ask {
         if let Value::Object(more) = fields {
             body.extend(more);
         }
-        let mut line = Value::Object(body).to_string().into_bytes();
+        let mut line = Zeroizing::new(Value::Object(body).to_string().into_bytes());
         line.push(b'\n');
         let max_line = if what == "notes" {
             LONGEST_NOTES_LINE
@@ -1029,6 +1504,23 @@ impl Ask {
             LONGEST_LINE
         };
         Ask { id, line, max_line }
+    }
+
+    /// The same with his password in it. It is written into the line here and stands in no [`Value`] on the way; the
+    /// line has its room from the start, so it never moves and leaves nothing behind.
+    pub fn with_password(what: &'static str, fields: Value, password: &str) -> Option<Self> {
+        let Ask { id, line, max_line } = Ask::new(what, fields);
+        let start = line.strip_suffix(b"}\n")?;
+        let mut whole = Zeroizing::new(Vec::with_capacity(line.len() + 32 + password.len() * 6));
+        whole.extend_from_slice(start);
+        whole.extend_from_slice(b",\"password\":");
+        serde_json::to_writer(&mut *whole, password).ok()?;
+        whole.extend_from_slice(b"}\n");
+        Some(Ask {
+            id,
+            line: whole,
+            max_line,
+        })
     }
 
     #[cfg(test)]
@@ -1144,45 +1636,94 @@ impl Answer {
     }
 }
 
-/// Starts the line and says the request.
+/// Starts the line, says the request and has nothing more to say.
 pub async fn open(settings: &Settings, ask: Ask) -> Result<Answer, Refusal> {
+    let (answer, mut say) = open_to_say_more(settings, ask).await?;
+    let _ = timeout(SHORT, say.shutdown()).await;
+    Ok(answer)
+}
+
+/// The pieces of a file go on the line after the request.
+pub async fn say_piece(to: &mut ChildStdin, piece: &[u8]) -> Result<(), Refusal> {
+    let line = format!("{{\"data\":\"{}\"}}\n", STANDARD.encode(piece));
+    match timeout(SHORT, to.write_all(line.as_bytes())).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(Refusal::Lost),
+    }
+}
+
+/// Starts the line and says the request; more can be said on it.
+pub async fn open_to_say_more(
+    settings: &Settings,
+    ask: Ask,
+) -> Result<(Answer, ChildStdin), Refusal> {
     let mut ssh = settings.line.start(HOST_ALIAS).map_err(|_| Refusal::Lost)?;
     let (Some(mut say), Some(hear)) = (ssh.stdin.take(), ssh.stdout.take()) else {
         return Err(Refusal::Lost);
     };
     let Ask { id, line, max_line } = ask;
-    let said = timeout(SHORT, async {
-        say.write_all(&line).await?;
-        say.shutdown().await
-    });
     // An `ssh` that is already gone shows as an answer that never begins.
-    let _ = said.await;
-    drop(say);
-    Ok(Answer {
-        _ssh: ssh,
-        lines: Lines::with_limit(BufReader::new(hear), id, max_line),
-    })
+    let _ = timeout(SHORT, say.write_all(&line)).await;
+    let lines = Lines::with_limit(BufReader::new(hear), id, max_line);
+    Ok((Answer { _ssh: ssh, lines }, say))
+}
+
+/// The bytes in a line of the door: ordinary base64.
+pub fn bytes_of(data: &str) -> Option<Vec<u8>> {
+    STANDARD.decode(data).ok()
+}
+
+/// A refusal in place of an answer is one.
+fn good(event: Event) -> Result<Event, Refusal> {
+    match event {
+        Event::Error {
+            code,
+            retry_after,
+            run,
+            left,
+            why,
+        } => Err(Refusal::Door {
+            code: code.because(why),
+            retry_after,
+            run,
+            left,
+        }),
+        event => Ok(event),
+    }
+}
+
+/// A request that is answered with the first line: once the door has said it, it is done. What else the door has to say
+/// about it may take seconds, and is not waited for. The line is let go, and the door goes on by itself.
+pub async fn first(settings: &Settings, ask: Ask) -> Result<Event, Refusal> {
+    first_of(settings, ask).await.map(|(event, _)| event)
+}
+
+/// The same, for somebody who does want to hear the rest, but lets nobody wait for it.
+pub async fn first_of(settings: &Settings, ask: Ask) -> Result<(Event, Answer), Refusal> {
+    let answer = async {
+        let mut answer = open(settings, ask).await?;
+        Ok((good(answer.next(SHORT).await?)?, answer))
+    };
+    timeout(SHORT, answer).await.unwrap_or(Err(Refusal::Lost))
 }
 
 /// A short request: everything it answered before its `end`, or why not.
 pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> {
+    once_within(settings, ask, SHORT).await
+}
+
+/// A short request bounded by `wait` end-to-end and per line. Fails closed with [`Refusal::Lost`] when late.
+pub async fn once_within(
+    settings: &Settings,
+    ask: Ask,
+    wait: Duration,
+) -> Result<Vec<Event>, Refusal> {
     let all = async {
         let mut answer = open(settings, ask).await?;
         let mut events = Vec::new();
         loop {
-            match answer.next(SHORT).await? {
+            match good(answer.next(wait).await?)? {
                 Event::End => return Ok(events),
-                Event::Error {
-                    code,
-                    retry_after,
-                    run,
-                } => {
-                    return Err(Refusal::Door {
-                        code,
-                        retry_after,
-                        run,
-                    })
-                }
                 event => events.push(event),
             }
             if answer.lines.read > LONGEST_ANSWER {
@@ -1190,7 +1731,7 @@ pub async fn once(settings: &Settings, ask: Ask) -> Result<Vec<Event>, Refusal> 
             }
         }
     };
-    timeout(SHORT, all).await.unwrap_or(Err(Refusal::Lost))
+    timeout(wait, all).await.unwrap_or(Err(Refusal::Lost))
 }
 
 #[derive(Deserialize)]

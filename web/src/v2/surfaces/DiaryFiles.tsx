@@ -147,7 +147,7 @@ export function DiaryFiles({ userId, storage, active }: { userId: string; storag
                 aria-expanded={r.isDir ? isOpenFolder : undefined}
                 aria-current={!r.isDir && r.path === open ? 'page' : undefined}
                 onClick={() => (r.isDir ? toggle(r.path) : goTo(r.path))}
-                className={cn('flex h-9 w-full items-center gap-1.5 rounded-md pr-2 text-left text-sm transition-colors duration-instant hover:bg-hover', r.isDir || r.path !== open ? 'text-fg-muted' : 'bg-selected font-medium text-fg')}
+                className={cn('flex h-line-9 w-full items-center gap-1.5 rounded-md pr-2 text-left text-sm transition-colors duration-instant hover:bg-hover', r.isDir || r.path !== open ? 'text-fg-muted' : 'bg-selected font-medium text-fg')}
                 style={{ paddingLeft: `${depth * 0.75 + 0.5}rem` }}
               >
                 {r.isDir ? (isOpenFolder ? <ChevronDown className="size-4 shrink-0" aria-hidden /> : <ChevronRight className="size-4 shrink-0" aria-hidden />) : <FileText className="size-4 shrink-0" aria-hidden />}

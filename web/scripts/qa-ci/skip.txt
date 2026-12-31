@@ -8,6 +8,10 @@
 
 live-proxy.cjs dev tool: serves this build against a live server, not a test
 first-load-time.cjs measuring tool: wants the folders of the builds it compares, run by hand
+made-up-tab.cjs library for tests/client and qa (her tab with a line that can be cut), not a script
+made-up-tasks.cjs library for qa/novie-tab-stub.cjs and made-up-tab.cjs (his tasks), not a script
+made-up-versions.cjs library for qa/v2-next-versions.cjs, not a script
+v2-one-nav.cjs the one navigation has no switch any more (data/try-new.ts): nobody can reach it, and the next front end came instead; run by hand if somebody wants it again
 novie-tab-stub.cjs library for qa/v2-stub-server.cjs (Novie's tab), not a script
 project-was.cjs library for qa/v2-stub-server.cjs (a project's settings), not a script
 ports.cjs library: gives every script its own ports, not a script
@@ -15,5 +19,8 @@ run.cjs starts scripts/qa-ci/run.cjs by hand or on the build host, not a script
 steady.cjs library: waits until a button has stood still, not a script
 v2-stub-server.cjs library for qa/v2-smoke.cjs and for click-testing by hand, not a script
 novie-screen-stub.cjs library for qa/v2-stub-server.cjs (her computer's screen), not a script
+continue-stub.cjs library for qa/v2-stub-server.cjs (#/continue), not a script
 v2-engine-heap.cjs opt-in 10-minute heap sample (QA_HEAP_MIN, QA_HEAP_BUSY); run by hand
 mail-stub.cjs library for qa/v2-stub-server.cjs (Settings > Mail), not a script
+diary-talk-play.cjs library for qa/v2-stub-server.cjs (the Diary's conversation), not a script
+v2-next-exact-hers.cjs needs QA_CONCEPT pointing at the concept index.html; run by hand with QA_CONCEPT set

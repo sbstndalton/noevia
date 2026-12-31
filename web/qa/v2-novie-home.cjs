@@ -159,7 +159,7 @@ async function walk(browser, size, scheme) {
     await page.setViewportSize({ width: size.width, height: size.height });
     await (await steady(page.locator('[data-novie-deny]'))).click(); await answered(4);
     const touches = (await door(base)).touches;
-    await door(base, { wakes: new Date().setHours(5, 0, 0, 0), novie: 'asleep' });
+    await door(base, { wakes: new Date().setHours(29, 0, 0, 0) /* five in the morning, and still to come */, novie: 'asleep' });
     await say('#asleep Remind me about the ferns tomorrow.');
     await page.locator('[data-novie-kept]').waitFor({ timeout: 6000 });
     check(await page.locator('[data-novie-sign="asleep"]').count() === 1, `${at}: asleep: the sun is empty`);

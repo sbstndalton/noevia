@@ -14,7 +14,7 @@ import pytest
 
 import agent.app as appmod
 from agent.config import Config
-from agent.corpus import parse_diary, render_exchange, replace_exchange_text
+from agent.corpus import exchange_hash, exchange_text, parse_diary, put_note, render_exchange, replace_exchange_text
 from agent.corpus_store import CorpusError, CorpusStore, EditConflict
 from agent.dedicated_storage import StorageUnavailable
 from agent.journal import Journal
@@ -179,7 +179,9 @@ def test_apply_exchange_edit_survives_transient_list_dir_failure(tmp_path):
         calls["n"] += 1
         raise StorageUnavailable("WebDAV blip")
 
-    st.backend.list_dir = flaky_list_dir
+    # All of the storage is away: with only the listing gone the entry is read where it was written, and nothing fails.
+    real_get_text = st.backend.get_text
+    st.backend.list_dir = st.backend.get_text = flaky_list_dir
     jid = st.journal.enqueue("exchange_edit", {"xid": xid, "new_me": "queued", "new_claude": "r", "month": "2026-09"})
     applied = st.apply_pending(force=True)
     assert applied == 0
@@ -189,10 +191,21 @@ def test_apply_exchange_edit_survives_transient_list_dir_failure(tmp_path):
     assert st._transient_until > 0  # cooldown engaged like any other transient failure
 
     # Restore storage and confirm the entry still applies cleanly afterwards.
-    st.backend.list_dir = real_list_dir
+    st.backend.list_dir, st.backend.get_text = real_list_dir, real_get_text
     st.apply_pending(force=True)
     text, _ = st.read_month(DAY)
     assert "**Me:** queued" in text
+
+
+@pytest.mark.parametrize("layout, owner", [("monthly", "2026-09-01"), ("daily", "2026-09-17")])
+def test_an_edit_names_the_day_its_document_belongs_to(tmp_path, layout, owner):
+    """The short way to an entry and the scan of the month say the same: a month's file belongs to the first of it."""
+    st = _store(tmp_path, layout=layout)
+    xid = st.log_exchange(date(2026, 9, 17), "t", "original", "reply", now=datetime(2026, 9, 17, 9, 0))
+    short = st.edit_exchange(xid, "one", "r", month="2026-09")
+    st._where_it_was = lambda *a: None
+    scanned = st.edit_exchange(xid, "two", "r", month="2026-09")
+    assert short[:2] == scanned[:2] and short[1] == owner
 
 
 def test_edit_exchange_surfaces_clean_storage_error_not_a_crash(tmp_path):
@@ -205,9 +218,12 @@ def test_edit_exchange_surfaces_clean_storage_error_not_a_crash(tmp_path):
     def flaky_list_dir(path):
         raise StorageUnavailable("WebDAV blip")
 
-    st.backend.list_dir = flaky_list_dir
+    real_get_text = st.backend.get_text
+    st.backend.list_dir = st.backend.get_text = flaky_list_dir
     with pytest.raises(CorpusError):
         st.edit_exchange(xid, "edited", "r", month="2026-09")
+    st.backend.get_text = real_get_text  # only the listing is gone: the entry is read where it was written
+    assert st.edit_exchange(xid, "edited", "r", month="2026-09")[1] == DAY.isoformat()
     # The pre-check fails fast (by design, before anything is enqueued) — the
     # key regression is that this raises a clean CorpusError instead of an
     # unhandled NameError from the old buggy `errors` reference.
@@ -439,3 +455,92 @@ def test_empty_document_removes_retrieval_chunks(tmp_path):
     retr.reindex_file('month.md', '')
     assert retr.stats()['chunks'] == 0
     retr.close()
+
+
+# ---------------- an entry whose beginning is missing ----------------
+
+A, B = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+ABOVE = render_exchange("the words of the entry above", "its note", B)
+LEFT = f"what is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:{A} -->\n"
+MADE_UP = {
+    "right under another entry": f"### 09:15\n\n{ABOVE}\n{LEFT}",
+    "with lines of his own between": f"### 09:15\n\n{ABOVE}\na line by hand\n\n{LEFT}",
+    "its mark written with other spaces": f"### 09:15\n\n{ABOVE.replace('<!-- xid:', '<!--  xid:')}\n{LEFT}",
+    "its mark on the line of its beginning": f"### 09:15\n\n**Me:** the words of the entry above <!-- xid:{B} -->\n\n{LEFT}",
+    "under one that never had a mark": f"### 09:15\n\n**Me:** the words of the entry above\n\n**Assistant:** its note\n\n{LEFT}",
+    "under a day's own title": f"**Me:** of the day before\n\n# Thursday, September 3, 2026\n\n{LEFT}",
+    "under a title that is only the date": f"**Me:** of the day before\n\n# 2026-09-03\n\n{LEFT}",
+}
+
+
+@pytest.fixture(params=["python", "rust"])
+def writer(request, monkeypatch):
+    """Both ways to write. The native one is played: it answers as it would without this check."""
+    asked = []
+
+    def played(op, **fields):
+        if op not in ("inspect_edit", "apply_edit"):  # the store asks for one other thing when it starts
+            return {"sub_header": "", "body": ""}
+        asked.append(op)
+        whole = fields["current"].replace("the words of the entry above", fields["new_me"])
+        return {"found": True, "changed": True, "text": whole, "edited_text": whole, "current_text": "x", "current_hash": "0" * 64, "edited_hash": "1" * 64}
+    if request.param == "rust":
+        monkeypatch.setenv("DIARY_CORPUS_WRITE_IMPL", "rust")
+        monkeypatch.setattr("agent.corpus_store.native_write.transform", played)
+    return asked
+
+
+@pytest.mark.parametrize("base", [False, True], ids=["without the text it was opened with", "with it"])
+@pytest.mark.parametrize("name", MADE_UP)
+def test_a_change_of_an_entry_without_its_beginning_is_refused_and_nothing_is_written(client, writer, name, base):
+    assert client.get("/api/months").status_code == 200  # the account's state is there
+    st = next(iter(appmod._tenant_states.values()))
+    path = st.store.month_path(DAY)
+    text = f"## Tuesday, September 1, 2026\n\n{MADE_UP[name]}"
+    assert st.store.backend.put(path, text.encode())[0]
+    body = {"xid": A, "me": "NEW WORDS", "assistant": "NEW NOTE", "month": "2026-09"}
+    if base:  # as a client would that takes the text from the service
+        body["base_hash"] = exchange_hash(text, A) or "0" * 64
+    r = client.post("/api/entries/edit", json=body)
+    assert st.store.backend.get_text(path)[0] == text, "the words of the entry above are untouched"
+    assert r.status_code == 404 and "cannot be edited safely" in r.json()["error"], r.text
+    assert writer == [] and st.journal.pending_count() == 0
+
+
+def test_the_entry_above_and_an_ordinary_one_can_still_be_changed(client):
+    assert client.get("/api/months").status_code == 200
+    st = next(iter(appmod._tenant_states.values()))
+    path = st.store.month_path(DAY)
+    text = f"## Tuesday, September 1, 2026\n\n{MADE_UP['right under another entry']}"
+    assert st.store.backend.put(path, text.encode())[0]
+    r = client.post("/api/entries/edit", json={"xid": B, "me": "NEW WORDS", "assistant": "its note", "month": "2026-09", "base_hash": exchange_hash(text, B)})
+    assert r.status_code == 200, r.text
+    assert st.store.backend.get_text(path)[0] == text.replace("the words of the entry above", "NEW WORDS")
+
+
+def test_a_change_that_waited_is_set_aside_when_the_beginning_is_gone_by_then(tmp_path, writer):
+    st = _store(tmp_path)
+    path = st.month_path(DAY)
+    text = f"## Tuesday, September 1, 2026\n\n{MADE_UP['right under another entry']}"
+    st.backend.put(path, text.encode())
+    st.journal.enqueue("exchange_edit", {"xid": A, "new_me": "NEW WORDS", "new_claude": "", "month": "2026-09"})
+    st.apply_pending(force=True)
+    assert st.backend.get_text(path)[0] == text and st.journal.pending_count() == 0 and writer == []
+
+
+def test_a_note_is_not_put_under_the_entry_above():
+    text = MADE_UP["right under another entry"].replace("its note", "")
+    assert put_note(text, A, "a note of the lower one") is None and exchange_text(text, A) is None
+    assert put_note(text, B, "of the upper one") is not None
+
+
+@pytest.mark.parametrize("words", ["# not a date", "a line\n# 2026-09-03\nmore", "a line\n<!-- xid:abc -->", "a line\n## Tuesday, September 1, 2026\n**Me:** x"])
+def test_words_that_look_like_the_file_are_no_obstacle(words):
+    text = f"{ABOVE}\n{render_exchange(words, words, A)}"
+    out = replace_exchange_text(text, A, "new", "note")
+    assert out == f"{ABOVE}\n{render_exchange('new', 'note', A)}"
+
+
+def test_an_old_entry_with_a_title_in_its_note_can_still_be_changed():
+    text = f"**Me:** old words\n\n**Assistant:** a note\n# Key points\nmore\n\n<!-- xid:{A} -->\n"
+    assert replace_exchange_text(text, A, "new", "") == f"**Me:** new\n\n<!-- xid:{A} -->\n"

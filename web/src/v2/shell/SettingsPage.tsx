@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import '../next/rooms/settings.css';
 import {
   Archive, ArrowDown, ArrowUp, Bot, Brain, Cpu, Database, Globe, GripVertical, HardDriveDownload, Info, Keyboard, KeyRound, LayoutDashboard,
   Mail, MessageSquare, Palette, PenLine, Plug, Puzzle, RotateCcw, ScrollText, Server, Shield, SlidersHorizontal, Smartphone, Sparkles, User, Users, Workflow,
@@ -22,6 +23,7 @@ import { SettingsDialog } from './SettingsDialog';
 import { modelsPhoneHash, useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
 import { useIsMobile } from '../lib/use-mobile';
+import { isNext } from '../front';
 
 // Each pane of Settings other than Appearance and Layout is fetched when it is first opened.
 const AccountsAiPane = lazyNamed(() => import('./AccountsAiPane'), 'AccountsAiPane');
@@ -79,6 +81,7 @@ import { LayoutHistoryBar, LayoutImportExportSection, LayoutPresetTiles, LayoutS
 import { ModsPane } from './ModsPane';
 import { useMods } from './mods';
 import { AppearancePage } from './AppearancePage';
+import { TryNext } from './TryNext';
 import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
@@ -169,7 +172,7 @@ function ResetUiButton({ onReset, line = false }: { onReset: () => void; line?: 
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{t('settings.reset.title')}</AlertDialogTitle>
-          <AlertDialogDescription>{t('settings.reset.body')} {t('settings.reset.note')}</AlertDialogDescription>
+          <AlertDialogDescription>{t(isNext() ? 'settings.reset.bodyNext' : 'settings.reset.body')} {t('settings.reset.note')}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
@@ -762,6 +765,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
             </div>
           );
         })}
+        {!searching && <TryNext group="snav-group" />}
       </nav>
     </div>
   );

@@ -1,0 +1,26 @@
+/* Code's way in under the next front end: rows sit flat inside one glass card with no nested card boxes. */
+html[data-front="next"] [data-next-page="code"] > .nx-subtitle { text-shadow: var(--nx-text-halo); }
+html[data-front="next"] [data-next-page="code"] a.nx-row { text-decoration: none; }
+html[data-front="next"] [data-next-page="code"] .nx-group > :is(.nx-not-yet, .nx-unknown) {
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+html[data-front="next"] [data-next-page="code"] .nx-group > .nx-not-yet {
+  padding: 11px 0;
+  border-bottom: 1px solid var(--nx-line);
+}
+html[data-front="next"] [data-next-page="code"] .nx-group > .nx-unknown {
+  padding: 0;
+  border-bottom: 1px solid var(--nx-line);
+}
+html[data-front="next"] [data-next-page="code"] .nx-group > .nx-unknown > .nx-row {
+  padding-bottom: 4px;
+  border-bottom: 0;
+}
+html[data-front="next"] [data-next-page="code"] .nx-group > .nx-unknown > .nx-row-acts {
+  margin: 4px 0 11px;
+  border-bottom: 0;
+}
+html[data-front="next"] [data-next-page="code"] .nx-group > :last-child { border-bottom-color: transparent; }

@@ -7,10 +7,11 @@ import { Button } from '../components/ui/button';
 import { safeLocal } from '../../shared/safe-storage';
 import { StatusDot } from '../components/StatusDot';
 import { useFeature } from '../data/features';
-import { PASTE_MAX, takeOver, type Hand, type HandEnd, type HandState, type HandTools } from '../data/novie-hand';
+import { PASTE_MAX, takeOver, TOOLS, type Hand, type HandEnd, type HandState, type HandTools } from '../data/novie-hand';
 import { watchScreen, type NoPicture, type ScreenState, type ScreenTools, type Watching } from '../data/novie-screen';
 import { useT } from '../i18n';
 import { formatTime } from '../i18n/format';
+import { HeaderEnd } from '../shell/HeaderEnd';
 import { MenuButton } from '../shell/MenuButton';
 import '../i18n/shell';
 import { TypeHere } from './NovieKeyboard';
@@ -20,7 +21,7 @@ import './novie-computer.css';
 const OFF_TITLE = { silent: 'shell.novieComputer.silent', refused: 'shell.novieComputer.refused', busy: 'shell.novieComputer.busy', lost: 'shell.novieComputer.lost' } as const satisfies Record<NoPicture, string>;
 const END_NOTE = {
   idle: 'shell.novieComputer.endIdle', longest: 'shell.novieComputer.endLongest', elsewhere: 'shell.novieComputer.endElsewhere', lost: 'shell.novieComputer.endLost',
-  diary: 'shell.novieComputer.endDiary', passkey: 'shell.novieComputer.endPasskey', unable: 'shell.novieComputer.endUnable',
+  diary: 'shell.novieComputer.endDiary', passkey: 'shell.novieComputer.endPasskey', here: 'shell.novieComputer.endHere', unable: 'shell.novieComputer.endUnable',
 } as const satisfies Record<NonNullable<HandEnd>, string>;
 type Note = (typeof END_NOTE)[keyof typeof END_NOTE] | 'shell.novieComputer.fingers' | 'shell.novieComputer.pasteLong' | 'shell.novieComputer.pasteNo';
 const TIP_MS = 1800;
@@ -31,9 +32,11 @@ const HINT_KEY = 'noevia.v2.her-screen-hint';
 const HINT_MS = 12_000;
 const firstTime = () => { if (safeLocal.get(HINT_KEY)) return false; safeLocal.set(HINT_KEY, '1'); return true; };
 
-export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handTools?: HandTools }) {
+/** `framed`: a header stands above it already, with the page's name and the way to the menu. */
+export function NovieComputer({ tools, handTools, framed = false, back = '' }: { tools?: ScreenTools; handTools?: HandTools; framed?: boolean; /** The words of the way back to the talk with her, beside the button while she has it. */ back?: string }) {
   const t = useT();
   const canTakeOver = useFeature('workspaceNovieHand').on;
+  const [able] = useState(() => (handTools ?? TOOLS).able());
   const picture = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<ScreenState>({ at: 'connecting' });
   const [size, setSize] = useState({ width: 16, height: 10 });
@@ -122,7 +125,6 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
   const tap = useCallback((sym: number) => hand.current?.tap(sym), []);
 
   const live = state.at === 'live';
-  const still = !live && !!state.still;
   const line = who.at === 'mine' && (live || who.backIn !== null) ? (who.backIn === null ? t('shell.novieComputer.mine') : t('shell.novieComputer.backSoon', { seconds: who.backIn }))
     : live ? t('shell.novieComputer.live')
       : state.at === 'off' ? t('shell.novieComputer.since', { time: formatTime(state.since) })
@@ -131,16 +133,16 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
   const short = touch && live && who.at === 'mine' && (full || typing || (hint && who.backIn === null)) ? (who.backIn === null ? t('shell.novieComputer.mineShort') : t('shell.novieComputer.soonShort', { seconds: who.backIn })) : null;
   const shape = { '--screen-w': size.width, '--screen-h': size.height } as CSSProperties;
   const soon = who.at === 'mine' && who.backIn !== null;
-  const buttons = canTakeOver && (live || who.at !== 'hers');
+  const offered = canTakeOver && (live || who.at !== 'hers'), buttons = offered && able;
 
   return (
     <section className="her-screen" data-novie-computer={state.at} data-has-it={who.at === 'hers' ? 'novie' : who.at} data-soon={soon ? '' : undefined} data-typing={typing ? '' : undefined}
-      data-touch={touch ? '' : undefined} data-full={full ? '' : undefined} data-own-swipe={full ? '' : undefined} aria-labelledby="her-screen-title"
+      data-touch={touch ? '' : undefined} data-full={full ? '' : undefined} data-own-swipe={full ? '' : undefined} data-framed={framed ? '' : undefined} aria-labelledby="her-screen-title"
       onKeyDown={(e) => { if (full && !mine && e.key === 'Escape') setFull(false); }}>
       <header className="her-screen-head">
-        <MenuButton />
+        {!framed && <MenuButton />}
         <div className="min-w-0 flex-1">
-          <h1 id="her-screen-title" className="truncate">Novie&#39;s computer</h1>
+          {framed ? <h2 id="her-screen-title" className="sr-only">Novie&#39;s computer</h2> : <h1 id="her-screen-title" className="truncate">Novie&#39;s computer</h1>}
           <p role="status" className="her-screen-line"><span aria-hidden className="contents"><StatusDot state={soon ? 'waiting' : live ? 'connected' : state.at === 'off' ? 'waiting' : 'idle'} /></span><span className="her-screen-long">{line}</span>{short && <span className="her-screen-short">{short}</span>}</p>
         </div>
         {touch && (
@@ -153,19 +155,20 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
             {near ? <ZoomOut /> : <ZoomIn />} <span className="her-screen-word">{t(near ? 'shell.novieComputer.showAll' : 'shell.novieComputer.zoomIn')}</span>
           </Button>
         )}
+        {!framed && <HeaderEnd />}
       </header>
-      <div ref={room} className="her-screen-room" style={shape} data-own-swipe="">
+      <div ref={room} className="her-screen-room" data-sky-cover={framed ? '' : undefined} style={shape} data-own-swipe="">
         <div className="her-screen-frame" style={frame} data-near={near && live ? '' : undefined} data-mine={mine ? '' : undefined} onClick={() => { if (live && !mine) setTip(Date.now()); }}
           // The picture takes every key, Tab too. This is the way out for somebody without a mouse.
           onKeyDownCapture={(e) => { if (mine && e.shiftKey && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); main.current?.focus(); } }}>
           {/* The finger belongs to her screen here, never to the phone's menu. While watching, the canvas inside takes no touches, so this says it for it. */}
           <div className="her-screen-scroll" data-own-swipe="" tabIndex={near && live && !mine ? 0 : undefined} role={mine ? 'application' : 'img'} aria-label={t('shell.novieComputer.picture')}>
-            <div ref={picture} className="her-screen-picture" style={part} data-seen={live || still ? '' : undefined} data-old={still ? state.at : undefined} />
+            <div ref={picture} className="her-screen-picture" style={part} data-seen={live ? '' : undefined} />
           </div>
           {mark && <span key={mark.key} aria-hidden className="her-screen-mark" data-what={mark.what} style={mark.style} />}
           {!live && (
-            <div className="her-screen-off" data-over={still ? '' : undefined}>
-              {state.at === 'connecting' && (mine ? <b>{t('shell.novieComputer.connecting')}</b> : !still && <span>{t('shell.novieComputer.connecting')}</span>)}
+            <div className="her-screen-off">
+              {state.at === 'connecting' && (mine ? <b>{t('shell.novieComputer.connecting')}</b> : <span>{t('shell.novieComputer.connecting')}</span>)}
               {state.at === 'off' && <><b>{t(OFF_TITLE[state.why])}</b><span>{t('shell.novieComputer.retrying')}</span></>}
               {mine && <span role="alert">{t('shell.novieComputer.notSent')}</span>}
             </div>
@@ -174,12 +177,13 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
           <span className="her-screen-tip" aria-live="polite" data-shown={tip && live && !mine ? '' : undefined}>{tip && live && !mine ? t('shell.novieComputer.onlyWatching') : ''}</span>
         </div>
       </div>
-      {buttons && (
+      {(buttons || (back && !mine && !full)) && (
         <div className="her-screen-act">
-          <Button ref={main} variant={mine ? 'brand' : 'default'} className="her-screen-go" aria-disabled={who.at === 'asking' || undefined}
+          {buttons && <Button ref={main} variant={mine ? 'brand' : 'default'} className="her-screen-go" aria-disabled={who.at === 'asking' || undefined}
             onClick={() => { if (who.at === 'hers') take(); else if (mine) giveBack(); }}>
             {t(mine ? 'shell.novieComputer.giveBack' : who.at === 'asking' ? 'shell.novieComputer.asking' : 'shell.novieComputer.takeOver')}
-          </Button>
+          </Button>}
+          {back && !mine && !full && <a href="#/agents" className="nx-chip her-screen-back" data-next-screen-back="">{back}</a>}
           {mine && <>
             <Button variant="secondary" className="her-screen-touch" aria-pressed={typing} onPointerDown={(e) => e.preventDefault()} onClick={() => { if (typing) keys.current?.blur(); else keys.current?.focus(); }}><Keyboard /> <span className="her-screen-word">{t('shell.novieComputer.keyboard')}</span></Button>
             <Button variant="secondary" aria-disabled={!live || undefined} onPointerDown={(e) => { if (typing) e.preventDefault(); }} onClick={() => void paste()}><ClipboardPaste /> <span className="her-screen-word">{t('shell.novieComputer.paste')}</span></Button>
@@ -187,7 +191,7 @@ export function NovieComputer({ tools, handTools }: { tools?: ScreenTools; handT
           </>}
         </div>
       )}
-      {buttons && <p className="her-screen-before">{t('shell.novieComputer.before')}</p>}
+      {offered && <p className="her-screen-before" data-cannot={able ? undefined : ''}>{t(able ? 'shell.novieComputer.before' : 'shell.novieComputer.noPasskeys')}</p>}
       <p aria-live="polite" className="her-screen-note">{note && !(typing && hint) && t(note)}</p>
     </section>
   );
