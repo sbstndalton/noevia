@@ -16,8 +16,9 @@
 //!
 //! How: [`drain`] wraps the turn's whole answer (the event stream chat_wire.rs writes, under the gate's lease that
 //! chat_admission.rs holds) and polls it from a task of its own, forwarding each frame while the client reads.
-//! When the client of a kept turn goes, the task goes on reading and dropping frames, so the lease, the wire and the
-//! native turn see nothing change and the turn ends as it would have. Only at a card is the answer let go
+//! When the client of a kept turn goes (or stops taking frames for [`CLIENT_SEND_WAIT`] once its buffer is full), the
+//! task goes on reading and dropping frames, so the lease, the wire and the native turn see nothing change and the
+//! turn ends as it would have. Only at a card is the answer let go
 //! ([`Detach::let_go`], #2968): the gate gets its lease back, and the card stays open for its own 5 minutes, so the
 //! reloaded page or another tab can answer it, as for a client that left without asking to be detached. A turn not yet
 //! kept when its client goes (core still preparing), or one core keeps for itself ([`Detach::disown`]), ends with
@@ -77,6 +78,10 @@ const EARLY_STOP_TTL: Duration = Duration::from_secs(120);
 const STOP_SAVE_WAIT: Duration = Duration::from_secs(4);
 /// Frames held for a client that is still there but slow (the wire's own queue is behind this one).
 const CLIENT_FRAMES: usize = 16;
+/// How long a kept turn waits for a client to take a frame once its buffer is full. Long enough
+/// for a momentary cellular fade or retransmit backoff (any frame taken resets it), short enough
+/// to let go of a half-open client so the turn drains, saves, and frees the model promptly.
+const CLIENT_SEND_WAIT: Duration = Duration::from_secs(15);
 /// A Stop request's body: `{"chatId": "...", "turn": "..."}`.
 const STOP_BODY_LIMIT: usize = 4096;
 
@@ -632,19 +637,46 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
         let Some(frame) = frame else { break };
         let mut lost = false;
         if let Some(c) = &client {
-            // The frame is sent whole whatever else changes (the turn kept or disowned meanwhile); only a Stop while
-            // the client is slow lets it go with the answer.
-            let send = c.send(frame);
-            tokio::pin!(send);
-            loop {
-                tokio::select! {
-                    sent = &mut send => {
-                        lost = sent.is_err();
-                        break;
-                    }
-                    _ = state.changed() => {
-                        if *state.borrow_and_update() == State::Stopped && !d.done() {
-                            break;
+            match c.try_send(frame) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    lost = true;
+                }
+                Err(mpsc::error::TrySendError::Full(frame)) => {
+                    let cur = *state.borrow_and_update();
+                    if cur != State::Stopped || d.done() {
+                        // The frame is sent whole whatever else changes (the turn kept or disowned
+                        // meanwhile); a Stop while the client is slow lets it go with the answer,
+                        // and a kept turn lets go of a client that does not take a frame within
+                        // `CLIENT_SEND_WAIT` so the turn keeps draining and frees the model.
+                        let send = c.send(frame);
+                        tokio::pin!(send);
+                        let mut stall = (cur == State::Kept)
+                            .then(|| Box::pin(tokio::time::sleep(CLIENT_SEND_WAIT)));
+                        loop {
+                            tokio::select! {
+                                sent = &mut send => {
+                                    lost = sent.is_err();
+                                    break;
+                                }
+                                () = wait_stall(stall.as_mut()) => {
+                                    lost = true;
+                                    break;
+                                }
+                                _ = state.changed() => {
+                                    let next = *state.borrow_and_update();
+                                    if next == State::Stopped && !d.done() {
+                                        break;
+                                    }
+                                    if next == State::Kept && stall.is_none() {
+                                        stall = Some(Box::pin(tokio::time::sleep(
+                                            CLIENT_SEND_WAIT,
+                                        )));
+                                    } else if next != State::Kept {
+                                        stall = None;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -669,6 +701,14 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
     drop(d);
     if let Some(mut save) = save {
         let _ = save.wait_for(Option::is_some).await;
+    }
+}
+
+/// Resolves once a stalled kept client's send wait runs out (never when there is no bound).
+async fn wait_stall(stall: Option<&mut Pin<Box<tokio::time::Sleep>>>) {
+    match stall {
+        Some(sleep) => sleep.as_mut().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1322,8 +1362,11 @@ mod tests {
             } else {
                 "qa-chat-slow-pending"
             };
-            let d = Detach::start("qa-user-slow-nonkept", format!(r#"{{"chatId":"{chat}"}}"#).as_bytes())
-                .unwrap();
+            let d = Detach::start(
+                "qa-user-slow-nonkept",
+                format!(r#"{{"chatId":"{chat}"}}"#).as_bytes(),
+            )
+            .unwrap();
             if disown {
                 assert!(d.disown());
             }
