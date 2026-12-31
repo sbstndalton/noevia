@@ -100,17 +100,17 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   }
   /* Item 11: keep a visible Close button (>= 44 px) and quiet loading note over the glass. */
   html[data-front="next"] [data-settings-modal] > [data-slot="dialog-close"] {
-    display: inline-flex !important;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
     min-width: 44px;
     min-height: 44px;
   }
   html[data-front="next"] [data-settings-modal] [data-settings-engine] {
-    margin-right: 2.75rem !important;
+    margin-right: 2.75rem;
   }
   html[data-front="next"] [data-settings-modal] [data-lazy-loading] {
-    display: flex !important;
+    display: flex;
     color: var(--nx-side-note);
     background: transparent;
   }

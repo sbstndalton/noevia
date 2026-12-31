@@ -367,8 +367,8 @@ test('round1 items 3 & 11: SettingsSideBody searches keywords & admin switches, 
     && /useServerSwitches\(isAdmin\)/.test(s)
     && /rail\.matchesWord/.test(s);
   const checkItem11 = (bs, cs) => /const handleBack = \(\) => \{\s*closeSettingsPage\(\);\s*\};/.test(bs)
-    && /\[data-settings-modal\] > \[data-slot="dialog-close"\]\s*\{\s*display: inline-flex !important;/.test(cs)
-    && /\[data-settings-modal\] \[data-lazy-loading\]\s*\{\s*display: flex !important;/.test(cs);
+    && /\[data-settings-modal\] > \[data-slot="dialog-close"\]\s*\{\s*display: inline-flex;/.test(cs)
+    && /\[data-settings-modal\] \[data-lazy-loading\]\s*\{\s*display: flex;/.test(cs);
 
   assert.equal(checkItem3(placesSrc), true, 'SettingsSideBody reuses keyword and admin switch search');
   assert.equal(checkItem11(barSrc, cssSrc), true, 'Settings Back uses closeSettingsPage() and Close/loading stay visible');

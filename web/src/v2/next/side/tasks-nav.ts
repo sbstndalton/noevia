@@ -23,8 +23,8 @@ export function applyTasksTarget(target: TasksTarget, doc: Document = document):
     el.focus({ preventScroll: true });
     return true;
   }
-  const reduced = typeof window !== 'undefined' && (
-    window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
+  const reduced = (
+    (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)) ||
     doc.documentElement.dataset.motion === 'reduce'
   );
   el.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' });

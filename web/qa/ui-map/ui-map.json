@@ -1907,6 +1907,10 @@
    "place": "Side bar > Settings",
    "name": "Today’s Noevia"
   },
+  "next/side/SidePlaces.tsx#SettingsSideBody#rail.matchesWord": {
+   "place": "Side bar > Settings",
+   "name": "Open a Settings section matched by keyword or switch name"
+  },
   "next/rooms/ChatTalk.tsx#ActiveTalk#novie.hear.reloadNow": {
    "place": "Everyday bar > Chat (with a model)",
    "name": "Reload now (voice dictation after update)"
@@ -1918,6 +1922,34 @@
   "next/rooms/ChatTalk.tsx#ActiveTalk#nextChat.talkEnd": {
    "place": "Everyday bar > Chat (with a model)",
    "name": "Talk / Done talking (voice dictation button)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#rail.waiting": {
+   "place": "Side bar (computer)",
+   "name": "Switch place with waiting count or unknown marker"
+  },
+  "next/side/SidePlaces.tsx#ChatSideBody#rail.agent.showLessSessions": {
+   "place": "Side bar > Chat",
+   "name": "Show more or fewer chats in a bucket"
+  },
+  "next/side/SidePlaces.tsx#ChatSideBody#rail.archivedChats": {
+   "place": "Side bar > Chat",
+   "name": "Archived chats"
+  },
+  "next/side/SidePlaces.tsx#ChatSideBody#rail.agent.showLessSessions~2": {
+   "place": "Side bar > Chat > Projects",
+   "name": "Show more or fewer projects"
+  },
+  "next/side/SidePlaces.tsx#AgentsRecentSessions#rail.agent.showLessSessions": {
+   "place": "Side bar > Agents > Recent sessions",
+   "name": "Show all or fewer recent agent sessions"
+  },
+  "next/side/SidePlaces.tsx#TasksStaticList#Row": {
+   "place": "Side bar > Tasks",
+   "name": "Jump to a task group (Needs you, Working, Waiting, Ready to look at, Done)"
+  },
+  "next/side/SidePlaces.tsx#TasksStaticList#Row~2": {
+   "place": "Side bar > Tasks",
+   "name": "Jump to On a schedule or Add a task"
   }
  },
  "removed": {}

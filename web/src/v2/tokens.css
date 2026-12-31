@@ -3690,9 +3690,6 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
-  html[data-front="next"] [data-settings-modal] > [data-slot="dialog-close"] { display: none !important; }
-  html[data-front="next"] [data-settings-modal] [data-settings-engine] { margin-right: 0 !important; }
-  html[data-front="next"] [data-settings-modal] [data-lazy-loading] { display: none !important; }
 }
 /* Phone Settings in /next: theme-tinted glass veil over the living sky so headings and search stay crisp, and visually hide the duplicate inner h1 (the top bar already names the page). */
 @media (max-width: 767px) {

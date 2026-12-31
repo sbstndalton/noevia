@@ -517,10 +517,11 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
     { id: 'tasks-done', target: 'done', label: t('nextTasks.g.done'), count: counts?.done ?? null },
   ];
   const visible = rows.filter((r) => matchesQuery(r.label, query, t.locale));
-  const extra: { id: string; target: TasksTarget; label: string }[] = [
+  const extraRows: { id: string; target: TasksTarget; label: string }[] = [
     { id: 'tasks-schedule', target: 'schedule', label: t('nextTasks.g.schedule') },
     { id: 'tasks-add', target: 'add', label: t('nextTasks.add') },
-  ].filter((r) => matchesQuery(r.label, query, t.locale));
+  ];
+  const extra = extraRows.filter((r) => matchesQuery(r.label, query, t.locale));
 
   const jump = (target: TasksTarget) => (e: MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
@@ -595,7 +596,7 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
   const isAdmin = useContext(SessionContext)?.user.role === 'admin';
   const mailOn = useFeature('mail').on;
   const switches = useServerSwitches(isAdmin);
-  const canSee = (p: SettingsPageName) => (p === 'Mail' ? mailOn : isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(p));
+  const canSee = (p: SettingsPageName) => (p === 'Mods' ? false : p === 'Mail' ? mailOn : isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(p));
   const pageLabel = (p: SettingsPageName) => settingsPageLabel(t, p);
 
   const localWords: Record<AppearanceGroup, string> = {

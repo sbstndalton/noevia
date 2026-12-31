@@ -780,6 +780,7 @@ async function runCodeWaitingEverywhere(browser) {
     const ctxPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
     try {
       await ctxPhone.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+      await ctxPhone.route(/\/api\/agents\/runs(?:\?|$)/, (r) => r.fulfill({ json: { runs: [] } }));
       await mockActive(ctxPhone);
       const phone = await ctxPhone.newPage();
       phone.on('pageerror', (e) => check(false, `code-wait phone pageerror: ${e.message}`));
