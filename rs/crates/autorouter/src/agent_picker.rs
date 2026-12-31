@@ -1612,6 +1612,30 @@ pub fn pick_agent(req: &AgentPickRequest, policy: &AgentPickerPolicy) -> AgentPi
                         time_budget_min,
                     });
                 }
+                Some(pq)
+                    if pq
+                        .max_used_pct
+                        .is_some_and(|used| used >= policy.thresholds.exhausted_pct) =>
+                {
+                    walls_applied.push("owner_pick_quota_wall".to_owned());
+                    return refusal_result(RefusalParams {
+                        area: &area_norm,
+                        role: &role_norm,
+                        difficulty: &diff_norm,
+                        private: is_private,
+                        all_at_home: req.all_at_home,
+                        wall_violation: "owner_pick_quota_exhausted",
+                        reason: format!(
+                            "refused: owner-pick '{owner}' blocked by exhausted cloud quota ({})",
+                            pq.reason
+                        ),
+                        walls_applied,
+                        quota_mode: &quota_mode,
+                        quota_status: "exhausted",
+                        provider_quota_status,
+                        time_budget_min,
+                    });
+                }
                 None => {
                     walls_applied.push("owner_pick_quota_wall".to_owned());
                     return refusal_result(RefusalParams {
@@ -2642,32 +2666,47 @@ fn evaluate_quotas(
             .or_else(|| latest_unavail.get(source_prov));
 
         if prov_windows.is_empty() {
-            let reason = if let Some((_, r)) = unavail_entry {
-                format!("provider_unavailable:{r}")
+            if let Some((_, r)) = unavail_entry {
+                // Explicit provider-unavailable record with no reading windows stays
+                // refused even when `allow_offline_policy` is true.
+                result.insert(
+                    prov.clone(),
+                    ProviderQuota {
+                        available: false,
+                        reason: format!("provider_unavailable:{r}"),
+                        max_used_pct: None,
+                        window_5h_used_pct: None,
+                        window_7d_used_pct: None,
+                        near_reset: false,
+                        reset_in_hours: None,
+                        quota_status: "unavailable".to_owned(),
+                    },
+                );
             } else {
-                "no_quota_readings_fail_closed".to_owned()
-            };
-            result.insert(
-                prov.clone(),
-                ProviderQuota {
-                    available: allow_offline_policy,
-                    reason: if allow_offline_policy {
-                        "offline_policy_allowed".to_owned()
-                    } else {
-                        reason
+                // Genuinely missing quota readings for this provider: offline fallback
+                // is permitted only when `allow_offline_policy` is explicitly set.
+                result.insert(
+                    prov.clone(),
+                    ProviderQuota {
+                        available: allow_offline_policy,
+                        reason: if allow_offline_policy {
+                            "offline_policy_allowed".to_owned()
+                        } else {
+                            "no_quota_readings_fail_closed".to_owned()
+                        },
+                        max_used_pct: None,
+                        window_5h_used_pct: None,
+                        window_7d_used_pct: None,
+                        near_reset: false,
+                        reset_in_hours: None,
+                        quota_status: if allow_offline_policy {
+                            "offline_policy".to_owned()
+                        } else {
+                            "unavailable".to_owned()
+                        },
                     },
-                    max_used_pct: None,
-                    window_5h_used_pct: None,
-                    window_7d_used_pct: None,
-                    near_reset: false,
-                    reset_in_hours: None,
-                    quota_status: if allow_offline_policy {
-                        "offline_policy".to_owned()
-                    } else {
-                        "unavailable".to_owned()
-                    },
-                },
-            );
+                );
+            }
             continue;
         }
 
@@ -2717,6 +2756,26 @@ fn evaluate_quotas(
             .map(|w| w.used_pct)
             .fold(0.0_f64, f64::max);
 
+        // Evaluate exhaustion (>= exhausted_pct) on any present window reading BEFORE
+        // stale-offline fallback so stale >=95% readings always refuse even with
+        // `allow_offline_policy == true`.
+        if max_used >= exhausted_pct {
+            result.insert(
+                prov.clone(),
+                ProviderQuota {
+                    available: false,
+                    reason: format!("quota_exhausted:{max_used:.1}%"),
+                    max_used_pct: Some(max_used),
+                    window_5h_used_pct: win_5h_used,
+                    window_7d_used_pct: win_7d_used,
+                    near_reset: false,
+                    reset_in_hours: None,
+                    quota_status: "exhausted".to_owned(),
+                },
+            );
+            continue;
+        }
+
         if let Some(bad) = prov_windows.iter().find(|w| w.status != "ok") {
             result.insert(
                 prov.clone(),
@@ -2755,23 +2814,6 @@ fn evaluate_quotas(
                     } else {
                         "stale".to_owned()
                     },
-                },
-            );
-            continue;
-        }
-
-        if max_used >= exhausted_pct {
-            result.insert(
-                prov.clone(),
-                ProviderQuota {
-                    available: false,
-                    reason: format!("quota_exhausted:{max_used:.1}%"),
-                    max_used_pct: Some(max_used),
-                    window_5h_used_pct: win_5h_used,
-                    window_7d_used_pct: win_7d_used,
-                    near_reset: false,
-                    reset_in_hours: None,
-                    quota_status: "exhausted".to_owned(),
                 },
             );
             continue;
@@ -3494,6 +3536,9 @@ const MAX_REGEX_REPEAT: usize = 64;
 /// Maximum compiled NFA states per pattern (prevents multiplicative quantifier blowup).
 const MAX_NFA_STATES: usize = 2_048;
 
+/// Maximum AST compilation steps per pattern (bounds compile time even for zero-state ASTs).
+const MAX_COMPILE_STEPS: usize = 4_096;
+
 /// Maximum per-match NFA state steps before failing closed (`true`).
 const MAX_NFA_MATCH_STEPS: usize = 10_000;
 
@@ -3590,7 +3635,8 @@ impl MiniRegex {
         }
         let mut states = Vec::new();
         let accept = push_state(&mut states, NfaState::Match)?;
-        let start = compile_ast(&ast, accept, &mut states, 0)?;
+        let mut remaining_steps = MAX_COMPILE_STEPS;
+        let start = compile_ast(&ast, accept, &mut states, 0, &mut remaining_steps)?;
         Ok(Self { states, start })
     }
 
@@ -3716,12 +3762,24 @@ fn push_state(states: &mut Vec<NfaState>, st: NfaState) -> Result<usize, String>
     Ok(idx)
 }
 
+fn consume_compile_step(remaining_steps: &mut usize) -> Result<(), String> {
+    if *remaining_steps == 0 {
+        return Err(format!(
+            "regex compilation work budget exceeded ({MAX_COMPILE_STEPS} steps)"
+        ));
+    }
+    *remaining_steps -= 1;
+    Ok(())
+}
+
 fn compile_ast(
     ast: &Ast,
     next: usize,
     states: &mut Vec<NfaState>,
     depth: usize,
+    remaining_steps: &mut usize,
 ) -> Result<usize, String> {
+    consume_compile_step(remaining_steps)?;
     if depth > MAX_REGEX_DEPTH + 16 {
         return Err(format!(
             "regex AST compilation depth exceeds limit ({MAX_REGEX_DEPTH})"
@@ -3735,7 +3793,7 @@ fn compile_ast(
         Ast::Seq(items) => {
             let mut cur = next;
             for item in items.iter().rev() {
-                cur = compile_ast(item, cur, states, depth + 1)?;
+                cur = compile_ast(item, cur, states, depth + 1, remaining_steps)?;
             }
             Ok(cur)
         }
@@ -3744,19 +3802,22 @@ fn compile_ast(
             let Some(last) = iter.next() else {
                 return Ok(next);
             };
-            let mut cur = compile_ast(last, next, states, depth + 1)?;
+            let mut cur = compile_ast(last, next, states, depth + 1, remaining_steps)?;
             for branch in iter {
-                let b_start = compile_ast(branch, next, states, depth + 1)?;
+                let b_start = compile_ast(branch, next, states, depth + 1, remaining_steps)?;
                 cur = push_state(states, NfaState::Split(b_start, cur))?;
             }
             Ok(cur)
         }
         Ast::Repeat { inner, min, max } => {
+            if matches!(inner.as_ref(), Ast::Empty) || *max == Some(0) {
+                return Ok(next);
+            }
             let mut tail = next;
             match max {
                 None => {
                     let split = push_state(states, NfaState::Jump(next))?;
-                    let body = compile_ast(inner, split, states, depth + 1)?;
+                    let body = compile_ast(inner, split, states, depth + 1, remaining_steps)?;
                     if let Some(slot) = states.get_mut(split) {
                         *slot = NfaState::Split(body, next);
                     }
@@ -3765,13 +3826,15 @@ fn compile_ast(
                 Some(max_n) => {
                     let opt_count = max_n.saturating_sub(*min);
                     for _ in 0..opt_count {
-                        let body = compile_ast(inner, tail, states, depth + 1)?;
+                        consume_compile_step(remaining_steps)?;
+                        let body = compile_ast(inner, tail, states, depth + 1, remaining_steps)?;
                         tail = push_state(states, NfaState::Split(body, tail))?;
                     }
                 }
             }
             for _ in 0..*min {
-                tail = compile_ast(inner, tail, states, depth + 1)?;
+                consume_compile_step(remaining_steps)?;
+                tail = compile_ast(inner, tail, states, depth + 1, remaining_steps)?;
             }
             Ok(tail)
         }
@@ -3803,6 +3866,8 @@ impl RegexParser {
         }
         if branches.len() == 1 {
             Ok(branches.pop().unwrap_or(Ast::Empty))
+        } else if branches.iter().all(|b| matches!(b, Ast::Empty)) {
+            Ok(Ast::Empty)
         } else {
             Ok(Ast::Alt(branches))
         }
@@ -3816,7 +3881,9 @@ impl RegexParser {
             }
             let atom = self.parse_atom()?;
             let quantified = self.parse_quantifier(atom)?;
-            items.push(quantified);
+            if !matches!(quantified, Ast::Empty) {
+                items.push(quantified);
+            }
         }
         if items.is_empty() {
             Ok(Ast::Empty)
@@ -4014,6 +4081,9 @@ impl RegexParser {
             if m < min {
                 return Err("quantifier max < min".to_owned());
             }
+        }
+        if max == Some(0) || matches!(atom, Ast::Empty) {
+            return Ok(Ast::Empty);
         }
         Ok(Ast::Repeat {
             inner: Box::new(atom),

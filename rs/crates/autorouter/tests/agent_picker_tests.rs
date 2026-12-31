@@ -1632,3 +1632,238 @@ fn door_security_judge_requires_blind_pair_universally() {
         assert!(d_other.pair.is_none());
     }
 }
+
+#[test]
+fn stale_exhausted_cloud_quota_refuses_owner_pick_even_with_offline_policy() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let cloud_opt = policy
+        .agents
+        .iter()
+        .find(|(_, info)| !info.is_local && !info.scarce)
+        .map(|(ag, info)| (ag.clone(), info.provider.clone()));
+    assert!(cloud_opt.is_some(), "policy must define a cloud agent");
+    let Some((cloud_agent, cloud_provider)) = cloud_opt else {
+        return;
+    };
+
+    // Stale (>15m old) reading reporting 96% (>= 95% exhausted_pct).
+    let stale_exhausted = QuotaInput::Readings(vec![make_reading(
+        &cloud_provider,
+        "7d",
+        10_080,
+        96.0,
+        "2026-12-31T06:30:00Z",
+        "2027-01-04T07:00:00Z",
+    )]);
+
+    for offline in [true, false] {
+        let d = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(cloud_agent.clone()),
+                quota_readings: stale_exhausted.clone(),
+                allow_offline_policy: offline,
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(
+            d.refused,
+            "stale 96% cloud owner_pick must refuse (allow_offline_policy={offline}): {d:?}"
+        );
+        assert_eq!(
+            d.wall_violation.as_deref(),
+            Some("owner_pick_quota_exhausted"),
+            "stale 96% must refuse with owner_pick_quota_exhausted (allow_offline_policy={offline})"
+        );
+        assert_eq!(d.quota_status, "exhausted");
+        assert_eq!(
+            d.provider_quota_status.get(&cloud_provider).map(String::as_str),
+            Some("exhausted")
+        );
+        assert!(d
+            .walls_applied
+            .iter()
+            .any(|w| w == "owner_pick_quota_wall"));
+    }
+
+    // Non-owner_pick routing with allow_offline_policy=true must also treat the stale 96%
+    // provider as exhausted rather than offline_policy.
+    let d_regular = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            quota_readings: stale_exhausted,
+            allow_offline_policy: true,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert_eq!(
+        d_regular
+            .provider_quota_status
+            .get(&cloud_provider)
+            .map(String::as_str),
+        Some("exhausted")
+    );
+    assert_ne!(
+        d_regular.chosen.as_deref(),
+        Some(cloud_agent.as_str()),
+        "stale 96% provider must not be selected under allow_offline_policy=true"
+    );
+}
+
+#[test]
+fn explicit_provider_unavailable_record_stays_refused_under_offline_policy() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let cloud_opt = policy
+        .agents
+        .iter()
+        .find(|(_, info)| !info.is_local && !info.scarce)
+        .map(|(ag, info)| (ag.clone(), info.provider.clone()));
+    assert!(cloud_opt.is_some(), "policy must define a cloud agent");
+    let Some((cloud_agent, cloud_provider)) = cloud_opt else {
+        return;
+    };
+    let other_cloud_provider = policy_cloud_providers(&policy)
+        .into_iter()
+        .find(|p| p != &cloud_provider);
+
+    // 1. Explicit kind="unavailable" record with NO reading windows.
+    let explicit_unavail = QuotaReadingRecord {
+        kind: Some("unavailable".to_owned()),
+        provider: Some(cloud_provider.clone()),
+        window: None,
+        window_minutes: None,
+        scope: None,
+        used_pct: None,
+        resets_at: None,
+        observed_at: Some("2026-12-31T06:58:00Z".to_owned()),
+        status: None,
+        reason: Some("probeFailed".to_owned()),
+    };
+
+    // 2. Explicit status="error" record with NO reading windows.
+    let explicit_error = QuotaReadingRecord {
+        kind: Some("reading".to_owned()),
+        provider: Some(cloud_provider.clone()),
+        window: None,
+        window_minutes: None,
+        scope: None,
+        used_pct: None,
+        resets_at: None,
+        observed_at: Some("2026-12-31T06:58:00Z".to_owned()),
+        status: Some("error".to_owned()),
+        reason: Some("upstream_503".to_owned()),
+    };
+
+    for (label, rec) in [
+        ("kind=unavailable", explicit_unavail),
+        ("status=error", explicit_error),
+    ] {
+        let d = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(cloud_agent.clone()),
+                quota_readings: QuotaInput::Readings(vec![rec]),
+                allow_offline_policy: true,
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(
+            d.refused,
+            "explicit provider-unavailable ({label}) must stay refused under allow_offline_policy=true: {d:?}"
+        );
+        assert_eq!(
+            d.wall_violation.as_deref(),
+            Some("owner_pick_quota_unavailable"),
+            "explicit provider-unavailable ({label}) must yield owner_pick_quota_unavailable"
+        );
+        assert_eq!(d.quota_status, "unavailable");
+        assert_eq!(
+            d.provider_quota_status.get(&cloud_provider).map(String::as_str),
+            Some("unavailable")
+        );
+        assert!(d
+            .walls_applied
+            .iter()
+            .any(|w| w == "owner_pick_quota_wall"));
+        // Meanwhile, a genuinely missing cloud provider in the same input may still fall back
+        // to offline_policy when allow_offline_policy=true.
+        if let Some(ref other_prov) = other_cloud_provider {
+            assert_eq!(
+                d.provider_quota_status.get(other_prov).map(String::as_str),
+                Some("offline_policy"),
+                "genuinely missing provider '{other_prov}' should still use offline_policy fallback"
+            );
+        }
+    }
+}
+
+#[test]
+fn regex_compile_bounds_nested_empty_exact_repetitions() {
+    let base_val_res: Result<serde_json::Value, _> =
+        serde_json::from_str(DEFAULT_AGENT_PICKER_POLICY_JSON);
+    assert!(base_val_res.is_ok());
+    let Some(base_val) = base_val_res.ok() else {
+        return;
+    };
+
+    // Nested empty exact repetitions (and non-empty blowup variant with a space) must all
+    // finish in < 10 ms without exponential compile-time blowup: pure-empty groups simplify
+    // safely, while non-empty expansions hit MAX_COMPILE_STEPS / MAX_NFA_STATES and return Err.
+    let cases = [
+        ("((((() {20}){20}){20}){20})", false),
+        ("(((((){20}){20}){20}){20})", true),
+        ("((((?:){20}){20}){20}){20}", true),
+        ("(((()|()){20}){20}){20}", true),
+        ("(((()()){20}){20}){20}", true),
+        ("((((a{0}){20}){20}){20})", true),
+        ("(((((|){20}){20}){20}){20})", true),
+        ("(((()|a){10}){10}){10}", false),
+    ];
+
+    for (pat, expect_ok) in cases {
+        let mut custom = base_val.clone();
+        if let Some(obj) = custom.as_object_mut() {
+            obj.insert(
+                "private_path_patterns".to_owned(),
+                serde_json::json!([pat]),
+            );
+        }
+        let custom_json = serde_json::to_string(&custom).unwrap_or_default();
+
+        let started = std::time::Instant::now();
+        let res = AgentPickerPolicy::from_json_str(&custom_json);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_millis(10),
+            "pattern '{pat}' took {elapsed:?} (>= 10ms) to compile"
+        );
+        if expect_ok {
+            assert!(
+                res.is_ok(),
+                "empty-only nested repetition '{pat}' should simplify safely: {res:?}"
+            );
+        } else {
+            assert!(
+                matches!(res, Err(AgentPickerError::InvalidPattern { .. })),
+                "non-empty nested repetition '{pat}' must fail cleanly with InvalidPattern: {res:?}"
+            );
+        }
+    }
+}
