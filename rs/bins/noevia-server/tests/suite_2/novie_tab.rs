@@ -32,6 +32,8 @@ use tokio::net::{TcpListener, TcpStream};
 mod key;
 #[path = "novie_tab_password.rs"]
 mod password;
+#[path = "novie_tab_screen_card.rs"]
+mod screen_card;
 #[path = "novie_tab_tasks.rs"]
 mod tasks;
 

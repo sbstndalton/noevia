@@ -445,4 +445,5 @@ export const ES_ES_NOVIE: Record<NovieKey, string> = {
   "novie.card.drawing.diagram": "Dibujando un diagrama…",
   "novie.card.bad": "No se pudo mostrar esta tarjeta.",
   "novie.card.localOnly": "Las marcas se quedan solo en este dispositivo. Para una lista compartida, pídesela a Novie.",
+  "novie.screenCard.label": "Pantalla de Novie (solo ver)",
 };

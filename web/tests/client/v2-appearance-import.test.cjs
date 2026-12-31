@@ -105,6 +105,6 @@ test('a failed or odd answer applies nothing and is tried again on the next load
 
 test('wiring: the app shell runs the import for the signed-in account through the theme setter (source check; the shell itself is covered by the Chrome pass)', () => {
   const src = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/shell/AppShell.tsx'), 'utf8');
-  assert.match(src, /importAccountAppearance\(sessionUser\.id, setThemeChoice\)/);
+  assert.match(src, /importAccountAppearance\(sessionUser\.id, setThemeChoice, next\)/);
   assert.match(src, /const setThemeChoice = themeState\.setTheme/);
 });

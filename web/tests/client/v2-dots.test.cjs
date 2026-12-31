@@ -359,3 +359,28 @@ test('today\'s page: her question goes with the talk when the keyboard takes the
   const page = read('surfaces/NovieDots.tsx');
   assert.match(page, /ask = talk\.current\?\.querySelector\('\[data-novie-ask\]'\)/); assert.match(page, /holds\(\); follows\(\); both\(\); holds\(\);/); assert.match(page, /scroll\.scrollTop \+= was\.room - now\.room;/); assert.match(page, /if \(now\.room > was\.room && cut > 0\) scroll\.scrollTop \+= Math\.min\(cut, now\.room - was\.room\);/);
 });
+
+test('when the free top returns with scrollTop already at 0, NovieDots dispatches scroll so useHeldPlace refreshes its mark instead of jumping later', () => {
+  const page = read('surfaces/NovieDots.tsx');
+  const line = page.split('\n').find((l) => l.includes('if (!first && is > was)'));
+  assert.ok(line, 'restore line exists in NovieDots.tsx');
+  const run = new Function('first', 'is', 'was', 'scroll', 'to', 'Event', line);
+  const runCase = (first, startTop, targetTop, was, is) => {
+    let top = startTop, paddingTop = was, mark = was, scrolled = 0;
+    const scroll = {
+      get scrollTop() { return top; },
+      set scrollTop(v) { const next = Math.max(0, v); if (next !== top) { top = next; this.dispatchEvent(new Event('scroll')); } },
+      dispatchEvent(e) { if (e.type === 'scroll') { scrolled++; mark = paddingTop + top; } },
+    };
+    paddingTop = is;
+    run(first, is, was, scroll, targetTop, Event);
+    return { top, mark, scrolled };
+  };
+  // Stale mark case (returns/0): paddingTop grows 12 -> 283 while scrollTop stays 0 -> 0.
+  assert.deepEqual(runCase(false, 0, 0, 12, 283), { top: 0, mark: 283, scrolled: 1 });
+  // Non-zero case (returns/100): native setter fires scroll once, no duplicate synthetic dispatch.
+  assert.deepEqual(runCase(false, 0, 100, 12, 283), { top: 100, mark: 383, scrolled: 1 });
+  // Opening keyboard (is <= was) or first layout: no scroll dispatched.
+  assert.deepEqual(runCase(false, 0, 0, 283, 12), { top: 0, mark: 283, scrolled: 0 });
+  assert.deepEqual(runCase(true, 0, 0, 12, 283), { top: 0, mark: 12, scrolled: 0 });
+});

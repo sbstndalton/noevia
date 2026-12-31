@@ -444,5 +444,6 @@ export const EN_GB_NOVIE = {
   "novie.card.drawing.diagram": "Drawing a diagram…",
   "novie.card.bad": "This card couldn’t be shown.",
   "novie.card.localOnly": "Ticks stay on this device only. For a list you both keep, ask Novie for a shared list.",
+  "novie.screenCard.label": "Novie’s screen (view only)",
 };
 export type NovieKey = keyof typeof EN_GB_NOVIE;

@@ -49,6 +49,10 @@ esac
 EOF
 chmod +x "$TMP/bin/sccache" "$WRAP"
 export PATH="$TMP/bin:$PATH"
+# Keep existing self-tests isolated from any real host daemon.
+export SCCACHE_SYSTEMD_UNIT=""
+export SCCACHE_SERVER_PORT=45999
+unset SCCACHE_SERVER_UDS || true
 
 stop_stub_daemon() {
   local pf="$TMP/cache/.stub-daemon.pid"
@@ -137,6 +141,39 @@ PY
 out3=$(bash "$WRAP" --cache-dir "$TMP/cache" --max-size 1M --target-root "$TMP/targets" --lock-dir "$TMP/locks" --slots 2 -- true 2>&1)
 check "prunes oldest cache objects when cache exceeds --max-size cap" \
   bash -c '[ ! -e "$1/cache/obj-0.bin" ] && [ ! -e "$1/cache/obj-1.bin" ] && [ -e "$1/cache/obj-3.bin" ] && [[ "$2" == *"pruned cache"* ]]' _ "$TMP" "$out3"
+
+# 3b. --no-cache-evict never unlinks files even when cache exceeds --max-size cap.
+out3b=$(bash "$WRAP" --no-cache-evict --cache-dir "$TMP/cache" --max-size 100K --target-root "$TMP/targets" --lock-dir "$TMP/locks" --slots 2 -- true 2>&1)
+check "--no-cache-evict skips manual pruning even when cache exceeds --max-size" \
+  bash -c '[ -e "$1/cache/obj-3.bin" ] && [[ "$2" == *"cache_evict=disabled"* ]] && [[ "$2" != *"pruned cache"* ]]' _ "$TMP" "$out3b"
+
+# 3c. Live TCP daemon on SCCACHE_SERVER_PORT prevents manual pruning even with --offline-evict.
+python3 - "$TMP/tcp.pid" "$TMP/tcp.port" <<'PY' &
+import os, socket, sys
+pid_path, port_path = sys.argv[1], sys.argv[2]
+with open(pid_path, "w") as f:
+    f.write(str(os.getpid()))
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 0))
+s.listen(5)
+with open(port_path, "w") as f:
+    f.write(str(s.getsockname()[1]))
+while True:
+    try:
+        c, _ = s.accept()
+        c.close()
+    except Exception:
+        break
+PY
+for _ in $(seq 1 50); do [ -s "$TMP/tcp.port" ] && break; sleep 0.05; done
+TCP_PORT=$(cat "$TMP/tcp.port")
+TCP_PID=$(cat "$TMP/tcp.pid")
+out3c=$(SCCACHE_SERVER_PORT="$TCP_PORT" bash "$WRAP" --offline-evict --cache-dir "$TMP/cache" --max-size 100K --target-root "$TMP/targets" --lock-dir "$TMP/locks" --slots 2 -- true 2>&1)
+kill "$TCP_PID" 2>/dev/null || true
+wait "$TCP_PID" 2>/dev/null || true
+check "live daemon TCP port prevents manual pruning even with --offline-evict" \
+  bash -c '[ -e "$1/cache/obj-3.bin" ] && [[ "$2" == *"refusing --offline-evict"* ]] && [[ "$2" == *"cache_evict=skipped-live"* ]] && [[ "$2" != *"pruned cache"* ]]' _ "$TMP" "$out3c"
 
 # 4. Way back (--disable / NOEVIA_SCCACHE_SLOT=0) unsets RUSTC_WRAPPER and uses a unique wiped target dir.
 out4=$(NOEVIA_SCCACHE_SLOT=0 bash "$WRAP" --cache-dir "$TMP/cache" --max-size 2M --target-root "$TMP/targets" --lock-dir "$TMP/locks" --slots 2 -- bash -c '

@@ -280,12 +280,12 @@ test('before paint (v2-boot.js): /next reads themeNext and appearanceNext only, 
   assert.equal(today.root.dataset.motion, 'reduce');
 });
 
-test('AppShell skips account theme import on /next and AppearancePage skips server theme save on /next', () => {
+test('AppShell imports account mode for both faces (separate keys) and AppearancePage saves mode without overwriting classic palettes', () => {
   const shell = read('src', 'v2', 'shell', 'AppShell.tsx');
-  assert.match(shell, /if \(sessionUser && !next\) void importAccountAppearance\(/);
+  assert.match(shell, /if \(sessionUser\) void importAccountAppearance\(sessionUser\.id, setThemeChoice, next\)/);
   assert.match(shell, /useTheme\(next \? null : modsState\.activeThemeOverrides\)/);
   const ap = read('src', 'v2', 'shell', 'AppearancePage.tsx');
-  assert.match(ap, /if \(!isNext\(\)\) void saveAccountTheme\(/);
+  assert.match(ap, /void saveAccountTheme\(session\.user\.id, choice\)/);
   assert.doesNotMatch(read('public', 'v2-boot.js'), /mods/i);
 });
 

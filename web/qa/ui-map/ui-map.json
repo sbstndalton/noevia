@@ -75,6 +75,9 @@
   "surfaces/NovieComputer.tsx": {
    "place": "Menu > Her screen"
   },
+  "surfaces/NovieScreenCard.tsx": {
+   "place": "Chat"
+  },
   "surfaces/NovieKeyboard.tsx": {
    "place": "Menu > Her screen"
   },
@@ -590,6 +593,9 @@
   },
   "next/diary/DiaryUnder.tsx": {
    "place": "Diary > under the day"
+  },
+  "next/diary/YesterdayCard.tsx": {
+   "place": "Diary > yesterday"
   },
   "next/menu/opens/OpensHer.tsx": {
    "place": "Menu > What opens her"

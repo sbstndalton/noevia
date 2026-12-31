@@ -114,6 +114,8 @@ export const SV_SE_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.rowPassword": "Ett lösenord där ingen passnyckel fungerar",
   "nextMenu.opens.rowOpen": "Vad som är öppet nu och stäng alla andra",
   "nextMenu.opens.back": "Vad som öppnar henne",
+  "nextMenu.place.memoryHeading": "Minne",
+  "nextMenu.place.memoryLabel": "Minne {percent} % fullt",
   "nextMenu.chatList.today": "Idag",
   "nextMenu.chatList.yesterday": "Igår",
   "nextMenu.chatList.earlier": "Tidigare",

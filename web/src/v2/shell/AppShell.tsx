@@ -56,7 +56,7 @@ import { HerMenu, type HerLinesProps } from '../next/HerMenu';
 import { useNextPrefetch, useSettledRoute } from '../next/alive/keep-page';
 import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
-import { useNavTasks } from './nav-tasks';
+import { tasksWaitingAttribute, useNavTasks } from './nav-tasks';
 import { watchOpening } from './novie-opening';
 import { useHerAt } from '../data/novie-mood';
 import { useNovieAsks } from '../data/novie-asks';
@@ -323,7 +323,7 @@ function Shell() {
   const themeState = useTheme(next ? null : modsState.activeThemeOverrides);
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
   const setThemeChoice = themeState.setTheme;
-  useEffect(() => { if (sessionUser && !next) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, next, setThemeChoice]);
+  useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice, next); }, [sessionUser?.id, next, setThemeChoice]);
   // Which second menus are out, one answer per entry and kept. The old single answer (the sidebar collapsed or not) is where each starts.
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [menus, setMenus] = usePref<Partial<Record<RailMode, boolean>>>('secondMenus', {});
@@ -350,6 +350,22 @@ function Shell() {
     wide: !isMobile, page: beneathDialog ? pageSurface : navSurface, sub: beneathDialog ? parseHash(beneath).rest : hashParts, app: activeApp, routed: routedMode, intent: modeIntent,
     locked: herAt !== 'open' && herAt !== 'unreachable', closed: herClosed,
   });
+  // Security-approved read-only badge count on <html> for the app window; cleared at once when locked, signed out, unreachable, or unknown.
+  const tasksWaitingAttr = pageSurface === 'diary' ? null : tasksWaitingAttribute({
+    next,
+    signedIn: !!sessionUser,
+    novieKnown: novie.known,
+    novieOn: novie.on,
+    herOpen: herAt === 'open',
+    hasTasks: who.tasks,
+    count,
+  });
+  useLayoutEffect(() => {
+    const el = document.documentElement;
+    if (tasksWaitingAttr === null) el.removeAttribute('data-noevia-tasks-waiting');
+    else el.setAttribute('data-noevia-tasks-waiting', tasksWaitingAttr);
+    return () => { el.removeAttribute('data-noevia-tasks-waiting'); };
+  }, [tasksWaitingAttr]);
   const { home, order } = nav;
   // Where the way out of Novie's bar leads somebody who came straight to her.
   const dayHash = surfaceVisible('diary', facts) ? '#/diary' : '#/chat';
