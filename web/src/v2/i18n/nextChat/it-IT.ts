@@ -38,4 +38,5 @@ export const IT_IT_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.attachFiles": "Allega file",
   "nextChat.moreOptions": "Allegati e strumenti",
   "nextChat.toolsActive": "strumenti modificati",
+  "nextChat.replyPlaceholder": "Messaggio",
 };

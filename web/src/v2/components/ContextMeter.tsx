@@ -24,7 +24,7 @@ export function ContextMeter({ state, disabled, nextChat = false }: { state: Con
   // A phone with its keyboard open has room for the talk or for this, not for both: tokens.css keeps one line of it, and only when the chat is full.
   const keyboardOpen = useKeyboardOpen();
   if (!show) return null;
-  if (nextChat && !compactable && (view?.percent ?? 0) < 70) return null;
+  if (nextChat && (view?.percent ?? 0) < 70) return null;
   const warn = view ? meterSentence(view.level, compactable) : '';
   const tone = view?.level === 'full' ? 'bg-danger' : view?.level === 'warn' ? 'bg-warning' : 'bg-brand';
   const canCompact = compactable && !busy && !disabled;

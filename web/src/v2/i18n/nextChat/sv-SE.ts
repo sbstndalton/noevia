@@ -38,4 +38,5 @@ export const SV_SE_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.attachFiles": "Bifoga filer",
   "nextChat.moreOptions": "Bilagor och verktyg",
   "nextChat.toolsActive": "verktyg ändrade",
+  "nextChat.replyPlaceholder": "Meddelande",
 };

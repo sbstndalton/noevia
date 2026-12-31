@@ -73,6 +73,9 @@ test('ContextMeter hides below 70% in /next chat when not compactable, shows fro
     await d.mount(d.React.createElement(ContextMeter, { state: makeState(38), nextChat: true }));
     assert.equal(d.q('[data-context-meter]'), null, 'hidden at 38% in /next');
 
+    await d.mount(d.React.createElement(ContextMeter, { state: makeState(39, true), nextChat: true }));
+    assert.equal(d.q('[data-context-meter]'), null, 'hidden at 39% even when compactable in /next');
+
     await d.mount(d.React.createElement(ContextMeter, { state: makeState(70), nextChat: true }));
     assert.ok(d.q('[data-context-meter][data-next-memory]'), 'shown at 70% in /next');
 

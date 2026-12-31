@@ -38,4 +38,5 @@ export const NB_NO_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.attachFiles": "Legg ved filer",
   "nextChat.moreOptions": "Vedlegg og verktøy",
   "nextChat.toolsActive": "verktøy endret",
+  "nextChat.replyPlaceholder": "Melding",
 };

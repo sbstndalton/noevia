@@ -66,22 +66,16 @@ html[data-front="next"] [data-nav="next"] .nx-chat-model-btn > .i {
   }
 }
 
-/* Badge on "..." button when "File this chat" suggestion waits inside. */
+/* Quiet rose dot on "..." when "File this chat" suggestion is open (no number, no yellow: yellow with a number means waiting for him). */
 html[data-front="next"] .nxr-more-badge {
   position: absolute;
-  top: 2px;
-  inset-inline-end: 2px;
-  min-width: 1rem;
-  min-height: 1rem;
-  padding: 0 4px;
+  top: 8px;
+  inset-inline-end: 8px;
+  width: 0.4375rem;
+  min-height: 0.4375rem;
+  padding: 0;
   border-radius: var(--radius-full);
-  background: var(--warning);
-  color: var(--bg);
-  font-size: 0.6875rem;
-  font-style: normal;
-  font-weight: 600;
-  line-height: 1rem;
-  text-align: center;
+  background: var(--accent);
   pointer-events: none;
 }
 
@@ -767,6 +761,16 @@ html[data-front="next"] [data-next-chat] .nxr-composer .send {
   font-size: 0.9375rem;
   font-weight: 500;
   transition: transform var(--nx-dur-chip), opacity var(--nx-dur-chip);
+}
+/* Queue & Steer while writing: same quiet box-chip shape as Stop (never an oval pill, never louder than Stop). */
+html[data-front="next"] [data-next-chat] .nxr-composer .nxr-end [data-slot="button"] {
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-box-chip);
+  background: var(--nx-on-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-weight: 500;
 }
 html[data-front="next"] [data-next-chat] .nxr-composer .send.stop {
   flex: none;

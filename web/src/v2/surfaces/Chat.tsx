@@ -1038,7 +1038,7 @@ function ChatScreen() {
       <PopoverTrigger asChild>
         <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="relative phone:min-h-touch phone:min-w-touch" aria-label={filingDraft ? `${t('rail.moreActions')} (${t('chat.frame.aria')}: ${formatCount(filingCount)})` : t('rail.moreActions')}>
           <MoreHorizontal />
-          {filingDraft && <em data-next-file-badge={filingCount} className="nxr-more-badge" aria-hidden="true">{formatCount(filingCount)}</em>}
+          {filingDraft && <em data-next-file-dot="" className="nxr-more-badge" aria-hidden="true" />}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="flex w-72 max-w-(--radix-popover-content-available-width) flex-col gap-1 p-1.5">
@@ -1058,7 +1058,7 @@ function ChatScreen() {
         <PopoverTrigger asChild>
           <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="relative" aria-label={`${t('rail.moreActions')} (${t('chat.frame.aria')}: ${formatCount(filingCount)})`}>
             <MoreHorizontal />
-            <em data-next-file-badge={filingCount} className="nxr-more-badge" aria-hidden="true">{formatCount(filingCount)}</em>
+            <em data-next-file-dot="" className="nxr-more-badge" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="end" className="flex w-80 max-w-(--radix-popover-content-available-width) flex-col gap-1 p-2">
@@ -1189,7 +1189,7 @@ function ChatScreen() {
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
             {earlier && accountName && <AccountEarlier earlier={earlier} name={accountName} onNewChat={newChatWithAccount} />}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} nextChat={next} /><Composer className={next ? 'nxr-composer' : undefined} nextChat={next} hideModel={next} onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+              <ContextMeter state={context} nextChat={next} /><Composer className={next ? 'nxr-composer' : undefined} nextChat={next} hideModel={next} placeholder={next ? t('nextChat.replyPlaceholder') : undefined} onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
           </div>
           </div>

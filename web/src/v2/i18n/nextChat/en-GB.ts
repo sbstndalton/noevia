@@ -37,5 +37,6 @@ export const EN_GB_NEXTCHAT = {
   "nextChat.attachFiles": "Attach files",
   "nextChat.moreOptions": "Attachments and tools",
   "nextChat.toolsActive": "tools changed",
+  "nextChat.replyPlaceholder": "Message",
 };
 export type NextChatKey = keyof typeof EN_GB_NEXTCHAT;

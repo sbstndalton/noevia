@@ -38,4 +38,5 @@ export const NL_NL_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.attachFiles": "Bestanden bijvoegen",
   "nextChat.moreOptions": "Bijlagen en hulpmiddelen",
   "nextChat.toolsActive": "hulpmiddelen gewijzigd",
+  "nextChat.replyPlaceholder": "Bericht",
 };

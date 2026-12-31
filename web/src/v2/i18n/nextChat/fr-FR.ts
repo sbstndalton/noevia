@@ -38,4 +38,5 @@ export const FR_FR_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.attachFiles": "Joindre des fichiers",
   "nextChat.moreOptions": "Pièces jointes et outils",
   "nextChat.toolsActive": "outils modifiés",
+  "nextChat.replyPlaceholder": "Message",
 };
