@@ -681,12 +681,14 @@ html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.sto
   position: sticky;
   bottom: 0;
   flex: none;
-  border-radius: var(--nx-radius-box-chip);
-  background: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
 }
 html[data-front="next"] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
   position: sticky;
   bottom: 0;
+}
+/* Solid ground is only needed on short viewports (<= 550 px, incl. keyboard up) where the composer scrolls under sticky controls. */
+html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-main-row,
+html[data-front="next"][data-short-viewport] [data-next-chat] .nxr-composer > .composer:has(.send.stop) .nxr-end {
   border-radius: var(--nx-radius-box-chip);
   background: var(--nx-pane), linear-gradient(var(--bg), var(--bg));
 }
