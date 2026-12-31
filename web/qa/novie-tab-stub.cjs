@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, bad_type: 415, pdf_not_yet: 415, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
+const STATUS = { bad_request: 400, too_large: 413, bad_type: 415, pdf_not_yet: 415, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, other_chat: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
 /** What the stub's account signs in to Noevia with (v2-stub-server.cjs): the front refuses it for Novie. */
 const NOEVIAS = 'qa-v2-password';
 
@@ -147,6 +147,36 @@ module.exports = (on, port, hears = false) => {
       if (lines[0].event === 'error') { refuse(lines[0]); return; }
       said(200, { messages: lines.filter((l) => l.event === 'message').map(({ event, ...m }) => m), older: lines.find((l) => l.event === 'page').older });
       return;
+    }
+    if (route === 'GET /chats') {
+      if (!pass) { locked(); return; }
+      // As the front does: whatever a door lists, nothing of his Diary.
+      await one({ do: 'chats', pass }, (x) => said(200, { now: x.now, list: x.list.filter((c) => !('talk' in c) && !('day' in c)).map(({ chat, began, last }) => ({ chat, began, last })), more: x.more }));
+      return;
+    }
+    if (route === 'POST /new-chat' || route === 'POST /open-chat') {
+      if (!pass) { locked(); return; }
+      await one({ do: route === 'POST /new-chat' ? 'new_chat' : 'open_chat', pass, ...b }, (x) => (b.chat && x.chat !== b.chat ? refuse({ event: 'error', code: 'door_failed', retry_after: null }) : said(200, { chat: x.chat })));
+      return;
+    }
+    if (route === 'GET /opening') {
+      if (!pass) { locked(); return; }
+      let more = { chat: query.get('chat') }, first = null;
+      for (let n = 0; n < 3; n += 1) {
+        const lines = await all({ do: 'history', pass, limit: 100, ...more });
+        if (lines[0].event === 'error') { refuse(lines[0]); return; }
+        first = lines.find((l) => l.event === 'message' && l.who === 'him' && l.text.trim())?.text.replace(/\s/g, ' ') ?? first;
+        const { older } = lines.find((l) => l.event === 'page');
+        if (!older) { said(200, { words: first && [...first].length > 80 ? `${[...first].slice(0, 79).join('')}\u2026` : first }); return; }
+        more = { before: older };
+      }
+      said(200, { words: null });
+      return;
+    }
+    // As the front does: a door that can looks itself which talk is open; for an older one it is asked right before.
+    if ((route === 'POST /send' || route === 'POST /choose') && pass && b.chat) {
+      const [state] = await all({ do: 'status', pass });
+      if (state.event === 'state' && !state.chat_check) { if (state.chat && state.chat !== b.chat) { refuse({ event: 'error', code: 'other_chat', retry_after: null }); return; } delete b.chat; }
     }
     if (route === 'GET /choices' || route === 'POST /choose') {
       if (!pass) { locked(); return; }

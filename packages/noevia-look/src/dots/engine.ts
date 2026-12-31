@@ -104,6 +104,7 @@ export class NoeviaDots {
   private dirtyRect: [number, number, number, number] | null = null;
   private frost: (HTMLCanvasElement | null)[] = [null, null, null, null];
   private halo: (HTMLCanvasElement | null)[] = [null, null, null, null];
+  private readonly paletteCanvases: HTMLCanvasElement[] = [];
   private stamps: { ink: HTMLCanvasElement; accent: HTMLCanvasElement; yellow: HTMLCanvasElement; green: HTMLCanvasElement; flow: HTMLCanvasElement[]; greenFlow: HTMLCanvasElement[] } | null = null;
   private dotSprites: (HTMLCanvasElement[] | null)[] = [null, null];
   private spriteDpr = 0;
@@ -158,9 +159,17 @@ export class NoeviaDots {
   }
 
   /** The page's own colours; nothing is mixed here. */
-  paint(colours: Colours): void {
+  paint(colours: Colours, immediate = false): void {
+    // Keep one set of stamp surfaces across colour frames. Resetting the size
+    // clears the previous tint, including the translucent edge of each stamp.
+    let slot = 0;
+    const surface = (size: number) => {
+      const c = this.paletteCanvases[slot++] ??= document.createElement('canvas');
+      c.width = c.height = size;
+      return c;
+    };
     const stamp = (col: string): HTMLCanvasElement => {
-      const c = document.createElement('canvas'); c.width = c.height = 12;
+      const c = surface(12);
       const p = c.getContext('2d')!; p.fillStyle = col; p.beginPath(); p.arc(6, 6, 5.5, 0, TAU); p.fill();
       return c;
     };
@@ -168,7 +177,7 @@ export class NoeviaDots {
     const green = colours.green ? colours.green : null;
     const soft = (col: string | null | undefined, stops: readonly [number, number][]): HTMLCanvasElement | null => {
       if (!col || !/^#[0-9a-fA-F]{6}$/.test(col)) return null;
-      const c = document.createElement('canvas'); c.width = c.height = 48;
+      const c = surface(48);
       const p = c.getContext('2d')!; if (!p.createRadialGradient) return null;
       const g = p.createRadialGradient(24, 24, 0, 24, 24, 24);
       for (const [at, a] of stops) g.addColorStop(at, col + Math.round(a * 255).toString(16).padStart(2, '0'));
@@ -182,7 +191,10 @@ export class NoeviaDots {
     this.spriteDpr = 0;
     this.dust = colours.dust;
     this.dustDirty = true;
-    this.wake();
+    // Palette frames share the page clock. Repaint the current positions now,
+    // without waiting for (or advancing) the slower geometry animation.
+    if (immediate && this.started && !this.away && !document.hidden) this.safely(() => this.draw());
+    else this.wake();
   }
 
   /** Frosted glass boxes on the page: dots inside them (5 px inset) draw soft instead of grey. */
@@ -229,7 +241,7 @@ export class NoeviaDots {
   }
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
   over(): void {
-    this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now();
+    this.dustDirty = true; if (!this.still && !this.reduced) this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now();
     if (!this.waits && !this.taskList.some((k) => k.crew.length > 0)) {
       if (this.quietLeft <= 0) this.quietAge = 0;
       this.quietLeft = MOTION.quietRest;
@@ -248,10 +260,10 @@ export class NoeviaDots {
     const d = this.dpr || 1;
     if (this.spriteDpr === d && this.dotSprites[0] && this.dotSprites[1]) return;
     this.spriteDpr = d;
-    const make = (col: string): HTMLCanvasElement[] => {
+    const make = (col: string, previous: HTMLCanvasElement[] | null): HTMLCanvasElement[] => {
       const list: HTMLCanvasElement[] = [];
       for (let px = 1; px <= 18; px++) {
-        const c = document.createElement('canvas'); c.width = c.height = px;
+        const c = previous?.[px - 1] ?? document.createElement('canvas'); c.width = c.height = px;
         const p = c.getContext?.('2d');
         if (p) {
           p.fillStyle = col;
@@ -262,7 +274,7 @@ export class NoeviaDots {
       }
       return list;
     };
-    this.dotSprites = [make(this.spriteCols[0]), make(this.spriteCols[1])];
+    this.dotSprites = [make(this.spriteCols[0], this.dotSprites[0]!), make(this.spriteCols[1], this.dotSprites[1]!)];
   }
   /** Takes away what is drawn, for a page that has no room for it. */
   wipe(): void {
@@ -612,7 +624,7 @@ export class NoeviaDots {
   /** Follows the place where the words begin. */
   private follow(dt: number): boolean {
     const s = this.stage, to = this.words.begin(s.y, s.x, s.x + s.w) ?? s.y + s.h + 100, prev = this.cover;
-    if (prev === null || this.reduced) {
+    if (prev === null || this.reduced || this.still) {
       this.cover = to;
       if (prev !== to) this.dustDirty = true;
       return false;
@@ -768,7 +780,7 @@ export class NoeviaDots {
         const z = m.thick ? 20 : 9, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
         if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
         pen.drawImage(frostStamp, x - z / 2, y - z / 2, z, z);
-      } else if (words.behind(x, y)) {
+      } else if (mine ? words.behind(x, y) : words.near(x, y, 5, 7)) {
         if (dust === null) continue;
         s = Math.min(s, 1.75); a = Math.min(a, MOTION.dim);
         if (leaving) {
@@ -818,7 +830,7 @@ export class NoeviaDots {
         const z = (m.thick ? 20 : 9) * d, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
         if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
         pen.drawImage(frost0, dx - z / 2, dy - z / 2, z, z);
-      } else if (words.behind(x, y)) {
+      } else if (words.near(x, y, 5, 7)) {
         if (dust === null) continue;
         quiet.push(dx, dy, Math.min(s, 1.75) * d);
       } else {
@@ -909,7 +921,7 @@ export class NoeviaDots {
             drawn++; if (a < st.faintest) st.faintest = a; continue;
           }
         }
-        if (words.behind(x, y)) {
+        if (words.near(x, y, 5, 7)) {
           if (dust === null) { if (pair) idx++; continue; }
           quiet.push(dx, dy, Math.min(s, 1.75) * d);
         } else {

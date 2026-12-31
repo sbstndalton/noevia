@@ -10,7 +10,7 @@ import { drawGlow } from '../../lib/dots/glow';
 import { PICTURES, type Picture, type SceneName } from '../../lib/dots/pictures';
 import type { Words } from '../../lib/dots/words';
 
-interface Made { dots: NoeviaDots; back: HTMLCanvasElement; glow: HTMLCanvasElement; lastPic: Picture | null; lastTasks: readonly TaskItem[]; glowKey: string }
+interface Made { dots: NoeviaDots; back: HTMLCanvasElement; glow: HTMLCanvasElement; lastPic: Picture | null; lastTasks: readonly TaskItem[]; glowKey: string; glowAccent: string }
 let made: Made | null = null;
 let skyHost: HTMLDivElement | null = null;
 let skyHostRoot: HTMLElement | null = null;
@@ -53,7 +53,7 @@ function theDots(): Made | null {
   const glow = document.createElement('canvas');
   glow.dataset.dots = 'glow';
   glow.setAttribute('aria-hidden', 'true');
-  return (made = { dots: new NoeviaDots({ back, stats: counted }), back, glow, lastPic: null, lastTasks: [], glowKey: '' });
+  return (made = { dots: new NoeviaDots({ back, stats: counted }), back, glow, lastPic: null, lastTasks: [], glowKey: '', glowAccent: '' });
 }
 const EMPTY_TASKS: readonly TaskItem[] = [];
 /** The last picture the shared dots were asked to show, across page changes. */
@@ -61,11 +61,13 @@ export const lastPicture = (): Picture | null => made?.lastPic ?? null;
 /** The last task lights the shared dots were asked to show, across page changes. */
 export const lastTaskList = (): readonly TaskItem[] => made?.lastTasks ?? EMPTY_TASKS;
 const TOKENS = { ink: '--text', muted: '--text-muted', subtle: '--text-subtle', accent: '--accent', danger: '--danger', yellow: '--warning', green: '--success', bg: '--bg' } as const;
+const colourKeys = Object.keys(TOKENS) as (keyof typeof TOKENS)[];
+type Palette = Record<keyof typeof TOKENS, string>;
 /** The page's colours as they are now, or null when one can't be read. */
-function pageColours(): { [k in keyof typeof TOKENS]: string } | null {
+function pageColours(): Palette | null {
   const cs = getComputedStyle(document.documentElement);
   const all = Object.entries(TOKENS).map(([k, token]) => [k, normalizeColor(cs.getPropertyValue(token).trim(), (name) => cs.getPropertyValue(name))] as const);
-  return all.every(([, hex]) => hex) ? (Object.fromEntries(all) as { [k in keyof typeof TOKENS]: string }) : null;
+  return all.every(([, hex]) => hex) ? (Object.fromEntries(all) as Palette) : null;
 }
 
 /** How much of the yellow is in each step of a wave of it. */
@@ -80,6 +82,7 @@ export interface Place { x?: number; width?: number; top: number; height: number
 export interface MovingBackgroundRef { /** The page element (`el`), the canvas root (`root`), and where the canvas begins on screen (`x, y, width, height`). */ ground: () => { el: HTMLElement; root: HTMLElement; whole: boolean; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void; /** Frosted glass boxes on the page for soft dots. */ through: (list: readonly GlassBox[]) => void; /** His finger, in px of the screen; null: it is gone. `tap`: it only touched. */ finger: (at: { x: number; y: number; tap?: boolean } | null) => void; /** Small plain white ripple for an arriving message. */ pulse: () => void }
 /** It lies behind the nearest [data-sky-ground] or its parent element. `asks`: what waits for an answer, one small yellow light until then. `words`: where they stand. */
 export function MovingBackground({ picture, works, asks, words, tasks, done, still = false, calm = false, quietTasks = false, concept = false, glow = 0, ref }: { picture: SceneName | Picture; works: boolean; asks: string | null; words: Words; tasks?: readonly TaskItem[]; done?: readonly string[]; still?: boolean; /** It hardly moves. */ calm?: boolean; quietTasks?: boolean; concept?: boolean; glow?: number; ref: Ref<MovingBackgroundRef> }) {
+  const swatches = useRef<HTMLSpanElement>(null);
   const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(NOT_YET), last = useRef<Place | null>(null), accentRef = useRef(''), glowTimer = useRef(0), prevConcept = useRef(concept);
   const reduced = usePrefersReducedMotion();
   // A browser that can't draw it: the page goes on without it (OnlyForTheEye in NovieChat.tsx).
@@ -101,22 +104,33 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     const less = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-transparency: reduce)').matches;
     const peak = concept && theme !== 'light' && !less && glow > 0 ? (glow > 1 ? 0.2 : 0.145) : 0;
     const geo = it.dots.geometry();
-    const key = [peak, accentRef.current, geo.W, Math.round(geo.cx), Math.round(geo.cy), Math.round(geo.R)].join();
-    if (key === it.glowKey) return;
+    if (!geo.W || !was.current) return;
+    // The dithered alpha mask depends only on geometry and strength. Reuse it for
+    // every colour frame, including a reversal halfway through the page transition.
+    const key = [peak, geo.W, Math.round(geo.cx), Math.round(geo.cy), Math.round(geo.R)].join();
     window.clearTimeout(glowTimer.current);
-    if (peak <= 0) {
-      it.glowKey = key;
-      it.glow.hidden = true;
-      drawGlow(it.glow, { W: geo.W, cx: geo.cx, cy: geo.cy, R: geo.R, accent: accentRef.current, peak: 0 });
+    if (key === it.glowKey && it.glow.hidden === (peak <= 0)) {
+      if (peak > 0 && it.glowAccent !== accentRef.current) {
+        const ctx = it.glow.getContext('2d');
+        if (ctx) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'source-in';
+          ctx.fillStyle = accentRef.current;
+          ctx.fillRect(0, 0, it.glow.width, it.glow.height);
+          ctx.restore();
+          it.glowAccent = accentRef.current;
+        }
+      }
       return;
     }
     const run = () => {
-      if (!made) return;
-      made.glowKey = key;
-      made.glow.hidden = false;
-      drawGlow(made.glow, { W: geo.W, cx: geo.cx, cy: geo.cy, R: geo.R, accent: accentRef.current, peak });
+      if (made !== it || !was.current) return;
+      it.glowKey = key;
+      it.glowAccent = accentRef.current;
+      it.glow.hidden = peak <= 0;
+      drawGlow(it.glow, { ...geo, accent: it.glowAccent, peak });
     };
-    if (immediate || !it.glowKey) run();
+    if (immediate || peak <= 0 || !it.glowKey || it.glow.hidden) run();
     else glowTimer.current = window.setTimeout(run, 150);
   };
   const place = (at: Place) => {
@@ -160,20 +174,32 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     } else {
       host.append(it.glow, it.back);
     }
-    let had = '';
+    let had = '', frame = 0;
     const paint = () => {
-      const c = pageColours(), key = JSON.stringify(c);
-      if (!c || key === had) return;
+      cancelAnimationFrame(frame);
+      const c = pageColours();
+      if (!c) return;
+      // Custom properties jump to the destination. Read the actual CSS colour
+      // transitions so both canvases follow the page's clock, even on retarget.
+      const samples = swatches.current;
+      if (had && samples && document.documentElement.hasAttribute('data-colour-fade')
+        && samples.getAnimations?.({ subtree: true }).some((a) => 'transitionProperty' in a && a.transitionProperty === 'color')) {
+        colourKeys.forEach((k, i) => { c[k] = normalizeColor(getComputedStyle(samples.children[i]!).color) ?? c[k]; });
+        frame = requestAnimationFrame(paint);
+      }
+      const key = JSON.stringify(c) + document.documentElement.dataset.theme;
+      if (key === had) return;
       had = key;
       accentRef.current = c.accent; it.dots.glow = haloOf(glow);
-      it.dots.paint({ ink: c.ink, accent: c.accent, yellow: c.yellow, green: c.green, flow: FLOW.map((k) => mix(c.yellow, c.ink, k)), greenFlow: FLOW.map((k) => mix(c.green, c.ink, k)), dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) });
+      it.dots.paint({ ink: c.ink, accent: c.accent, yellow: c.yellow, green: c.green, flow: FLOW.map((k) => mix(c.yellow, c.ink, k)), greenFlow: FLOW.map((k) => mix(c.green, c.ink, k)), dust: dustColour({ bg: c.bg, text: c.ink, muted: c.muted, subtle: c.subtle, accent: c.accent, danger: c.danger }) }, true);
       syncGlow(true);
     };
     paint(); was.current = NOT_YET; if (last.current) place(last.current);
     const watch = new MutationObserver(paint);
-    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-preset', 'data-custom', 'data-oled', 'data-nx-own', 'data-nx-own-tone', 'style'] });
+    watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-colour-fade', 'data-motion', 'data-preset', 'data-custom', 'data-oled', 'data-nx-own', 'data-nx-own-tone', 'style'] });
     return () => {
       window.clearTimeout(glowTimer.current);
+      cancelAnimationFrame(frame);
       watch.disconnect();
       it.dots.asks(null);
       it.dots.leaveOff();
@@ -199,5 +225,10 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     it.dots.tasks(tasks, done ?? [], quietTasks);
   }, [tasks, done, quietTasks]);
   // The strip stands in the page itself: whoever asks how high it is (components/use-seen.ts) finds the strip and not a box around it.
-  return <><div ref={here} aria-hidden="true" data-moving-background={typeof picture === 'string' ? picture : 'moon'} data-works={works ? '' : undefined}><div ref={all} /></div><div ref={fade} aria-hidden="true" data-dots-fade="" /></>;
+  return <><div ref={here} aria-hidden="true" data-moving-background={typeof picture === 'string' ? picture : 'moon'} data-works={works ? '' : undefined}>
+    <div ref={all} />
+    <span ref={swatches} style={{ position: 'absolute', visibility: 'hidden' }}>
+      {Object.values(TOKENS).map((token) => <span key={token} style={{ color: `var(${token})` }} />)}
+    </span>
+  </div><div ref={fade} aria-hidden="true" data-dots-fade="" /></>;
 }
