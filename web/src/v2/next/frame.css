@@ -18,6 +18,10 @@ html[data-front="next"] [data-nav="next"].shell-row::before, html[data-front="ne
 .nx-lit-working { fill: var(--text) }
 .nx-lit-needs { fill: var(--warning) }
 .nx-lit-ready { fill: var(--success) }
+.nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready) { opacity: 0 }
+.nx-logo[data-lit~="working"] .nx-lit-working,
+.nx-logo[data-lit~="needs"] .nx-lit-needs,
+.nx-logo[data-lit~="ready"] .nx-lit-ready { opacity: 1 }
 
 /* The header: the logo, the page's name, what she is doing. A row of its own; no line, no ground. */
 html[data-front="next"] [data-nav="next"] .top.top { display: flex; align-items: center; gap: 10px; min-height: 54px; border: 0; padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 0 }

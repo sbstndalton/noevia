@@ -78,15 +78,9 @@ html[data-front="next"] [data-nx-alive-shot="1"] {
 }
 
 /* Logo light transitions (300 ms ease fade, matching prototype .lit).
- * All three <g> nodes stay mounted per resolution; data-lit toggles opacity so the fade plays. */
+ * Base opacity visibility lives in frame.css (eagerly bundled with NextLogo). */
 html[data-front="next"] .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready) {
-  opacity: 0;
   transition: opacity var(--nx-dur-lit, 300ms) ease;
-}
-html[data-front="next"] .nx-logo[data-lit~="working"] .nx-lit-working,
-html[data-front="next"] .nx-logo[data-lit~="needs"] .nx-lit-needs,
-html[data-front="next"] .nx-logo[data-lit~="ready"] .nx-lit-ready {
-  opacity: 1;
 }
 /* Pending protection: snap logo lights immediately while a question or approval waits. */
 html[data-front="next"]:has([data-approval="open"], [data-novie-ask], [data-action-end], [data-armed], [data-question], [data-answers]) .nx-logo :is(.nx-lit-working, .nx-lit-needs, .nx-lit-ready) {

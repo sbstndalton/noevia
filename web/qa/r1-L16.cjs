@@ -6,6 +6,7 @@
 //   - At 150ms midpoint, fading opacity is strictly between 0 and 1 for every light (both on and off)
 //   - Reduced motion (OS prefers-reduced-motion: reduce AND app data-motion="reduce") snaps immediately (0s)
 //   - Pending protection ([data-approval="open"], [data-novie-ask], [data-armed]) snaps immediately (0s)
+//   - Cold load with novie.on === false (alive.css never loaded) keeps lights at opacity 0 when unset and 1 when set
 'use strict';
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -21,10 +22,10 @@ const check = (ok, label, detail) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}: ${label}${detail === undefined ? '' : ` ${JSON.stringify(detail)}`}`);
 };
 
-async function stub() {
+async function stub({ novieTab = true } = {}) {
   const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
-    env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_CODE: '1', QA_TRY_NEW: '1', QA_NEXT: '1', QA_NOVIE_TAB: '1', QA_NOVIE_SCREEN: 'live' },
+    env: { ...process.env, QA_DIST: DIST, AGENTS_BACKEND: '1', QA_AGENT_STATES: '1', QA_CODE: '1', QA_TRY_NEW: '1', QA_NEXT: '1', QA_NOVIE_TAB: novieTab ? '1' : '0', QA_NOVIE_SCREEN: 'live' },
     stdio: 'ignore',
   });
   const base = `http://localhost:${port}`;
@@ -67,7 +68,7 @@ const COMBOS = [
     await page.goto(`${base}/next#/agents`);
     await page.waitForSelector('html[data-front="next"] .nx-mark-button .nx-logo', { state: 'visible', timeout: 15000 });
     await page.waitForFunction(() => [...document.styleSheets].some((s) => {
-      try { return [...s.cssRules].some((r) => String(r.cssText).includes('nx-lit-working')); } catch { return false; }
+      try { return [...s.cssRules].some((r) => String(r.cssText).includes('nx-lit-working') && String(r.cssText).includes('transition')); } catch { return false; }
     }), { timeout: 15000 });
     await page.waitForTimeout(300);
 
@@ -204,6 +205,99 @@ const COMBOS = [
     await browser.close();
     child.kill();
   }
+
+  // 6. Cold load with novie.on === false (QA_NOVIE_TAB=0): alive.css never loads,
+  //    yet frame.css keeps all 3 <g class="nx-lit-*"> hidden at opacity 0 when unset and visible at 1 when set.
+  const cold = await stub({ novieTab: false });
+  const coldBrowser = await chromium.launch(process.env.QA_CHROME_PATH ? { executablePath: process.env.QA_CHROME_PATH } : {});
+  try {
+    await fetch(`${cold.base}/api/auth/login/password`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'qa-v2', password: 'qa-v2-password' }),
+    });
+    const features = await (await fetch(`${cold.base}/api/features`)).json();
+    check(!features?.flags?.novieTab, 'cold load stub has novieTab flag off (novie.on === false)', features?.flags?.novieTab);
+
+    const ctx = await coldBrowser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, colorScheme: 'dark' });
+    await ctx.addInitScript(() => {
+      try { localStorage.setItem('noevia.v2.themeNext', JSON.stringify('dark')); } catch { /* ignore */ }
+    });
+    const page = await ctx.newPage();
+    page.on('pageerror', (e) => check(false, 'cold-load pageerror', String(e).slice(0, 180)));
+
+    await page.goto(`${cold.base}/next#/chat`);
+    await page.waitForSelector('html[data-front="next"] .nx-mark-button .nx-logo', { state: 'visible', timeout: 15000 });
+    await page.waitForTimeout(300);
+
+    const aliveLoaded = await page.evaluate(() => {
+      let hasWash = false;
+      let hasLitTransition = false;
+      for (const s of document.styleSheets) {
+        let rules;
+        try { rules = s.cssRules; } catch { continue; }
+        for (const r of rules) {
+          const txt = String(r.cssText);
+          if (txt.includes('nx-alive-wash')) hasWash = true;
+          if (txt.includes('nx-lit-working') && txt.includes('transition')) hasLitTransition = true;
+        }
+      }
+      return { hasWash, hasLitTransition };
+    });
+    check(!aliveLoaded.hasWash && !aliveLoaded.hasLitTransition, 'cold load (novie.on === false): alive.css not loaded', aliveLoaded);
+
+    const coldRes = await page.evaluate((combos) => {
+      const svg = document.querySelector('.nx-mark-button .nx-logo');
+      if (!svg) return { ok: false, reason: 'no .nx-logo' };
+      const nodes = {
+        working: svg.querySelector('.nx-lit-working'),
+        needs: svg.querySelector('.nx-lit-needs'),
+        ready: svg.querySelector('.nx-lit-ready'),
+      };
+      if (!nodes.working || !nodes.needs || !nodes.ready) {
+        return { ok: false, reason: 'missing .nx-lit-* nodes', has: { w: !!nodes.working, n: !!nodes.needs, r: !!nodes.ready } };
+      }
+      svg.removeAttribute('data-lit');
+      const unsetOp = {
+        working: Number(getComputedStyle(nodes.working).opacity),
+        needs: Number(getComputedStyle(nodes.needs).opacity),
+        ready: Number(getComputedStyle(nodes.ready).opacity),
+      };
+      const dur = getComputedStyle(nodes.working).transitionDuration;
+      const results = [];
+      for (const [w, n, r] of combos) {
+        const token = [w && 'working', n && 'needs', r && 'ready'].filter(Boolean).join(' ');
+        if (token) svg.setAttribute('data-lit', token);
+        else svg.removeAttribute('data-lit');
+        const op = {
+          working: Number(getComputedStyle(nodes.working).opacity),
+          needs: Number(getComputedStyle(nodes.needs).opacity),
+          ready: Number(getComputedStyle(nodes.ready).opacity),
+        };
+        results.push({ token: token || '(none)', w, n, r, op });
+      }
+      return { ok: true, unsetOp, dur, results };
+    }, COMBOS);
+    check(coldRes.ok, 'cold load (novie.on === false): all 3 <g class="nx-lit-*"> nodes mounted', coldRes.ok ? undefined : coldRes);
+    if (coldRes.ok) {
+      check(
+        coldRes.unsetOp.working === 0 && coldRes.unsetOp.needs === 0 && coldRes.unsetOp.ready === 0,
+        'cold load (novie.on === false): all 3 lights at opacity 0 when data-lit unset',
+        coldRes.unsetOp,
+      );
+      check(coldRes.dur === '0s', 'cold load (novie.on === false): no transition loaded (0s)', coldRes.dur);
+      for (const row of coldRes.results) {
+        const ok = row.op.working === (row.w ? 1 : 0) && row.op.needs === (row.n ? 1 : 0) && row.op.ready === (row.r ? 1 : 0);
+        check(ok, `cold load combo ${row.token}: exact 0/1 opacity from frame.css`, row.op);
+      }
+    }
+
+    await ctx.close();
+  } finally {
+    await coldBrowser.close();
+    cold.child.kill();
+  }
+
   console.log(`r1-L16 SUMMARY: ${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })();
