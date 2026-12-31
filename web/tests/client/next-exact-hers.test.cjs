@@ -253,13 +253,13 @@ test('her screen: ScreenUnder shows working task and last talk lines only when u
 test('large letters (320/de/200%): header title, status and chip cap cleanly on narrow screens without shrinking 100% sizes', () => {
   const css = parse('src/v2/next/frame.css');
   const word = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-word');
-  assert.equal(word['font-size'], 'min(1.1875rem, 20px)');
+  assert.equal(word['font-size'], 'min(1.1875rem, 21px)');
   assert.equal(word['overflow-wrap'], 'break-word');
   assert.equal(word.hyphens, 'none');
   const status = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-name p');
-  assert.equal(status['font-size'], 'min(0.875rem, 15px)');
+  assert.equal(status['font-size'], 'min(0.875rem, 16px)');
   const chip = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-waits > .nx-chip');
-  assert.equal(chip['font-size'], 'min(0.9375rem, 16px)');
+  assert.equal(chip['font-size'], 'min(0.9375rem, 17px)');
   assert.ok(chip['padding-inline'].includes('clamp(10px'));
 });
 
