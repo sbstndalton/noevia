@@ -3,7 +3,7 @@
 // Long stretches of the sky's time go by in steps of a tenth of a second, the longest one the engine takes: the same way for a third of the drawings. A file of tests has 120 s in all.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { open, close, canvas, made, PAINT, STAGE, LINES } = require('./sky-world.cjs');
+const { open, close, made, PAINT, STAGE, LINES } = require('./sky-world.cjs');
 
 let engine, parts, words;
 test.before(async () => { ({ engine, parts, words } = await open()); });
@@ -12,9 +12,10 @@ const skyMoon = () => parts.moonPicture(new Date('2026-12-30T12:00:00Z'));
 
 // Reuses dot records (or counts only) instead of allocating 2,400 fresh objects per frame on the main canvas.
 function fastCanvas(mode = 'count') {
-  const c = { style: {}, paint: '', count: 0, drawn: [] };
+  const c = { style: {}, paint: '', count: 0, drew: false, drawn: [] };
   const stroke = [];
   const push = (paint, x, y, s, a) => {
+    c.drew = true;
     const i = c.count++;
     if (mode !== 'record') return;
     if (i < c.drawn.length) {
@@ -26,7 +27,7 @@ function fastCanvas(mode = 'count') {
   };
   const p = {
     setTransform() {},
-    clearRect() { c.count = 0; stroke.length = 0; },
+    clearRect() { c.count = 0; c.drew = true; stroke.length = 0; },
     beginPath() {},
     arc() {},
     fillRect(x, y, w) { push(p.fillStyle, x + w / 2, y + w / 2, w, p.globalAlpha); },
@@ -41,7 +42,7 @@ function fastCanvas(mode = 'count') {
     fillStyle: '',
   };
   c.getContext = () => p;
-  c.dots = () => c.drawn.slice(0, c.count);
+  c.dots = () => c.drawn.slice(0, c.count).map((d) => ({ ...d }));
   return c;
 }
 
@@ -78,7 +79,7 @@ test('every light has a place of its own, whatever the words leave: yellow first
     const back = fastCanvas('count'), e = new engine.NoeviaDots({ back }); let now = 1000; made.raf = null; e.concept = true; e.words = new words.Words(() => 0); e.words.set([], talk, { top: 54, bottom: H - 80 }); e.paint(PAINT); e.asks(null); e.show(parts.PICTURES[picture]); e.place(W, H, stage, H);
     e.tasks([['w1', 'working'], ['w2', 'working'], ['r1', 'ready'], ['w3', 'working'], ['n1', 'needs'], ['w4', 'working']].map(([id, state]) => ({ id, state }))); if (asks) e.asks(asks);
     let seen = 0;
-    for (let i = 0; i < 476; i++) { const f = made.raf; made.raf = null; if (!f) break; f(now += 100); assert.equal(back.count, engine.COUNT); if (i < 20 || i % 2) continue; seen++;
+    for (let i = 0; i < 476; i++) { const f = made.raf; made.raf = null; if (!f) break; back.count = 0; back.drew = false; f(now += 100); assert.equal(back.count, engine.COUNT); if (i < 20 || i % 2) continue; seen++;
       const there = e.taskList.filter((k) => !k.hidden).map((k) => [...k.spot, k.state]); if (e.waits) there.push([e.tx[e.waits.crew[0]], e.ty[e.waits.crew[0]], 'needs']);
       assert.ok(e.taskList.every((k) => k.state === 'working' || !k.hidden), `${name}: what needs him or is ready is always there`);
       for (let a = 0; a < there.length; a++) for (let b = 0; b < a; b++) { const far = Math.hypot(there[a][0] - there[b][0], there[a][1] - there[b][1]); assert.ok(far >= (there[a][2] === 'working' || there[b][2] === 'working' ? 36 : 26.9), `${name}, ${picture}, ${asks}: ${JSON.stringify([there[a], there[b]])} are ${Math.round(far)} px apart`); }
@@ -108,8 +109,9 @@ function sky(tasks, more = {}, mode = 'count') {
         const f = made.raf;
         made.raf = null;
         if (!f) break;
+        back.drew = false;
         f(now);
-        if (back.count) { n++; if (each) each(back, stage, h); }
+        if (back.drew && back.count) { n++; if (each) each(back, stage, h); }
       }
       return n;
     },
