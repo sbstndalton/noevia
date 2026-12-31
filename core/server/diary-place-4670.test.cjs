@@ -29,9 +29,10 @@ const SERVERS = {
 };
 
 function legacySourceFor(name) {
-  if (name.startsWith('storage_') || name === 'project_read_file') return SERVERS.noevia;
-  if (name.startsWith('tavily_')) return SERVERS.tavily;
-  return SERVERS.nc;
+  const s = name.startsWith('storage_') || name === 'project_read_file'
+    ? SERVERS.noevia
+    : name.startsWith('tavily_') ? SERVERS.tavily : SERVERS.nc;
+  return { ...s, serverId: s.id };
 }
 
 function world(t, { storage = () => PLAIN, noFolder = false, kiwixUrl = 'http://kiwix:8080', resolveHost = async (h) => (h === 'cloud.example' ? ['93.184.216.34'] : ['8.8.8.8']) } = {}) {
