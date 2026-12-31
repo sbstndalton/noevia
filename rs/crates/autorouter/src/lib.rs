@@ -21,6 +21,7 @@ pub mod decide_speak;
 pub mod decider;
 pub mod gate_adapter;
 pub mod handover;
+pub mod harness_swap;
 pub mod memory_identity;
 pub mod mind;
 pub mod mode_switch;
