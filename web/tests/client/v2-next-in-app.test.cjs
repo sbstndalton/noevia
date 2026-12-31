@@ -198,7 +198,8 @@ test('shouldPollWhileHidden keeps the Tasks count fresh once a minute only insid
   assert.ok(ASKS_MS.overdue > ASKS_MS.hidden);
 
   const asksSrc = fs.readFileSync(path.join(ROOT, 'src/v2/data/novie-asks.ts'), 'utf8');
-  assert.match(asksSrc, /unlocked === false[\s\S]*?clearNavTasksCount\(\)/);
-  assert.match(asksSrc, /Date\.now\(\) - lastGoodAt > ASKS_MS\.overdue[\s\S]*?clearNavTasksCount\(\)/);
-  assert.doesNotMatch(asksSrc, /unlocked === false[\s\S]*?tellNavTasks\(\{ on: true/);
+  assert.match(asksSrc, /unlocked === false\)\s*\{[^}]*clearNavTasksCount\(\)/);
+  assert.doesNotMatch(asksSrc, /unlocked === false\)\s*\{[^}]*tellNavTasks\(\{ on: true/);
+  assert.match(asksSrc, /Date\.now\(\) - lastGoodAt > ASKS_MS\.overdue[^{]*\{[^}]*clearNavTasksCount\(\)/);
+  assert.doesNotMatch(asksSrc, /Date\.now\(\) - lastGoodAt > ASKS_MS\.overdue[^{]*\{[^}]*tellNavTasks\(\{ on: true/);
 });
