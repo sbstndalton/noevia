@@ -231,20 +231,21 @@ const COMBOS = [
     await page.waitForTimeout(300);
 
     const aliveLoaded = await page.evaluate(() => {
-      let hasWash = false;
+      let hasMsgIn = false;
       let hasLitTransition = false;
       for (const s of document.styleSheets) {
         let rules;
         try { rules = s.cssRules; } catch { continue; }
         for (const r of rules) {
           const txt = String(r.cssText);
-          if (txt.includes('nx-alive-wash')) hasWash = true;
+          // L10 moved .nx-alive-wash into tokens.css; check an alive.css-only rule instead.
+          if (txt.includes('nx-alive-msg-in')) hasMsgIn = true;
           if (txt.includes('nx-lit-working') && txt.includes('transition')) hasLitTransition = true;
         }
       }
-      return { hasWash, hasLitTransition };
+      return { hasMsgIn, hasLitTransition };
     });
-    check(!aliveLoaded.hasWash && !aliveLoaded.hasLitTransition, 'cold load (novie.on === false): alive.css not loaded', aliveLoaded);
+    check(!aliveLoaded.hasMsgIn && !aliveLoaded.hasLitTransition, 'cold load (novie.on === false): alive.css not loaded', aliveLoaded);
 
     const coldRes = await page.evaluate((combos) => {
       const svg = document.querySelector('.nx-mark-button .nx-logo');
