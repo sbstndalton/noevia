@@ -258,7 +258,137 @@ test('side-3: search heading has no lit switcher place, code is gated, channels 
   }
 
   // 5. Search everything has its own side place so no switcher place is lit and the heading says Search.
-  assert.match(barSrc, /\{place !== 'search' && \(\s*<label className="nx-side-search" data-side-search="">/);
+  assert.match(barSrc, /\{place !== 'search' && place !== 'code' && \(\s*<label className="nx-side-search" data-side-search="">/);
   assert.match(barSrc, /case 'search': return t\('next\.menu\.search'\);/);
   assert.match(barSrc, /\{place === 'search' && <div data-side-body="search" \/>\}/);
+});
+
+test('round1 item 1: Code waiting-approval count and unknown (?) propagate from Frame to NextSideBar and WaitingChip + planted faults', () => {
+  const frameSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/Frame.tsx'), 'utf8');
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+  const chipSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/WaitingChip.tsx'), 'utf8');
+
+  const checkFrame = (s) => /codePlace = allPlaces\.find\(\(p\) => p\.id === 'code'\)/.test(s)
+    && /codeCount=\{codeCount\}/.test(s)
+    && /codeUnknown=\{codeUnknown\}/.test(s);
+  const checkBar = (s) => /id === 'code' && typeof codeCount === 'number' && codeCount > 0/.test(s)
+    && /id === 'code' && count === null && Boolean\(codeUnknown\)/.test(s)
+    && /data-side-wait=\{id\}/.test(s)
+    && /data-unknown="true">?<\//.test(s) === false // guard against typo
+    && /data-unknown="true">\?<\/em>/.test(s);
+  const checkChip = (s) => /const showCode = isMobile && \(!novieHome\.known \|\| \(novie && isHers\(app \? null : surface, parts, app\)\)\);/.test(s);
+
+  assert.equal(checkFrame(frameSrc), true, 'Frame passes codeCount and codeUnknown to HerLines');
+  assert.equal(checkBar(barSrc), true, 'NextSideBar renders count and ? for waiting/unknown Code tasks');
+  assert.equal(checkChip(chipSrc), true, 'WaitingChip shows Code on phone whenever no Code bar button is visible');
+
+  // Planted faults against the real sources.
+  assert.equal(checkFrame(frameSrc.replace('codeUnknown={codeUnknown}', '')), false, 'planted fault: missing codeUnknown prop must fail');
+  assert.equal(checkBar(barSrc.replace('data-unknown="true">?</em>', 'data-unknown="true"></em>')), false, 'planted fault: missing ? badge must fail');
+  assert.equal(checkChip(chipSrc.replace('!novieHome.known || ', '')), false, 'planted fault: hiding Code before novieHome is known must fail');
+});
+
+test('round1 item 5: Tasks side-bar links jump to their real group, Schedules, or Add-a-task box + planted fault', () => {
+  const navPath = path.resolve(__dirname, '../../src/v2/next/side/tasks-nav.ts');
+  const compiledNav = esbuild.buildSync({
+    entryPoints: [navPath],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+  });
+  const navMod = {};
+  const navFn = new Function('require', 'module', 'exports', compiledNav.outputFiles[0].text);
+  const nm = { exports: navMod };
+  navFn((id) => (id === '../../shell/routes' ? { goPath() {} } : id === '../../shell/nav-list' ? { TASKS_SUB: 'our-tasks' } : require(id)), nm, navMod);
+  const tasksNav = nm.exports;
+
+  for (const g of ['needs_you', 'working', 'waiting', 'ready', 'done', 'schedule']) {
+    assert.equal(tasksNav.tasksTargetSelector(g), `[data-task-group="${g}"]`);
+  }
+  assert.equal(tasksNav.tasksTargetSelector('add'), '[data-next-tasks] .nt-foot-run textarea');
+
+  // Verify applyTasksTarget scrolls and focuses without throwing.
+  let scrolled = null;
+  let focused = false;
+  const fakeFocus = { tagName: 'BUTTON', focus() { focused = true; }, hasAttribute: () => true, setAttribute() {} };
+  const fakeEl = { scrollIntoView(opts) { scrolled = opts; }, querySelector: () => fakeFocus, focus() { focused = true; } };
+  const fakeDoc = { documentElement: { dataset: { motion: 'reduce' } }, querySelector: (sel) => (sel === '[data-task-group="ready"]' ? fakeEl : null) };
+  assert.equal(tasksNav.applyTasksTarget('ready', fakeDoc), true);
+  assert.equal(scrolled?.behavior, 'auto');
+  assert.equal(focused, true);
+  assert.equal(tasksNav.applyTasksTarget('done', fakeDoc), false);
+
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const checkWired = (s) => /onPress=\{jump\(r\.target\)\}/.test(s)
+    && /openTasksTarget\(target\)/.test(s)
+    && /target: 'needs_you'/.test(s)
+    && /target: 'schedule'/.test(s)
+    && /target: 'add'/.test(s);
+  assert.equal(checkWired(placesSrc), true, 'every Tasks side-bar row calls openTasksTarget');
+  // Planted fault: dropping onPress={jump(r.target)} must fail.
+  assert.equal(checkWired(placesSrc.replace('onPress={jump(r.target)}', '')), true); // two occurrences (visible + extra)
+  assert.equal(checkWired(placesSrc.replaceAll('onPress={jump(r.target)}', '')), false, 'planted fault: dead Tasks side-bar links must fail');
+});
+
+test('round1 items 4 & 17: Chat side bar paginates projects/buckets, links Earlier & Archived, and never double-lights Projects + planted faults', () => {
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const checkItem17 = (s) => /id="projects" to="#\/projects" lit=\{on\('projects'\) && !sub\[0\]\}/.test(s);
+  const checkItem4 = (s) => /data-next-line=\{`chat-more:\$\{key\}`\}/.test(s)
+    && /data-next-line="projects-more"/.test(s)
+    && /id="chat-earlier"/.test(s)
+    && /id="chat-archived"/.test(s)
+    && /requestArchivedList\(\)/.test(s);
+
+  assert.equal(checkItem17(placesSrc), true, 'Projects row is unlit inside a specific project');
+  assert.equal(checkItem4(placesSrc), true, 'Chat side bar has Show more toggles and links to Earlier & Archived');
+  // Planted faults against the real source.
+  assert.equal(checkItem17(placesSrc.replace("lit={on('projects') && !sub[0]}", "lit={on('projects')}")), false, 'planted fault: double-lit Projects must fail');
+  assert.equal(checkItem4(placesSrc.replace('data-next-line="projects-more"', 'data-removed="projects-more"')), false, 'planted fault: dropped projects Show more must fail');
+});
+
+test('round1 item 7: CodeSideBody reuses the shared CodeList without duplicate search + planted fault', () => {
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+  const checkCode = (ps, bs) => /<CodeList surface=\{page\} onNavigate=\{onGo\} member=\{!isAdmin\} \/>/.test(ps)
+    && /place !== 'search' && place !== 'code'/.test(bs);
+  assert.equal(checkCode(placesSrc, barSrc), true, 'CodeSideBody renders shared CodeList and hides duplicate outer search');
+  assert.equal(checkCode(placesSrc.replace('<CodeList surface={page}', '<div'), barSrc), false, 'planted fault: removing CodeList must fail');
+  assert.equal(checkCode(placesSrc, barSrc.replace(" && place !== 'code'", '')), false, 'planted fault: duplicate outer search must fail');
+});
+
+test('round1 items 3 & 11: SettingsSideBody searches keywords & admin switches, Back calls closeSettingsPage(), Close stays visible + planted faults', () => {
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+  const cssSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/side.css'), 'utf8');
+
+  const checkItem3 = (s) => /searchSettingsPages\(sidebarPages, query, pageLabel, keywords\)/.test(s)
+    && /adminKeywords\(/.test(s)
+    && /useServerSwitches\(isAdmin\)/.test(s)
+    && /rail\.matchesWord/.test(s);
+  const checkItem11 = (bs, cs) => /const handleBack = \(\) => \{\s*closeSettingsPage\(\);\s*\};/.test(bs)
+    && /\[data-settings-modal\] > \[data-slot="dialog-close"\]\s*\{\s*display: inline-flex !important;/.test(cs)
+    && /\[data-settings-modal\] \[data-lazy-loading\]\s*\{\s*display: flex !important;/.test(cs);
+
+  assert.equal(checkItem3(placesSrc), true, 'SettingsSideBody reuses keyword and admin switch search');
+  assert.equal(checkItem11(barSrc, cssSrc), true, 'Settings Back uses closeSettingsPage() and Close/loading stay visible');
+  assert.equal(checkItem3(placesSrc.replace('useServerSwitches(isAdmin)', '{ list: [] }')), false, 'planted fault: missing admin switch search must fail');
+  assert.equal(checkItem11(barSrc.replace('closeSettingsPage();', "window.location.hash = '#/chat';"), cssSrc), false, 'planted fault: history-pushing Back must fail');
+});
+
+test('round1 items 10 & 6: NovieThingsRailRows gated on !locked; non-Novie agents accounts keep Agents, Tasks, Channels, Sessions + planted faults', () => {
+  const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
+  const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
+
+  const checkItem10 = (s) => /\{!locked && <NovieThingsRailRows onNavigate=\{\(\) => onGo\?\.\(\)\} \/>\}/.test(s);
+  const checkItem6 = (ps, bs) => /id="agents" to="#\/agents"/.test(ps)
+    && /id="agents-tasks" icon="tasks" to="#\/agents\/tasks"/.test(ps)
+    && /<AgentsRecentSessions/.test(ps)
+    && /places\.agents \? \['novie' as const\] : \[\]/.test(bs)
+    && /case 'novie': return hers \? t\('shell\.mode\.novie'\) : surfaceLabel\(t, 'agents'\);/.test(bs);
+
+  assert.equal(checkItem10(placesSrc), true, 'NovieThingsRailRows renders only while unlocked');
+  assert.equal(checkItem6(placesSrc, barSrc), true, 'Non-Novie agents accounts retain Agents, Tasks, Channels, Sessions');
+  assert.equal(checkItem10(placesSrc.replace('{!locked && <NovieThingsRailRows', '{<NovieThingsRailRows')), false, 'planted fault: ungated NovieThingsRailRows must fail');
+  assert.equal(checkItem6(placesSrc, barSrc.replace(" : places.agents ? ['novie' as const] : []", ' : []')), false, 'planted fault: hiding Agents switcher icon must fail');
 });

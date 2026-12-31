@@ -25,10 +25,10 @@ export function WaitingChip() {
 
 function Chip() {
   const t = useT(), { code, agents } = useWaiting(), hash = useHash(), surface = useSurface(), parts = useHashParts(), app = workspaceFromHash(hash);
-  const { asks, asksIn = null } = useHer(), novie = useNovieHome().on, isMobile = !!useContext(ShellContext)?.isMobile;
+  const { asks, asksIn = null } = useHer(), novieHome = useNovieHome(), novie = novieHome.on, isMobile = !!useContext(ShellContext)?.isMobile;
   const hers = asks && !withHer(hash, asksIn), listed = parseHash(hash).surface === 'waiting';
-  // Phone at her own places has no Code button in the bar: keep Code's count visible in the header chip there.
-  const showCode = isMobile && novie && isHers(app ? null : surface, parts, app);
+  // Phone without a visible Code bar button (her own places, or while whose app it is isn't known yet): keep Code's count or ? in the header chip.
+  const showCode = isMobile && (!novieHome.known || (novie && isHers(app ? null : surface, parts, app)));
   const reads = showCode ? [code, agents] : [agents];
   const says = listed ? null : waitingLine(reads, hash);
   const n = says !== null && says !== 'unknown' ? says.n : 0;
