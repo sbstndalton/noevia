@@ -1053,6 +1053,10 @@ impl Service {
         let _ = self.data_dir.set(dir);
     }
 
+    pub(crate) fn data_dir(&self) -> Option<&PathBuf> {
+        self.data_dir.get()
+    }
+
     async fn load_verified_constitution(
         &self,
         user: &str,
@@ -2867,7 +2871,7 @@ impl Service {
         base.join("agents-runs")
     }
 
-    fn run_dir(&self, run_id: &str) -> PathBuf {
+    pub(crate) fn run_dir(&self, run_id: &str) -> PathBuf {
         self.runs_root().join(run_id)
     }
 
@@ -3373,6 +3377,60 @@ impl Service {
                 },
             );
             self.spawn_with(user.to_owned(), id.clone(), lock_opt);
+            id
+        }))
+    }
+
+    /// Creates a parent Task run in `server-agents` that is driven by a linked Code agent
+    /// (`task_code_bridge.rs`). Persists `task.json` and `bridge.json` without spawning the
+    /// local LLM `agents_runner` loop (the Code agent owns execution and its journal is mirrored).
+    pub(crate) fn create_linked_code_run(
+        self: &Arc<Self>,
+        user: &str,
+        channel: &str,
+        title: &str,
+        trigger: &str,
+        spec: TaskSpec,
+        link: crate::task_code_bridge::CodeTaskLink,
+    ) -> Result<Result<String, server_agents::Refusal>, server_agents::Error> {
+        let now = crate::identity::now_ms();
+        let made = self
+            .store
+            .create_run_with(user, "task", trigger, channel, title, now, false, true)?;
+        Ok(made.map(|(id, _)| {
+            self.save_task_spec(&id, &spec);
+            crate::task_code_bridge::save_run_bridge_meta(
+                self,
+                &id,
+                &crate::task_code_bridge::RunBridgeMeta {
+                    work_type: link.work_type,
+                    code_task: Some(link.clone()),
+                },
+            );
+            let _ = self.store.append_event(
+                user,
+                &id,
+                now,
+                NewEvent {
+                    event: "step.started",
+                    step: Some("code"),
+                    tool: Some("code_agent"),
+                    arg: Some(&link.code_task_id),
+                    ok: None,
+                },
+            );
+            let _ = self.store.audit(
+                user,
+                now,
+                &Audit {
+                    run_id: Some(&id),
+                    actor: user,
+                    action: "task.code_bridge",
+                    target: Some(&link.code_task_id),
+                    outcome: "accepted",
+                    detail_code: Some(&link.project_id),
+                },
+            );
             id
         }))
     }

@@ -354,17 +354,29 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>, path: String) -> Response
             mark(svc, user, (*id).to_owned(), *action == "dismiss", body).await
         }
         (Method::GET, ["summary"]) => summary(svc, user, q).await,
-        (Method::GET, ["runs"]) => runs(svc, user, q).await,
+        (Method::GET, ["runs"]) => runs_with_app(Some(app), svc, user, q).await,
         (Method::POST, ["runs"]) => {
             let max_effort = if authn.user.role == Role::Admin {
                 "high".to_owned()
             } else {
                 crate::reasoning_settings_routes::read_member_max_effort(app)
             };
-            create(svc, user, body, trigger, authn.user.role, &max_effort).await
+            create_with_app(
+                Some(app),
+                Some(&authn),
+                svc,
+                user,
+                body,
+                trigger,
+                authn.user.role,
+                &max_effort,
+            )
+            .await
         }
-        (Method::GET, ["runs", id]) => run(svc, user, (*id).to_owned()).await,
-        (Method::POST, ["runs", id, "cancel"]) => cancel(svc, user, (*id).to_owned(), body).await,
+        (Method::GET, ["runs", id]) => run_with_app(Some(app), svc, user, (*id).to_owned()).await,
+        (Method::POST, ["runs", id, "cancel"]) => {
+            cancel_with_app(Some(app), svc, user, (*id).to_owned(), body).await
+        }
         (Method::POST, ["runs", id, "archive"]) => archive(svc, user, (*id).to_owned(), body).await,
         (Method::GET, ["runs", id, "attachments"]) => {
             attachments_list(svc, user, (*id).to_owned()).await
@@ -539,7 +551,17 @@ async fn summary(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> A
     Ok(ok(v))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn runs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answer {
+    runs_with_app(None, svc, user, q).await
+}
+
+async fn runs_with_app(
+    app: Option<&Arc<App>>,
+    svc: Arc<Service>,
+    user: String,
+    q: Vec<(String, String)>,
+) -> Answer {
     let state = param(&q, "state").map(str::to_owned);
     if let Some(s) = &state {
         if !server_agents::STATES.contains(&s.as_str()) {
@@ -556,15 +578,26 @@ async fn runs(svc: Arc<Service>, user: String, q: Vec<(String, String)>) -> Answ
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
     let n = limit(&q)?;
+    if state.is_some() {
+        crate::task_code_bridge::sync_active_code_runs_for_user(app, &svc, &user).await;
+    }
     let now = identity::now_ms();
+    let s_list = Arc::clone(&svc);
+    let u_list = user.clone();
     let list = blocking(move || {
-        svc.store
-            .runs_in_channel(&user, state.as_deref(), archived, channel.as_deref(), n)
+        s_list
+            .store
+            .runs_in_channel(&u_list, state.as_deref(), archived, channel.as_deref(), n)
     })
     .await?;
-    Ok(ok(
-        json!({"runs": list.iter().map(|r| r.summary_json(now)).collect::<Vec<_>>()}),
-    ))
+    let mut out = Vec::with_capacity(list.len());
+    for r in &list {
+        let mut j = r.summary_json(now);
+        crate::task_code_bridge::enrich_run_json_from_code_journal(app, &svc, &user, r, &mut j, false)
+            .await;
+        out.push(j);
+    }
+    Ok(ok(json!({ "runs": out })))
 }
 
 /// Formats a single tool call step label using the canonical redacted tool entry.
@@ -1943,21 +1976,32 @@ fn steer_json(s: &server_agents::ChannelSteer) -> Value {
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
+    run_with_app(None, svc, user, id).await
+}
+
+async fn run_with_app(
+    app: Option<&Arc<App>>,
+    svc: Arc<Service>,
+    user: String,
+    id: String,
+) -> Answer {
     if !server_agents::id_shaped(&id) {
         return Err(Box::new(not_found()));
     }
     let now = identity::now_ms();
     let s = Arc::clone(&svc);
     let rid = id.clone();
+    let u_q = user.clone();
     let found = blocking(move || {
-        let Some(run) = s.store.run(&user, &rid)? else {
+        let Some(run) = s.store.run(&u_q, &rid)? else {
             return Ok(None);
         };
-        let events = s.store.events(&user, &rid)?;
+        let events = s.store.events(&u_q, &rid)?;
         let steers = s
             .store
-            .list_channel_steers(&user, &run.channel, Some(&rid))?;
+            .list_channel_steers(&u_q, &run.channel, Some(&rid))?;
         Ok(Some((run, events, steers)))
     })
     .await?;
@@ -1996,6 +2040,8 @@ async fn run(svc: Arc<Service>, user: String, id: String) -> Answer {
             );
         }
     }
+    crate::task_code_bridge::enrich_run_json_from_code_journal(app, &svc, &user, &run, &mut v, true)
+        .await;
     Ok(ok(v))
 }
 
@@ -2227,7 +2273,22 @@ pub(crate) fn cap_agent_effort(role: Role, effort: String, max_effort: &str) -> 
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn create(
+    svc: Arc<Service>,
+    user: String,
+    body: Body,
+    trigger: &'static str,
+    role: Role,
+    max_effort: &str,
+) -> Answer {
+    create_with_app(None, None, svc, user, body, trigger, role, max_effort).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_with_app(
+    app: Option<&Arc<App>>,
+    authn: Option<&server_auth::Identity>,
     svc: Arc<Service>,
     user: String,
     body: Body,
@@ -2243,7 +2304,7 @@ async fn create(
         )));
     }
     let kind = o.get("kind").and_then(Value::as_str);
-    let made = match kind {
+    match kind {
         Some("brief") => {
             if o.keys().any(|k| k != "kind") {
                 return Err(Box::new(bad(
@@ -2253,7 +2314,20 @@ async fn create(
             }
             let s = Arc::clone(&svc);
             let u = user.clone();
-            blocking(move || s.create_triggered(&u, "Daily brief", trigger)).await?
+            let made = blocking(move || s.create_triggered(&u, "Daily brief", trigger)).await?;
+            return match made {
+                Ok(id) => Ok(reply::json(
+                    StatusCode::ACCEPTED,
+                    &json!({"runId": id}),
+                    true,
+                )),
+                Err(server_agents::Refusal::NotAllowed) => Err(Box::new(not_found())),
+                Err(r) => Ok(reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({"error": refusal_text(r), "code": r.code()}),
+                    true,
+                )),
+            };
         }
         Some("task") => {
             for k in o.keys() {
@@ -2267,6 +2341,9 @@ async fn create(
                         | "clientSentAt"
                         | "clientTimeZone"
                         | "channel"
+                        | "workType"
+                        | "projectId"
+                        | "repository"
                 ) {
                     return Err(Box::new(bad("Unknown field in task request.", "bad_field")));
                 }
@@ -2284,7 +2361,7 @@ async fn create(
             }
             let harness = match o.get("harness") {
                 None | Some(Value::Null) => "auto".to_owned(),
-                Some(Value::String(h)) if h == "auto" => "auto".to_owned(),
+                Some(Value::String(h)) if h == "auto" || h == "code" => h.clone(),
                 Some(Value::String(h))
                     if !h.is_empty()
                         && h.len() <= 64
@@ -2298,6 +2375,58 @@ async fn create(
                     )));
                 }
                 _ => return Err(Box::new(bad("Invalid harness identifier.", "bad_harness"))),
+            };
+            let explicit_work_type = match o.get("workType") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(w)) => {
+                    let norm = w.trim().to_ascii_lowercase();
+                    if norm.is_empty() || norm == "auto" {
+                        None
+                    } else if let Some(wt) =
+                        crate::task_code_bridge::TaskWorkType::parse_explicit(&norm)
+                    {
+                        Some(wt)
+                    } else {
+                        return Err(Box::new(bad(
+                            "workType must be auto, code, research, writing, ops or general.",
+                            "bad_work_type",
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(Box::new(bad(
+                        "workType must be auto, code, research, writing, ops or general.",
+                        "bad_work_type",
+                    )));
+                }
+            };
+            let project_id = match o.get("projectId") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(p)) => {
+                    let trimmed = p.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else if trimmed.len() <= 128 {
+                        Some(trimmed.to_owned())
+                    } else {
+                        return Err(Box::new(bad("Invalid projectId.", "bad_project_id")));
+                    }
+                }
+                _ => return Err(Box::new(bad("Invalid projectId.", "bad_project_id"))),
+            };
+            let repository = match o.get("repository") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(r)) => {
+                    let trimmed = r.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else if trimmed.len() <= 128 {
+                        Some(trimmed.to_owned())
+                    } else {
+                        return Err(Box::new(bad("Invalid repository.", "bad_repository")));
+                    }
+                }
+                _ => return Err(Box::new(bad("Invalid repository.", "bad_repository"))),
             };
             let effort = match o.get("effort") {
                 None | Some(Value::Null) => "medium".to_owned(),
@@ -2345,18 +2474,163 @@ async fn create(
                     )));
                 }
             }
-            let (channel_name, channel_context) = match o.get("channel") {
-                None | Some(Value::Null) => (None, None),
+            let explicit_channel = match o.get("channel") {
+                None | Some(Value::Null) => None,
                 Some(Value::String(raw_ch)) => {
                     let norm = raw_ch.trim().to_ascii_lowercase();
                     if !is_valid_channel_slug(&norm) {
                         return Err(Box::new(bad("Invalid channel name.", "bad_channel")));
                     }
+                    Some(norm)
+                }
+                _ => return Err(Box::new(bad("Invalid channel name.", "bad_channel"))),
+            };
+
+            let classification = crate::task_code_bridge::classify_task_work_type(
+                prompt,
+                Some(harness.as_str()),
+                explicit_work_type.map(crate::task_code_bridge::TaskWorkType::as_str),
+                explicit_channel.as_deref(),
+                project_id.as_deref(),
+            );
+            let client_sent_at = chat_prepare::turn_times::client_sent(&js_json::JValue::Num(
+                o.get("clientSentAt").and_then(Value::as_f64).unwrap_or(0.0),
+            ));
+            let time_zone = o
+                .get("clientTimeZone")
+                .and_then(Value::as_str)
+                .filter(|z| chat_prepare::time::zone(z).is_some())
+                .map(str::to_owned);
+
+            let wants_code_agent = harness == "code"
+                || (classification.work_type == crate::task_code_bridge::TaskWorkType::Code
+                    && project_id.is_some());
+
+            if wants_code_agent {
+                if let Some(refused) = crate::task_code_bridge::refuse_if_diary_tainted(
+                    app,
+                    &user,
+                    prompt,
+                    Some(&classification.resolved_channel),
+                    project_id.as_deref(),
+                )
+                .await
+                {
+                    return Err(Box::new(refused));
+                }
+                if let Some(id_authn) = authn {
+                    if let Err(rej) =
+                        crate::task_code_bridge::require_person_session_for_code_task(id_authn)
+                    {
+                        return Err(Box::new(rej.into_response()));
+                    }
+                }
+                let Some(pid) = project_id else {
+                    return Err(Box::new(bad(
+                        "Code harness requires a projectId.",
+                        "project_required",
+                    )));
+                };
+                let (Some(app_ref), Some(authn_ref)) = (app, authn) else {
+                    return Err(Box::new(unavailable()));
+                };
+                let now = identity::now_ms();
+                let target_channel = classification.resolved_channel.clone();
+                let s_ch = Arc::clone(&svc);
+                let u_ch = user.clone();
+                let explicit_ch = explicit_channel.clone();
+                let lookup_ch = target_channel.clone();
+                let resolved_ch = blocking(move || {
+                    if let Some(existing) = s_ch.store.channel_by_name(&u_ch, &lookup_ch)? {
+                        return Ok(Some(existing));
+                    }
+                    if explicit_ch.is_none()
+                        || explicit_ch.as_deref()
+                            == Some(crate::task_code_bridge::WORK_TYPE_CHANNEL_CODE)
+                    {
+                        crate::task_code_bridge::ensure_work_type_channel(
+                            &s_ch.store,
+                            &u_ch,
+                            crate::task_code_bridge::TaskWorkType::Code,
+                            &lookup_ch,
+                            now,
+                        )
+                        .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                })
+                .await?;
+                let Some(ch) = resolved_ch else {
+                    return Err(Box::new(reply::json(
+                        StatusCode::NOT_FOUND,
+                        &json!({"error": "Channel not found.", "code": "channel_not_found"}),
+                        true,
+                    )));
+                };
+                let ch_name = ch.name.clone();
+                let ch_ctx = Some(crate::task_code_bridge::channel_context_from(&ch));
+                let started = crate::task_code_bridge::start_linked_code_task(
+                    app_ref,
+                    authn_ref,
+                    &svc,
+                    crate::task_code_bridge::StartLinkedCodeInput {
+                        prompt: prompt.to_owned(),
+                        title,
+                        project_id: pid,
+                        repository,
+                        channel: ch_name,
+                        channel_context: ch_ctx,
+                        effort,
+                        approval,
+                        client_sent_at,
+                        time_zone,
+                        trigger,
+                    },
+                )
+                .await
+                .map_err(Box::new)?;
+                return Ok(reply::json(
+                    StatusCode::ACCEPTED,
+                    &json!({
+                        "runId": started.run_id,
+                        "channel": started.channel,
+                        "workType": started.work_type.as_str(),
+                        "codeTask": {
+                            "id": started.code_task_id,
+                            "projectId": started.project_id,
+                        },
+                    }),
+                    true,
+                ));
+            }
+
+            let (channel_name, channel_context) = match explicit_channel {
+                Some(norm) => {
                     let s_ch = Arc::clone(&svc);
                     let u_ch = user.clone();
                     let lookup = norm.clone();
-                    let found =
-                        blocking(move || s_ch.store.channel_by_name(&u_ch, &lookup)).await?;
+                    let wt = explicit_work_type;
+                    let now = identity::now_ms();
+                    let found = blocking(move || {
+                        if let Some(ch) = s_ch.store.channel_by_name(&u_ch, &lookup)? {
+                            return Ok(Some(ch));
+                        }
+                        if let Some(explicit_wt) = wt {
+                            if explicit_wt.default_channel() == lookup {
+                                return crate::task_code_bridge::ensure_work_type_channel(
+                                    &s_ch.store,
+                                    &u_ch,
+                                    explicit_wt,
+                                    &lookup,
+                                    now,
+                                )
+                                .map(Some);
+                            }
+                        }
+                        Ok(None)
+                    })
+                    .await?;
                     let Some(ch) = found else {
                         return Err(Box::new(reply::json(
                             StatusCode::NOT_FOUND,
@@ -2365,58 +2639,89 @@ async fn create(
                         )));
                     };
                     (
-                        Some(ch.name),
-                        Some(crate::agents_runner::ChannelContext {
-                            channel_id: ch.id,
-                            project_id: ch.project_id,
-                            memory_namespace: ch.memory_namespace,
-                            worker_lane: ch.worker_lane,
-                            persona_prompt: ch.persona_prompt,
-                        }),
+                        Some(ch.name.clone()),
+                        Some(crate::task_code_bridge::channel_context_from(&ch)),
                     )
                 }
-                _ => return Err(Box::new(bad("Invalid channel name.", "bad_channel"))),
+                None if classification.auto_channel => {
+                    let s_ch = Arc::clone(&svc);
+                    let u_ch = user.clone();
+                    let auto_name = classification.resolved_channel.clone();
+                    let wt = classification.work_type;
+                    let now = identity::now_ms();
+                    let ch = blocking(move || {
+                        crate::task_code_bridge::ensure_work_type_channel(
+                            &s_ch.store,
+                            &u_ch,
+                            wt,
+                            &auto_name,
+                            now,
+                        )
+                    })
+                    .await?;
+                    (
+                        Some(ch.name.clone()),
+                        Some(crate::task_code_bridge::channel_context_from(&ch)),
+                    )
+                }
+                None => (None, None),
             };
+            let resolved_channel_out = channel_name
+                .clone()
+                .unwrap_or_else(|| classification.resolved_channel.clone());
             let spec = TaskSpec {
                 reply_scope: None,
                 prompt: prompt.to_owned(),
                 harness,
                 effort,
                 approval,
-                client_sent_at: chat_prepare::turn_times::client_sent(&js_json::JValue::Num(
-                    o.get("clientSentAt").and_then(Value::as_f64).unwrap_or(0.0),
-                )),
-                time_zone: o
-                    .get("clientTimeZone")
-                    .and_then(Value::as_str)
-                    .filter(|z| chat_prepare::time::zone(z).is_some())
-                    .map(str::to_owned),
+                client_sent_at,
+                time_zone,
                 channel: channel_name,
                 channel_context,
             };
             let s = Arc::clone(&svc);
             let u = user.clone();
-            blocking(move || s.create_task_triggered(&u, &title, spec, trigger)).await?
+            let made =
+                blocking(move || s.create_task_triggered(&u, &title, spec, trigger)).await?;
+            match made {
+                Ok(id) => {
+                    let s_meta = Arc::clone(&svc);
+                    let rid_meta = id.clone();
+                    let wt = classification.work_type;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::task_code_bridge::save_run_bridge_meta(
+                            &s_meta,
+                            &rid_meta,
+                            &crate::task_code_bridge::RunBridgeMeta {
+                                work_type: wt,
+                                code_task: None,
+                            },
+                        );
+                    })
+                    .await;
+                    Ok(reply::json(
+                        StatusCode::ACCEPTED,
+                        &json!({
+                            "runId": id,
+                            "channel": resolved_channel_out,
+                            "workType": wt.as_str(),
+                        }),
+                        true,
+                    ))
+                }
+                Err(server_agents::Refusal::NotAllowed) => Err(Box::new(not_found())),
+                Err(r) => Ok(reply::json(
+                    StatusCode::CONFLICT,
+                    &json!({"error": refusal_text(r), "code": r.code()}),
+                    true,
+                )),
+            }
         }
-        _ => {
-            return Err(Box::new(bad(
-                "Only {\"kind\":\"brief\"} or {\"kind\":\"task\"} can be run.",
-                "bad_kind",
-            )));
-        }
-    };
-    match made {
-        Ok(id) => Ok(reply::json(
-            StatusCode::ACCEPTED,
-            &json!({"runId": id}),
-            true,
-        )),
-        Err(server_agents::Refusal::NotAllowed) => Err(Box::new(not_found())),
-        Err(r) => Ok(reply::json(
-            StatusCode::CONFLICT,
-            &json!({"error": refusal_text(r), "code": r.code()}),
-            true,
-        )),
+        _ => Err(Box::new(bad(
+            "Only {\"kind\":\"brief\"} or {\"kind\":\"task\"} can be run.",
+            "bad_kind",
+        ))),
     }
 }
 
@@ -2433,13 +2738,35 @@ pub(crate) fn refusal_text(r: server_agents::Refusal) -> &'static str {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn cancel(svc: Arc<Service>, user: String, id: String, body: Body) -> Answer {
+    cancel_with_app(None, svc, user, id, body).await
+}
+
+async fn cancel_with_app(
+    app: Option<&Arc<App>>,
+    svc: Arc<Service>,
+    user: String,
+    id: String,
+    body: Body,
+) -> Answer {
     object(body).await?;
     if !server_agents::id_shaped(&id) {
         return Err(Box::new(not_found()));
     }
-    match blocking(move || Ok(svc.cancel(&user, &id, "user"))).await? {
-        Some(state) => Ok(ok(json!({"state": state}))),
+    let s = Arc::clone(&svc);
+    let u = user.clone();
+    let rid = id.clone();
+    match blocking(move || Ok(s.cancel(&u, &rid, "user"))).await? {
+        Some(state) => {
+            let code_cancelled =
+                crate::task_code_bridge::cancel_linked_code_task(app, &svc, &user, &id).await;
+            if code_cancelled {
+                Ok(ok(json!({"state": state, "codeTaskCancelled": true})))
+            } else {
+                Ok(ok(json!({"state": state})))
+            }
+        }
         None => Err(Box::new(not_found())),
     }
 }

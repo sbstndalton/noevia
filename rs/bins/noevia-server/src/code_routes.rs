@@ -1186,10 +1186,46 @@ fn fail(status: u16, message: &str) -> Fail {
 }
 
 /// Whether a person started the task: a signed-in browser session. Every start comes with a caller's identity
-/// (this route and Cowork's chat turn; no schedule, agent or flow of the front starts Code tasks), and a
+/// (this route, Tasks->Code bridge, and Cowork's chat turn; no schedule, agent or flow of the front starts Code tasks), and a
 /// client's or a service's token is not a person's own word (noevia#4659).
-fn started_by_person(authn: &server_auth::Identity) -> bool {
+pub(crate) fn started_by_person(authn: &server_auth::Identity) -> bool {
     matches!(authn.credential, server_auth::Credential::Session { .. })
+}
+
+/// Starts a Code task on behalf of the Tasks -> Code Agent bridge (`task_code_bridge.rs`).
+/// Caller must have already enforced `started_by_person`, Diary taint refusal, `code_flag`,
+/// and project ownership.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn start_for_bridge(
+    app: &Arc<App>,
+    dir: String,
+    user: String,
+    project_id: String,
+    record: JValue,
+    body: JValue,
+    person: bool,
+) -> Result<JValue, Response<Body>> {
+    let svc = service(app);
+    match start(app, svc, dir, user, project_id, record, body, person).await {
+        Some((Ok(v), _native)) => Ok(v),
+        Some((Err(e), _)) => Err(refused(&e)),
+        None => Err(Rejection::Unavailable.into_response()),
+    }
+}
+
+/// Cancels a Code task on behalf of the Tasks -> Code Agent bridge (`task_code_bridge.rs`).
+pub(crate) async fn cancel_for_bridge(
+    app: &Arc<App>,
+    dir: String,
+    project_id: String,
+    task_id: String,
+) -> Result<JValue, Response<Body>> {
+    let svc = service(app);
+    match tokio::task::spawn_blocking(move || svc.cancel(&dir, &project_id, &task_id)).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) => Err(refused(&e)),
+        Err(_) => Err(Rejection::Unavailable.into_response()),
+    }
 }
 
 /// code-service.cjs `start` for one project the caller owns: the service's answer, or `None` when
