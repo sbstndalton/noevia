@@ -1050,4 +1050,3 @@ async fn with_agents_on_concurrent_drawings_and_diary_refusal_never_disturb_runn
         json!({"ok": false, "reason": "busy", "drawing": null})
     );
 }
-
