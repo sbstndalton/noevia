@@ -96,6 +96,13 @@ export class NoeviaDots {
   private frost: (HTMLCanvasElement | null)[] = [null, null, null, null];
   private halo: (HTMLCanvasElement | null)[] = [null, null, null, null];
   private stamps: { ink: HTMLCanvasElement; accent: HTMLCanvasElement; yellow: HTMLCanvasElement; green: HTMLCanvasElement; flow: HTMLCanvasElement[]; greenFlow: HTMLCanvasElement[] } | null = null;
+  private dotSprites: (HTMLCanvasElement[] | null)[] = [null, null];
+  private spriteDpr = 0;
+  private spriteCols: [string, string] = ['', ''];
+  private planetCanvas: HTMLCanvasElement | null = null;
+  private planetPen: CanvasRenderingContext2D | null = null;
+  private planetBox: [number, number, number, number] | null = null;
+  private planetShown = false;
   private picture: Picture = PICTURES.rest;
   private stage: Rect = { x: 0, y: 0, w: 1, h: 1 };
   private W = 0; private H = 0; private floor = 0; private R = 1; private cx = 0; private cy = 0; private dpr = 1;
@@ -162,6 +169,8 @@ export class NoeviaDots {
     this.frost = palette.map((col) => soft(col, [[0, 1], [0.35, 0.72], [0.7, 0.2], [1, 0]]));
     this.halo = palette.map((col) => soft(col, [[0, 0.5], [0.25, 0.24], [0.6, 0.06], [1, 0]]));
     this.stamps = { ink, accent: colours.accent ? stamp(colours.accent) : ink, yellow: stamp(colours.yellow), green: green ? stamp(green) : ink, flow, greenFlow: colours.greenFlow?.length ? colours.greenFlow.map(stamp) : flow };
+    this.spriteCols = [colours.ink, colours.accent ?? colours.ink];
+    this.spriteDpr = 0;
     this.dust = colours.dust;
     this.dustDirty = true;
     this.wake();
@@ -214,11 +223,46 @@ export class NoeviaDots {
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. Keeps in-flight waves, fading lights, and known state for quick returning switches (< 1.5 s). */
   leaveOff(): void { this.away = true; this.leftAt = performance.now(); this.last = 0; this.finger = null; if (this.raf) cancelAnimationFrame(this.raf); this.raf = 0; }
 
+  private ensureDotSprites(): void {
+    const d = this.dpr || 1;
+    if (this.spriteDpr === d && this.dotSprites[0] && this.dotSprites[1]) return;
+    this.spriteDpr = d;
+    const make = (col: string): HTMLCanvasElement[] => {
+      const list: HTMLCanvasElement[] = [];
+      for (let px = 1; px <= 18; px++) {
+        const c = document.createElement('canvas'); c.width = c.height = px;
+        const p = c.getContext?.('2d');
+        if (p) {
+          p.fillStyle = col;
+          if (px <= 2) p.fillRect(0, 0, px, px);
+          else { p.beginPath(); p.arc(px / 2, px / 2, Math.max(0.8, px / 2 - 0.15), 0, TAU); p.fill(); }
+        }
+        list.push(c);
+      }
+      return list;
+    };
+    this.dotSprites = [make(this.spriteCols[0]), make(this.spriteCols[1])];
+  }
+  private ensurePlanetLayer(): boolean {
+    const parent = this.back.parentElement;
+    if (!parent || typeof parent.insertBefore !== 'function') return false;
+    if (!this.planetCanvas) {
+      const c = document.createElement('canvas');
+      c.dataset.dots = 'planet';
+      c.setAttribute('aria-hidden', 'true');
+      const p = c.getContext?.('2d');
+      if (!p) return false;
+      this.planetCanvas = c; this.planetPen = p;
+    }
+    if (this.planetCanvas.parentElement !== parent) parent.appendChild(this.planetCanvas);
+    return true;
+  }
   /** Takes away what is drawn, for a page that has no room for it. */
   wipe(): void {
     this.pen.setTransform(1, 0, 0, 1, 0, 0); this.pen.clearRect(0, 0, this.back.width, this.back.height);
     if (this.dustPen && this.dustCanvas) { this.dustPen.setTransform(1, 0, 0, 1, 0, 0); this.dustPen.clearRect(0, 0, this.dustCanvas.width, this.dustCanvas.height); }
-    this.dustShown = false; this.dirtyRect = null; this.dustDirty = true;
+    if (this.planetPen && this.planetCanvas) { this.planetPen.setTransform(1, 0, 0, 1, 0, 0); this.planetPen.clearRect(0, 0, this.planetCanvas.width, this.planetCanvas.height); }
+    this.dustShown = false; this.planetShown = false; this.planetBox = null; this.dirtyRect = null; this.dustDirty = true;
   }
 
   private horizon(x: number): number { const l = this.picture.line, s = this.stage, k = (x - s.x) / s.w, drop = this.concept ? 6 : FITS.line; return s.y + s.h - drop - l[0] * hill((k - l[1]) / l[2]); }
@@ -633,30 +677,30 @@ export class NoeviaDots {
       const veiled = sheet ? this.frost[mine ? this.dotColour[i] : tint > 0.4 ? hue : baseIndex] : null;
       if (veiled) {
         const z = s * 1.6 + 4;
-        if (Math.abs(a - lastAlpha) > 0.004) { pen.globalAlpha = a; lastAlpha = a; }
+        if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
         pen.drawImage(veiled, x - z / 2, y - z / 2, z, z);
       } else if (m && frostStamp) {
         const z = m.thick ? 20 : 9, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
-        if (Math.abs(ma - lastAlpha) > 0.004) { pen.globalAlpha = ma; lastAlpha = ma; }
+        if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
         pen.drawImage(frostStamp, x - z / 2, y - z / 2, z, z);
       } else if (words.behind(x, y)) {
         if (dust === null) continue;
         s = Math.min(s, 1.75); a = Math.min(a, MOTION.dim);
         if (leaving) {
-          if (Math.abs(a - lastAlpha) > 0.004) { pen.globalAlpha = a; lastAlpha = a; }
+          if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
           pen.fillStyle = dust; pen.fillRect(x - s / 2, y - s / 2, s, s);
         } else quiet.push(x, y, s);
       } else {
         const hi = this.dotColour[i];
         if (!this.softOff && this.glow > 0 && mine && (hi === 2 || hi === 3) && this.s[i] > 3.85 && this.halo[hi]) {
           const z = 46 + 22 * this.glow, ha = Math.min(1, a * 0.5 * this.glow);
-          if (Math.abs(ha - lastAlpha) > 0.004) { pen.globalAlpha = ha; lastAlpha = ha; }
+          if (ha !== lastAlpha) { pen.globalAlpha = ha; lastAlpha = ha; }
           pen.drawImage(this.halo[hi]!, x - z / 2, y - z / 2, z, z);
         }
         const ramp = hue === 3 ? stamps.greenFlow : stamps.flow;
         const own = hi === 2 ? stamps.yellow : hi === 3 ? stamps.green : stamps.ink;
         const base = baseIndex === 1 ? stamps.accent : stamps.ink;
-        if (Math.abs(a - lastAlpha) > 0.004) { pen.globalAlpha = a; lastAlpha = a; }
+        if (a !== lastAlpha) { pen.globalAlpha = a; lastAlpha = a; }
         pen.drawImage(mine ? own : tint > 0.04 ? ramp[Math.min(ramp.length - 1, Math.floor(Math.pow(tint, 0.7) * ramp.length))]! : base, x - s / 2, y - s / 2, s, s);
       }
       drawn++; if (!leaving && a < st.faintest) st.faintest = a;
@@ -683,9 +727,10 @@ export class NoeviaDots {
       else { let sx = 0, sy = 0; for (const i of k.crew) { sx += this.x[i]; sy += this.y[i]; } clear.push([sx / k.crew.length, sy / k.crew.length, planet ? 16 : ROOM]); }
     }
     if (!stamps) return;
-    const canSplit = planet && !hasWaves && !hasGoing && !this.finger && !this.taskList.length && !this.waits && !sheet && !this.star && this.hurry <= 0 && this.fade >= 1 && this.ensureDustLayer();
+    const canSplit = planet && !hasWaves && !hasGoing && !this.finger && !this.taskList.length && !this.waits && !sheet && !this.star && this.hurry <= 0 && this.fade >= 1 && this.ensureDustLayer() && this.ensurePlanetLayer();
     let drawn = 0;
-    if (canSplit && this.dustPen && this.dustCanvas) {
+    if (canSplit && this.dustPen && this.dustCanvas && this.planetPen && this.planetCanvas) {
+      this.ensureDotSprites();
       if (this.dustDirty || !this.dustShown || Math.abs(this.sky - this.dustSky) >= 0.2) {
         this.dustPen.setTransform(d, 0, 0, d, 0, 0);
         this.dustPen.clearRect(0, 0, this.W, this.H);
@@ -694,24 +739,70 @@ export class NoeviaDots {
         this.dustDirty = false;
         this.dustShown = true;
       }
-      pen.setTransform(d, 0, 0, d, 0, 0);
-      if (this.dirtyRect) pen.clearRect(this.dirtyRect[0], this.dirtyRect[1], this.dirtyRect[2], this.dirtyRect[3]);
-      else pen.clearRect(0, 0, this.W, this.H);
-      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-      for (let i = 0; i < PICTURE; i++) {
-        const x = this.x[i], y = this.y[i], pad = this.s[i] + 4;
-        if (x - pad < x0) x0 = x - pad;
-        if (x + pad > x1) x1 = x + pad;
-        if (y - pad < y0) y0 = y - pad;
-        if (y + pad > y1) y1 = y + pad;
+      if (!this.planetShown) {
+        pen.setTransform(1, 0, 0, 1, 0, 0);
+        pen.clearRect(0, 0, this.back.width, this.back.height);
+        this.dirtyRect = null;
       }
-      this.dirtyRect = [Math.max(0, Math.floor(x0)), Math.max(0, Math.floor(y0)), Math.min(this.W, Math.ceil(x1)) - Math.max(0, Math.floor(x0)), Math.min(this.H, Math.ceil(y1)) - Math.max(0, Math.floor(y0))];
-      drawn = this.drawDotSlice(pen, 0, PICTURE, cover, hasLens, false, false, false, false) + this.dustCount;
+      const pw = Math.min(this.W, Math.ceil(this.R * 2.9 + 24)), ph = Math.min(this.H, Math.ceil(this.R * 2.4 + 24));
+      const px = clamp(Math.floor(this.cx - pw / 2), 0, Math.max(0, this.W - pw));
+      const py = clamp(Math.floor(this.cy - ph / 2), 0, Math.max(0, this.H - ph));
+      const rw = Math.round(pw * d), rh = Math.round(ph * d);
+      if (!this.planetBox || this.planetBox[0] !== px || this.planetBox[1] !== py || this.planetBox[2] !== rw || this.planetBox[3] !== rh) {
+        this.planetCanvas.width = rw; this.planetCanvas.height = rh;
+        this.planetCanvas.style.width = `${pw}px`; this.planetCanvas.style.height = `${ph}px`;
+        this.planetCanvas.style.left = `${px}px`; this.planetCanvas.style.top = `${py}px`;
+        this.planetBox = [px, py, rw, rh];
+      }
+      const pp = this.planetPen;
+      pp.setTransform(1, 0, 0, 1, 0, 0);
+      pp.clearRect(0, 0, rw, rh);
+      const sp0 = this.dotSprites[0]!, sp1 = this.dotSprites[1]!, quiet = this.quietBuf; quiet.length = 0;
+      const { dust } = this, hasL = hasLens, maxW = this.W - 2, maxH = this.H - 2;
+      const { lensMinX, lensMaxX, lensMinY, lensMaxY } = this;
+      let lastAlpha = -1;
+      for (let i = 0; i < PICTURE; i++) {
+        let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i];
+        if (y > cover - 26) { const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1; a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z; }
+        x = clamp(x, 2, maxW); y = clamp(y, 2, maxH); a = Math.max(MOTION.dim, Math.min(1, a));
+        const m = hasL && x > lensMinX && x < lensMaxX && y > lensMinY && y < lensMaxY ? this.lens.find((b) => x > b.x + 5 && x < b.x + b.w - 5 && y > b.y + 5 && y < b.y + b.h - 5) : null;
+        if (m) {
+          const baseIndex = this.picColour[i] === 1 ? 1 : 0, frostStamp = this.frost[baseIndex];
+          if (frostStamp) {
+            const z = (m.thick ? 20 : 9) * d, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
+            if (ma !== lastAlpha) { pp.globalAlpha = ma; lastAlpha = ma; }
+            pp.drawImage(frostStamp, (x - px) * d - z / 2, (y - py) * d - z / 2, z, z);
+            drawn++; if (a < st.faintest) st.faintest = a; continue;
+          }
+        }
+        if (words.behind(x, y)) {
+          if (dust === null) continue;
+          quiet.push((x - px) * d, (y - py) * d, Math.min(s, 1.75) * d);
+        } else {
+          const sz = Math.max(1, Math.min(18, Math.round(s * d)));
+          const spr = (this.picColour[i] === 1 ? sp1 : sp0)[sz - 1]!;
+          if (a !== lastAlpha) { pp.globalAlpha = a; lastAlpha = a; }
+          pp.drawImage(spr, Math.round((x - px) * d - sz / 2), Math.round((y - py) * d - sz / 2));
+        }
+        drawn++; if (a < st.faintest) st.faintest = a;
+      }
+      if (quiet.length && dust !== null) {
+        pp.globalAlpha = MOTION.dim; pp.fillStyle = dust; pp.beginPath();
+        for (let i = 0; i < quiet.length; i += 3) { const qz = quiet[i + 2] * 0.89; pp.rect(quiet[i] - qz / 2, quiet[i + 1] - qz / 2, qz, qz); }
+        pp.fill();
+      }
+      this.planetShown = true;
+      drawn += this.dustCount;
     } else {
       if (this.dustShown && this.dustPen && this.dustCanvas) {
         this.dustPen.setTransform(1, 0, 0, 1, 0, 0);
         this.dustPen.clearRect(0, 0, this.dustCanvas.width, this.dustCanvas.height);
         this.dustShown = false;
+      }
+      if (this.planetShown && this.planetPen && this.planetCanvas) {
+        this.planetPen.setTransform(1, 0, 0, 1, 0, 0);
+        this.planetPen.clearRect(0, 0, this.planetCanvas.width, this.planetCanvas.height);
+        this.planetShown = false;
       }
       this.dirtyRect = null;
       pen.setTransform(d, 0, 0, d, 0, 0); pen.clearRect(0, 0, this.W, this.H);
