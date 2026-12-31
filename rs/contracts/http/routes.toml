@@ -488,6 +488,17 @@ owner = "rust"
 path = "/api/chat-framing/suggest"
 owner = "rust"
 
+# Part 8 task offer signal (default OFF behind NOEVIA_TASK_OFFER=1 + NOEVIA_TRY_NEW_ACCOUNTS):
+# every method of exactly this path is handled by task_offer_routes.rs (404 when off, 405 for non-POST).
+[[route]]
+path = "/api/chat/task-offer"
+owner = "rust"
+
+# Part 7 server side: opt-in block/outline drawing endpoint (NOEVIA_DRAW_BLOCKS=1 + try_new).
+[[route]]
+path = "/api/draw/blocks"
+owner = "rust"
+
 # Chat framing admin settings (core routes/chat-framing.cjs, the admin half): Node's unless
 # NOEVIA_RUST_FRAMING_SETTINGS=1, when the front answers GET and PUT of exactly this path
 # (bins/noevia-server framing_settings_routes.rs). The row stays owner = "node" because the front

@@ -17,6 +17,7 @@
 //!   nothing for her. A page that comes back asks `status` and then `history`; the app keeps no copy to hand out.
 
 pub mod door;
+pub mod door_check;
 pub mod hear;
 mod key;
 pub mod made;
@@ -901,6 +902,7 @@ async fn status(
         signins,
         own,
         own_has: _,
+        screen_open: _,
         made_all,
     } = only(door::once(settings, Ask::new("status", fields)).await?)?
     else {
