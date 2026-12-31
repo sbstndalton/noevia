@@ -56,8 +56,8 @@
 .nxtf-file-act {
   display: inline-grid;
   place-items: center;
-  min-width: 32px;
-  min-height: 32px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 0;
   border: 0;
   border-radius: 999px;

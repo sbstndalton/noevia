@@ -241,20 +241,23 @@ async function runSlowCpuMeasure(browser) {
       if (!data) return { ok: false, createMs: Math.round(createMs), maxMoveMs: -1, points: 0 };
       const pic = mod.pictureFromBlocksData(data);
       const o = { u: 0, v: 0, a: 0, s: 0 };
-      let maxMoveMs = 0;
-      for (let f = 0; f < 10; f += 1) {
+      const frameTimes = [];
+      for (let f = 0; f < 65; f += 1) {
         const tf = performance.now();
         if (pic.move) {
-          for (let i = 0; i < data.pl.length; i += 1) pic.move(i, f * 0.25, o);
+          for (let i = 0; i < data.pl.length; i += 1) pic.move(i, f * 0.05, o);
         }
         const dt = performance.now() - tf;
-        if (dt > maxMoveMs) maxMoveMs = dt;
+        if (f >= 5) frameTimes.push(dt);
       }
-      return { ok: true, createMs: Math.round(createMs), maxMoveMs: Math.round(maxMoveMs * 10) / 10, points: data.pl.length };
+      frameTimes.sort((a, b) => a - b);
+      const medianMoveMs = Math.round(frameTimes[Math.floor(frameTimes.length / 2)] * 100) / 100;
+      const maxMoveMs = Math.round(frameTimes[frameTimes.length - 1] * 100) / 100;
+      return { ok: true, createMs: Math.round(createMs), medianMoveMs, maxMoveMs, frames: frameTimes.length, points: data.pl.length };
     });
-    console.log(`BENCH 4x-cpu real-24-blocks: create=${res.createMs}ms maxMove=${res.maxMoveMs}ms points=${res.points}`);
+    console.log(`BENCH 4x-cpu real-24-blocks: create=${res.createMs}ms medianMove=${res.medianMoveMs}ms maxMove=${res.maxMoveMs}ms frames=${res.frames} points=${res.points}`);
     check(res.ok && res.points > 0, '4x CPU real 24-block picture computed', res);
-    check(res.maxMoveMs >= 0 && res.maxMoveMs < 50, '4x CPU real 24-block move frame < 50ms', res);
+    check(res.medianMoveMs < 8 && res.maxMoveMs < 25, '4x CPU real 24-block move median < 8ms and max < 25ms', res);
   } finally {
     await ctx.close().catch(() => {});
     await new Promise((resolve) => srv.close(resolve));

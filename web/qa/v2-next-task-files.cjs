@@ -164,13 +164,13 @@ async function run() {
         { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Shelf notes') },
         { name: 'lemon.png', mimeType: 'image/png', buffer: TINYPNG },
       ]);
-      await page.locator('[data-task-file="ready"]').first().waitFor({ timeout: 10000 });
-      await wait(250);
+      await page.waitForFunction(() => document.querySelectorAll('[data-task-file="ready"]').length === 2, { timeout: 10000 });
+      await wait(150);
       check((await page.locator('[data-task-file]').count()) === 2, `${s.name}: 2 waiting file chips shown`);
 
-      // Measure touch targets on +, Talk, and Send (plus file chip overflow).
+      // Measure touch targets on +, Talk, Send, and chip remove buttons (plus overflow).
       const geom = await page.evaluate(() => {
-        const btns = [...document.querySelectorAll('[data-task-plus], [data-task-speak], [data-task-send]')].filter((b) => b.getClientRects().length);
+        const btns = [...document.querySelectorAll('[data-task-plus], [data-task-speak], [data-task-send], [data-task-file-remove]')].filter((b) => b.getClientRects().length);
         const small = btns.map((b) => {
           const r = b.getBoundingClientRect();
           return { label: b.getAttribute('aria-label') || b.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height) };
@@ -205,7 +205,10 @@ async function run() {
         await page.locator('[data-task-hear-bar]').waitFor({ timeout: 8000 });
         await wait(250);
         await page.locator('[data-task-speak="listening"]').click();
-        await page.waitForTimeout(400);
+        await page.waitForFunction(() => {
+          const el = document.querySelector('[data-task-box] textarea');
+          return el && el.value.includes('Check the garden hose');
+        }, { timeout: 8000 });
         const val = await page.locator('[data-task-box] textarea').inputValue();
         check(val.includes('Check the garden hose'), `${s.name}: voice words land in box`, val);
         check(taskPosts.length === postsBefore, `${s.name}: voice does not auto-send`, `${taskPosts.length}`);
