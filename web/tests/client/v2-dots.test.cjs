@@ -280,8 +280,8 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
   assert.match(chat, /const NovieDots = lazy\(\(\) => import\('\.\/NovieDots'\)/); assert.match(chat, /\{moving && at === 'open' && <OnlyForTheEye><Suspense fallback=\{null\}><NovieDots /);
   const files = (dir) => fs.readdirSync(path.join(V2, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : /\.tsx?$/.test(e.name) ? [path.join(dir, e.name)] : []));
   const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust|words)|moving-background'|\/NovieDots')/.test(read(f))).sort();
-  assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('next', 'Sky.tsx'), path.join('next', 'SkyBehind.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
-  assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
+  assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('next', 'Sky.tsx'), path.join('next', 'SkyBehind.tsx'), path.join('next', 'alive', 'keep-page.ts'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
+  assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat + read('next/alive/keep-page.ts'), /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
   assert.match(read('lib/moving-background.ts'), /isNext\(\) \? readPref<unknown>\(NEXT_KEY, true\) : readPref<unknown>\(KEY, false\)\) === true/);
 });
 
