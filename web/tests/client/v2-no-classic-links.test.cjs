@@ -63,7 +63,11 @@ test('Classic only names the in-app mode, never the retired screen', () => {
   assert.deepEqual(hits, []);
 });
 
-test('the only href="/" in v2 are the Open Noevia button of the device approval page and the next front end\'s way back to today\'s', () => {
+test('the only href="/" in v2 is the Open Noevia button of the device approval page, and the next front end\'s way back to today\'s delegates through todayFrontUrl', () => {
   const hits = files.filter((f) => /href=["'{`]+\/["'}`]/.test(f.text)).map((f) => f.rel);
-  assert.deepEqual(hits.sort(), ['next/side/SidePlaces.tsx', 'shell/DeviceApprovalPage.tsx']);
+  assert.deepEqual(hits.sort(), ['shell/DeviceApprovalPage.tsx']);
+  const sidePlaces = files.find((f) => f.rel === 'next/side/SidePlaces.tsx');
+  assert.ok(sidePlaces, 'next/side/SidePlaces.tsx must exist');
+  assert.match(sidePlaces.text, /const todayHref = todayFrontUrl\(/);
+  assert.match(sidePlaces.text, /href=\{todayHref\}[\s\S]*?data-next-line="today"/);
 });

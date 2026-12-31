@@ -8,6 +8,7 @@
 @media (hover: hover) and (pointer: fine) { .nt-log-button:not([aria-disabled]):hover { background: var(--hover); color: var(--text) } }
 .nt-log-button > span { position: absolute; top: 3px; inset-inline-end: 1px; min-width: 1.545em; padding-inline: 4px; border-radius: var(--radius-full); background: var(--accent); color: var(--accent-fg); --fs-count: min(.6875rem, 14px); font-size: var(--fs-count); font-weight: 700; line-height: 1.545; text-align: center; font-variant-numeric: tabular-nums }
 .phone-page .top[data-mobile]:has(.nt-log-button) > [data-menu-button] + .title:has(.nt-bar) { padding-inline-end: 0 }
+.phone-page .top[data-mobile]:has(> .nt-talks-open):has(> .nt-log-button) > [data-menu-button] + .title:has(.nt-bar) { padding-inline-start: var(--tap); padding-inline-end: 0 }
 .nt { position: relative; --nt-head: 0px }
 header.nt-bar { position: relative }
 header.nt-bar > .nt-log-button { position: absolute; top: var(--sp-3); inset-inline-end: var(--sp-4) }

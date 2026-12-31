@@ -60,7 +60,7 @@ async function startStub(env) {
   throw new Error('stub server did not start');
 }
 
-const STUB_404_OK = new Set(['/version.json', '/api/inference/queue', '/api/model-library', '/api/auth/devices']);
+const STUB_404_OK = new Set(['/version.json', '/api/inference/queue', '/api/model-library', '/api/auth/devices', '/api/admin/quota-hub', '/api/code/harnesses']);
 
 async function createAuthedContext(browser, base, { width, height, phone, scheme, locale }) {
   const ctx = await browser.newContext({
