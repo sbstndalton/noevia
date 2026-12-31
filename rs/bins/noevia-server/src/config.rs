@@ -280,6 +280,8 @@ pub struct Config {
     pub mail_connect: Option<crate::mail_connect::Settings>,
     /// `NOEVIA_LIVE_STATUS=1`: a running answer's newest state goes with `POST /api/chat/running` (live_state.rs).
     pub live_status: bool,
+    /// `NOEVIA_DRAW_BLOCKS=1`: enables `POST /api/draw/blocks` for `try_new` accounts (draw_blocks.rs). Default off.
+    pub draw_blocks: bool,
     /// `NOEVIA_PROVIDER_STATUS_INTERVAL_SECS` (default 60, min 15): background provider status poll interval.
     pub provider_status_interval_secs: u64,
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
@@ -1434,6 +1436,8 @@ impl Config {
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
+        let draw_blocks =
+            crate::draw_blocks::parse_switch(get(crate::draw_blocks::SWITCH).as_deref())?;
         if ai_slots && !ai_providers {
             return Err(format!("{AI_SLOTS}=1 requires {AI_PROVIDERS}=1"));
         }
@@ -1500,6 +1504,7 @@ impl Config {
             fork_door,
             mail_connect,
             live_status,
+            draw_blocks,
             provider_status_interval_secs,
             chat_executor,
             chat_prepare,

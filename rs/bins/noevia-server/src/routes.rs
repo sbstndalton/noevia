@@ -164,6 +164,8 @@ pub enum Native {
     ToolboxPicker,
     /// Every method of exactly /api/chat-framing/suggest (chat port S4): chat_framing_suggest.rs.
     ChatFramingSuggest,
+    /// Every method of exactly /api/draw/blocks (Part 7 server side): draw_blocks_routes.rs.
+    DrawBlocks,
     /// POST exactly /api/chat (chat port S5): chat_turn.rs, the relay to Core's turn.
     ChatTurn,
 }
@@ -638,6 +640,7 @@ pub fn native_for(route: &Route) -> Option<Native> {
         }
         "/api/toolboxes" if auth => return Some(Native::ToolboxPicker),
         crate::chat_framing_suggest::PATH if auth => return Some(Native::ChatFramingSuggest),
+        crate::draw_blocks::PATH if auth => return Some(Native::DrawBlocks),
         crate::chat_turn::PATH if auth => return Some(Native::ChatTurn),
         TOOLBOXES_PERMITTED if auth => return Some(Native::ToolboxesPermitted),
         "/api/instance"
@@ -785,6 +788,7 @@ pub fn dispatch_under(method: &str, path: &str, switches: Switches) -> Option<Na
     if (route.path == "/api/chat-framing/preferences"
         || route.path == server_account::memory_settings::PATH
         || route.path == crate::chat_framing_suggest::PATH
+        || route.path == crate::draw_blocks::PATH
         || route.path == crate::chat_turn::PATH
         || route.path == server_account::vault_mirror::PATH
         || route.path == crate::model_manager_scan::PATH

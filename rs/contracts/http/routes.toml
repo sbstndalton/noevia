@@ -488,6 +488,11 @@ owner = "rust"
 path = "/api/chat-framing/suggest"
 owner = "rust"
 
+# Part 7 server side: opt-in block/outline drawing endpoint (NOEVIA_DRAW_BLOCKS=1 + try_new).
+[[route]]
+path = "/api/draw/blocks"
+owner = "rust"
+
 # Chat framing admin settings (core routes/chat-framing.cjs, the admin half): Node's unless
 # NOEVIA_RUST_FRAMING_SETTINGS=1, when the front answers GET and PUT of exactly this path
 # (bins/noevia-server framing_settings_routes.rs). The row stays owner = "node" because the front

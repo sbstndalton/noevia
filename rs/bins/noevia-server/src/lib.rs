@@ -103,6 +103,8 @@ pub mod diary_place;
 pub mod diary_routes;
 pub mod diary_tag_suggest;
 pub mod document_workers;
+pub mod draw_blocks;
+pub mod draw_blocks_routes;
 pub mod edit_target_native;
 pub mod embedding_admin_routes;
 pub mod embedding_background;
@@ -1934,6 +1936,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                     | routes::Native::ToolboxesPermitted
                     | routes::Native::ToolApprovals
                     | routes::Native::ChatFramingSuggest
+                    | routes::Native::DrawBlocks
                     | routes::Native::ChatTurn
             )
         ) {
@@ -2085,6 +2088,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             | routes::Native::ToolboxesPermitted
             | routes::Native::ToolApprovals
             | routes::Native::ChatFramingSuggest
+            | routes::Native::DrawBlocks
             | routes::Native::ChatTurn,
         )
         | Some(routes::Native::Constitution)
@@ -2414,6 +2418,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             chat_framing_suggest::serve(&app, req, p).await
+        }
+        Some(routes::Native::DrawBlocks) => {
+            let Some(p) = whatwg else {
+                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
+            };
+            draw_blocks_routes::serve(&app, req, p).await
         }
         Some(routes::Native::ChatTurn) => {
             let Some(p) = whatwg else {
