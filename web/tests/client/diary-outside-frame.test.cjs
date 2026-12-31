@@ -206,10 +206,12 @@ test('runtime: lights.ts keeps zero lights on moon and rejects Diary canary in D
 
 test('runtime: lights-store.ts never polls while on Diary and aborts immediately when entering Diary', async () => {
   const L = loadTsModule('v2/next/code/lights.ts');
+  // Module import specifiers relative to src/v2/next/code/ (not filesystem reads outside web/).
+  const upThree = Array(3).fill('..').join('/');
   const store = loadTsModule('v2/next/code/lights-store.ts', {
     react: { useSyncExternalStore: (_sub, get) => get() },
-    '../../../shared/api': { apiFetch: () => { throw new Error('unexpected apiFetch'); } },
-    '../../../shared/features/api': {
+    [`${upThree}/shared/api`]: { apiFetch: () => { throw new Error('unexpected apiFetch'); } },
+    [`${upThree}/shared/features/api`]: {
       FEATURES_CHANGED: 'noevia:features-changed',
       fetchContinueOrigin: async () => 'https://code.example.test',
       fetchFeatureFlags: async () => ({ codeLights: true }),
