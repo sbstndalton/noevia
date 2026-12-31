@@ -56,15 +56,21 @@ function contrast(fg, bg) {
 async function stub() {
   const port = takePort();
   const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(port)], {
-    env: { ...process.env, QA_DIST: DIST, QA_NOVIE_TAB: '1', QA_TRY_NEW: '1', QA_NEXT: '1' },
-    stdio: 'ignore',
+    env: { ...process.env, QA_DIST: DIST, QA_TRY_NEW: '1', QA_NEXT: '1' },
+    stdio: ['ignore', 'ignore', 'pipe'],
   });
-  const base = `http://localhost:${port}`;
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr = (stderr + chunk).slice(-4096); });
+  let startupError;
+  child.once('error', (err) => { startupError = err; });
+  const base = `http://127.0.0.1:${port}`;
   for (let i = 0; i < 300; i += 1) {
-    try { if ((await fetch(`${base}/api/ready`)).status < 500) return { child, base }; } catch { /* wait */ }
+    if (startupError || child.exitCode !== null || child.signalCode !== null) break;
+    try { if ((await fetch(`${base}/api/ready`, { signal: AbortSignal.timeout(1000) })).status < 500) return { child, base }; } catch { /* wait */ }
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error('stub server did not start');
+  child.kill();
+  throw new Error(`stub server did not start: ${startupError?.message || stderr.trim() || child.signalCode || child.exitCode || 'timeout'}`);
 }
 
 async function waitPaint(page) {
@@ -182,10 +188,11 @@ async function measureSurface(page, expectLight) {
 (async () => {
   fs.mkdirSync(OUT, { recursive: true });
   const { child, base } = await stub();
-  const browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH });
+  let browser;
   const report = [];
   const failures = [];
   try {
+    browser = await chromium.launch({ executablePath: process.env.QA_CHROME_PATH });
     for (const p of PROFILES) {
       const ctx = await browser.newContext({
         viewport: { width: 1280, height: 800 },
@@ -318,7 +325,7 @@ async function measureSurface(page, expectLight) {
       console.log(`PASS: ${report.length} profiles verified cleanly (report in ${OUT})`);
     }
   } finally {
-    await browser.close();
     child.kill();
+    await browser?.close();
   }
 })();

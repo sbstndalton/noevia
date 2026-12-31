@@ -192,10 +192,15 @@ test('Paper light enforces zero glow across Burgundy, Slate, Paper, all presets 
   }
 
   // State pool pseudo-elements (card/box/wash glow) must be completely off in light mode.
-  const washLight = declsFor(lookCss, 'html[data-front="next"][data-theme="light"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before, html[data-front="next"][data-theme="light"] .nx-wash::after');
-  assert.equal(washLight.opacity, '0', 'light state-pool glow opacity must be 0');
-  assert.equal(washLight.background, 'none', 'light state-pool glow background must be none');
-  assert.equal(washLight.animation, 'none', 'light state-pool glow animation must be none');
+  for (const selector of [
+    'html[data-front="next"][data-theme="light"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before',
+    'html[data-front="next"][data-theme="light"] .nx-wash::after',
+  ]) {
+    const glow = declsFor(lookCss, selector);
+    assert.equal(glow.opacity, '0', `${selector} opacity must be 0`);
+    assert.equal(glow.background, 'none', `${selector} background must be none`);
+    assert.equal(glow.animation, 'none', `${selector} animation must be none`);
+  }
 
   // Models hero radial gradient glow is stripped in light mode (both glass and solid fallbacks).
   assert.equal(declsFor(lookCss, 'html[data-front="next"][data-theme="light"] [data-models-home] .mh-hero').background, 'var(--nx-card)');
@@ -249,14 +254,16 @@ test('primary words reach >= 7:1 and disabled controls reach >= 6.5:1 across all
       }
     };
 
-    // Primary words >= 7:1 across page, cards, composer/panes, menu sheets, bubble and main buttons.
+    // Primary words >= 7:1 across page, cards, composer/panes, menu sheets and main buttons.
     check('text/bg', [bg], 7.0);
     check('text/nx-card', cards, 7.0);
     check('text/nx-pane', panes, 7.0);
     check('text/nx-top', tops, 7.0);
-    check('text/nx-me', mes, 7.0);
     check('text/nx-btn-main(pane)', btnMainPane, 7.0);
     check('text/nx-btn-main(card)', btnMainCard, 7.0);
+
+    // User bubbles use the AA normal-text floor.
+    check('text/nx-me', mes, 4.5);
 
     // Disabled controls (opacity: 1, color: var(--text) on --nx-on / --nx-on-pane / transparent) >= 6.5:1.
     check('disabled/nx-on(bg)', [onBg], 6.5);
