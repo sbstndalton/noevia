@@ -512,7 +512,7 @@ export class NoeviaDots {
     if (calm && this.last && gap < 1000 / targetFps - quietFpsTol) { this.raf = requestAnimationFrame(this.frame); return; }
     this.last = now;
     const dt = Math.min(0.1, gap / 1000); this.hurry -= dt;
-    if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; this.pace(gap); }
+    if (active) { this.clock += this.gentle ? dt * MOTION.gentle : dt; if (quietTurn) this.span = this.shown = 0; else this.pace(gap); }
     else if (this.concept && live && !idle && !this.skySlow) { this.pace(gap); }
     this.words.look();
     if (works) this.stir(); else if (idle) this.idleLeft = Math.max(0, this.idleLeft - Math.min(1, gap / 1000)); else if (live) this.drift -= dt;
@@ -733,7 +733,7 @@ export class NoeviaDots {
         let x = this.x[i], y = this.y[i], a = this.a[i], s = this.s[i];
         if (y > cover - 26) { const z = clamp((y - cover + 26) / 70, 0, 1), part = (i * 0.618034) % 1; a *= part > MOTION.fewer * z ? 1 - MOTION.under * z : 1 - z; }
         x = clamp(x, 2, maxW); y = clamp(y, 2, maxH); a = Math.max(MOTION.dim, Math.min(1, a));
-        const dx = x * d, dy = y * d, pad = (s + 4) * d;
+        const dx = x * d, dy = y * d, pad = Math.max(s + 4, 12) * d;
         if (dx - pad < x0) x0 = dx - pad;
         if (dx + pad > x1) x1 = dx + pad;
         if (dy - pad < y0) y0 = dy - pad;
