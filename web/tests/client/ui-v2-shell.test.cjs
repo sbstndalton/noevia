@@ -66,6 +66,8 @@ test('exactly three elevation steps, and blur only in the one glass recipe and o
     '& .nx-side[data-next-side]',
     // Floating composer panel the /next model-chat talk runs beneath (same --nx-filter-pane recipe as .nx-box).
     '& [data-next-chat] .nxr-composer > .composer',
+    // Floating model picker and "+" tool menus in /next Chat (same --nx-filter-top recipe as .nx-menu-panel / .nx-tray).
+    '& :is([data-model-picker], [data-next-plus-pop])',
     'html[data-front="next"] [data-slot="dialog-content"][data-settings-modal]',
     'html[data-front="next"] [data-shell="phone"] main:has([data-settings-page])']);
   // A sign of the next front end's bar is a little soft while it turns: its own picture, not what lies behind it. Those two keyframes and no others.

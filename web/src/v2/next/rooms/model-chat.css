@@ -412,8 +412,10 @@ html[data-front="next"] [data-next-chat] .nv-approval [data-approval-call] {
   box-shadow: var(--nx-edge);
 }
 html[data-front="next"]:root [data-next-chat] .nv-approval [data-slot="button"] {
+  max-width: 100%;
   min-height: var(--tap);
-  padding: 0 14px;
+  height: auto;
+  padding: 8px 14px;
   border: 0;
   border-radius: var(--nx-radius-box-chip);
   background: var(--nx-on-pane);
@@ -421,6 +423,8 @@ html[data-front="next"]:root [data-next-chat] .nv-approval [data-slot="button"] 
   color: var(--text);
   font-size: 0.9375rem;
   font-weight: 500;
+  white-space: normal;
+  text-align: start;
 }
 html[data-front="next"]:root [data-next-chat] .nv-approval [data-allow-around]:first-child [data-slot="button"] {
   background: var(--nx-btn-main);
