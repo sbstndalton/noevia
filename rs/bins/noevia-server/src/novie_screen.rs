@@ -11,8 +11,8 @@
 //!   wherever an unknown address goes, so there is nothing to tell apart.
 //! - Asked again while the view is open ([`Settings::recheck`]), an hour at most, three views at most.
 //! - Off unless `NOEVIA_NOVIE_SCREEN=1`. On but incomplete, the server refuses to start and names the setting.
-//! - The password is read from its file for each sign-in and wiped right after. Log lines carry a fixed word and the
-//!   seconds, never an address, a name or anything of the picture.
+//! - The password is read from its file for each sign-in and wiped right after. No log line, time, or count is kept or
+//!   printed.
 
 use crate::{egress, identity, novie_hand, reply, workspace_proxy, App};
 use axum::body::Body;
@@ -23,7 +23,7 @@ use server_auth::{Credential, Creds, Role};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
@@ -62,6 +62,8 @@ pub struct Settings {
     recheck: Duration,
     viewers: Arc<Semaphore>,
     pub(crate) hand: Option<Hand>,
+    /// Signals all open screen and hand lines immediately whenever any poll sees the door close.
+    closed: tokio::sync::broadcast::Sender<()>,
 }
 
 /// Where the hand listens. Its certificate is the screen's.
@@ -129,6 +131,7 @@ impl Settings {
             password_file,
             recheck,
             viewers: Arc::new(Semaphore::new(VIEWERS)),
+            closed: tokio::sync::broadcast::channel(16).0,
         }))
     }
 
@@ -251,18 +254,14 @@ pub fn serve(app: &Arc<App>, asks: Asks, creds: Creds, mut req: Request<Body>) -
     egress::spawn_in_context(async move {
         let Ok(page) = page.await else { return };
         let page = screen_view::page_socket(hyper_util::rt::TokioIo::new(page)).await;
-        let since = Instant::now();
-        let name = match asks {
-            Asks::Watch => "novie-screen",
-            Asks::Hand => "novie-hand",
-        };
-        eprintln!("[{name}] opened");
-        let word = match asks {
-            Asks::Watch => watch(&app, &creds, page).await.word(),
-            Asks::Hand => novie_hand::carry(&app, &creds, page).await,
-        };
-        let seconds = since.elapsed().as_secs();
-        eprintln!("[{name}] closed reason={word} seconds={seconds}");
+        match asks {
+            Asks::Watch => {
+                let _ = watch(&app, &creds, page).await;
+            }
+            Asks::Hand => {
+                let _ = novie_hand::carry(&app, &creds, page).await;
+            }
+        }
     });
     let mut out = Response::new(Body::empty());
     *out.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
@@ -276,6 +275,41 @@ pub fn serve(app: &Arc<App>, asks: Asks, creds: Creds, mut req: Request<Body>) -
 
 pub(crate) type Page = screen_view::PageSocket<hyper_util::rt::TokioIo<hyper::upgrade::Upgraded>>;
 
+/// Whether the door says the screen may be shown right now. Missing door settings or any failure is `false`.
+pub(crate) async fn door_allows(app: &App) -> bool {
+    let Some(tab) = app.config.novie_tab.as_ref() else {
+        return false;
+    };
+    let ok = crate::novie_tab::door_check::screen_open(tab, crate::novie_tab::door_check::LATE_AFTER).await;
+    if !ok {
+        if let Some(screen) = app.config.novie_screen.as_ref() {
+            let _ = screen.closed.send(());
+        }
+    }
+    ok
+}
+
+/// Completes as soon as the door stops saying the screen may be shown (false, missing, late, or unreachable),
+/// or immediately when any sibling watch/hand line sees it close so watching is never shut while hand stays open.
+pub(crate) async fn until_door_closes(app: &App) {
+    let (Some(tab), Some(screen)) = (app.config.novie_tab.as_ref(), app.config.novie_screen.as_ref()) else {
+        return;
+    };
+    let mut sibling = screen.closed.subscribe();
+    let closed = screen.closed.clone();
+    tokio::select! {
+        biased;
+        _ = sibling.recv() => {}
+        () = crate::novie_tab::door_check::until_closed(
+            crate::novie_tab::door_check::POLL_EVERY,
+            crate::novie_tab::door_check::LATE_AFTER,
+            |wait| crate::novie_tab::door_check::screen_open(tab, wait),
+        ) => {
+            let _ = closed.send(());
+        }
+    }
+}
+
 async fn watch(app: &Arc<App>, creds: &Creds, page: Page) -> Why {
     let Some(settings) = app.config.novie_screen.as_ref() else {
         return Why::Ended;
@@ -284,20 +318,34 @@ async fn watch(app: &Arc<App>, creds: &Creds, page: Page) -> Why {
         screen_view::turn_away(page, Why::TooMany).await;
         return Why::TooMany;
     };
-    let screen = match timeout(SIGN_IN, sign_in(settings)).await {
-        Ok(Ok(screen)) => screen,
-        Ok(Err(why)) => {
-            screen_view::turn_away(page, why).await;
-            return why;
+    if !door_allows(app).await {
+        screen_view::turn_away(page, Why::ScreenClosed).await;
+        return Why::ScreenClosed;
+    }
+    let screen = tokio::select! {
+        biased;
+        () = until_door_closes(app) => {
+            screen_view::turn_away(page, Why::ScreenClosed).await;
+            return Why::ScreenClosed;
         }
-        Err(_) => {
-            screen_view::turn_away(page, Why::Unreachable).await;
-            return Why::Unreachable;
+        got = timeout(SIGN_IN, sign_in(settings)) => match got {
+            Ok(Ok(screen)) => screen,
+            Ok(Err(why)) => {
+                screen_view::turn_away(page, why).await;
+                return why;
+            }
+            Err(_) => {
+                screen_view::turn_away(page, Why::Unreachable).await;
+                return Why::Unreachable;
+            }
         }
     };
     let until_over = async {
-        settings.until_over(app, creds).await;
-        Why::Ended
+        tokio::select! {
+            biased;
+            () = until_door_closes(app) => Why::ScreenClosed,
+            () = settings.until_over(app, creds) => Why::Ended,
+        }
     };
     screen_view::show(screen, page, Pace::default(), until_over).await
 }
@@ -325,6 +373,19 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn screen_and_hand_sources_contain_no_logging_calls() {
+        for (name, src) in [
+            ("novie_screen.rs", include_str!("novie_screen.rs")),
+            ("novie_hand.rs", include_str!("novie_hand.rs")),
+        ] {
+            let code = src.split("#[cfg(test)]").next().unwrap_or(src);
+            for forbidden in ["eprintln!", "println!", "tracing::", "log::"] {
+                assert!(!code.contains(forbidden), "found {forbidden} in {name}");
+            }
+        }
+    }
 
     fn file(dir: &Path, name: &str, text: &str, mode: u32) -> String {
         let p = dir.join(name);

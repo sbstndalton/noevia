@@ -238,6 +238,7 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.openEngineToAdd": "Öppna Modeller för att lägga till en",
   "chat.askAdminToAdd": "Be en administratör att lägga till en.",
   "chat.homePlaceholder": "Vad jobbar vi med?",
+  "chat.homePlaceholderShort": "Fråga något",
   "chat.suggestions": "Förslag",
   "chat.archived.one": "{count} äldre meddelande arkiverat",
   "chat.archived.other": "{count} äldre meddelanden arkiverade",

@@ -95,7 +95,7 @@ use tokio::sync::{oneshot, Notify, Semaphore};
 /// Every fixed route of the gate, printed at startup so that the binary keeps each one as text.
 /// The release check (`deploy/tools/check-service-binaries.sh`) looks for them in the built image,
 /// and a path used only as a match pattern can be compiled away.
-pub const ROUTES: [&str; 15] = [
+pub const ROUTES: [&str; 17] = [
     "/gate/v1",
     "/gate/v1/agent-status",
     "/gate/v1/clear-kept",
@@ -106,6 +106,8 @@ pub const ROUTES: [&str; 15] = [
     "/gate/v1/metrics",
     "/gate/v1/queue",
     "/gate/v1/scheduled-wake",
+    "/gate/v1/seats",
+    "/gate/v1/seats/events",
     "/gate/v1/state",
     "/gate/v1/status",
     "/gate/v1/user-active",
@@ -1820,9 +1822,21 @@ impl InflightGuard {
         self.reserved_slot = Some(lease);
     }
 
-    /// Stores the `id_slot` requested upstream (for `INFERENCE_GATE_LOG_CACHE_STATS`).
+    /// Stores the `id_slot` requested upstream (for `INFERENCE_GATE_LOG_CACHE_STATS` and
+    /// door-only `/gate/v1/seats` telemetry on seats 0 and 1).
     pub(crate) fn set_slot_requested(&mut self, slot: Option<usize>) {
         self.slot_requested = slot;
+        if self.affinity_lane == prefill_policy::AffinityLane::Wire {
+            return;
+        }
+        let whose = if self.is_user_priority() {
+            live::Whose::Him
+        } else {
+            live::Whose::Novie
+        };
+        if let (Some(slot), Some(live)) = (slot, self.live.as_mut()) {
+            live.set_seat(slot, whose);
+        }
     }
 
     /// Stores numeric-only cache statistics parsed from the upstream response.
