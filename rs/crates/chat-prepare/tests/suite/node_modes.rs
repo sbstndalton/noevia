@@ -140,6 +140,7 @@ fn every_recorded_turn_routes_as_node() {
             diary_project_id: &diary,
             user: spec.get("noUser") != &JValue::Bool(true),
             open_choice: !modes.get("openChoice").is_undefined_js(),
+            used_diary: false,
         };
         let calls = items(turn, "calls");
         let mut at = calls
@@ -514,6 +515,7 @@ fn the_pure_helpers() {
         diary_project_id: "qa-diary",
         user: true,
         open_choice: false,
+        used_diary: false,
     });
     assert_eq!(m.step(Reply::Start), Step::Ask(Seam::Enabled));
     assert_eq!(m.step(Reply::Done), Step::Done(Err(Halt::OutOfOrder)));
@@ -587,6 +589,7 @@ fn a_diary_space_or_chat_in_any_case_is_hard_local() {
             diary_project_id: "qa-diary",
             user: true,
             open_choice: false,
+            used_diary: false,
         };
         let mut m = Modes::new(turn);
         let cloud = JValue::obj([("providerId", s("qa-cloud")), ("smart", s("qa-smart"))]);
@@ -669,6 +672,7 @@ fn a_throwing_question_fails_closed_and_an_abort_writes_nothing() {
         diary_project_id: "qa-diary",
         user: true,
         open_choice: false,
+        used_diary: false,
     };
     let local = JValue::obj([
         ("mode", s("hybrid")),
@@ -754,6 +758,7 @@ fn hard_local_holds_for_all_diary_space_variants_and_allows_ordinary_spaces() {
             diary_project_id: "cowork-diary-extras",
             user: true,
             open_choice: false,
+            used_diary: false,
         };
         let mut m = Modes::new(turn);
         assert_eq!(m.step(Reply::Start), Step::Ask(Seam::Enabled));
@@ -860,4 +865,116 @@ fn diary_tool_helpers_use_shared_policy_leaves_normaliser_4249() {
         grounded_route_note("note".to_string(), true, Some("web_search")),
         format!("note {DIARY_GROUNDING}")
     );
+}
+
+#[test]
+fn sticky_used_diary_survives_mode_switch_resume_and_allow_cloud_flags() {
+    let provider =
+        wtf16::parse(r#"{"id":"cloud-1","baseUrl":"https://api.example.invalid/v1"}"#).unwrap();
+    let roles = wtf16::parse(r#"{"fast":"local-fast","smart":"local-smart"}"#).unwrap();
+    let empty_arr = JValue::Arr(Vec::new());
+    let chat = s("qa-chat-resumed");
+    let space = s("free");
+
+    let run_mode = |mode: &str, used_diary: bool, chat_list: JValue, history: &JValue| {
+        let settings = wtf16::parse(&format!(
+            r#"{{"mode":"{mode}","whenSensitive":"ask","cloud":{{"providerId":"cloud-1","smart":"cloud-smart","fast":"cloud-fast"}}}}"#
+        ))
+        .unwrap();
+        let turn = ModesTurn {
+            wants_auto: true,
+            project: &JValue::Null,
+            list_project: false,
+            chat_id: &chat,
+            space_id: &space,
+            message: "Follow-up after resuming",
+            attachments: Some(&[]),
+            history,
+            compact_only: false,
+            default_provider_id: "default",
+            diary_project_id: "cowork-diary-extras",
+            user: true,
+            open_choice: false,
+            used_diary,
+        };
+        let mut m = Modes::new(turn);
+        let mut reply = Reply::Start;
+        let mut logged_flag: Option<String> = None;
+        for _ in 0..40 {
+            let step = m.step(reply);
+            reply = match step {
+                Step::Ask(Seam::Enabled) => Reply::Value(Ok(JValue::Bool(true))),
+                Step::Ask(Seam::Settings) => Reply::Value(Ok(settings.clone())),
+                Step::Ask(Seam::ChatList(_)) => Reply::Value(Ok(chat_list.clone())),
+                Step::Ask(Seam::Provider(_)) => Reply::Value(Ok(provider.clone())),
+                Step::Ask(Seam::AutoRoles) => Reply::Value(Ok(roles.clone())),
+                Step::Ask(Seam::PreRule(_)) => Reply::Value(Ok(JValue::Null)),
+                Step::Ask(Seam::Sensitivity) => {
+                    Reply::Value(Ok(JValue::obj([("flagged", JValue::Bool(false))])))
+                }
+                Step::Ask(Seam::Log(entry)) => {
+                    logged_flag = entry.get("flag").as_str().map(str::to_owned);
+                    Reply::Done
+                }
+                Step::Ask(Seam::Line(_)) => Reply::Done,
+                Step::Ask(Seam::Aborted) => Reply::Value(Ok(JValue::Bool(false))),
+                Step::Ask(Seam::SetChatFlags { .. }) => {
+                    panic!("tainted chat must never persist allowCloud chat flags");
+                }
+                Step::Done(Ok(d)) => return (d.target.expect("route target"), logged_flag),
+                other => panic!("unexpected step for mode={mode}: {other:?}"),
+            };
+        }
+        panic!("mode state machine did not finish");
+    };
+
+    // Control: untainted chat with empty history routes to cloud in cloud mode.
+    let (clean_target, _) = run_mode("cloud", false, empty_arr.clone(), &empty_arr);
+    assert_eq!(clean_target.route, "cloud", "untainted control routes to cloud");
+
+    // 1. Server-derived sticky `used_diary = true` forces local across BOTH `cloud` and `hybrid`
+    //    modes even when the client omits Diary history (`history = []`) and the chat record
+    //    previously stored `allowCloud: true, forceLocal: false`.
+    let allow_cloud_list = wtf16::parse(
+        r#"[{"id":"qa-chat-resumed","allowCloud":true,"forceLocal":false}]"#,
+    )
+    .unwrap();
+    for mode in ["cloud", "hybrid"] {
+        let (target, flag) = run_mode(mode, true, allow_cloud_list.clone(), &empty_arr);
+        assert_eq!(
+            target.route, "local",
+            "sticky used_diary must stay local in mode={mode} even with allowCloud=true"
+        );
+        assert_eq!(target.reason, s("sensitive-rule"), "mode={mode}");
+        assert_eq!(flag.as_deref(), Some("diary"), "mode={mode}");
+        assert!(target.row.is_none(), "cloud provider row must not be attached");
+    }
+
+    // 2. Stored chat-list sticky flags (`usedDiary: true` / `diaryTainted: true`) also force
+    //    local even when `allowCloud: true` and `used_diary: false`.
+    for list_json in [
+        r#"[{"id":"qa-chat-resumed","usedDiary":true,"allowCloud":true,"forceLocal":false}]"#,
+        r#"[{"id":"qa-chat-resumed","diaryTainted":true,"allowCloud":true,"forceLocal":false}]"#,
+    ] {
+        let list = wtf16::parse(list_json).unwrap();
+        for mode in ["cloud", "hybrid"] {
+            let (target, flag) = run_mode(mode, false, list.clone(), &empty_arr);
+            assert_eq!(target.route, "local", "{list_json} mode={mode}");
+            assert_eq!(flag.as_deref(), Some("diary"), "{list_json} mode={mode}");
+        }
+    }
+
+    // 3. `has_diary_content` detects assistant `toolCalls` / `tool_calls` and metadata flags.
+    let tool_calls_hist = wtf16::parse(
+        r#"[{"role":"assistant","content":"","tool_calls":[{"function":{"name":"diary_search"}}]}]"#,
+    )
+    .unwrap();
+    assert!(has_diary_content(&tool_calls_hist).unwrap());
+    let (target, flag) = run_mode("cloud", false, allow_cloud_list.clone(), &tool_calls_hist);
+    assert_eq!(target.route, "local");
+    assert_eq!(flag.as_deref(), Some("diary"));
+
+    let flagged_hist =
+        wtf16::parse(r#"[{"role":"assistant","content":"ok","usedDiary":true}]"#).unwrap();
+    assert!(has_diary_content(&flagged_hist).unwrap());
 }
