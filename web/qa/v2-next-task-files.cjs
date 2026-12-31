@@ -177,6 +177,20 @@ async function run() {
         }).filter((x) => x.h < 43.5 || x.w < 43.5);
         return { overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth, small };
       });
+      const room = await page.evaluate(() => {
+        const b = document.querySelector('[data-task-box]').getBoundingClientRect();
+        const t = document.querySelector('[data-task-box] textarea').getBoundingClientRect();
+        return {
+          box: [Math.round(b.top), Math.round(b.bottom)],
+          words: [Math.round(t.width), Math.round(t.height)],
+          sees: innerHeight,
+          allRemovableVisible: [...document.querySelectorAll('[data-task-file-remove]')].every((e) => {
+            const r = e.getBoundingClientRect();
+            return r.top >= 0 && r.bottom <= innerHeight;
+          }),
+        };
+      });
+      check(room.words[0] >= 90 && room.box[0] >= 0 && room.allRemovableVisible, `${s.name}: room for his words, box inside viewport, every × in sight`, JSON.stringify(room));
       check(geom.overflow <= 1, `${s.name}: no sideways overflow with chips`, String(geom.overflow));
       if (s.phone) check(geom.small.length === 0, `${s.name}: +, Talk, Send >= 44px`, JSON.stringify(geom.small));
       await page.screenshot({ path: path.join(OUT, `tasks-files-${s.name}.png`), fullPage: false });
