@@ -628,7 +628,7 @@
 .composer .send.stop.stop { background-color: color-mix(in oklab, var(--text) 11%, transparent); } /* the row tint is not for Stop */
 /* The glow behind Send: a small light at the button, inside the message box, still. One light at a time: an approval has it first (amber, at the shield), then what you
    wrote, otherwise it is dark. Never behind Stop. The fade is the drawn one (reach 101px), measured from it. */
-:root:not([data-ambient="off"]):not(:has([data-approval="open"])) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
+:root:not([data-front="next"]):not([data-ambient="off"]):not(:has([data-approval="open"])) .composer:has([data-control="send"]:enabled):not(:has(.stop)) {
   background-image: radial-gradient(circle var(--send-reach, 101px) at right 30px bottom 28px, var(--send-glow) 0%, color-mix(in oklab, var(--send-glow) 100%, transparent) 20%, color-mix(in oklab, var(--send-glow) 74%, transparent) 30%, color-mix(in oklab, var(--send-glow) 50%, transparent) 40%, color-mix(in oklab, var(--send-glow) 22%, transparent) 55%, color-mix(in oklab, var(--send-glow) 7%, transparent) 70%, transparent 100%);
 }
 
@@ -3585,6 +3585,10 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
   /* While an approval card is open in /next Chat, keep the foot solid (same rule as Novie's page) so no command text reads through or beside the box. */
   html[data-front="next"][data-front="next"] [data-next-chat-ground] [data-next-chat]:has([data-approval="open"]) .run-foot {
     background: var(--bg) !important;
+  }
+  /* Keep the burgundy approval panel's amber corner wash strictly behind its words and buttons (card has isolation: isolate). */
+  html[data-front="next"]:root [data-next-chat] .nv-approval::before {
+    z-index: -1;
   }
   /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
   html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }

@@ -121,6 +121,7 @@ async function inspect(page, phone) {
       return {
         textShadow: cs.textShadow,
         borderLeftWidth: cs.borderLeftWidth,
+        beforeZIndex: getComputedStyle(apEl, '::before').zIndex,
         hasBgImage: cs.backgroundImage !== 'none',
         textOnBase: contrast(fg, rootBg),
         approveTextOnBase: contrast(approveFg, rootBg),
@@ -170,11 +171,12 @@ async function inspect(page, phone) {
       const colCenter = sr.left + sr.width / 2;
       return { cxCss: Math.round(cxCss), colCenter: Math.round(colCenter), diff: Math.round(Math.abs(cxCss - colCenter)) };
     })();
+    const composerBgImage = compEl ? getComputedStyle(compEl).backgroundImage : null;
     const bubbleParent = document.querySelector('[data-next-chat] [data-role="user"]')?.getBoundingClientRect();
     const msgU = document.querySelector('[data-next-chat] .msg-u')?.getBoundingClientRect();
     return {
       over, small, logoShown, hasGround: !!ground, skyScene, skyWorks, skyAsks, hasSky, suggestCount,
-      composerW: compRect ? Math.round(compRect.width) : 0, edgeDiff, sameRow, hasQuietRow,
+      composerW: compRect ? Math.round(compRect.width) : 0, composerBgImage, edgeDiff, sameRow, hasQuietRow,
       headerTitleH: Math.round(headerTitleH), headerSub, novieHerInHeader, moreBtn, contextMeterShown,
       actsW: actsBox ? Math.round(actsBox.width) : -1,
       replyActsW: replyActsBox ? Math.round(replyActsBox.width) : -1,
@@ -296,9 +298,10 @@ async function walk(browser, at, phone) {
     check(openInfo.skyAsks === 'open' && !openInfo.skyWorks && openInfo.skyScene === 'planet', `${at}: approval holds sky completely still`, { asks: openInfo.skyAsks, works: openInfo.skyWorks, scene: openInfo.skyScene });
     // Guard #2: solid foot during open approval.
     check(!!openInfo.footBg && openInfo.footBg.a >= 0.99, `${at}: .run-foot is solid opaque during open approval`, openInfo.footBg);
-    // Guard #3 & Look #1: burgundy approval with no glow, no thick olive left bar, reachable Approve, AA contrast.
+    // Guard #3 & Look #1: burgundy approval with no glow, no thick olive left bar, ::before under text (z-index: -1), reachable Approve, AA contrast.
     check(!!openInfo.apInfo && openInfo.apInfo.textShadow === 'none', `${at}: approval card has text-shadow: none`, openInfo.apInfo);
     check(!!openInfo.apInfo && openInfo.apInfo.borderLeftWidth === '0px', `${at}: approval card drops thick olive left bar`, openInfo.apInfo);
+    check(!!openInfo.apInfo && openInfo.apInfo.beforeZIndex === '-1', `${at}: approval amber wash sits under text (z-index: -1)`, openInfo.apInfo?.beforeZIndex);
     check(!!openInfo.apInfo && openInfo.apInfo.approveVisible, `${at}: Approve button visible & reachable`);
     check(!!openInfo.apInfo && openInfo.apInfo.textOnBase !== null && openInfo.apInfo.textOnBase >= 4.5, `${at}: approval text contrast >= 4.5:1 (dark)`, openInfo.apInfo?.textOnBase);
     console.log(`CONTRAST [${at} dark]: approvalText=${openInfo.apInfo?.textOnBase} approveText=${openInfo.apInfo?.approveTextOnBase}`);
@@ -332,13 +335,18 @@ async function walk(browser, at, phone) {
     await applyDark(page);
     await page.evaluate(() => { location.hash = '#/chat'; });
     await page.locator('[data-next-chat] .nxr-main-row textarea').waitFor({ timeout: 10000 });
+    // Verify composer keeps identical burgundy glass background-image empty vs with text (dark).
+    const emptyBgDark = (await inspect(page, phone)).composerBgImage;
     await page.locator('[data-next-chat] .nxr-main-row textarea').fill('Plan my spring balcony pots with herbs and flowers that survive cool mornings.');
+    const typedBgDark = (await inspect(page, phone)).composerBgImage;
+    check(!!emptyBgDark && emptyBgDark === typedBgDark, `${at}: composer background-image unchanged when typing (dark)`, { emptyBgDark: emptyBgDark?.slice(0, 60), typedBgDark: typedBgDark?.slice(0, 60) });
     await page.locator('[data-next-chat] [data-control="send"]').click();
     await page.locator('[data-next-chat] [data-role="assistant"]').first().waitFor({ timeout: 10000 });
     await page.waitForTimeout(700);
     await page.locator('[data-next-chat] .nxr-main-row textarea').fill('Which three herbs need the least sun, and how often should I water them?');
     await page.locator('[data-next-chat] [data-control="send"]').click();
-    await page.waitForTimeout(900);
+    // Wait ~2.2 s after answer ends so the scales settle cleanly back into Saturn.
+    await page.waitForTimeout(2400);
     await page.screenshot({ path: path.join(OUT, `chat-long-${at}-dark.png`) });
     const longInfo = await inspect(page, phone);
     if (phone) {
@@ -348,11 +356,24 @@ async function walk(browser, at, phone) {
       check((await inspect(page, phone)).replyActsW > 20, `${at}: assistant reply icons show on press`);
     }
 
-    // Long growing text inside the box
+    // Long growing text inside the box (dark)
     await page.locator('[data-next-chat] .nxr-main-row textarea').fill('First line about the balcony pots and soil mix.\nSecond line asking about drainage holes and clay saucers.\nThird line wondering whether mint should stay in a separate pot so it does not spread everywhere.');
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(OUT, `chat-long-box-${at}-dark.png`) });
     await page.locator('[data-next-chat] .nxr-main-row textarea').fill('');
+
+    // Long box + composer background-image invariance (light)
+    if (phone) {
+      await applyLight(page);
+      const emptyBgLight = (await inspect(page, phone)).composerBgImage;
+      await page.locator('[data-next-chat] .nxr-main-row textarea').fill('First line about the balcony pots and soil mix.\nSecond line asking about drainage holes and clay saucers.\nThird line wondering whether mint should stay in a separate pot so it does not spread everywhere.');
+      await page.waitForTimeout(300);
+      const typedBgLight = (await inspect(page, phone)).composerBgImage;
+      check(!!emptyBgLight && emptyBgLight === typedBgLight, `${at}: composer background-image unchanged when typing (light)`, { emptyBgLight: emptyBgLight?.slice(0, 60), typedBgLight: typedBgLight?.slice(0, 60) });
+      await page.screenshot({ path: path.join(OUT, 'chat-long-box-390-light.png') });
+      await applyDark(page);
+      await page.locator('[data-next-chat] .nxr-main-row textarea').waitFor({ timeout: 10000 });
+    }
 
     // 5. REAL writing state (`longreply` streams real words slowly with live Writing header, writing dots & Stop!)
     await page.locator('[data-next-chat] .nxr-main-row textarea').fill('longreply — Give me a calm checklist for Saturday morning');

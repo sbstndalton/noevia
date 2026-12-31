@@ -7,9 +7,10 @@
  * ApprovalCard.tsx and guard files are untouched; classic app (not /next) is untouched.
  */
 
-/* Let the dots run behind Chat's whole ground. */
+/* Let the dots run behind Chat's whole ground, and match Novie's 1.45 line height on replies. */
 html[data-front="next"] [data-next-chat] {
   background: transparent;
+  --text-prose--line-height: 1.45;
 }
 
 /* Header of an open or new Chat: title on one line with ellipsis, second line opens model choice & shows true state. */
@@ -556,7 +557,7 @@ html[data-front="next"] [data-next-chat] .run-foot {
   padding-inline: 10px;
 }
 html[data-front="next"] [data-next-chat] .dock {
-  padding: 4px 0 8px;
+  padding: 4px 0 0;
 }
 @media (min-width: 900px) {
   html[data-front="next"] [data-next-chat] .dock {
@@ -571,7 +572,7 @@ html[data-front="next"] [data-next-chat] [data-home-docked] .home-box {
   max-width: 700px;
   margin-block-start: auto;
   margin-inline: auto;
-  padding: 4px 0 8px;
+  padding: 4px 0 0;
 }
 @media (min-width: 900px) {
   html[data-front="next"] [data-next-chat] [data-home-docked] .home-box {
@@ -600,11 +601,11 @@ html[data-front="next"] [data-next-chat] .nxr-composer > .composer:focus-within 
   box-shadow: var(--nx-focus-ring), var(--nx-drop);
 }
 
-/* Main single row: +, words, Talk (only if hearing works), Send. */
+/* Main single row: +, words, Talk (only if hearing works), Send. Controls align to the bottom when text grows tall. */
 html[data-front="next"] [data-next-chat] .nxr-main-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
   min-width: 0;
 }
@@ -614,7 +615,9 @@ html[data-front="next"] [data-next-chat] .nxr-main-row > textarea {
   min-height: var(--tap);
   max-height: 12rem;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px 6px;
+  scroll-padding-block: 10px;
   font-size: 1rem;
   line-height: 1.45;
   color: var(--text);
