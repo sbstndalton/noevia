@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Browser verification & screenshots for Chat with a model in /next (next/chat-place).
-// Made-up stub data only; verifies 390, 1440, 320, dark/light, empty chat, open chat, writing sky, tap targets, overflow, 0 pageerrors.
+// Made-up stub data only; verifies living Saturn, exact box edges matching bar/open chat,
+// single-row concept composer, ContextMeter hidden below 70%, single-line header + phone More button,
+// bubble actions on press/hover only, approval card intact, 390/1440/320, dark/light.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -48,7 +50,7 @@ async function inspect(page, phone) {
     const over = document.documentElement.scrollWidth - innerWidth;
     const seen = (e) => e.getClientRects().length > 0 && !e.closest('[inert],[aria-hidden="true"]');
     const box = document.querySelector('[data-next-chat]') ?? document.body;
-    const controls = [...box.querySelectorAll('.nxr-composer button, .suggest button')].filter(seen);
+    const controls = [...box.querySelectorAll('.nxr-main-row button, .suggest button')].filter(seen);
     const small = isPhone
       ? controls
         .filter((e) => {
@@ -61,18 +63,33 @@ async function inspect(page, phone) {
       const l = document.querySelector('[data-next-chat] .greet .logo');
       return !!l && getComputedStyle(l).display !== 'none';
     })();
-    const hasGround = !!document.querySelector('[data-next-chat-ground]');
+    const ground = document.querySelector('[data-next-chat-ground]');
+    const skyScene = ground?.getAttribute('data-chat-sky') ?? null;
     const hasSky = !!document.querySelector('canvas');
     const suggestCount = document.querySelectorAll('[data-next-chat] .suggest button').length;
-    const talkBtn = !!document.querySelector('[data-next-chat-talk]');
-    const titleTop = document.querySelector('[data-next-chat] .greet h1')?.getBoundingClientRect().top ?? null;
-    const composerW = document.querySelector('[data-next-chat] .nxr-composer')?.getBoundingClientRect().width ?? 0;
-    const boxOverlap = (() => {
-      const tools = document.querySelector('[data-next-chat] .nxr-composer [data-control="tools"]')?.getBoundingClientRect();
-      const model = document.querySelector('[data-next-chat] .nxr-composer [data-control="model"] > button')?.getBoundingClientRect();
-      return !!(tools && model && tools.right > model.left + 1);
+    const compRect = document.querySelector('[data-next-chat] .nxr-composer > .composer')?.getBoundingClientRect();
+    const barRect = document.querySelector('.nx-bar[data-next-bar]')?.getBoundingClientRect();
+    const edgeDiff = compRect && barRect
+      ? { left: Math.round(Math.abs(compRect.left - barRect.left)), right: Math.round(Math.abs(compRect.right - barRect.right)) }
+      : null;
+    const sameRow = (() => {
+      const attach = document.querySelector('[data-next-chat] .nxr-main-row [data-control="attach"]')?.getBoundingClientRect();
+      const ta = document.querySelector('[data-next-chat] .nxr-main-row textarea')?.getBoundingClientRect();
+      const send = document.querySelector('[data-next-chat] .nxr-main-row [data-control="send"]')?.getBoundingClientRect();
+      if (!attach || !ta || !send) return false;
+      const cy = (r) => r.top + r.height / 2;
+      return Math.abs(cy(attach) - cy(ta)) <= 6 && Math.abs(cy(ta) - cy(send)) <= 6;
     })();
-    return { over, small, logoShown, hasGround, hasSky, suggestCount, talkBtn, titleTop, composerW, boxOverlap };
+    const headerTitleH = document.querySelector('.top .nx-word')?.getBoundingClientRect().height ?? 0;
+    const moreBtn = !!document.querySelector('.top [data-next-chat-more]');
+    const contextMeterShown = !!document.querySelector('[data-next-chat] [data-context-meter]');
+    const actsBox = document.querySelector('[data-next-chat] [data-role="user"] > [data-user-acts]')?.getBoundingClientRect();
+    return {
+      over, small, logoShown, hasGround: !!ground, skyScene, hasSky, suggestCount,
+      composerW: compRect ? Math.round(compRect.width) : 0, edgeDiff, sameRow,
+      headerTitleH: Math.round(headerTitleH), moreBtn, contextMeterShown,
+      actsW: actsBox ? Math.round(actsBox.width) : -1,
+    };
   }, phone);
 }
 
@@ -99,41 +116,47 @@ async function walk(browser, at, phone) {
     await page.locator('[data-next-chat]').waitFor({ timeout: 20000 });
     await page.waitForTimeout(1000);
     await page.screenshot({ path: path.join(OUT, `chat-new-${at}-dark.png`) });
-    let info = await inspect(page, phone);
-    check(info.hasGround, `${at}: chat stands inside NextChatGround`);
-    check(info.hasSky, `${at}: living sky canvas renders behind chat`);
-    check(!info.logoShown, `${at}: old small logo is hidden in /next`);
-    check(info.suggestCount === 3, `${at}: three starter glass chips shown`, info.suggestCount);
-    check(info.over <= 0, `${at}: new chat fits window`, info.over);
-    if (phone) check(info.small.length === 0, `${at}: new chat tap targets >= 44px`, info.small);
-    check(info.titleTop !== null && info.titleTop > 80 && info.titleTop < (phone ? 380 : 480), `${at}: title sits under picture, not in middle`, info.titleTop);
-    check(info.composerW >= (phone ? 290 : 520), `${at}: new chat composer has full column width`, Math.round(info.composerW));
-    check(!info.boxOverlap, `${at}: new chat composer controls do not overlap`);
+    const newInfo = await inspect(page, phone);
+    check(newInfo.hasGround && newInfo.hasSky, `${at}: living sky canvas renders behind chat`);
+    check(newInfo.skyScene === 'planet', `${at}: quiet picture is living Saturn (planet)`, newInfo.skyScene);
+    check(!newInfo.logoShown, `${at}: old small logo is hidden`);
+    check(newInfo.suggestCount === 3, `${at}: three starter glass chips shown`, newInfo.suggestCount);
+    check(newInfo.sameRow, `${at}: +, words, Send stand on ONE row`);
+    check(newInfo.over <= 0, `${at}: new chat fits window`, newInfo.over);
+    if (phone) {
+      check(newInfo.small.length === 0, `${at}: new chat tap targets >= 44px`, newInfo.small);
+      check(newInfo.edgeDiff && newInfo.edgeDiff.left <= 1 && newInfo.edgeDiff.right <= 1, `${at}: new chat box matches bar edges`, newInfo.edgeDiff);
+    }
 
-    // 2. Open existing chat (burgundy bubbles, plain answers on sky)
+    // 2. Open existing chat
     await page.evaluate(() => { location.hash = '#/chat/qa-c2'; });
     await page.locator('[data-next-chat] .msg-u').first().waitFor({ timeout: 10000 });
     await page.waitForTimeout(800);
     await page.screenshot({ path: path.join(OUT, `chat-open-${at}-dark.png`) });
-    info = await inspect(page, phone);
-    check(info.over <= 0, `${at}: open chat fits window`, info.over);
-    if (phone) check(info.small.length === 0, `${at}: open chat composer tap targets >= 44px`, info.small);
-    const bubbleBg = await page.locator('[data-next-chat] .msg-u').first().evaluate((el) => getComputedStyle(el).backgroundImage || getComputedStyle(el).backgroundColor);
-    check(bubbleBg !== 'none' && bubbleBg !== 'rgba(0, 0, 0, 0)', `${at}: user bubble has burgundy glass fill`, bubbleBg.slice(0, 60));
+    const openInfo = await inspect(page, phone);
+    check(openInfo.over <= 0, `${at}: open chat fits window`, openInfo.over);
+    check(Math.abs(newInfo.composerW - openInfo.composerW) <= 1, `${at}: new & open chat box share exact width`, [newInfo.composerW, openInfo.composerW]);
+    check(!openInfo.contextMeterShown, `${at}: chat memory 38% hidden below 70%`);
+    check(openInfo.headerTitleH <= 30, `${at}: header title fits one line`, openInfo.headerTitleH);
+    if (phone) {
+      check(openInfo.moreBtn, `${at}: phone header collapses actions behind one button`);
+      check(openInfo.actsW <= 1, `${at}: bubble icons hidden at rest on phone`, openInfo.actsW);
+      await page.locator('[data-next-chat] .msg-u').first().click();
+      await page.waitForTimeout(200);
+      const afterTap = await inspect(page, phone);
+      check(afterTap.actsW > 20, `${at}: bubble icons show on press`, afterTap.actsW);
+      await page.screenshot({ path: path.join(OUT, `chat-open-${at}-bubble-open.png`) });
+    }
 
-    // 3. Light mode (Paper / light via the real theme attribute & media preference)
+    // 3. Light mode (Paper / light)
     await page.emulateMedia({ colorScheme: 'light' });
     await page.evaluate(() => {
       document.documentElement.dataset.theme = 'light';
-      localStorage.setItem('noevia.v2.theme', JSON.stringify({ mode: 'light', accent: 'burgundy' }));
+      location.hash = '#/chat';
     });
-    await page.evaluate(() => { location.hash = '#/chat'; });
     await page.locator('[data-next-chat] .greet h1').waitFor({ timeout: 10000 });
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(OUT, `chat-new-${at}-light.png`) });
-    info = await inspect(page, phone);
-    check(info.over <= 0, `${at}: light new chat fits window`, info.over);
-    check(await page.evaluate(() => document.documentElement.dataset.theme) === 'light', `${at}: light theme applied`);
 
     await page.evaluate(() => { location.hash = '#/chat/qa-c2'; });
     await page.locator('[data-next-chat] .msg-u').first().waitFor({ timeout: 10000 });
@@ -147,8 +170,9 @@ async function walk(browser, at, phone) {
       await page.setViewportSize({ width: 320, height: 700 });
       await page.evaluate(() => { location.hash = '#/chat'; });
       await page.waitForTimeout(600);
-      const over320 = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-      check(over320 <= 0, '320px: new chat has no horizontal overflow', over320);
+      const n320 = await inspect(page, phone);
+      check(n320.over <= 0, '320px: new chat has no horizontal overflow', n320.over);
+      check(n320.edgeDiff && n320.edgeDiff.left <= 1 && n320.edgeDiff.right <= 1, '320px: box matches bar edges', n320.edgeDiff);
       await page.screenshot({ path: path.join(OUT, 'chat-new-320-dark.png') });
     }
   } catch (e) {

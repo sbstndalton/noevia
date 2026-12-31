@@ -1,6 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import {
-  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, Pencil, PenLine, Play, RotateCcw, Square, TriangleAlert, Wrench, type LucideIcon,
+  ArrowDown, CalendarDays, Check, Cloud, ChevronLeft, ChevronRight, Copy, Info, Lightbulb, MoreHorizontal, Pencil, PenLine, Play, RotateCcw, Square, SquarePen, TriangleAlert, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { askAtStart, metByHim } from '../lib/ask-at-start';
 import { useRunFoot } from '../lib/run-foot';
@@ -56,7 +56,8 @@ import { ScrollArea } from '../components/ui/scroll-area';
 import { Textarea } from '../components/ui/textarea';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../components/ui/collapsible';
 import { isNext } from '../front';
-import { ChatWritingContext } from '../next/rooms/ChatSky';
+import { useIsMobile } from '../lib/use-mobile';
+import { chatToolScene, ChatWritingContext } from '../next/rooms/ChatSky';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { go, useFreshChatNonce, useSubroute } from '../shell/routes';
 import { ASSISTANT_CHAT_PREFIX } from '../../shared/specialists-api';
@@ -536,8 +537,10 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
 
 function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: ChatApi }) {
   const t = useT();
+  const next = isNext();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(m.content);
+  const [actsOpen, setActsOpen] = useState(false);
   const versions = branchCount(m);
   if (editing) {
     return (
@@ -551,11 +554,15 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
       </div>
     );
   }
+  const toggleActs = next ? () => {
+    if (typeof window !== 'undefined' && window.getSelection()?.toString()) return;
+    setActsOpen((v) => !v);
+  } : undefined;
   return (
-    <div className="group ml-auto flex max-w-4/5 min-w-0 flex-col items-end gap-1" data-role="user">
+    <div className="group ml-auto flex max-w-4/5 min-w-0 flex-col items-end gap-1" data-role="user" data-open={next && actsOpen ? '' : undefined}>
       <AttachmentChips names={m.files ?? []} label={t('chat.filesAttachedToMessage')} />
-      <div dir="auto" data-arrive={arrive ? 'true' : undefined} className={arrive ? 'msg-u forced-outline whitespace-pre-wrap break-words nv-msg-in' : 'msg-u forced-outline whitespace-pre-wrap break-words'}>{m.content}</div>
-      <div className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
+      <div dir="auto" data-arrive={arrive ? 'true' : undefined} onClick={toggleActs} className={cn(arrive ? 'msg-u forced-outline whitespace-pre-wrap break-words nv-msg-in' : 'msg-u forced-outline whitespace-pre-wrap break-words', next && 'cursor-pointer')}>{m.content}</div>
+      <div data-user-acts="" className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">
         <Stepper kind="version" index={m.branch ?? 0} count={versions} onPick={(n) => chat.chooseVersion(m.id, n)} disabled={chat.streaming} />
         <CopyButton text={m.content} />
         <Button variant="ghost" size="sm" aria-label={t('chat.editRerun')} title={t('chat.editRerun')} disabled={chat.streaming} onClick={() => { setDraft(m.content); setEditing(true); }}>
@@ -629,6 +636,7 @@ const NEW_CHAT_DRAFT = 'new-chat';
 function ChatScreen() {
   const t = useT();
   const next = isNext();
+  const isMobile = useIsMobile();
   const setWriting = useContext(ChatWritingContext);
   const { layout } = useShell();
   const { user } = useSession();
@@ -952,18 +960,40 @@ function ChatScreen() {
   ) : null;
   const missing = !!sub && loaded && !row && !chat.loading && messages.length === 0;
   useEffect(() => { if (next) viewport.current?.setAttribute('data-sky-scroll', ''); }, [next, empty, missing]);
+  const activeToolScene = chatToolScene(
+    lastReply?.role === 'assistant' ? lastReply.toolCalls : undefined,
+    chat.streaming,
+    Boolean(lastReply?.role === 'assistant' && lastReply.reasoning),
+  );
   useEffect(() => {
     if (!next) return undefined;
-    setWriting(chat.streaming);
-    return () => setWriting(false);
-  }, [next, chat.streaming, setWriting]);
+    setWriting({ writing: chat.streaming, picture: activeToolScene });
+    return () => setWriting({ writing: false, picture: null });
+  }, [next, chat.streaming, activeToolScene, setWriting]);
   const transcript = () => transcriptCopy(t, messages);
-  // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat.
-  const chatActions = messages.length === 0 ? null : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
+  // Pin, rename, export and move live in the chat's rail menu; the header keeps only Copy chat (collapsed behind one quiet button on /next phone).
+  const chatActions = messages.length === 0 ? null : next && isMobile ? (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="ghost" size="icon-sm" data-next-chat-more="" className="phone:min-h-touch phone:min-w-touch" aria-label={t('rail.moreActions')}>
+          <MoreHorizontal />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="flex w-52 flex-col gap-1 p-1.5">
+        {framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}
+        <Button variant="ghost" size="sm" className="w-full justify-start phone:min-h-touch" onClick={() => { navigator.clipboard?.writeText(transcript()).catch(() => {}); }}>
+          <Copy /> {t('chat.copyChat')}
+        </Button>
+        <Button variant="ghost" size="sm" className="w-full justify-start phone:min-h-touch" onClick={() => go('chat')}>
+          <SquarePen /> {t('rail.newChat')}
+        </Button>
+      </PopoverContent>
+    </Popover>
+  ) : <>{framing && row && <ChatLinks chat={row} chats={chats} onOpen={(id) => go('chat', id)} />}<CopyButton text={transcript} label={t('chat.copyChat')} /></>;
   const title = row?.title || (empty ? t('chat.title.new') : messages.find((m) => m.role === 'user')?.content.slice(0, 60) || t('chat.title.fallback'));
 
   return (
-    <SurfaceLayout title={title} actions={chatActions} compose={empty ? undefined : () => go('chat')} bare runs>
+    <SurfaceLayout title={title} actions={chatActions} compose={empty || (next && isMobile) ? undefined : () => go('chat')} bare runs>
       <div className="relative flex min-h-0 flex-1 flex-col" data-next-chat={next ? '' : undefined} data-drop={drop.over || undefined} {...(missing ? {} : drop.dropProps)}>
       {missing ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-fg-muted">
@@ -1082,7 +1112,7 @@ function ChatScreen() {
             {healthBanner && <div className="mb-2">{healthBanner}</div>}
             {earlier && accountName && <AccountEarlier earlier={earlier} name={accountName} onNewChat={newChatWithAccount} />}
             <div inert={chat.historyFailed || chat.tooLong} className={chat.historyFailed || chat.tooLong ? 'opacity-50' : undefined}>
-              <ContextMeter state={context} /><Composer className={next ? 'nxr-composer' : undefined} nextChat={next} onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
+              <ContextMeter state={context} nextChat={next} /><Composer className={next ? 'nxr-composer' : undefined} nextChat={next} onSend={send} streaming={chat.streaming} onStop={chat.stop} textareaRef={composerTextareaRef} onBeforeStop={steerQueueActive ? steerQueue.pauseDrain : undefined} onQueue={steerQueueActive ? steerQueue.enqueue : undefined} onSteer={steerQueueActive ? steerQueue.steer : undefined} steerQueueBusy={steerQueueActive ? steerQueue.busy : false} aboveBox={steerQueueActive ? <QueueStrip enabled={steerQueueActive} chatKey={chatId} items={steerQueue.items} paused={steerQueue.paused} busyWaiting={steerQueue.busyWaiting} streaming={chat.streaming} busy={steerQueue.busy} status={steerQueue.status} error={steerQueue.error} onEditingChange={steerQueue.setEditing} onFocusComposer={focusComposer} onStopWaiting={steerQueue.pauseDrain} onEdit={steerQueue.editItem} onMove={steerQueue.moveItem} onPromote={steerQueue.promoteItem} onRemove={steerQueue.removeItem} onClear={steerQueue.clearAll} onDrainNext={steerQueue.drainNext} /> : undefined} busy={context.busy} project={project} chatModel={chatModelProp} attachments={attachments} draftKey={draftKey} toolsChat={{ chatId, home: chatHome }} skillPin={{ options: skillOptions, value: skillPin, onChange: setSkillPin }} />
             </div>
           </div>
           </div>

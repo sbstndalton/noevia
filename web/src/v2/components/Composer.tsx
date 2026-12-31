@@ -147,6 +147,112 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
   const streamIcon = typed ? 'hidden @sm:block' : undefined;
   const streamActionsDisabled = !text.trim() || busy || hasStagedAttachments || !!attachments?.busy || steerQueueBusy;
 
+  const attachBtn = attachments ? (
+    <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.attach')} title={t('chat.composer.attachHint')} disabled={streaming || attachments.busy} onClick={() => fileInput.current?.click()}>
+      {nextChat ? <Plus className="i" strokeWidth={1.8} /> : <Paperclip className="i" strokeWidth={1.6} />}
+    </button>
+  ) : project ? (
+    <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.addToProject')} title={t('chat.composer.addToProject')} onClick={() => fileInput.current?.click()}>
+      {nextChat ? <Plus className="i" strokeWidth={1.8} /> : <Paperclip className="i" strokeWidth={1.6} />}
+    </button>
+  ) : null;
+
+  const textareaEl = (
+    <Textarea
+      ref={boxRef}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onPaste={attachments ? (e) => {
+        // A screenshot or copied file is attached; pasted text goes into the box as usual.
+        const files = clipboardFiles(e.clipboardData);
+        if (!files.length || streaming) return;
+        e.preventDefault();
+        void attachments.addFiles(files.map((f) => { const name = pastedName(f); return name === f.name ? f : new File([f], name, { type: f.type }); }));
+      } : undefined}
+      onKeyDown={(e) => {
+        if (showSteerQueueActions) {
+          if (e.key === 'Enter' && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing && onSteer) {
+            e.preventDefault();
+            if (!e.repeat) void submitDuringStream(onSteer);
+            return;
+          }
+          if (!e.altKey && onQueue && composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) === 'send') {
+            e.preventDefault();
+            void submitDuringStream(onQueue);
+            return;
+          }
+          return;
+        }
+        // The account's send key (Settings → Account): Enter, or ⌘/Ctrl+Enter with Enter adding a line.
+        if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) === 'send') {
+          e.preventDefault();
+          send();
+        }
+      }}
+      placeholder={placeholder ?? t('chat.composer.placeholder')}
+      aria-label={t('chat.composer.message')}
+      title={sendHint(t, sendKey, isApple)}
+      rows={1}
+      className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
+    />
+  );
+
+  const actionEnd = (
+    <>
+      {streaming ? (
+        showSteerQueueActions ? (
+          <div className={cn('flex flex-wrap items-center justify-end gap-1', typed && 'basis-full @lg:basis-auto')}>
+            {onSteer && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={t('chat.steer.action')}
+                title={steerTitle}
+                disabled={streamActionsDisabled}
+                onClick={() => void submitDuringStream(onSteer)}
+              >
+                <CornerDownRight strokeWidth={2} className={streamIcon} />
+                <span className={streamWord}>{t('chat.steer.action')}</span>
+              </Button>
+            )}
+            {onQueue && (
+              <Button
+                type="button"
+                variant="brand"
+                size="sm"
+                aria-label={t('chat.queue.add')}
+                title={queueTitle}
+                disabled={streamActionsDisabled}
+                onClick={() => void submitDuringStream(onQueue)}
+              >
+                <ListPlus strokeWidth={2} className={streamIcon} />
+                <span className={streamWord}>{t('chat.queue.action')}</span>
+              </Button>
+            )}
+            <button type="button" className="send stop" aria-label={t('chat.composer.stop')} onClick={onStop} onClickCapture={onBeforeStop}>
+              <Square className="i s fill-current" strokeWidth={2} />
+            </button>
+          </div>
+        ) : (
+          <button type="button" className="send stop" aria-label={t('chat.composer.stop')} onClick={onStop}>
+            <Square className="i s fill-current" strokeWidth={2} />
+          </button>
+        )
+      ) : null}
+      {(!streaming || (sendWhileStreaming && typed)) && (
+        <>
+          {nextChat && !streaming && (
+            <NextChatTalk getText={() => textRef.current} setText={setText} textareaRef={boxRef} disabled={busy || !!attachments?.busy || steerQueueBusy} />
+          )}
+          <button type="button" data-control="send" className="send" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
+            {nextChat ? <span>{t('common.send')}</span> : <ArrowUp className="i s" />}
+          </button>
+        </>
+      )}
+    </>
+  );
+
   return (
     <div className={cn('flex w-full flex-col', className)}>
       {aboveBox}
@@ -172,116 +278,42 @@ export function Composer({ placeholder, onSend, topBar, aboveBox, chips, inline,
             {attachments.items.length > 0 && <p className="text-xs text-fg-subtle">{pictureCapNote(attachments.items) ?? attachWhere(attachments.inProject)}</p>}
           </>
         )}
-        <Textarea
-          ref={boxRef}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onPaste={attachments ? (e) => {
-            // A screenshot or copied file is attached; pasted text goes into the box as usual.
-            const files = clipboardFiles(e.clipboardData);
-            if (!files.length || streaming) return;
-            e.preventDefault();
-            void attachments.addFiles(files.map((f) => { const name = pastedName(f); return name === f.name ? f : new File([f], name, { type: f.type }); }));
-          } : undefined}
-          onKeyDown={(e) => {
-            if (showSteerQueueActions) {
-              if (e.key === 'Enter' && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing && onSteer) {
-                e.preventDefault();
-                if (!e.repeat) void submitDuringStream(onSteer);
-                return;
-              }
-              if (!e.altKey && onQueue && composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) === 'send') {
-                e.preventDefault();
-                void submitDuringStream(onQueue);
-                return;
-              }
-              return;
-            }
-            // The account's send key (Settings → Account): Enter, or ⌘/Ctrl+Enter with Enter adding a line.
-            if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) === 'send') {
-              e.preventDefault();
-              send();
-            }
-          }}
-          placeholder={placeholder ?? t('chat.composer.placeholder')}
-          aria-label={t('chat.composer.message')}
-          title={sendHint(t, sendKey, isApple)}
-          rows={1}
-          className="max-h-96 max-md:max-h-composer-mobile max-md:overflow-y-auto px-0.5"
-        />
-        {toolsChat && <LoopDepthRow chatId={toolsChat.chatId} model={activeModelName(chatModel?.choice ?? null, project)} />}
-        <div className={showSteerQueueActions ? 'comp-row flex-wrap justify-between gap-y-1 @lg:flex-nowrap' : 'comp-row'}>
-          <div className={showSteerQueueActions ? 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5 max-md:shrink-0 max-md:basis-auto' : 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5'}>
-          {/* Attach: a chat's own files, or, on a project's page, the project's files. Other surfaces have nowhere to put a file, so nothing is drawn. */}
-          {attachments && (
-            <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.attach')} title={t('chat.composer.attachHint')} disabled={streaming || attachments.busy} onClick={() => fileInput.current?.click()}>
-              {nextChat ? <Plus className="i" strokeWidth={1.8} /> : <Paperclip className="i" strokeWidth={1.6} />}
-            </button>
-          )}
-          {project && !attachments && (
-            <button type="button" data-control="attach" className="icon-btn" aria-label={t('chat.composer.addToProject')} title={t('chat.composer.addToProject')} onClick={() => fileInput.current?.click()}>
-              {nextChat ? <Plus className="i" strokeWidth={1.8} /> : <Paperclip className="i" strokeWidth={1.6} />}
-            </button>
-          )}
-          {toolsChat && <ToolsSheet chat={toolsChat} />}
-          {skillPin && <SkillPinSelect options={skillPin.options} value={skillPin.value} onChange={skillPin.onChange} disabled={streaming || busy} />}
-          {chips}
-          </div>
-          <div className={showSteerQueueActions ? cn('min-w-0 shrink-0 items-center gap-0.5 @lg:gap-1.5', typed ? 'contents @lg:ml-auto @lg:flex' : 'ml-auto flex') : 'flex min-w-0 shrink items-center gap-0.5 @lg:gap-1.5'}>
-          {showModel && <span data-control="model" className="contents"><ModelPicker project={project} chatModel={chatModel} /></span>}
-          {streaming ? (
-            showSteerQueueActions ? (
-              <div className={cn('flex flex-wrap items-center justify-end gap-1', typed && 'basis-full @lg:basis-auto')}>
-                {onSteer && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-label={t('chat.steer.action')}
-                    title={steerTitle}
-                    disabled={streamActionsDisabled}
-                    onClick={() => void submitDuringStream(onSteer)}
-                  >
-                    <CornerDownRight strokeWidth={2} className={streamIcon} />
-                    <span className={streamWord}>{t('chat.steer.action')}</span>
-                  </Button>
-                )}
-                {onQueue && (
-                  <Button
-                    type="button"
-                    variant="brand"
-                    size="sm"
-                    aria-label={t('chat.queue.add')}
-                    title={queueTitle}
-                    disabled={streamActionsDisabled}
-                    onClick={() => void submitDuringStream(onQueue)}
-                  >
-                    <ListPlus strokeWidth={2} className={streamIcon} />
-                    <span className={streamWord}>{t('chat.queue.action')}</span>
-                  </Button>
-                )}
-                <button type="button" className="send stop" aria-label={t('chat.composer.stop')} onClick={onStop} onClickCapture={onBeforeStop}>
-                  <Square className="i s fill-current" strokeWidth={2} />
-                </button>
+        {nextChat ? (
+          <>
+            <div className="nxr-main-row">
+              {attachBtn}
+              {textareaEl}
+              <div className="nxr-end">{actionEnd}</div>
+            </div>
+            {toolsChat && <LoopDepthRow chatId={toolsChat.chatId} model={activeModelName(chatModel?.choice ?? null, project)} />}
+            <div className="nxr-quiet-row">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+                {toolsChat && <ToolsSheet chat={toolsChat} />}
+                {skillPin && <SkillPinSelect options={skillPin.options} value={skillPin.value} onChange={skillPin.onChange} disabled={streaming || busy} />}
+                {chips}
               </div>
-            ) : (
-              <button type="button" className="send stop" aria-label={t('chat.composer.stop')} onClick={onStop}>
-                <Square className="i s fill-current" strokeWidth={2} />
-              </button>
-            )
-          ) : null}
-          {(!streaming || (sendWhileStreaming && typed)) && (
-            <>
-              {nextChat && !streaming && (
-                <NextChatTalk getText={() => textRef.current} setText={setText} textareaRef={boxRef} disabled={busy || !!attachments?.busy || steerQueueBusy} />
-              )}
-              <button type="button" data-control="send" className="send" aria-label={t('common.send')} onClick={send} disabled={!text.trim() || busy || !!attachments?.busy || steerQueueBusy}>
-                {nextChat ? <span>{t('common.send')}</span> : <ArrowUp className="i s" />}
-              </button>
-            </>
-          )}
-          </div>
-        </div>
+              {showModel && <span data-control="model" className="contents"><ModelPicker project={project} chatModel={chatModel} /></span>}
+            </div>
+          </>
+        ) : (
+          <>
+            {textareaEl}
+            {toolsChat && <LoopDepthRow chatId={toolsChat.chatId} model={activeModelName(chatModel?.choice ?? null, project)} />}
+            <div className={showSteerQueueActions ? 'comp-row flex-wrap justify-between gap-y-1 @lg:flex-nowrap' : 'comp-row'}>
+              <div className={showSteerQueueActions ? 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5 max-md:shrink-0 max-md:basis-auto' : 'flex min-w-0 flex-1 flex-nowrap items-center gap-0 @lg:gap-1.5'}>
+              {/* Attach: a chat's own files, or, on a project's page, the project's files. Other surfaces have nowhere to put a file, so nothing is drawn. */}
+              {attachBtn}
+              {toolsChat && <ToolsSheet chat={toolsChat} />}
+              {skillPin && <SkillPinSelect options={skillPin.options} value={skillPin.value} onChange={skillPin.onChange} disabled={streaming || busy} />}
+              {chips}
+              </div>
+              <div className={showSteerQueueActions ? cn('min-w-0 shrink-0 items-center gap-0.5 @lg:gap-1.5', typed ? 'contents @lg:ml-auto @lg:flex' : 'ml-auto flex') : 'flex min-w-0 shrink items-center gap-0.5 @lg:gap-1.5'}>
+              {showModel && <span data-control="model" className="contents"><ModelPicker project={project} chatModel={chatModel} /></span>}
+              {actionEnd}
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

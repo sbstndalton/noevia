@@ -1,23 +1,55 @@
-// Sky-and-dots wrapper for Chat with a model in /next (matches Novie's talk ground and turns into the writing dots while an answer streams).
+// Sky-and-dots wrapper for Chat with a model in /next.
+// Quiet state shows the living Saturn (never the flat grey half sun). While a model streams,
+// real running tool calls drive the scene (look/read/code/weigh), falling back to write.
 import { createContext, useState, type ReactNode } from 'react';
 import { useBehindHer } from '../../lib/dots/shown';
+import type { SceneName } from '../../lib/dots/pictures';
+import type { ToolCallView } from '../../../shared/types';
 import { Sky } from '../Sky';
 import { SkyRoom } from '../sky-room';
 import '../menu/menu.css';
 
-export const ChatWritingContext = createContext<(writing: boolean) => void>(() => {});
+export interface ChatSkyState {
+  writing: boolean;
+  picture: SceneName | null;
+}
+
+export const ChatWritingContext = createContext<(next: ChatSkyState) => void>(() => {});
+
+/** Maps the real active tool call to a dot picture without leaking Diary activity. */
+export function chatToolScene(
+  calls: readonly ToolCallView[] | undefined,
+  streaming: boolean,
+  hasReasoning: boolean,
+): SceneName | null {
+  if (!streaming) return null;
+  if (calls?.length) {
+    for (let i = calls.length - 1; i >= 0; i -= 1) {
+      const c = calls[i];
+      if (c.status && c.status !== 'running') continue;
+      const name = (c.name || '').toLowerCase();
+      // Never leak Diary activity through the sky picture.
+      if (name.includes('diary')) return 'write';
+      if (/(search|browse|fetch|web|http|look|screen|image|vision|url)/.test(name)) return 'look';
+      if (/(read|file|list|glob|grep|memory|recall|space_page_read|doc)/.test(name)) return 'read';
+      if (/(shell|bash|exec|run|code|python|node|git|terminal|edit|patch|write_file|create|save)/.test(name)) return 'code';
+      if (/(plan|think|reason|ask|route|weigh)/.test(name)) return 'weigh';
+    }
+  }
+  return hasReasoning ? 'weigh' : 'write';
+}
 
 export function NextChatGround({ children }: { children: ReactNode }) {
   const her = useBehindHer();
-  const [writing, setWriting] = useState(false);
+  const [sky, setSky] = useState<ChatSkyState>({ writing: false, picture: null });
+  const quietPic: SceneName = her.picture === 'rest' ? 'planet' : her.picture;
+  const activePic: SceneName = sky.writing ? (sky.picture ?? 'write') : quietPic;
+  const activeWorks = sky.writing ? true : (her.picture === 'rest' ? true : (!her.between && her.works));
+  const activeCalm = sky.writing ? false : (her.picture === 'rest' ? false : !!her.between);
   return (
-    <div className="nxm-ground" data-next-chat-ground="">
-      <Sky
-        picture={writing ? 'write' : her.picture}
-        works={writing || (!her.between && her.works)}
-        calm={!writing && !!her.between}
-      />
-      <ChatWritingContext.Provider value={setWriting}>
+    <div className="nxm-ground" data-next-chat-ground="" data-chat-sky={activePic}>
+      <Sky picture={activePic} works={activeWorks} calm={activeCalm} />
+      <ChatWritingContext.Provider value={setSky}>
         <SkyRoom.Provider value>{children}</SkyRoom.Provider>
       </ChatWritingContext.Provider>
     </div>
