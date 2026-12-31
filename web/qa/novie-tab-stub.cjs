@@ -254,6 +254,20 @@ module.exports = (on, port, hears = false) => {
       await one({ do: 'add_key', ...b, ...(pass && !['wait', 'drop'].includes(step) ? { pass } : {}), ask: which }, (x) => said(200, x.options ? toSign('add-key', x) : x.state ? { state: x.state } : step === 'answer' ? { name: x.name, at: x.at, count: x.count } : { [step === 'refuse' ? 'refused' : 'noted']: true }));
       return;
     }
+    if (route === 'GET /log') {
+      if (!pass) { locked(); return; }
+      // As log.rs does it: nothing of her private time, no length, nothing of her own before it is over or without words, and a page is filled up from the ones behind it.
+      let running = null, before = query.get('before'); const entries = [];
+      do {
+        const lines = await all({ do: 'log', pass, ...(before ? { before } : {}) });
+        if (lines[0]?.event === 'error') { refuse(lines[0]); return; }
+        running ??= lines[0].chat;
+        entries.push(...lines.filter((l) => l.event === 'entry' && l.kind !== 'private' && (l.kind === 'chat' || (l.end && /[^\s\u200d\ufe0f]/.test(l.line ?? '')))).map(({ event, seconds, ...x }) => x));
+        before = lines.find((l) => l.event === 'page').older;
+      } while (before && entries.length <= 100);
+      said(200, { running, entries: entries.slice(0, 100), older: entries.length > 100 ? entries[99].entry : null });
+      return;
+    }
     if (route === 'POST /password') {
       const { step, password, device, name } = b, flat = (keys) => Object.keys(b).sort().join() === keys;
       if (step === 'can' && flat('step')) { const [x] = await all({ do: 'sessions', pass: `p_${'0'.repeat(40)}` }); if (x.code === 'locked' || x.code === 'bad_request') said(200, { can: x.code === 'locked' }); else refuse(x); return; }

@@ -5,8 +5,9 @@
 //! an event that is not named here goes nowhere, whatever the door sends. Her words are never in a log, an error or
 //! a `Debug` output: nothing here that can hold them implements `Debug`.
 
+use super::log::{Change, Doing as Kinds, End, EntryId};
 use super::made;
-use super::things::{By, ThingRefs, ThingRevs};
+use super::things::{self, By, PlainLine, ThingRefs, ThingRevs};
 use super::Settings;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
@@ -313,6 +314,20 @@ where
     T: serde::de::DeserializeOwned,
 {
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// Her words on a line of her log. Blank ones are none.
+fn her_words<'de, D>(d: D) -> Result<Option<PlainLine<80>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match Option::<Value>::deserialize(d)? {
+        Some(Value::String(words)) if !things::visible(&words) => Ok(None),
+        Some(words) => serde_json::from_value(words)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        None => Ok(None),
+    }
 }
 
 /// The same, where "there is none" (null) is something else than "nobody says" (not there, or not readable).
@@ -1089,6 +1104,24 @@ pub enum Event {
         #[serde(default, deserialize_with = "if_good")]
         thinking: Option<Thinking>,
     },
+    /// How many talks with him run now; checked in `log.rs` with the lines that follow it (Section 17). What else the door counts isn't read.
+    Running {
+        chat: u16,
+    },
+    /// A line of her log that isn't for him: her private time, as an older door sends it, and what she did by herself without writing down a
+    /// word about it. Nothing of it is kept, whatever else it says ([`Lines::next`]).
+    #[serde(skip)]
+    Hers,
+    /// One line of her live log. While it runs it has no end. How long it took isn't read: the door leaves that out beside her private time.
+    Entry {
+        entry: EntryId,
+        kind: Kinds,
+        at: Time,
+        #[serde(default)]
+        end: Option<End>,
+        #[serde(default, deserialize_with = "her_words")]
+        line: Option<PlainLine<80>>,
+    },
     /// One page of everything she gave him, the newest first. Each entry is read in `made.rs`.
     MadeAll {
         list: Vec<Value>,
@@ -1125,6 +1158,9 @@ pub enum Event {
         /// Revisions of active things in this chat. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         things: Option<ThingRevs>,
+        /// Rises when her live log changes. Not there with an older door.
+        #[serde(default, deserialize_with = "if_good")]
+        log: Option<Change>,
         /// Whether a line of a list can be marked as his or hers. Without it the page offers no such choice.
         #[serde(default, deserialize_with = "if_good")]
         whose: Option<bool>,
@@ -1307,6 +1343,9 @@ impl Event {
             | Event::Chat { .. }
             | Event::Choices { .. }
             | Event::Chosen { .. }
+            | Event::Running { .. }
+            | Event::Hers
+            | Event::Entry { .. }
             | Event::MadeAll { .. }
             | Event::State { .. }
             | Event::Seen { .. }
@@ -1647,6 +1686,30 @@ struct Head {
     id: Option<String>,
     n: u64,
     event: Option<String>,
+    #[serde(default)]
+    kind: Option<Value>,
+    #[serde(default)]
+    line: Option<Value>,
+}
+
+impl Head {
+    fn hers(&self) -> bool {
+        self.event.as_deref() == Some("entry")
+            && match self.kind.as_ref().and_then(Value::as_str) {
+                Some("private") => true,
+                Some("heartbeat" | "helper" | "job") => !self.has_words(),
+                _ => false,
+            }
+    }
+
+    /// Blank ones are none. Something else than words is looked at, and refused, where the line is read.
+    fn has_words(&self) -> bool {
+        match &self.line {
+            None => false,
+            Some(Value::String(words)) => things::visible(words),
+            Some(_) => true,
+        }
+    }
 }
 
 /// Reads the answer to one request: whole lines, for this request, in order, each an [`Event`].
@@ -1685,6 +1748,8 @@ impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
                 return Err(Refusal::Update);
             }
             let event = match serde_json::from_slice(&self.line) {
+                // Before anything of it is looked at: also one that is wrong must not be told apart from none.
+                _ if head.hers() => Event::Hers,
                 Ok(event) => event,
                 // Only a passing line beside her answer. One that can't be read is left out, and the answer goes on.
                 Err(_) if head.event.as_deref() == Some("step") => Event::Unknown,

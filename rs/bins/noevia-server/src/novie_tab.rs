@@ -20,6 +20,7 @@ pub mod door;
 pub mod door_check;
 pub mod hear;
 mod key;
+pub mod log;
 pub mod made;
 mod password;
 pub mod screen_card;
@@ -123,6 +124,7 @@ pub struct Settings {
     hints: Arc<Semaphore>,
     pictures: Arc<Semaphore>,
     made: Arc<Semaphore>,
+    log: Arc<log::Shown>,
     /// Writes to tasks that go on when his app is shut.
     going: Arc<Semaphore>,
     /// View-only screen card concurrency cap and immediate lock/sign-out signal.
@@ -174,6 +176,7 @@ impl Settings {
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
             checks: Arc::new(AtomicBool::new(false)),
+            log: Arc::default(),
             urgent: Arc::new(Semaphore::new(URGENT)),
             carries: Arc::new(Semaphore::new(CARRIES)),
             hints: Arc::new(Semaphore::new(HINTS)),
@@ -683,6 +686,10 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/log") => (
+            "log",
+            log::page(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
         ("GET", "/made") => (
             "made",
             made::get(
@@ -922,8 +929,9 @@ async fn status(
     pass: Option<Pass>,
 ) -> Reply {
     let _place = place(&settings.shorts).await?;
-    let with_pass = pass.clone();
-    let fields = pass.map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
+    let fields = pass
+        .as_ref()
+        .map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
     let Event::State {
         unlocked,
         until,
@@ -938,6 +946,7 @@ async fn status(
         chat,
         chat_check,
         things,
+        log,
         whose,
         files,
         once_touch,
@@ -966,7 +975,7 @@ async fn status(
         .store(chat_check == Some(true), Ordering::Relaxed);
     let mut approval = approval.map(|card| json!(card));
     let tasks = tasks.filter(|_| own == Some(true));
-    if let (Some(tasks), Some(pass)) = (tasks, &with_pass) {
+    if let (Some(tasks), Some(pass)) = (tasks, &pass) {
         tasks::settle_soon(settings, tasks, pass);
         if approval.is_none() {
             approval = tasks.card(&settings.account).await;
@@ -994,6 +1003,9 @@ async fn status(
     // Without the number her door has nothing to choose, or can't say.
     if let (Some(choice), Some(state)) = (choice, state.as_object_mut()) {
         state.insert("choice".into(), json!(choice));
+    }
+    if let (Some(log), Some(pass), Some(state)) = (log, &pass, state.as_object_mut()) {
+        state.insert("log".into(), json!(log::number(settings, pass, log)));
     }
     // An older door says none of these; then nothing about a password is offered.
     if let (Some(password), Some(with), Some(state)) = (password, with, state.as_object_mut()) {

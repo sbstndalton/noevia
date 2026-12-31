@@ -36,6 +36,9 @@
   "surfaces/NovieTalks.tsx": {
    "place": "Chat"
   },
+  "surfaces/NovieLog.tsx": {
+   "place": "Chat"
+  },
   "surfaces/NovieWords.tsx": {
    "place": "Chat"
   },

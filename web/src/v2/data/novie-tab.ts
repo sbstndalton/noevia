@@ -28,6 +28,8 @@ import { isScreenCardShown, memoryPercentOf } from './novie-screen-card';
 import { NovieKeys, thisDevice } from './novie-keys';
 import { NovieLevel } from './novie-level';
 import { NovieTalks, setActiveTalks, type StayWhy } from './novie-talks';
+import { NovieLog } from './novie-log';
+import { OnePane } from './novie-panes';
 import { madeOf, NovieMadeStore, type Made } from './novie-made';
 import { saveBlob } from '../lib/download';
 import { NoviePassword } from './novie-password';
@@ -358,6 +360,10 @@ export class NovieTab {
   /** How much she thinks. */
   readonly level: NovieLevel;
   readonly chats: NovieTalks;
+  /** What she does, one line a turn. */
+  readonly log: NovieLog;
+  /** What stands beside the talk, or in its place on a phone: one at a time. */
+  readonly panes: OnePane<'thing' | 'log'>;
   private readonly parked = new Map<string, Parked>();
   /** The talk that what stands in the box was written in, before it is known which one is open. */
   private boxOf: string | null = null;
@@ -383,6 +389,14 @@ export class NovieTab {
     this.things = deps === realDeps
       ? novieThingsOf(userId, () => this.lock())
       : new NovieThingsStore({ fetch: deps.fetch, later: deps.later, visible: deps.visible, now: deps.now, onLocked: () => this.lock() });
+    this.log = new NovieLog({
+      page: (before) => this.ask('GET', `/log${before ? `?before=${encodeURIComponent(before)}` : ''}`), status: () => this.ask('GET', '/status'), now: deps.now, later: deps.later, visible: deps.visible,
+      locked: () => this.lock(), isLocked: (e) => codeOf(e).code === 'locked',
+    });
+    this.panes = new OnePane([
+      { name: 'thing', subscribe: this.things.subscribe, open: () => this.things.snapshot().openId !== null, shut: () => this.things.closeThing() },
+      { name: 'log', subscribe: this.log.subscribe, open: () => this.log.snapshot().open, shut: () => this.log.shut() },
+    ]);
     this.tasks = new NovieTasksStore(userId, {
       /* A write goes on when he shuts the app. */ ask: (method, path, body) => this.ask(method, path, body, method === 'POST'), look: async () => { if (this.state.at === 'open') await this.status().catch(() => { this.tasks.unreachable(); }); },
       ...(deps === realDeps || deps.shell ? { shell: deps.shell ?? tellNavTasks } : {}),
@@ -492,7 +506,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.stopScreenWatch(); this.keys.close(); this.password.close(); this.level.close(); this.chats.close(); keepFiles(this.userId, this.deps.tab(), [], [...this.parked.values()].flatMap((p) => p.files.flatMap((f) => f.id ?? []))); this.parked.clear(); this.files.close(); this.written = ''; this.things.clear(); this.made.clear(); this.tasks.close(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.lastOut = null; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.stopScreenWatch(); this.keys.close(); this.password.close(); this.level.close(); this.chats.close(); this.log.clear(); keepFiles(this.userId, this.deps.tab(), [], [...this.parked.values()].flatMap((p) => p.files.flatMap((f) => f.id ?? []))); this.parked.clear(); this.files.close(); this.written = ''; this.things.clear(); this.made.clear(); this.tasks.close(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.lastOut = null; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown, keepalive = false): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -605,7 +619,7 @@ export class NovieTab {
     const { mood, note } = this.state, now = this.deps.now();
     // A new device waits five minutes at most: it is seen also while she answers, sleeps or is away.
     if (this.listeners.size) this.chats.glance();
-    if (this.listeners.size && now - this.askedAt >= AWAKE_MS - 500) void this.keys.glance(AWAKE_MS - 500);
+    if (this.listeners.size && now - this.askedAt >= AWAKE_MS - 500) { void this.keys.glance(AWAKE_MS - 500); void this.log.glance(AWAKE_MS - 500); }
     if (this.listeners.size && (mood === 'away' || this.awayUntil())) return Promise.resolve();
     const every = !this.listeners.size ? PASSING_MS : mood === 'asleep' ? LOOK_MS : GLANCE_MS;
     // From the asking, not from the answer: one that takes a second would let every other look go by.
@@ -673,6 +687,7 @@ export class NovieTab {
       this.sawTalk();
       this.chats.told(chat, anew);
       this.things.syncStatus(thingRevsOf(status.things));
+      this.log.told(status.log);
       this.things.syncMarks(status.whose === true);
       this.tasks.tell(status.tasks);
       this.show(status.approval ?? null);
@@ -698,6 +713,7 @@ export class NovieTab {
       if (code === 'locked') { this.lock(); return; }
       // Card gone stays the server's WebSocket cut, never a transient /status error on the page.
       this.set({ doing: null, memoryPercent: null });
+      this.log.unknown();
       this.tasks.unreachable();
       const first = this.fails === 0;
       this.fails += 1;
@@ -915,6 +931,7 @@ export class NovieTab {
     for (const [chat, p] of this.parked) this.parked.set(chat, { ...p, unnamed: [], known: [], lines: [], deep: false, older: null, begins: false });
     this.password.locked();
     this.things.clear();
+    this.log.clear();
     this.made.clear();
     this.tasks.clear();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
@@ -1872,7 +1889,7 @@ export class NovieTab {
 
 /** The question he has pressed Stop at. */
 interface Halted { question: string; task: string | null; asked: boolean }
-interface Status { /** The number of his tasks here. Not there without them. */ tasks?: unknown; /** `false`: "once" needs no touch. Not with an older door. */ once_touch?: unknown; /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; choice?: unknown; files?: boolean; doing?: Doing | null; /** Her screen card is shown only while {"shown":true}. */ screen?: unknown; /** Integer 0..=100, absent when unknown. */ memory_percent?: unknown; /** Not with an older door. */ keys?: unknown; /** Nor these. */ password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown;
+interface Status { /** The number of his tasks here. Not there without them. */ tasks?: unknown; /** `false`: "once" needs no touch. Not with an older door. */ once_touch?: unknown; /** The newest one she began herself. Null: there is none. Not there: nobody can say. */ began?: { message: string; at: string; mark: string; seen: boolean } | null; chat?: string | null; choice?: unknown; files?: boolean; doing?: Doing | null; /** Her screen card is shown only while {"shown":true}. */ screen?: unknown; /** Integer 0..=100, absent when unknown. */ memory_percent?: unknown; /** Not with an older door. */ keys?: unknown; /** Nor these. */ password?: unknown; with?: unknown; session?: unknown; signins?: unknown; until?: unknown; unlocked: boolean; novie?: Mood; wakes?: string | null; runs?: string[]; approval?: Card | null; /** She keeps whose line of a list is whose. Not with an older door. */ whose?: boolean; things?: unknown; log?: unknown;
   steer?: boolean; added?: { run: string; message_id: string; since: number; at: 'step' | 'thought'; text: string; cut: boolean }[] | null;
   waiting?: { run: string; message_id: string; since: number; why: 'behind' | 'asleep' | 'kept'; text: string; cut: boolean; files?: HerFile[] }[] | null }
 interface HerFile { file: string; name: string; size: number }
