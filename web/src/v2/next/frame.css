@@ -132,3 +132,28 @@ html[data-front="next"][data-motion="reduce"] :is(.nx-menu[data-next-menu], .nx-
 html[data-front="next"][data-motion="reduce"] .nx-bar::before { transition: none }
 html[data-front="next"][data-motion="reduce"] [data-nav="next"] .nv-route-in { animation: none }
 @media (forced-colors: active) { .nx-place[aria-current], .nx-line[aria-current] { outline: 2px solid Highlight; outline-offset: -2px } .nx-place em { border: 1px solid CanvasText; color: CanvasText } }
+
+/* Inside our Mac app (look only, set by the window only after its own bar has answered).
+ * Pure CSS with no transition so the attribute can appear or vanish at any time (fallback if no bar answers or it crashes).
+ * "strip": hide the everyday bottom bar and give all bottom space (safe area, message box, scroll mask) back to the page.
+ * Keep Hers ([data-hers]: Back, Made, Chat, Tasks, Screen) unless the window also sets data-noevia-app-bar-hers. */
+html[data-front="next"][data-noevia-app-bar="strip"] .nx-bar[data-next-bar]:not([data-hers]),
+html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] .nx-bar[data-next-bar][data-hers] {
+  display: none !important;
+  margin: 0 !important;
+}
+html[data-front="next"][data-noevia-app-bar="strip"] .phone-page:has(> .nx-bar[data-next-bar]:not([data-hers])),
+html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] .phone-page:has(> .nx-bar[data-next-bar][data-hers]) {
+  --nx-bar: 0px !important;
+}
+html[data-front="next"][data-noevia-app-bar="strip"] .phone-page:has(> .nx-bar[data-next-bar]:not([data-hers])) main .run,
+html[data-front="next"][data-noevia-app-bar="strip"][data-noevia-app-bar-hers] .phone-page:has(> .nx-bar[data-next-bar][data-hers]) main .run {
+  --bar-bottom: 0px !important;
+  margin-bottom: 0 !important;
+}
+html[data-front="next"][data-noevia-app-bar="strip"] .nx-tray {
+  bottom: 10px;
+}
+html[data-front="next"][data-noevia-app-bar="strip"] .pb-safe {
+  padding-bottom: 0 !important;
+}
