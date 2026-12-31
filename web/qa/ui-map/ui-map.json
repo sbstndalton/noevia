@@ -1906,6 +1906,18 @@
   "next/side/SidePlaces.tsx#SettingsSideBody#next.menu.today": {
    "place": "Side bar > Settings",
    "name": "Today’s Noevia"
+  },
+  "next/rooms/ChatTalk.tsx#ActiveTalk#novie.hear.reloadNow": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Reload now (voice dictation after update)"
+  },
+  "next/rooms/ChatTalk.tsx#ActiveTalk#common.cancel": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Cancel voice dictation"
+  },
+  "next/rooms/ChatTalk.tsx#ActiveTalk#nextChat.talkEnd": {
+   "place": "Everyday bar > Chat (with a model)",
+   "name": "Talk / Done talking (voice dictation button)"
   }
  },
  "removed": {}

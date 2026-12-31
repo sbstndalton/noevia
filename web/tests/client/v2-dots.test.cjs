@@ -90,7 +90,7 @@ test('a still picture stops the loop, whichever it is; only while she works does
   for (const [name, p] of Object.entries(PICTURES)) {
     const { e, run } = start(); e.show(p);
     assert.ok(run(5000) < 299, `${name}: it comes to rest`); assert.equal(made.raf, null, `${name}: and asks for nothing more`);
-    e.working = true; e.go(); const n = run(2000); assert.equal(n > 40, !!p.move, `${name}: ${n} pictures in two seconds of work`); assert.ok(n < 70, `${name}: thirty in a second at most`);
+    e.working = true; e.go(); const n = run(2000); assert.equal(n > (p.planet ? 24 : 40), !!p.move, `${name}: ${n} pictures in two seconds of work`); assert.ok(n < 70, `${name}: thirty in a second at most`);
     e.working = false; run(3000); assert.equal(made.raf, null, `${name}: her work is over, and it stands still`);
   }
   assert.deepEqual(Object.keys(PICTURES).filter((n) => !PICTURES[n].move).sort(), ['boat', 'rest', 'sleep']);

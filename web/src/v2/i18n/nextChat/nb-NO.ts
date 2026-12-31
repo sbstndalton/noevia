@@ -32,4 +32,11 @@ export const NB_NO_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.offer.justTalking": "Bare snakker",
   "nextChat.offer.who.novie": "Novie",
   "nextChat.offer.get.task": "Et svar i Oppgaver",
+  "nextChat.writing": "Skriver",
+  "nextChat.waitsForAnswer": "Venter på svaret ditt",
+  "nextChat.copyFailed": "Kunne ikke kopiere",
+  "nextChat.attachFiles": "Legg ved filer",
+  "nextChat.moreOptions": "Vedlegg og verktøy",
+  "nextChat.toolsActive": "verktøy endret",
+  "nextChat.replyPlaceholder": "Melding",
 };
