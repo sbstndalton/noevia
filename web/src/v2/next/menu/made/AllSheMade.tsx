@@ -13,6 +13,7 @@ import '../../../i18n/novie';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../../../surfaces/novie-chat.css';
+import { EmptyHonest } from '../EmptyHonest';
 
 type Seen = { how: 'loading' | 'lost' | 'none' } | { how: 'here'; page: GivenPage; more: 'loading' | 'lost' | null };
 
@@ -90,10 +91,24 @@ export function AllSheMade({ userId, tab }: { userId: string; /** Only a test gi
       <NovieMadeOpen store={store} extra={extra} />
       <div role="status">
         {seen.how === 'loading' && <p className="nx-empty">{t('nextMenu.made.loading')}</p>}
-        {page?.complete && !page.list.length && <p className="nx-empty" data-next-made-nothing="">{t('nextMenu.made.nothing')}</p>}
+        {page?.complete && !page.list.length && (
+          <EmptyHonest
+            kind="empty"
+            surface="made"
+            message={t('nextMenu.made.nothing')}
+            messageProps={{ 'data-next-made-nothing': '' }}
+          />
+        )}
       </div>
       {seen.how === 'lost' && <Unknown again={() => void begin(false)} />}
-      {seen.how === 'none' && <div><p className="nx-prose m-0">{t('nextMenu.made.inTalks')}</p><div className="nx-actions"><a href="#/agents" className="nx-btn" data-next-made-open-chat="">{t('rail.hers.talk')}</a></div></div>}
+      {seen.how === 'none' && (
+        <EmptyHonest
+          kind="empty"
+          surface="made"
+          message={t('nextMenu.made.inTalks')}
+          action={<a href="#/agents" className="nx-btn" data-next-made-open-chat="">{t('rail.hers.talk')}</a>}
+        />
+      )}
       {page?.list.some((x) => !x.gone && LOOKS[x.type] === 'picture') && (
         <div className="nx-actions"><button type="button" className="nx-chip" data-next-made-pictures={peeks ? 'on' : 'off'} onClick={() => store.peekAll(!peeks)}>{t(peeks ? 'nextMenu.made.hidePictures' : 'nextMenu.made.showPictures')}</button></div>
       )}
@@ -138,5 +153,14 @@ export function AllSheMade({ userId, tab }: { userId: string; /** Only a test gi
 
 function Unknown({ again }: { again: () => void }) {
   const t = useT();
-  return <div className="nx-unknown" role="alert" data-next-made-lost=""><p className="nx-row-title m-0">{t('nextMenu.made.unknown')}</p><div className="nx-actions"><button type="button" className="nx-btn" data-next-made-again="" onClick={again}>{t('nextMenu.made.retry')}</button></div></div>;
+  return (
+    <EmptyHonest
+      kind="unreachable"
+      surface="made"
+      role="alert"
+      rootProps={{ 'data-next-made-lost': '' }}
+      message={t('nextMenu.made.unknown')}
+      action={<button type="button" className="nx-btn" data-next-made-again="" onClick={again}>{t('nextMenu.made.retry')}</button>}
+    />
+  );
 }

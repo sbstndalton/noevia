@@ -1,0 +1,95 @@
+/* Honest drawn-dot empty & unreachable states for /next menu surfaces (Round 1 L37).
+ * Uses --text on the page ground with zero card box, zero glow, and zero shadows in both Dark (trueBlack) and Paper Light.
+ * Zero literal colours, zero blur, zero z-index, zero !important.
+ */
+
+html[data-front="next"] .nx-eh {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin: var(--sp-3) 0;
+  padding: var(--sp-3) 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  text-shadow: none;
+  color: var(--text);
+}
+
+html[data-front="next"] .nx-eh-glyph {
+  display: block;
+  flex: none;
+  width: 3rem;
+  height: 3rem;
+  color: var(--text);
+  box-shadow: none;
+  filter: none;
+}
+
+html[data-front="next"] .nx-eh-line,
+html[data-front="next"] [data-next-page="made"] .nx-eh-line[data-next-made-nothing] {
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  text-shadow: none;
+  color: var(--text);
+  font-size: 0.9375rem;
+  font-weight: 400;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+html[data-front="next"] .nx-eh-acts {
+  margin: var(--sp-1) 0 0;
+  max-width: 100%;
+}
+
+html[data-front="next"] .nx-eh-acts :is(.nx-btn, .nx-chip) {
+  max-width: 100%;
+  height: auto;
+  padding-block: var(--sp-2);
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+  box-shadow: var(--nx-edge);
+}
+
+html[data-theme="light"][data-front="next"] .nx-eh,
+html[data-theme="light"][data-front="next"] .nx-eh-glyph,
+html[data-theme="light"][data-front="next"] .nx-eh-line,
+html[data-theme="light"][data-front="next"] .nx-eh-acts :is(.nx-btn, .nx-chip) {
+  text-shadow: none;
+  filter: none;
+}
+
+html[data-theme="light"][data-front="next"] .nx-eh,
+html[data-theme="light"][data-front="next"] .nx-eh-glyph,
+html[data-theme="light"][data-front="next"] .nx-eh-line {
+  box-shadow: none;
+}
+
+/* Place page: when the sandbox reports missing/invalid, swap the inner fallback card cleanly for EmptyHonest
+ * while keeping [data-workspace-sandbox="novies-place"] mounted at 1px for state assertions. */
+html[data-front="next"] .nx-place-scroll[data-place-empty] > [data-workspace-sandbox="novies-place"] {
+  flex: none;
+  height: 1px;
+  min-height: 1px;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+}
+html[data-front="next"] .nx-place-scroll[data-place-empty] > [data-workspace-sandbox="novies-place"] > div {
+  display: none;
+}
+html[data-front="next"] .nx-eh-place-wrap {
+  padding-top: var(--sp-2);
+}
