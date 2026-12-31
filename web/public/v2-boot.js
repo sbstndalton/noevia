@@ -1,12 +1,14 @@
 // UI v2: runs before the page paints, including when storage is unavailable, so a person who chose light (or a theme, or custom colours)
 // never sees a flash of the dark default. It reads the same per-browser choices the Settings page writes (src/v2/lib/persist.ts keys
-// `noevia.v2.theme` and `noevia.v2.appearance`) and sets the same attributes the app's theme effect sets (src/v2/shell/theme.ts), so
-// React finds the page already right. With no saved theme, or one it cannot read, the page opens dark with true black (owner default).
+// `noevia.v2.theme` and `noevia.v2.appearance`, or `themeNext` and `appearanceNext` on /next) and sets the same attributes the app's
+// theme effect sets (src/v2/shell/theme.ts), so React finds the page already right. With no saved theme, or one it cannot read, the page opens dark with true black (owner default).
 (() => {
   const root = document.documentElement;
+  const next = document.querySelector('meta[name="noevia-front"]')?.getAttribute('content') === 'next';
   const read = (key) => { try { const raw = localStorage.getItem('noevia.v2.' + key); return raw === null ? null : JSON.parse(raw); } catch { return null; } };
-  const choice = ['system', 'light', 'dark'].includes(read('theme')) ? read('theme') : 'dark';
-  const stored = read('appearance');
+  const choiceRaw = read(next ? 'themeNext' : 'theme');
+  const choice = ['system', 'light', 'dark'].includes(choiceRaw) ? choiceRaw : 'dark';
+  const stored = read(next ? 'appearanceNext' : 'appearance');
   const appearance = stored && typeof stored === 'object' ? stored : {};
   let systemLight = false;
   try { systemLight = !!matchMedia('(prefers-color-scheme: light)').matches; } catch { /* no media queries: dark */ }
@@ -14,8 +16,16 @@
   const luminance = (rgb) => { const [r, g, b] = rgb.map((c) => { const x = c / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const custom = appearance.custom && typeof appearance.custom === 'object' ? appearance.custom : null;
   const bg = custom && hex(custom.bg);
+  const nxOwn = next && typeof appearance.nxOwn === 'string' && hex(appearance.nxOwn) ? appearance.nxOwn.trim().toLowerCase() : null;
   let theme = choice === 'system' ? (systemLight ? 'light' : 'dark') : choice;
-  if (bg) {
+  if (nxOwn && !bg) {
+    const lum = luminance(hex(nxOwn));
+    theme = 'dark';
+    root.dataset.nxOwn = 'on';
+    if (lum > 0.28) root.dataset.nxOwnTone = 'light';
+    else if (lum < 0.1) root.dataset.nxOwnTone = 'dark';
+    root.style.setProperty('--nx-own', nxOwn);
+  } else if (bg) {
     theme = luminance(bg) > 0.4 ? 'light' : 'dark';
     root.dataset.custom = 'on';
     for (const key of ['bg', 'surface', 'text', 'accent']) if (hex(custom[key])) root.style.setProperty('--' + key, custom[key]);

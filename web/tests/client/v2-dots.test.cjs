@@ -52,7 +52,7 @@ function start(more = {}, paint = PAINT) {
 
 test('there are 2,400 dots, and in every drawing of every change of the picture all of them are there: at three speeds, two sizes, with and without motion, and while a question stands: its light is lent from the dust', () => {
   const { COUNT } = engine, all = Object.values(parts.PICTURES);
-  assert.equal(COUNT, 2400); assert.equal(all.length, 9);
+  assert.equal(COUNT, 2400); assert.equal(all.length, 10);
   let frames = 0, asked = 0;
   for (const reduced of [false, true]) for (const fps of [120, 60, 24]) {
     const { e, run, size } = start({ reduced }); e.working = true;
@@ -93,7 +93,7 @@ test('a still picture stops the loop, whichever it is; only while she works does
     e.working = true; e.go(); const n = run(2000); assert.equal(n > 40, !!p.move, `${name}: ${n} pictures in two seconds of work`); assert.ok(n < 70, `${name}: thirty in a second at most`);
     e.working = false; run(3000); assert.equal(made.raf, null, `${name}: her work is over, and it stands still`);
   }
-  assert.deepEqual(Object.keys(PICTURES).filter((n) => !PICTURES[n].move).sort(), ['rest', 'sleep']);
+  assert.deepEqual(Object.keys(PICTURES).filter((n) => !PICTURES[n].move).sort(), ['boat', 'rest', 'sleep']);
   const { e, run } = start(); e.show(PICTURES.read); e.working = true; run(1000); assert.ok(made.raf);
   made.hidden = true; assert.equal(run(1000), 0); assert.equal(made.raf, null);
   made.hidden = false; made.turned(); assert.ok(run(500) > 5, 'it goes on when he is back');
@@ -206,7 +206,7 @@ test('what the page has no word for is the sun, and still: his Diary, a word nob
   is(REST, { at: 'locked', live: at('reading') });
 });
 test('the boat is there only where the page says asleep, or away with the time she is back; and it lies still', () => {
-  const SLEEPS = { picture: 'sleep', works: false };
+  const SLEEPS = { picture: 'sleep', works: true, between: true };
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep' }), NOW), SLEEPS);
   assert.deepEqual(steps.pictureOf(state({ mood: 'away' }), { ...NOW, away: '2027-01-01T07:00:00Z' }), SLEEPS);
   assert.deepEqual(steps.pictureOf(state({ mood: 'asleep', live: { ...LIVE, asleepUntil: '2027-01-01T07:00:00Z' } }), NOW), SLEEPS);
@@ -282,7 +282,7 @@ test('switched off, nothing of it is loaded: her page and Settings know only the
   const users = files('.').filter((f) => !f.includes(path.join('lib', 'dots')) && /from '[^']*(dots\/(engine|pictures|steps|room|dust|words)|moving-background'|\/NovieDots')/.test(read(f))).sort();
   assert.deepEqual(users, [path.join('components', 'ui', 'moving-background.tsx'), path.join('next', 'Sky.tsx'), path.join('next', 'SkyBehind.tsx'), path.join('shell', 'MovingBackgroundRow.tsx'), path.join('surfaces', 'NovieChat.tsx'), path.join('surfaces', 'NovieDots.tsx')]);
   assert.doesNotMatch(read('shell/MovingBackgroundRow.tsx') + chat, /dots\/(engine|pictures|steps|room|dust|words)|ui\/moving-background/);
-  assert.match(read('lib/moving-background.ts'), /readPref<unknown>\(KEY, isNext\(\)\) === true/);
+  assert.match(read('lib/moving-background.ts'), /isNext\(\) \? readPref<unknown>\(NEXT_KEY, true\) : readPref<unknown>\(KEY, false\)\) === true/);
 });
 
 test('planet uses accent dots never behind words, turns only while working, and moons orbit behind it at 12 %', () => {

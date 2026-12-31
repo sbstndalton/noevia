@@ -25,10 +25,10 @@ import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { useSurfaceOccluded } from '../shell/surface-occluded';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
-import { MarkdownPreview } from '../../shared/markdown-preview';
+import { NovieRichText } from './NovieCards';
 import { Message, OwnRow, QuoteButton, quoteIntoBox } from './NovieWords';
 import { front } from '../front';
-import { ChatBoxEnd, ChatTools, StopSign, notNow, type When } from '../next/chat/ChatTools';
+import { ChatBoxEnd, ChatTools, StopSign, notNow, stopOf, type Stops, type When } from '../next/chat/ChatTools';
 import { ChatWaiting } from '../next/chat/ChatWaiting';
 import { Locked as NextLocked } from '../next/chat/Locked';
 import { MessageActs } from '../next/chat/MessageActs';
@@ -546,8 +546,8 @@ function Talk({ state, tab, name, awayAt, side, covered }: { state: NovieState; 
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
             <article aria-label="Novie" className="nt-her" data-novie-live="" data-line="live" aria-busy="true">
-              {live.aside && <p className="nt-aside">{live.aside}</p>}
-              {live.text && <div dir="auto" data-novie-words="" className="break-words text-prose text-fg nv-streaming-prose"><MarkdownPreview text={live.text} autolink /></div>}
+              {live.aside && <div className="nt-aside"><NovieRichText text={live.aside} at={new Date(tab.clock()).toISOString()} /></div>}
+              {live.text && <div dir="auto" data-novie-words="" className="break-words text-prose text-fg nv-streaming-prose"><NovieRichText text={live.text} streaming /></div>}
               <Doing state={state} tab={tab} />
             </article>
           )}
@@ -797,7 +797,7 @@ function Went({ files, previews, line }: { files: string[]; previews: string[]; 
 const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, things: thingsStore, side, tapped }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; made: NovieMadeStore; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
-  const words = line.text && <div dir="auto" data-novie-words={line.who === 'novie' ? '' : undefined} className="break-words text-prose text-fg"><MarkdownPreview text={line.text} autolink codeTools={line.who === 'novie' ? previewTool : undefined} /></div>;
+  const words = line.text && <div dir="auto" data-novie-words={line.who === 'novie' ? '' : undefined} className="break-words text-prose text-fg">{line.who === 'novie' ? <NovieRichText text={line.text} at={line.at} cut={line.cut} codeTools={previewTool} /> : null}</div>;
   const went = line.who === 'him' && <Went files={line.files ?? []} previews={line.previews ?? []} line={line.text || line.shown?.length ? undefined : line.id} />;
   const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
   const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />, made = line.who === 'novie' && line.made && <NovieMadeCards made={line.made} store={madeStore} />;
@@ -831,14 +831,14 @@ const may = (card: Card): boolean => card.choices.includes('once');
  */
 /** Her question, one surface with the message box below it. It shares nothing with that: it stands beside the form, not in it, and the box knows neither `allow` nor `deny`. One at a time; and one that ends without him
  *  (its time, another device) stays where it is, with both answers dead, until he does something. That something answers nothing. */
-function AskAboveBox({ state, tab }: { state: NovieState; tab: NovieTab }) {
+export function AskAboveBox({ state, tab, stop }: { state: NovieState; tab: NovieTab; /** In a task: its own Stop. In the talk it isn't said, and Stop is the talk's. */ stop?: Stops | null }) {
   const card = useOneAtATime(state.card, questionOf), [ended, setEnded] = useState<Card | null>(null), was = useRef<{ card: Card; his: boolean } | null>(null);
   useLayoutEffect(() => {
     const before = was.current;
-    if (state.card) { was.current = { card: state.card, his: state.cardBusy || !!state.live?.stopping }; setEnded(null); return; }
+    if (state.card) { was.current = { card: state.card, his: state.cardBusy || !!(stop ? stop.under : state.live?.stopping) }; setEnded(null); return; }
     was.current = null;
     if (before && !before.his) setEnded(before.card);
-  }, [state.card, state.cardBusy, state.live?.stopping]);
+  }, [state.card, state.cardBusy, state.live?.stopping, stop?.under]);
   useEffect(() => {
     if (!ended) return undefined;
     // Once that is done, so that nothing moves away under his finger.
@@ -847,10 +847,10 @@ function AskAboveBox({ state, tab }: { state: NovieState; tab: NovieTab }) {
     return () => { document.removeEventListener('click', gone, true); document.removeEventListener('keyup', gone, true); };
   }, [ended]);
   const shown = card ?? ended;
-  return shown ? <Ask key={shown.request} card={shown} state={state} tab={tab} docked ended={!card} /> : null;
+  return shown ? <Ask key={shown.request} card={shown} state={state} tab={tab} docked ended={!card} stop={stop} /> : null;
 }
 
-export function Ask({ card, state, tab, locked = false, docked = false, ended = false }: { card: Card; state: NovieState; tab: NovieTab; locked?: boolean; /** Above the message box. */ docked?: boolean; /** It is over, and not by him. */ ended?: boolean }) {
+export function Ask({ card, state, tab, locked = false, docked = false, ended = false, stop }: { /** In a task: its own Stop (AskAboveBox). */ stop?: Stops | null; card: Card; state: NovieState; tab: NovieTab; locked?: boolean; /** Above the message box. */ docked?: boolean; /** It is over, and not by him. */ ended?: boolean }) {
   const t = useT();
   const start = useRef<HTMLSpanElement>(null), end = useRef<HTMLSpanElement>(null);
   // One rule for every question (use-seen.ts): its beginning and its end were before him, as they stand there now. That a press does nothing for the first half second
@@ -891,10 +891,11 @@ export function Ask({ card, state, tab, locked = false, docked = false, ended = 
       <div className="nt-acts">
         {may(card) && !locked && !byPassword && !(docked && room === 'compact') && <ApproveButton data-novie-allow="" disabled={over || stopped || state.cardBusy} unread={says !== 'seen'} title={more ? t('novie.ask.readFirst') : undefined} onClick={() => void tab.allow()}>{t('novie.ask.allow')}</ApproveButton>}
         <DenyButton data-novie-deny="" disabled={over || state.cardBusy} onClick={() => void tab.deny()}>{t('novie.ask.deny')}</DenyButton>
-        {docked && (room === 'alone' || room === 'low') && <StopSign state={state} tab={tab} />}
+        {docked && (stop !== undefined || room === 'alone' || room === 'low') && <StopSign stop={stop === undefined ? stopOf(state, tab) : stop} />}
         <span className="nt-left" role="timer" aria-live="off">{ended && left > 0 ? t('novie.ask.ended') : over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
       </div>
       {docked && <p role="status" className="nt-reason empty:sr-only" data-novie-ask-shut={shut ?? undefined}>{over || !may(card) || byPassword ? '' : shut === 'zoom' ? t('novie.ask.zoomOut') : shut === 'covered' ? t('novie.ask.covered') : shut === 'room' && room !== 'compact' ? t('novie.ask.room') : ''}</p>}
+      {docked && stop && <p role="alert" className="nt-reason empty:sr-only" data-novie-stop-why="">{stop.why ?? ''}</p>}
       <p role="status" className="nt-reason empty:sr-only" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
       <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? <span key={times}>{t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst')}</span> : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
       {may(card) && !locked && !byPassword && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over && !stopped} />}
@@ -948,7 +949,7 @@ function useHearing(tab: NovieTab, box: RefObject<HTMLTextAreaElement | null>, d
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** The message box. While she answers there is Stop, and Send beside it as soon as he writes: what he sends then waits for her. Otherwise, while it is empty, the button is the microphone. */
-export function Box({ state, tab, covered = false, waits: list, deps }: { state: NovieState; tab: NovieTab; /** A list lies over the page. */ covered?: boolean; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
+export function Box({ state, tab, covered = false, waits: list, deps, away }: { state: NovieState; tab: NovieTab; /** On another page than the talk (next/chat/HerFoot.tsx): her questions keep to theirs, and it is told of each message that goes. */ away?: () => void; /** A list lies over the page. */ covered?: boolean; /** The list of what waits, for the line that stands for it on a low view. */ waits?: { count: number; list: string; open: boolean; /** Not while she asks something. */ toggle: (() => void) | null }; /** For tests: a made-up microphone. */ deps?: HearDeps }) {
   const t = useT();
   const { sendKey } = useAccountPreferences();
   const { draft, live, note, files } = state;
@@ -973,7 +974,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   const long = now && tooLongForNow(draft);
   // The new front end: under the box he chooses when she gets it, and Send does that.
   const next = front() === 'next', [when, setWhen] = useState<When>('after');
-  const send = () => void (next && when === 'now' && now && !notNow(state, long) ? tab.tellNow() : tab.send());
+  const send = () => { if (something) away?.(); void (next && when === 'now' && now && !notNow(state, long) ? tab.tellNow() : tab.send()); };
   const minutes = note?.retryAfter ? Math.max(1, Math.ceil(note.retryAfter / 60)) : 0;
   const { hearing, at, seconds, why } = useHearing(tab, box, deps);
   const mayHear = useFeature('novieHears').on || !!deps;
@@ -990,7 +991,7 @@ export function Box({ state, tab, covered = false, waits: list, deps }: { state:
   // What stands beside his words takes width from them.
   const none = useRef<HTMLFormElement>(null); // today's box keeps its height
   // A question about a task, never beside one for a permission.
-  const asked = useTaskAsk(tab), taskAsk = next && !state.card && !covered ? asked : null;
+  const asked = useTaskAsk(tab), taskAsk = next && !away && !state.card && !covered ? asked : null;
   useTallBox(next ? form : none, box, draft, waits, now, answering, state.takesFiles, list?.count, speak);
   return (
     <div className={next ? cn('nt-box nx-box', taskAsk && 'nx-box-asks') : 'nt-box'} data-sky-floor={next ? '' : undefined} data-sky-glass={next && !state.card && !taskAsk ? 'thick' : undefined} data-novie-hears={at}>

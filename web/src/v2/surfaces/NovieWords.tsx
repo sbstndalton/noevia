@@ -5,6 +5,7 @@ import { Check, Copy, Quote as QuoteIcon } from 'lucide-react';
 import type { Line } from '../data/novie-tab';
 import { FloatingButton } from '../components/ui/floating-button';
 import { dropHidden } from '../../shared/visible-controls';
+import { novieMessagePlainText } from '../lib/novie-cards';
 import { useT } from '../i18n';
 import { formatLongDay, formatTime } from '../i18n/format';
 import '../i18n/common';
@@ -47,8 +48,8 @@ function Row({ line, ref }: { line: SaidLine; ref: RefObject<HTMLDivElement | nu
     return () => window.clearTimeout(timer);
   }, [copied]);
   const at = new Date(line.at);
-  // As it was written: his plain words, her Markdown. What nobody can see in it stays here.
-  const copy = async () => { try { await navigator.clipboard.writeText(dropHidden(line.text)); setCopied('yes'); } catch { setCopied('no'); } };
+  // As it was written: his plain words, her Markdown with cards turned into plain words. What nobody can see in it stays here.
+  const copy = async () => { try { await navigator.clipboard.writeText(line.who === 'novie' ? novieMessagePlainText(line.text, t('novie.card.bad')) : dropHidden(line.text)); setCopied('yes'); } catch { setCopied('no'); } };
   return (
     <div ref={ref} className="nt-row" data-novie-row="" data-told={copied ?? undefined}>
       <time dateTime={line.at} title={`${formatLongDay(at, true)}, ${formatTime(at)}`}>{formatTime(at)}</time>

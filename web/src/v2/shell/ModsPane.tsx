@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Copy, RotateCcw, Shield, Trash2 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Switch } from '../components/ui/switch';
+import { isNext } from '../front';
 import { modTokenKeys, parseThemeModJson, type InstalledMod, type useMods } from './mods';
 import { buildModFromPreset, ModsChooser, ModsPreviewPanel, type CuratedModPreset } from './ModsPreview';
 import { DescribeChange } from './DescribeChange';
@@ -20,6 +21,13 @@ export function ModsPane({ modsState }: { modsState: ReturnType<typeof useMods> 
   const [importText, setImportText] = useState('');
   const [importErr, setImportErr] = useState('');
   const [importOk, setImportOk] = useState('');
+  if (isNext()) {
+    return (
+      <div className="flex flex-col gap-3">
+        <p data-mods-today-only="" className="text-sm text-fg-muted">{t('settings.mods.onlyToday')}</p>
+      </div>
+    );
+  }
 
   const applyPreset = () => {
     if (!selectedPreset) return;

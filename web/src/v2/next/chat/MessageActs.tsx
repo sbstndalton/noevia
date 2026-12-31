@@ -4,6 +4,7 @@ import type { Line, NovieTab } from '../../data/novie-tab';
 import { sendable, useTasksOf, type TaskTry } from '../../data/novie-tasks';
 import { quoteIntoBox } from '../../surfaces/NovieWords';
 import { dropHidden } from '../../../shared/visible-controls';
+import { novieMessagePlainText } from '../../lib/novie-cards';
 import { useT } from '../../i18n';
 import { formatLongDay, formatTime } from '../../i18n/format';
 import '../../i18n/common';
@@ -20,13 +21,14 @@ export function MessageActs({ line, tab }: { line: SaidLine; tab: NovieTab }) {
     const timer = window.setTimeout(() => setCopied(null), copied === 'yes' ? 1500 : 5000);
     return () => window.clearTimeout(timer);
   }, [copied]);
-  // As it was written; what nobody can see in it stays here.
-  const copy = async () => { try { await navigator.clipboard.writeText(dropHidden(line.text)); setCopied('yes'); } catch { setCopied('no'); } };
+  // As it was written; for her answers, cards become plain words instead of raw JSON. What nobody can see in it stays here.
+  const plainText = () => (line.who === 'novie' ? novieMessagePlainText(line.text, t('novie.card.bad')) : dropHidden(line.text));
+  const copy = async () => { try { await navigator.clipboard.writeText(plainText()); setCopied('yes'); } catch { setCopied('no'); } };
   return (
     <div className="nxc-acts" role="group" aria-label={t('nextChat.acts')}>
       <time dateTime={line.at} title={`${formatLongDay(at, true)}, ${formatTime(at)}`}>{formatTime(at)}</time>
       {line.text && <button type="button" className="nx-chip" data-novie-copy="" onClick={() => void copy()}>{t('nextChat.copy')}</button>}
-      {line.text && <button type="button" className="nx-chip" data-next-quote="" onClick={() => quoteIntoBox(tab, line.text)}>{t('nextChat.quote')}</button>}
+      {line.text && <button type="button" className="nx-chip" data-next-quote="" onClick={() => quoteIntoBox(tab, plainText())}>{t('nextChat.quote')}</button>}
       {line.who === 'him' && line.text && !line.cut && <MakeTask text={line.text} tab={tab} />}
       <span role="status" className={copied === 'no' ? undefined : 'sr-only'}>{copied && t(copied === 'yes' ? 'common.copied' : 'novie.copy.failed')}</span>
     </div>

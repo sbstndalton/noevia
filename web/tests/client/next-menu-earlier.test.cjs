@@ -34,9 +34,12 @@ test('earlier page: loading state shows honest loading copy before workspace ans
   await withDom(server, { role: 'admin', hash: '#/agents/more/earlier', handler }, async (d) => {
     await mountEarlier(d);
     await d.waitFor(() => d.q('[data-next-earlier="loading"]'), { what: 'loading state' });
-    assert.match(d.q('[data-next-earlier-not-yet]').textContent, /Not there yet: older talks with Novie\. These are your chats with a model\./);
+    assert.equal(d.q('h1.nx-title')?.textContent, 'Earlier');
+    assert.equal(d.q('p.nx-subtitle')?.textContent, 'Your chats with a model.');
+    assert.equal(d.q('[data-next-earlier-not-yet]'), null);
     release();
     await d.waitFor(() => d.q('[data-next-earlier="empty"]'), { what: 'empty after load' });
+    assert.ok(d.q('[data-next-earlier="empty"]').classList.contains('nx-reply'), 'empty state is plain text without a card');
     assert.match(d.q('[data-next-earlier="empty"]').textContent, /No chats yet\./);
   });
 });

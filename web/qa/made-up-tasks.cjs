@@ -10,14 +10,15 @@ function madeUpTasks({ now = () => Date.now() } = {}) {
   const changed = (t) => { it.number += 1; if (t) t.updated = Math.max(now(), t.updated + 1); };
   const line = (who, text, more = {}) => ({ message: `m_${crypto.randomBytes(8).toString('hex')}`, who, at: new Date(now()).toISOString(), text, cut: false, ...more });
   const withHer = (t) => t.state === 'waiting' || t.state === 'working' || t.state === 'checking' || (t.state === 'needs_you' && t.why === 'approval');
-  const asks = (t) => t.state === 'needs_you' && !withHer(t), over = (t) => ['ready', 'failed', 'stopped', 'unclear'].includes(t.state);
-  const row = ({ talk: _, ...t }) => ({ ...t, can: t.can ?? { reply: over(t), stop: withHer(t) || asks(t), retry: over(t) && t.state !== 'ready', done: over(t) } });
-  const to = (t, state, more = {}) => { Object.assign(t, { state, why: null, question: null, choices: [], result: null, cut: false, stopping: false, since: now(), ...more }); changed(t); return t; };
+  const asks = (t) => t.state === 'needs_you' && !withHer(t), over = (t) => ['ready', 'put_off', 'failed', 'stopped', 'unclear'].includes(t.state);
+  const row = ({ talk: _, ...t }) => ({ ...t, put_off: t.put_off ?? null, can: t.can ?? { reply: over(t), stop: withHer(t) || asks(t), retry: over(t) && t.state !== 'ready', done: over(t) } });
+  const to = (t, state, more = {}) => { Object.assign(t, { state, why: null, question: null, choices: [], put_off: null, result: null, cut: false, stopping: false, since: now(), ...more }); changed(t); return t; };
   const says = (t, text) => { t.round += 1; t.talk.push(line('him', text, { along: [HEAD(t.task), FOOT] })); to(t, 'working'); };
   const find = (which) => { const t = all.get(which) ?? [...all.values()].find((x) => x.title === which); if (!t) throw new Error(`no such task: ${which}`); return t; };
   /** What Novie does, by the name of the task. */
   const hers = {
     asks: (which, question, choices = [], before = null) => { const t = find(which); t.talk.push(line('novie', `${before ? `${before}\n\n` : ''}TASK-QUESTION: ${question}${choices.map((c) => `\n- ${c}`).join('')}`)); return to(t, 'needs_you', { why: 'question', question, choices, result: before?.slice(0, 500) ?? null, cut: (before?.length ?? 0) > 500 }); },
+    putsOff: (which, words, before = null) => { const t = find(which); t.talk.push(line('novie', `${before ? `${before}\n\n` : ''}TASK-NOT-NOW: ${words}`)); return to(t, 'put_off', { put_off: words, result: before?.slice(0, 500) ?? null, cut: (before?.length ?? 0) > 500 }); },
     ends: (which, text, more = {}) => { const t = find(which); t.talk.push(line('novie', text, more.made ? { made: more.made } : {})); const { made: _, ...rest } = more; return to(t, 'ready', { result: text.slice(0, 500), cut: text.length > 500, ...rest }); },
     is: (which, state, more = {}) => to(find(which), state, more),
     wantsToRun: (which) => to(find(which), 'needs_you', { why: 'approval' }),

@@ -157,6 +157,25 @@ test('stopped after he had allowed something: it says since when that may have r
   });
 });
 
+test('the kind of her step: from the fixed list and only while she works; anything else is none', async () => {
+  const { rowOf } = await server.ssrLoadModule('/src/v2/data/novie-tasks.ts'), row = (state, step) => rowOf({ task: '11111111-2222-4333-8444-555555555555', title: 'x', state, step })?.step;
+  assert.equal(row('working', 'searching'), 'searching'); for (const no of ['diary', 'tool', 'juggling', 'constructor', '', null, 1, ['searching'], undefined]) assert.equal(row('working', no), null, String(no)); for (const state of ['waiting', 'ready', 'stopped', 'needs_you', 'odd']) assert.equal(row(state, 'searching'), null, state);
+});
+
+test('what a Stop did to her helpers: how many ended stays said, one that works only while that is known, and none only at a clear 0', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE); m.hers.is(TITLE, 'stopped', { helpers: null }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null; assert.equal(line(), null, 'nothing is known of helpers, and nothing is said');
+    for (const [helpers, says, away] of [
+      [{ ended: 2, left: 0 }, '2 helpers ended. No helper is working any more.', '2 helpers ended. No helper is working any more.'], [{ ended: null, left: 0 }, 'No helper is working any more.', 'No helper is working any more.'], [{ ended: 0, left: 0 }, null, null],
+      [{ ended: 0, left: 1 }, '1 helper is still working.', null], [{ ended: 1, left: 2 }, '1 helper ended. 2 helpers are still working.', '1 helper ended.'],
+      [{ ended: 1, left: null }, '1 helper ended. We can’t tell whether a helper is still working.', '1 helper ended.'], [{ ended: null, left: null }, 'We can’t tell whether a helper is still working.', null], [{ ended: 0, left: '0' }, 'We can’t tell whether a helper is still working.', null], [{ ended: 3 }, null, null]]) {
+      m.hers.is(TITLE, 'stopped', { helpers, allowed: null }); await look(d, tab); assert.equal(line(), says, JSON.stringify(helpers)); assert.ok(!d.q('[data-task-stop]'), 'there is nothing he could stop');
+      m.line.cut = 'before'; await d.act(async () => { await m.later(); }); await settle(d); assert.equal(line(), away, `out of reach: ${JSON.stringify(helpers)}`); m.line.cut = null; await look(d, tab);
+    }
+    tab.close();
+  });
+});
+
 test('stopped, and a helper she sent goes on: that is said beside "Stopped", together with what he had allowed, and not when nobody knows', async () => {
   await withDom(server, {}, async (d) => {
     const m = madeUp(), { task: id } = m.its.add(TITLE), at = Date.now(); m.hers.is(TITLE, 'stopped', { why: 'helpers' }); const tab = await show(d, m, 'NovieTask', { id }), line = () => d.q('[data-task-line]')?.textContent ?? null;
@@ -471,6 +490,54 @@ test('nine languages have all the words, and the sentence with a time keeps its 
   const base = read('en-GB'), holes = (s) => (s.match(/\{\w+\}/g) ?? []).sort().join();
   assert.ok(Object.keys(base).length > 60);
   for (const l of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) { const its = read(l); assert.deepEqual(Object.keys(its).sort(), Object.keys(base).sort(), l); for (const k of Object.keys(base)) { assert.equal(holes(its[k]), holes(base[k]), `${l} ${k}`); assert.doesNotMatch(its[k], /—/); } }
+});
+
+test('a task put off by her has no light, no count, keeps her words out of browser storage, and offers Ask again and Done', async () => {
+  await withDom(server, {}, async (d) => {
+    const m = madeUp(), { task: id } = m.its.add(TITLE), why = 'PUTOFFwords4412 the server is busy';
+    m.hers.putsOff(TITLE, why, 'I looked at it.');
+    let tab = await show(d, m, 'NovieTasks');
+    assert.deepEqual(d.qa('[data-task-group]').map((g) => [g.dataset.taskGroup, g.querySelectorAll('[data-task]').length]), [['put_off', 1]]);
+    assert.deepEqual(m.told.at(-1), { on: true, count: 0 }, 'never counted in needs_you');
+    assert.equal(d.q('[data-task] .nk-sign').hasAttribute('data-sign'), false, 'no light');
+    assert.match(d.q('[data-task]').textContent, /PUTOFFwords4412/);
+    assert.ok(!(store(d) ?? '').includes(why), 'never in browser storage');
+
+    await show(d, m, 'NovieTask', { id }, tab);
+    assert.equal(d.q('[data-novie-task]').dataset.state, 'put_off');
+    assert.match(d.q('[data-task-stands]').textContent, /Put off by Novie/);
+    assert.match(d.q('[data-task-line]').textContent, /Put off (at|on) /);
+    assert.equal(d.q('[data-task-put-off]').textContent, why);
+    assert.doesNotMatch(d.q('.nk-record').textContent, /TASK-NOT-NOW/, 'her words stand once');
+    assert.match(d.q('.nk-record').textContent, /I looked at it\./);
+    assert.ok(!d.q('[data-task-retry]') && !d.q('[data-task-stop]') && d.q('[data-task-done]') && d.q('[data-task-ask-again]') && box(d));
+    assert.ok(!(store(d) ?? '').includes(why), 'never in browser storage');
+
+    await press(d, d.q('[data-task-ask-again]'));
+    assert.deepEqual(m.writes('retry').map(({ write: _, ...b }) => b), [{ act: 'retry', task: id }]);
+    assert.equal(d.q('[data-novie-task]').dataset.state, 'working');
+
+    // Reply once with second words, she puts it off: Ask again repeats the second words, not the first.
+    m.hers.ends(TITLE, 'First reply done.');
+    await look(d, tab);
+    await send(d, 'Then only the roof');
+    m.hers.putsOff(TITLE, why);
+    await look(d, tab);
+    assert.ok(d.q('[data-task-ask-again]') && !d.q('[data-task-retry]'), 'Ask again replaces Try again on put_off');
+    await press(d, d.q('[data-task-ask-again]'));
+    assert.equal(m.writes('retry').length, 2);
+    assert.equal(m.tasks()[0].talk.findLast((l) => l.who === 'him').text, 'Then only the roof');
+
+    // When can.retry is false (after a restart on a later round), Ask again is hidden and he can still write.
+    m.hers.putsOff(TITLE, why);
+    m.tasks()[0].can = { reply: true, stop: false, retry: false, done: true };
+    m.its.changed(m.tasks()[0]);
+    await look(d, tab);
+    assert.ok(!d.q('[data-task-ask-again]') && !d.q('[data-task-retry]') && box(d));
+    await press(d, d.q('[data-task-done]'));
+    assert.equal(d.q('[data-novie-task]').dataset.state, 'done');
+    tab.close();
+  });
 });
 
 test('Stop at a task and her command in it: from the press on nothing is allowed here; refused or unknown, he is not stuck', async () => {

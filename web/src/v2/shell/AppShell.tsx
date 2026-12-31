@@ -33,7 +33,7 @@ import { Later, lazyNamed } from './lazy';
 import { DEFAULT_APPEARANCE, DEFAULT_THEME, useTheme } from './theme';
 import { SessionContext } from '../data/session';
 import { importAccountAppearance } from '../lib/appearance-import';
-import { DEFAULT_LAYOUT, clearUiPrefs, useLayout } from './layout';
+import { DEFAULT_LAYOUT, RESET_NEXT_PREF_KEYS, clearUiPrefs, useLayout } from './layout';
 import { HiddenByColors } from './SafeColors';
 import { useMods } from './mods';
 import { ChatSurface } from '../surfaces/Chat';
@@ -54,11 +54,12 @@ import { NextBar, NextSide } from '../next/Frame';
 import { backToDay, toHers, watchSteps } from '../next/steps';
 import '../i18n/next';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
+import { useNextPrefetch, useSettledRoute } from '../next/alive/keep-page';
 import { useTrying } from '../data/try-new';
 import { MenuLine, MenuPlaces, OneBar, OneSide } from './OneNav';
 import { useNavTasks } from './nav-tasks';
 import { watchOpening } from './novie-opening';
-import { useHer } from '../data/novie-mood';
+import { useHerAt } from '../data/novie-mood';
 import { useNovieAsks } from '../data/novie-asks';
 import { NovieSays, NovieSign } from '../components/NovieSign';
 import { WORKSPACES, offeredWorkspaces, visibleWorkspaces, workspaceForKey, workspaceHash, type WorkspaceId } from '../data/workspaces';
@@ -75,13 +76,13 @@ const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
 // The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
 const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const NextGround = lazyNamed(() => import('../next/NextGround'), 'NextGround');
 const NextTasks = lazyNamed(() => import('../next/tasks/NextTasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
-const NextThings = lazyNamed(() => import('../next/menu/place'), 'NextThings');
+const NextPlace = lazyNamed(() => import('../next/menu/place'), 'NextPlace');
+const NextScreen = lazyNamed(() => import('../next/menu/screen'), 'NextScreen');
 const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
-/** The next front end's pages, fetched once the first one stands: what moves behind them is one picture, and goes on from page to page. One that can't be had now is fetched when it is opened. */
-const fetchNextPages = () => { for (const get of [() => import('../surfaces/NovieChat'), () => import('../next/tasks/NextTasks'), () => import('../next/diary'), () => import('../surfaces/Code'), () => import('../next/menu')]) get().catch(() => {}); };
 const KeepsLights = lazyNamed(() => import('../next/KeepsLights'), 'KeepsLights');
 const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
@@ -125,6 +126,16 @@ function NotLoaded() {
   );
 }
 
+/** The server has just started and says so: a quiet line instead of an empty page. It is asked again by itself. */
+function Starting() {
+  const t = useT();
+  return (
+    <SurfaceLayout calm title="Noevia">
+      <div role="status" data-starting="" className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center text-sm text-fg-muted">{t('next.starting')}</div>
+    </SurfaceLayout>
+  );
+}
+
 /** An address that is no page there: the talk stands in its place, also in the history. */
 function ToTalk() {
   useEffect(() => { window.location.replace('#/agents'); }, []);
@@ -141,6 +152,7 @@ function AgentsRoute() {
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
   const novie = useNovieHome();
   const plain = useSubroute() === '';
+  if (novie.starting && isNext()) return <Starting />;
   if (novie.on && isNext()) {
     const page = menuPageOf(parts);
     // A page her menu doesn't have (any more): the talk.
@@ -179,12 +191,12 @@ function CoveredDiary() {
 function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
-    case 'projects': return <ProjectsSurface />;
+    case 'projects': return isNext() ? <NextGround><ProjectsSurface /></NextGround> : <ProjectsSurface />;
     case 'diary': return isNext() ? <CoveredDiary /> : <DiarySurface />;
     case 'engine': return <EngineSurface />;
     case 'ai': return <EngineSurface defaultTab="ai" />;
-    case 'spaces': return <SpacesSurface />;
-    case 'assistants': return <AssistantsSurface />;
+    case 'spaces': return isNext() ? <NextGround><SpacesSurface /></NextGround> : <SpacesSurface />;
+    case 'assistants': return isNext() ? <NextGround><AssistantsSurface /></NextGround> : <AssistantsSurface />;
     case 'make': return <MakeSurface />;
     case 'code': return <CodeRoute />;
     case 'waiting': return <WaitingSurface />;
@@ -242,7 +254,7 @@ function Shell() {
   const next = isNext();
   const look = next ? 'next' : navLook(tries);
   const one = look !== 'today';
-  useEffect(() => { if (!next) return undefined; const soon = window.setTimeout(fetchNextPages, 1500); return () => window.clearTimeout(soon); }, [next]);
+  useNextPrefetch(next);
   const startMode = useStartMode(userId, canOpenAgent, agentsProbed, one);
   // A wide screen has no Engine or AI page: those addresses open the Models page of the Settings dialog.
   useState(() => redirectModelsHash());
@@ -263,10 +275,13 @@ function Shell() {
   // An account that cannot open Agents never keeps Agents as its mode, so the switch, the rail and the phone bar agree: on Engine or Settings it shows Chat.
   const canOpenCode = surfaceVisible('code', facts);
   useEffect(() => { if (routedMode && (routedMode !== AGENT_MODE || canOpenAgent) && (routedMode !== CODE_MODE || canOpenCode)) setModeIntent(routedMode); }, [routedMode, canOpenAgent, canOpenCode]);
+  const activeTasks = useActiveTasks();
   const { on: hasTasks, count } = useNavTasks(userId), tasksOn = useTrying('tasks').on;
+  const codeCount = canOpenCode && activeTasks.loaded && !activeTasks.error ? activeTasks.needsYou : null;
+  const codeUnknown = Boolean(canOpenCode && activeTasks.error);
   const who: NavWho = {
     novie: novie.on, novieKnown: novie.known, agents: canOpenAgent, agentsKnown: agentsProbed, agentsFailed: !!agentsFailed, code: canOpenCode, diary: surfaceVisible('diary', facts),
-    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, last,
+    screen: visibleWorkspaces(health).some((w) => w.id === 'novie-computer'), tasks: hasTasks && tasksOn, count, codeCount, codeUnknown, last,
   };
   // A page that belongs to no mode (Settings, Engine) keeps the mode you were in, so opening Settings from Agents keeps the Agents rail (L38-008).
   const railMode = railModeOf(modeOf(who, { routed: routedMode, intent: modeIntent }));
@@ -310,7 +325,7 @@ function Shell() {
   const under = parseHash(beneath).surface;
   const pageSurface = !overlaid ? surface : under === 'agents' || under === 'code' ? under : resolveSurface(under, facts);
   // Her page, before it is open: no menu beside it.
-  const { at: herAt } = useHer();
+  const herAt = useHerAt();
   const pageSub = useSubroute();
   const hashParts = useHashParts();
   /** On the talk with her itself, not on the earlier tasks beside it. */
@@ -319,14 +334,16 @@ function Shell() {
   // There, Chat, Tasks and the pages of her menu are pages of their own: each comes in as one. What lies under the Settings dialog stays.
   const pageParts = overlaid ? parseHash(beneath).rest : hashParts;
   const pageKey = next && pageSurface === 'agents' ? `agents/${pageParts[0] === MORE_SUB ? pageParts.slice(0, 2).join('/') : pageParts[0] ?? ''}` : pageSurface;
+  const pageHash = overlaid ? beneath : typeof window === 'undefined' ? '' : window.location.hash;
+  const settled = useSettledRoute({ pageKey, pageSurface, hash: pageHash }, next && !overlaid);
   const notice = useSyncExternalStore(subscribeEntryNotice, entryNotice, () => '');
   const keyboardOpen = useKeyboardOpen();
   const littleRoom = useLittleRoom();
   const modsState = useMods();
-  const themeState = useTheme(modsState.activeThemeOverrides);
+  const themeState = useTheme(next ? null : modsState.activeThemeOverrides);
   // B4: the account's saved light / dark / system choice from classic carries over once, on the first v2 load for this account.
   const setThemeChoice = themeState.setTheme;
-  useEffect(() => { if (sessionUser) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, setThemeChoice]);
+  useEffect(() => { if (sessionUser && !next) void importAccountAppearance(sessionUser.id, setThemeChoice); }, [sessionUser?.id, next, setThemeChoice]);
   // Which second menus are out, one answer per entry and kept. The old single answer (the sidebar collapsed or not) is where each starts.
   const [railCollapsed, setRailCollapsed] = usePref('railCollapsed', false);
   const [menus, setMenus] = usePref<Partial<Record<RailMode, boolean>>>('secondMenus', {});
@@ -346,7 +363,6 @@ function Shell() {
     setEngineDrawerMounted(true);
     setEngineDrawerOpenState((v) => !v);
   }, []);
-  const activeTasks = useActiveTasks();
   // What the bar, the menu and the header hold is decided in one place, for everybody and both widths (nav-list.ts).
   // The Settings dialog lies over a page: in the one navigation that page is where he still is.
   const beneathDialog = one && settingsDialog;
@@ -492,8 +508,14 @@ function Shell() {
     return () => window.removeEventListener('keydown', onKey);
   }, [toggleEngineDrawer]);
 
-  /** "Reset UI to default": stock theme, appearance, layout, rail and inspector, live and in storage. */
+  /** "Reset UI to default": on /next only /next's own settings (leaves today's app, mods, saved and shared layout alone); on today's app stock everything. */
   const resetUi = () => {
+    if (next) {
+      themeState.setTheme(DEFAULT_THEME);
+      themeState.setAppearance(DEFAULT_APPEARANCE);
+      clearUiPrefs(safeLocal, 'noevia.v2.', RESET_NEXT_PREF_KEYS);
+      return;
+    }
     themeState.setTheme(DEFAULT_THEME);
     themeState.setAppearance(DEFAULT_APPEARANCE);
     layoutState.setLayout(DEFAULT_LAYOUT);
@@ -688,16 +710,20 @@ function Shell() {
             )}
             {/* Above every page; above the list itself only for a question of Novie's, which is not on it. */}
             {/* The next front end says it in the header of its pages (next/WaitingChip.tsx); an app inside the shell has no such header. */}
-            {(!next || (activeApp && activeApp !== 'novie-computer')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
+            {(!next || (activeApp && activeApp !== 'novie-computer' && activeApp !== 'novies-place')) && <Later fallback={null}><WaitingLine only={navSurface === 'waiting' ? 'hers' : undefined} codeListed={navSurface === 'code' && (isMobile ? pageSub === '' : menuOpen)} /></Later>}
             {/* A hidden surface's deep link waits for the Agents probe instead of flashing Chat with that link's sub-route. */}
             {activeApp === 'novie-computer'
-              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <><Cover title={t('next.menu.screen')}>{health[activeApp] ? <NovieComputer /> : <SurfaceLayout title={t('next.menu.screen')}><div className="nx-page"><p role="status" className="nx-unknown" data-next-no-screen="">{t('next.screen.none')}</p></div></SurfaceLayout>}</Cover>{health[activeApp] && <NextOldBrowser />}</> : <NovieComputer />}</Later> : null)
+              ? (healthSettled && (health[activeApp] || next) ? <Later>{next ? <><Cover title={t('next.menu.screen')}><NextScreen there={!!health[activeApp]} /></Cover>{health[activeApp] && <NextOldBrowser />}</> : <NovieComputer />}</Later> : null)
+              : next && activeApp === 'novies-place'
+              ? (healthSettled && (health[activeApp] || noPage) ? <Later><NextPlace /></Later> : null)
               : activeApp
-              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} />{next && activeApp === 'novies-place' && <Later fallback={null}><NextThings /></Later>}</> : null)
+              ? (healthSettled && (health[activeApp] || noPage) ? <>{!(isMobile && WORKSPACES.find((w) => w.id === activeApp)!.sandboxed) && <WorkspaceHead workspace={WORKSPACES.find((w) => w.id === activeApp)!} />}<WorkspaceFrame workspace={WORKSPACES.find((w) => w.id === activeApp)!} onKey={onWorkspaceKey} /></> : null)
               : urlSurface === surface || probed ? (
                 <>
                   {(overlaid || surface !== 'settings') && (
-                    <div key={pageKey} data-route-surface={pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><Later><SurfaceOccludedContext.Provider value={overlaid}><HeldHash.Provider value={overlaid ? beneath : null}><SurfaceView surface={pageSurface} /></HeldHash.Provider></SurfaceOccludedContext.Provider></Later></div>
+                    <Later fallback={next ? null : undefined}>
+                      <div key={settled.route.pageKey} data-route-surface={settled.route.pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><SurfaceOccludedContext.Provider value={overlaid}><HeldHash.Provider value={overlaid ? beneath : settled.pending ? settled.route.hash : null}><SurfaceView surface={settled.route.pageSurface} /></HeldHash.Provider></SurfaceOccludedContext.Provider></div>
+                    </Later>
                   )}
                   {surface === 'settings' && (
                     <Later fallback={overlaid ? null : undefined}><SettingsPage key="settings" modal={settingsDialog} themeState={themeState} layoutState={layoutState} modsState={modsState} onResetUi={resetUi} /></Later>
