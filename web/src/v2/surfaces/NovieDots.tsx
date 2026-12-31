@@ -25,6 +25,17 @@ const TAP = { ms: 300, px: 8 };
 /** The room her page keeps for what she is doing (.nt-sky). In the next face that stands in the header, and the picture begins right under it. */
 const ROOM = 40;
 
+/** Pulse only for a newly appended last line while already open and without an open approval card. */
+export interface LinePulseSnap { at: NovieState['at']; len: number; lastKey: string | null; card: boolean }
+export function shouldPulseLine(prev: LinePulseSnap | null, next: LinePulseSnap): boolean {
+  if (!prev) return false;
+  if (prev.at !== 'open' || next.at !== 'open') return false;
+  if (next.card) return false;
+  if (next.len <= prev.len) return false;
+  if (!next.lastKey || next.lastKey === prev.lastKey) return false;
+  return true;
+}
+
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
   const nextFace = isNext(), STEP = nextFace ? 0 : ROOM;
   const lights = useTaskLights();
@@ -63,7 +74,7 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       // For two frames: the page puts his place right by itself meanwhile, more than once.
       const mine = reads.current; if (mine) requestAnimationFrame(() => { requestAnimationFrame(() => { mine.due = false; mine.at = scroll.scrollTop; }); });
       // It comes back by itself, two seconds later: nobody else puts the talk right then, at its end neither.
-      if (!first && is > was) scroll.scrollTop = to;
+      if (!first && is > was) { const same = Math.abs(scroll.scrollTop - to) < 1; scroll.scrollTop = to; if (same) scroll.dispatchEvent(new Event('scroll')); }
     };
     window.clearTimeout(timer.current);
     // Her question comes while he reads at the very top: the words stay under his finger, and the free top goes once it is out of view. Everywhere else its going moves nothing.
@@ -84,6 +95,15 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const g = it.current?.ground(), ask = talk.current?.querySelector('[data-novie-ask]');
     return g && ask ? { y: ask.getBoundingClientRect().top - g.y, room: parseFloat(getComputedStyle(talk.current!).paddingTop) || 0 } : null;
   };
+  // Send a small plain white wave through the dots when a new last line arrives while open and no card asks.
+  const seenLines = useRef<LinePulseSnap | null>(null);
+  const lastLine = state.lines.at(-1);
+  const lastKey = lastLine ? `${lastLine.kind}:${lastLine.id}` : null;
+  useEffect(() => {
+    const snap: LinePulseSnap = { at: state.at, len: state.lines.length, lastKey, card: !!state.card };
+    if (nextFace && shouldPulseLine(seenLines.current, snap)) it.current?.pulse();
+    seenLines.current = snap;
+  }, [nextFace, state.at, state.lines.length, lastKey, state.card]);
   // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
   useLayoutEffect(() => { look.current(); if (stands.current) it.current?.finger(null); }, [state.card?.request]);
   useEffect(() => {

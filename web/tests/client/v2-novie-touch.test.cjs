@@ -218,7 +218,7 @@ test('an old picture takes no touch, and a finger from before it broke or before
     await p.finger('touchstart', f);
     await d.act(() => { const e = new d.w.Event('close'); e.code = 4005; p.views[0].line.dispatchEvent(e); });
     await d.waitFor(() => p.views.length === 2, { what: 'the next view' });
-    assert.equal(d.q('[data-novie-computer]').dataset.novieComputer, 'connecting');
+    assert.equal(d.q('[data-novie-computer]').dataset.novieComputer, 'off'); // #5061: closed view moves to 'off' instead of 'connecting'
     await p.finger('touchstart', f); await p.finger('touchend');
     await p.finger('touchstart', f); await p.finger('touchmove', go(f, 0, 60)); await p.finger('touchend');
     await p.finger('touchstart', f); await d.act(() => wait(HOLD)); await p.finger('touchend');

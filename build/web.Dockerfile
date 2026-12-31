@@ -157,12 +157,27 @@ if(g.files.length===0){console.error("TEST_GROUP "+g.name+" found 0 test files")
 if(fs.existsSync(sum))fs.unlinkSync(sum);\
 const args=["--test","--test-concurrency="+g.concurrency];\
 if(g.timeout!==null)args.push("--test-timeout="+g.timeout);\
-args.push("--test-reporter=tap","--test-reporter-destination=stdout","--test-reporter="+repUrl,"--test-reporter-destination="+sum,...g.files);\
+const tap="/tmp/noevia-tap-"+g.name+".log";\
+if(fs.existsSync(tap))fs.unlinkSync(tap);\
+args.push("--test-reporter=tap","--test-reporter-destination="+tap,"--test-reporter="+repUrl,"--test-reporter-destination="+sum,...g.files);\
 const t0=Date.now();\
 const r=spawnSync(process.execPath,args,{stdio:"inherit"});\
 const ms=Date.now()-t0;\
 if(r.error){console.error("TEST_GROUP "+g.name+" spawn error:",r.error);process.exit(1);}\
-if(r.status!==0||r.signal){console.error("TEST_GROUP "+g.name+" failed status="+r.status+" signal="+r.signal);process.exit(r.status||1);}\
+if(r.status!==0||r.signal){\
+try{\
+const lines=fs.readFileSync(tap,"utf8").split(/\r?\n/);\
+const blocks=[];let keep=false;\
+for(const ln of lines){\
+if(/^\s*not ok\b/.test(ln)){keep=true;if(blocks.length<200)blocks.push(ln);}\
+else if(keep&&(/^\s/.test(ln)||ln==="")){if(blocks.length<200)blocks.push(ln);}\
+else{keep=false;}\
+}\
+if(blocks.length)console.error("--- FAILING TAP BLOCKS (capped at 200 lines) ---\n"+blocks.join("\n"));\
+console.error("--- TAP SUMMARY TAIL (last 25 lines) ---\n"+lines.slice(-25).join("\n"));\
+}catch{}\
+console.error("TEST_GROUP "+g.name+" failed status="+r.status+" signal="+r.signal);process.exit(r.status||1);}\
+try{fs.unlinkSync(tap);}catch{}\
 const data=JSON.parse(fs.readFileSync(sum,"utf8"));\
 const ran=new Set(data.files.map((f)=>path.resolve(f)));\
 const exp=new Set(g.files);\

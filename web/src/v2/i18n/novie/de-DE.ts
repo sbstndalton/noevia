@@ -415,4 +415,5 @@ export const DE_DE_NOVIE: Record<NovieKey, string> = {
   "novie.card.drawing.diagram": "Ablauf wird gezeichnet…",
   "novie.card.bad": "Diese Karte konnte nicht angezeigt werden.",
   "novie.card.localOnly": "Haken bleiben nur auf diesem Gerät. Für eine gemeinsame Liste bitte Novie um eine geteilte Liste.",
+  "novie.screenCard.label": "Novies Bildschirm (nur ansehen)",
 };

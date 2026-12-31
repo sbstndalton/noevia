@@ -283,6 +283,41 @@ html[data-front="next"] [data-settings-page] [data-settings-section]:not([data-s
   }
 }
 
+/* Hide the retired Mods row inside SettingsSideBody until next/side filters it in code. */
+html[data-front="next"] [data-next-line="settings:mods"] {
+  display: none;
+}
+
+/* Layout preset tiles, history bar, Restore defaults and Pro status bar in /next's glass look. */
+html[data-front="next"] [data-settings-page] [data-layout-presets] > [data-layout-preset] {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] [data-settings-page] [data-layout-presets] > [data-layout-preset][aria-checked="true"] {
+  background: var(--nx-me);
+  box-shadow: var(--nx-focus-ring), var(--nx-edge), var(--nx-drop);
+}
+html[data-front="next"] [data-settings-page] [data-layout-presets] > [data-layout-preset] > [aria-hidden] {
+  background: var(--bg);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] [data-settings-page] [data-layout-history] > button {
+  border-radius: var(--nx-radius-chip);
+}
+html[data-front="next"] [data-settings-page] .sbody-head [data-restore-defaults] {
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) [data-pro-status-bar] {
+  border-top: 0;
+  background: var(--nx-pane);
+  box-shadow: var(--nx-edge);
+}
+
 /* ── Reduced motion & high contrast ──────────────────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   html[data-front="next"] [data-settings-page] .snav button {

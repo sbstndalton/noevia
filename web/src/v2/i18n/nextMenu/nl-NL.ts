@@ -114,6 +114,8 @@ export const NL_NL_NEXTMENU: Record<NextMenuKey, string> = {
   "nextMenu.opens.rowPassword": "Een wachtwoord waar geen toegangssleutel werkt",
   "nextMenu.opens.rowOpen": "Wat nu open staat, en alle andere sluiten",
   "nextMenu.opens.back": "Wat haar opent",
+  "nextMenu.place.memoryHeading": "Geheugen",
+  "nextMenu.place.memoryLabel": "Geheugen {percent}% vol",
   "nextMenu.chatList.today": "Vandaag",
   "nextMenu.chatList.yesterday": "Gisteren",
   "nextMenu.chatList.earlier": "Eerder",

@@ -2893,7 +2893,7 @@ html[data-front="next"] {
   --nx-group-meta: color-mix(in srgb, var(--text) 55%, var(--text-muted));
   --nx-menu-muted: color-mix(in srgb, var(--text) 86%, transparent);
   --nx-ask-muted: color-mix(in srgb, var(--text) 90%, transparent);
-  --nx-cap-bg: color-mix(in srgb, var(--elevated) 46%, transparent);
+  --nx-cap-bg: color-mix(in srgb, var(--elevated) 75%, transparent);
   --nx-cap-fg: #ffffff;
   --nx-cap-muted: #ece2e6;
   --nx-cap-edge: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
@@ -2910,7 +2910,7 @@ html[data-front="next"] {
   --nx-badge-glow: 0 0 14px color-mix(in srgb, var(--warning) 55%, transparent);
   --nx-filter-pane: blur(9px) saturate(2.4) brightness(2);
   --nx-filter-top: blur(26px) saturate(2.2) brightness(1.4);
-  --nx-filter-cap: blur(13px) saturate(2) brightness(0.5);
+  --nx-filter-cap: blur(13px) saturate(2) brightness(0.45);
 }
 @media (min-width: 900px) {
   html[data-front="next"] {
@@ -3285,6 +3285,7 @@ html[data-front="next"][data-theme="light"] {
   --nx-cap-bg: rgba(255, 255, 255, 0.66);
   --nx-cap-fg: var(--text);
   --nx-cap-muted: var(--text-muted);
+  --nx-cap-edge: inset 0 1px 0 var(--nx-hi), inset 0 0 0 1px var(--nx-rim);
   --nx-filter-pane: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
   --nx-filter-top: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
   --nx-filter-cap: blur(13px) saturate(1.8) contrast(0.5) brightness(1.333);
@@ -3574,6 +3575,18 @@ html[data-front="next"]:is([data-glow="off"], [data-theme="light"]) :is(.nx-titl
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+  /* In /next's Chat with a model, let the dots run behind the floating glass composer (higher specificity than line 3570's (0,4,1)). */
+  html[data-front="next"][data-front="next"] [data-next-chat-ground] [data-next-chat] :is(.run-foot, .home-box) {
+    border-color: transparent !important;
+    background: none !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  /* While an approval card is open in /next Chat, keep the foot solid (same rule as Novie's page) so no command text reads through or beside the box. */
+  html[data-front="next"][data-front="next"] [data-next-chat-ground] [data-next-chat]:has([data-approval="open"]) .run-foot {
+    background: var(--bg) !important;
+  }
   /* While she asks for a permission the panel is the foot itself, with a solid ground (next/chat/question.css): the box in it blurs nothing once more. */
   html[data-front="next"] .nt-docked + .nx-box { -webkit-backdrop-filter: none !important; backdrop-filter: none !important; }
 }
@@ -3633,6 +3646,8 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
   html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]):is(:not([data-custom]), [data-own-glass]) {
     & :is(.nx-box, .nx-bar) { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
     & :is(.nx-menu-panel, .nx-tray) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
+    & [data-next-chat] .nxr-composer > .composer { -webkit-backdrop-filter: var(--nx-filter-pane); backdrop-filter: var(--nx-filter-pane); }
+    & :is([data-model-picker], [data-next-plus-pop]) { -webkit-backdrop-filter: var(--nx-filter-top); backdrop-filter: var(--nx-filter-top); }
     /* Living translucent frost for side bar & whole-screen phone sheet: light CSS blur preserves the engine's 20 px soft double-light frost stamps while dimming bright dots for >= 7:1 contrast. */
     & .nx-side[data-next-side] { -webkit-backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); backdrop-filter: var(--nx-side-blur, blur(2px) saturate(1.4) brightness(0.42)); }
     /* The phone's sheet needs none: behind it the sky itself is soft and dim (next/side/side.css). */
@@ -3742,14 +3757,14 @@ html[data-front="next"] :is(.nx-menu-panel, .nx-tray):has([data-approval="open"]
   }
   html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
-  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap, [data-settings-modal]) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  html[data-front="next"] :is(.nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-shot-cap, [data-settings-modal], [data-next-chat] .nxr-composer > .composer, [data-model-picker], [data-next-plus-pop]) { -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 @media (forced-colors: active) {
   html[data-front="next"] .nx-row[data-restored]::after { background: Canvas; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] .nx-row[aria-selected="true"]::before { background: Canvas; box-shadow: none; outline: 2px solid Highlight; outline-offset: -2px; }
   html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before { display: none; }
   html[data-front="next"] .nx-wash::after { display: none; }
-  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap, [data-settings-modal]) {
+  html[data-front="next"] :is(.nx-card, .nx-group, .nx-code, .nx-bubble, .nx-box, .nx-bar, .nx-menu-panel, .nx-tray, .nx-btn, .nx-chip, .nx-shot-cap, [data-settings-modal], [data-next-chat] .nxr-composer > .composer, [data-model-picker], [data-next-plus-pop]) {
     background-color: Canvas;
     background-image: none;
     -webkit-backdrop-filter: none;

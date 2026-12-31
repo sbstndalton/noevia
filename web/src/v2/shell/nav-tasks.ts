@@ -20,6 +20,10 @@ export function tellNavTasks(next: NavTasks | null): void {
   told = next && { on: next.on, count: next.count };
   for (const fn of [...readers]) fn();
 }
+/** Clears only the waiting count without fabricating `on: true` for a locked or taskless door. */
+export function clearNavTasksCount(): void {
+  if (told && told.count !== null) tellNavTasks({ on: told.on, count: null });
+}
 const NOTHING = () => null;
 
 /** Before her door has said it, the place is there if it was there the last time, so the bar doesn't move once he unlocks her; it leads to her lock. Never a number then. */
@@ -28,4 +32,21 @@ export function useNavTasks(userId: string): NavTasks {
   const on = now?.on;
   useEffect(() => { if (on !== undefined && readPref<unknown>(HAS + userId, false) !== on) writePref(HAS + userId, on); }, [on, userId]);
   return now ?? { on: readPref<unknown>(HAS + userId, false) === true, count: null };
+}
+
+/** Plain digits 0..999 for data-noevia-tasks-waiting on <html>, or null when locked, signed out, unreachable, or unknown. */
+export function tasksWaitingAttribute(state: {
+  next: boolean;
+  signedIn: boolean;
+  novieKnown: boolean;
+  novieOn: boolean;
+  herOpen: boolean;
+  hasTasks: boolean;
+  count: number | null;
+}): string | null {
+  if (!state.next || !state.signedIn || !state.novieKnown || !state.novieOn || !state.herOpen || !state.hasTasks) {
+    return null;
+  }
+  if (typeof state.count !== 'number' || !Number.isFinite(state.count) || state.count < 0) return null;
+  return String(Math.min(999, Math.floor(state.count)));
 }
