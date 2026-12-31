@@ -11,12 +11,15 @@
 }
 
 .nxv-shot {
+  box-sizing: border-box;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px 12px;
   width: 100%;
-  min-height: 44px;
+  min-width: var(--tap, 44px);
+  min-height: var(--tap, 44px);
   padding: 12px 14px;
   border: 0;
   border-radius: var(--nx-radius-card);
@@ -62,11 +65,12 @@
 }
 
 .nxv-open-word {
+  flex: 0 0 auto;
   color: var(--text-muted);
   font-size: 0.875rem;
   font-weight: 600;
   max-width: 100%;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
 
 .nxv-list {
@@ -143,12 +147,13 @@
 }
 
 .nxv-file {
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  min-height: 44px;
+  min-height: var(--tap, 44px);
   padding: 10px 0;
   border-bottom: 1px solid var(--nx-line);
 }
@@ -246,6 +251,10 @@
   .nxv-shot {
     flex-direction: column;
     align-items: flex-start;
+  }
+  .nxv-open-word {
+    white-space: normal;
+    overflow-wrap: break-word;
   }
   .nxv-file {
     flex-direction: column;

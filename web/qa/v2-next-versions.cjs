@@ -86,7 +86,7 @@ function App() {
   if (!task) return null;
   return React.createElement(
     'main',
-    { className: 'nx-page', style: { maxWidth: 720, margin: '0 auto' } },
+    { className: 'nx-page' },
     React.createElement('h1', { className: 'nx-title' }, task.title),
     React.createElement(TaskVersionsSection, {
       taskId: task.task,
