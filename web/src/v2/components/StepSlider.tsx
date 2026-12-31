@@ -27,6 +27,8 @@ export function StepSlider({ title, steps, now, apart: sign, closed = [], busy: 
   const least = open[0] ?? 0, most = open.at(-1) ?? 0;
   const at = Math.max(0, steps.findIndex((s) => s.id === now));
   const track = useRef<HTMLDivElement>(null);
+  const activePointerId = useRef<number | null>(null);
+  const trackRect = useRef<{ left: number; right: number; width: number; rtl: boolean } | null>(null);
   /** While it slides: how far the knob is from the left, and the step it would rest on. */
   const [drag, setDrag] = useState<{ x: number; to: number } | null>(null);
   const [want, setWant] = useState<number | null>(null);
@@ -50,10 +52,15 @@ export function StepSlider({ title, steps, now, apart: sign, closed = [], busy: 
     setWant(i); setSent(true);
     void Promise.resolve(onStep(steps[i]!.id)).catch(() => undefined).then(() => { setSent(false); setWant(null); onOver?.(null); });
   };
+  const readTrackRect = () => {
+    const el = track.current!;
+    const rect = el.getBoundingClientRect();
+    return { left: rect.left, right: rect.right, width: rect.width, rtl: getComputedStyle(el).direction === 'rtl' };
+  };
   const where = (e: PointerEvent) => {
-    const r = track.current!.getBoundingClientRect(), room = Math.max(1, r.width - KNOB);
+    const r = trackRect.current ?? readTrackRect(), room = Math.max(1, r.width - KNOB);
     const left = (i: number) => (alone(i) ? 0 : base + part(i) * Math.max(0, room - base));
-    const x = getComputedStyle(track.current!).direction === 'rtl' ? r.right - e.clientX : e.clientX - r.left;
+    const x = r.rtl ? r.right - e.clientX : e.clientX - r.left;
     const knob = Math.min(left(most), Math.max(left(least), x - KNOB / 2));
     return { x: knob, to: open.reduce((best, i) => (Math.abs(left(i) - knob) < Math.abs(left(best) - knob) ? i : best), least) };
   };
@@ -76,10 +83,38 @@ export function StepSlider({ title, steps, now, apart: sign, closed = [], busy: 
       ref={track} role="slider" tabIndex={0} data-own-swipe="" data-vaul-no-drag="" data-step-slider="" data-dragging={drag ? '' : undefined} className="step-slider" style={style}
       aria-label={title} aria-valuemin={least} aria-valuemax={most} aria-valuenow={shown} aria-valuetext={steps[shown]!.name} aria-disabled={busy || undefined} aria-describedby={describedBy} data-off={disabled ? '' : undefined}
       onKeyDown={key} onBlur={() => settle.current?.()}
-      onPointerDown={(e) => { if (busy || e.button !== 0) return; window.clearTimeout(later.current); owed.current = null; settle.current = null; e.currentTarget.setPointerCapture?.(e.pointerId); const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id); }}
-      onPointerMove={(e) => { if (!drag) return; const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id); }}
-      onPointerUp={(e) => { if (!drag) return; const { to } = where(e); setDrag(null); choose(to); }}
-      onPointerCancel={() => { setDrag(null); setWant(null); onOver?.(null); }}
+      onPointerDown={(e) => {
+        if (busy || e.button !== 0 || activePointerId.current !== null) return;
+        window.clearTimeout(later.current); owed.current = null; settle.current = null;
+        activePointerId.current = e.pointerId;
+        trackRect.current = readTrackRect();
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id);
+      }}
+      onPointerMove={(e) => {
+        if (activePointerId.current === null || e.pointerId !== activePointerId.current) return;
+        const to = where(e); setDrag(to); onOver?.(steps[to.to]!.id);
+      }}
+      onPointerUp={(e) => {
+        if (activePointerId.current === null || e.pointerId !== activePointerId.current) return;
+        const { to } = where(e);
+        activePointerId.current = null;
+        trackRect.current = null;
+        setDrag(null);
+        choose(to);
+      }}
+      onPointerCancel={(e) => {
+        if (activePointerId.current === null || e.pointerId !== activePointerId.current) return;
+        activePointerId.current = null;
+        trackRect.current = null;
+        setDrag(null); setWant(null); onOver?.(null);
+      }}
+      onLostPointerCapture={(e) => {
+        if (e.pointerId !== activePointerId.current) return;
+        activePointerId.current = null;
+        trackRect.current = null;
+        setDrag(null); setWant(null); onOver?.(null);
+      }}
     >
       {apart && <span aria-hidden data-on={shown === 0 ? '' : undefined} className="step-apart" />}
       <span aria-hidden className="step-track"><span className="step-fill" /></span>
