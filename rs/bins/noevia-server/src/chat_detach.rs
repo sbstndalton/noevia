@@ -78,9 +78,10 @@ const EARLY_STOP_TTL: Duration = Duration::from_secs(120);
 const STOP_SAVE_WAIT: Duration = Duration::from_secs(4);
 /// Frames held for a client that is still there but slow (the wire's own queue is behind this one).
 const CLIENT_FRAMES: usize = 16;
-/// How long a kept turn waits for a client to take a frame once its buffer is full. Long enough
-/// for a momentary cellular fade or retransmit backoff (any frame taken resets it), short enough
-/// to let go of a half-open client so the turn drains, saves, and frees the model promptly.
+/// How long a kept turn (or one stopped after `done`) waits for a frame to be taken from the
+/// `CLIENT_FRAMES` buffer once it is full (buffer drain, not bytes reaching the phone). Long enough
+/// for a momentary pause or retransmit backoff, short enough to let go of a stalled client so the
+/// turn drains, saves, and frees the model promptly.
 const CLIENT_SEND_WAIT: Duration = Duration::from_secs(15);
 /// A Stop request's body: `{"chatId": "...", "turn": "..."}`.
 const STOP_BODY_LIMIT: usize = 4096;
@@ -645,14 +646,17 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
                 Err(mpsc::error::TrySendError::Full(frame)) => {
                     let cur = *state.borrow_and_update();
                     if cur != State::Stopped || d.done() {
+                        let bound =
+                            |s: State| s == State::Kept || (s == State::Stopped && d.done());
                         // The frame is sent whole whatever else changes (the turn kept or disowned
-                        // meanwhile); a Stop while the client is slow lets it go with the answer,
-                        // and a kept turn lets go of a client that does not take a frame within
-                        // `CLIENT_SEND_WAIT` so the turn keeps draining and frees the model.
+                        // meanwhile); a Stop before `done` lets it go with the answer, and a kept
+                        // turn (or one stopped after `done`) lets go of a client that does not
+                        // take a frame from `CLIENT_FRAMES` within `CLIENT_SEND_WAIT` so the turn
+                        // keeps draining and frees the model.
                         let send = c.send(frame);
                         tokio::pin!(send);
-                        let mut stall = (cur == State::Kept)
-                            .then(|| Box::pin(tokio::time::sleep(CLIENT_SEND_WAIT)));
+                        let mut stall =
+                            bound(cur).then(|| Box::pin(tokio::time::sleep(CLIENT_SEND_WAIT)));
                         loop {
                             tokio::select! {
                                 sent = &mut send => {
@@ -668,11 +672,13 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
                                     if next == State::Stopped && !d.done() {
                                         break;
                                     }
-                                    if next == State::Kept && stall.is_none() {
-                                        stall = Some(Box::pin(tokio::time::sleep(
-                                            CLIENT_SEND_WAIT,
-                                        )));
-                                    } else if next != State::Kept {
+                                    if bound(next) {
+                                        if stall.is_none() {
+                                            stall = Some(Box::pin(tokio::time::sleep(
+                                                CLIENT_SEND_WAIT,
+                                            )));
+                                        }
+                                    } else {
                                         stall = None;
                                     }
                                 }
