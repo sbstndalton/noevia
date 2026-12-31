@@ -558,7 +558,7 @@ export class NoeviaDots {
     const quietFpsTol = quietTurn ? 1 : 4;
     const minGap = 1000 / targetFps;
     if (calm && this.last && gap < minGap - quietFpsTol) {
-      if (quietTurn || idle) this.waitThenWake(minGap - gap - 8);
+      if (quietTurn || idle) this.waitThenWake(minGap - gap - 2);
       else this.raf = requestAnimationFrame(this.frame);
       return;
     }
