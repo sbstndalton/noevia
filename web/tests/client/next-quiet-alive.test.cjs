@@ -134,15 +134,18 @@ test('quiet Saturn holds 15 fps in seconds 10-20, rests with zero loop after 45 
   // Advance past 45 s + settle: loop must stop completely.
   run(35_000, 60);
   assert.equal(made.raf, null, 'quiet Saturn stops frame loop after 45 s');
-  const stoppedClock = e.clock;
-  assert.equal(run(2000, 60), 0, 'no frames drawn while resting');
+  const stoppedClock = e.clock, stoppedFrames = e.check().frames;
+  run(2000, 60);
+  assert.equal(e.check().frames, stoppedFrames, 'no frames drawn while resting');
   assert.equal(e.clock, stoppedClock, 'clock stays frozen while resting');
   // Wake on touch, scroll/new words (over), and arriving message (pulse).
   e.over();
   assert.ok(made.raf !== null, 'over() wakes resting Saturn');
-  run(500, 60);
+  run(2000, 60);
   assert.ok(e.clock > stoppedClock, 'Saturn resumes turning after wake');
 });
+
+const PAINT = { ink: '#fff', accent: '#df7b90', dust: '#444', yellow: '#f0b', green: '#0c8', flow: Array(12).fill('#fc0'), greenFlow: Array(12).fill('#0c8') };
 
 function startWithTimers({ reduced = false, concept = true, drawMs = 0, lateMs = 0 } = {}) {
   let now = 1000, seq = 1, rafCb = null, timer = null, bothWaiting = false;

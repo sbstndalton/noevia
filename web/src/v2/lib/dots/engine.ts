@@ -222,7 +222,14 @@ export class NoeviaDots {
     if (emptied && !document.hidden) this.safely(() => { this.words.look(); this.follow(0); this.draw(); }); // another size empties a canvas: not one picture without the dots
   }
   /** The talk was scrolled, or words stand elsewhere: one drawing, and more only as long as that goes on. */
-  over(): void { this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now(); this.stir(); this.wake(); }
+  over(): void {
+    this.dustDirty = true; this.hurry = Math.max(this.hurry, 0.15); this.scrolled = performance.now();
+    if (!this.waits && !this.taskList.some((k) => k.crew.length > 0)) {
+      if (this.quietLeft <= 0) this.quietAge = 0;
+      this.quietLeft = MOTION.quietRest;
+    }
+    this.wake();
+  }
   /** There is no room at all, or her page is closed: nothing is drawn until `place`. Keeps in-flight waves, fading lights, and known state for quick returning switches (< 1.5 s). */
   leaveOff(): void {
     this.away = true; this.leftAt = performance.now(); this.last = 0; this.finger = null;
