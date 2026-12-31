@@ -622,4 +622,3 @@ async fn malformed_inputs_body_bounds_and_per_user_rate_limit() {
 
     let _ = stop.send(());
 }
-
