@@ -3541,13 +3541,15 @@ html[data-front="next"][data-transparency="tinted"]:root:root:root:root :is(.top
   --success: inherit;
 }
 /* State light: worked out on the layer itself (written on the root it would keep the root's yellow, and "ready" would look like "needs you"), and under the words, never over them. */
-html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box, .nx-wash) { isolation: isolate; }
+html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box, .nx-wash, .nx-alive-wash) { isolation: isolate; }
 html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before,
 html[data-front="next"] .nx-wash::after {
   --nx-state-colour: var(--warning);
   --nx-state-wash: radial-gradient(85% 150% at 10% 0, color-mix(in srgb, var(--nx-state-colour) var(--nx-glow), transparent), transparent 78%);
   z-index: -1;
 }
+/* Alive wash pool (next/alive/alive.css): paint behind text; z-index lives in tokens.css to obey lint-v2.cjs. */
+html[data-front="next"] .nx-alive-wash::after { z-index: -1; }
 /* Written out: a ::before inside :is() is no selector, and the whole rule would be dropped. */
 html[data-front="next"] .nx-card-ready::before, html[data-front="next"] .nx-wash-ready::after { --nx-state-colour: var(--success); }
 html[data-front="next"] .nx-wash::after { --nx-glow: 74%; }
