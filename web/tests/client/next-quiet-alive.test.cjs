@@ -97,3 +97,23 @@ test('shown.ts switches immediately from quiet planet/rest to a real active step
   const bg = read('components/ui/moving-background.tsx');
   assert.match(bg, /glow > 1 \? 0\.2 : 0\.145/);
 });
+
+test('D1: quiet Saturn 15/24 fps pace does not trigger slow-device degradation over 20 s at 390 and 1440', () => {
+  for (const w of [390, 1440]) {
+    const { e, run } = start();
+    e.concept = true;
+    e.place(w, 844, { x: 0, y: 54, w, h: 300 }, 844);
+    e.show(parts.PICTURES.planet);
+    e.working = true;
+    e.go();
+    run(20_000, 60);
+    assert.equal(e.softOff, false, `${w}px: softOff stays false`);
+    assert.equal(e.points, 3, `${w}px: points stays 3`);
+    assert.equal(e.skySlow, false, `${w}px: skySlow stays false`);
+  }
+});
+
+test('D2: dirty-rect pad covers thick-glass frost stamps at the planet edge', () => {
+  const src = read('lib/dots/engine.ts');
+  assert.match(src, /const dx = x \* d, dy = y \* d, pad = Math\.max\(s \+ 4, 12\) \* d;/);
+});
