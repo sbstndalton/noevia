@@ -768,7 +768,7 @@ export class NoeviaDots {
         const z = m.thick ? 20 : 9, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
         if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
         pen.drawImage(frostStamp, x - z / 2, y - z / 2, z, z);
-      } else if (words.behind(x, y)) {
+      } else if (mine ? words.behind(x, y) : words.near(x, y, 5, 7)) {
         if (dust === null) continue;
         s = Math.min(s, 1.75); a = Math.min(a, MOTION.dim);
         if (leaving) {
@@ -818,7 +818,7 @@ export class NoeviaDots {
         const z = (m.thick ? 20 : 9) * d, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
         if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
         pen.drawImage(frost0, dx - z / 2, dy - z / 2, z, z);
-      } else if (words.behind(x, y)) {
+      } else if (words.near(x, y, 5, 7)) {
         if (dust === null) continue;
         quiet.push(dx, dy, Math.min(s, 1.75) * d);
       } else {
@@ -909,7 +909,7 @@ export class NoeviaDots {
             drawn++; if (a < st.faintest) st.faintest = a; continue;
           }
         }
-        if (words.behind(x, y)) {
+        if (words.near(x, y, 5, 7)) {
           if (dust === null) { if (pair) idx++; continue; }
           quiet.push(dx, dy, Math.min(s, 1.75) * d);
         } else {
