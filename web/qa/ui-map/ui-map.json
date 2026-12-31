@@ -33,6 +33,9 @@
   "surfaces/NovieLevel.tsx": {
    "place": "Chat"
   },
+  "surfaces/NovieTalks.tsx": {
+   "place": "Chat"
+  },
   "surfaces/NovieLog.tsx": {
    "place": "Chat"
   },
@@ -662,6 +665,9 @@
   }
  },
  "parts": {
+  "surfaces/NovieTalks.tsx#TalksRail": {
+   "place": "Menu"
+  },
   "shell/Rail.tsx#ChannelsList": {
    "place": "Menu > Channels"
   },

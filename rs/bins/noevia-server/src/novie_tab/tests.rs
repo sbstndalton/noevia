@@ -260,6 +260,9 @@ async fn the_examples_of_the_format_are_understood() {
             "drop" => "drop",
             "file" => "file",
             "picture" => "picture",
+            "chats" => "chats",
+            "new_chat" => "new_chat",
+            "open_chat" => "open_chat",
             "choices" => "choices",
             "choose" => "choose",
             "made" => "made",
@@ -358,7 +361,7 @@ async fn the_examples_of_the_format_are_understood() {
         assert_eq!(events[0].for_page().unwrap()["why"], line["why"]);
         words.push(code.word());
     }
-    assert_eq!(words.len(), 28);
+    assert_eq!(words.len(), 29);
 }
 
 /// The worked values of the format, and nothing but the five known fields.
@@ -1477,6 +1480,33 @@ fn a_file_is_named_once_and_whole() {
     ] {
         assert!(Named::of(&bad).is_none(), "{bad}");
     }
+}
+
+/// A talk of his Diary, or one that can't be read, is not in the list; the others are.
+#[test]
+fn a_diary_talk_is_never_in_the_list() {
+    let one = |chat: &str| json!({"chat": chat, "began": null, "last": "2026-12-24T23:55:00Z"});
+    let with = |field: &str, value: Value| {
+        let mut talk = one("t_diary");
+        talk[field] = value;
+        talk
+    };
+    let list = json!([
+        one("t_1"),
+        with("talk", json!("diary")),
+        with("day", json!("2026-12-26")),
+        with("last", json!("yesterday")),
+        with("chat", json!("no id!")),
+        {"chat": "t_2", "began": "2026-12-23T10:00:00Z", "last": "2026-12-23T10:05:00Z", "title": "MARKER"}
+    ]);
+    let said = json!({"event": "chats", "now": "t_1", "list": list, "more": false});
+    let Event::Chats { list, .. } = serde_json::from_value(said).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(
+        json!(list),
+        json!([one("t_1"), {"chat": "t_2", "began": "2026-12-23T10:00:00Z", "last": "2026-12-23T10:05:00Z"}])
+    );
 }
 
 /// Choices that aren't the format are left out whole, and the model never comes along.

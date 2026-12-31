@@ -1,0 +1,41 @@
+/* His talks with Novie (NovieTalks.tsx): the phone's sheet, and the rows in a computer's side list. The side list is there without her box, so the letters are named here too (novie-level.css). */
+:root { --nt-letters-s: 0.8125rem; --nt-letters-m: 0.875rem; --nt-letters-l: 0.9375rem; --nt-letters-xl: 1rem }
+.nt-talks-open { position: relative; flex: none }
+.nt-talks-open[data-new]::after { content: ""; position: absolute; top: 9px; inset-inline-end: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent) }
+/* The button stands where the bar kept room for its counterpart, so her name stays in the middle. */
+.phone-page .top[data-mobile]:has(> .nt-talks-open) > [data-menu-button] + .title:has(.nt-bar) { padding-inline-end: 0 }
+.nt-talks-sheet { max-height: 88dvh; padding: 0 var(--sp-3) max(var(--sp-4), env(safe-area-inset-bottom)) }
+.nt-talks-head { display: flex; flex: none; align-items: center; justify-content: space-between; min-height: 48px; padding-inline-start: var(--sp-2) }
+/* What scrolls when the list alone would have no room: never the sheet itself, below whose edge vaul paints a ground of its own over everything (::after). The room at its sides is
+   for the ring of the focus. */
+.nt-talks-body { display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; margin: 0 calc(var(--sp-1) * -1); padding: 0 var(--sp-1) var(--sp-1) }
+.nt-talks-begin { display: flex; flex: none; align-items: center; justify-content: center; gap: var(--sp-2); min-height: 48px; padding: var(--sp-2) var(--sp-4); border-radius: var(--radius-full); background: var(--text); color: var(--bg); font-size: var(--nt-letters-xl); font-weight: 600 }
+.nt-talks-sheet .nt-behind { margin: 0 0 var(--sp-2) }
+.nt-talks-begin:focus-visible, .nt-talk:focus-visible, .nt-talks-all:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.nt-talks-keeps { flex: none; padding: var(--sp-2) var(--sp-2) 0; color: var(--text-muted); font-size: var(--nt-letters-m); line-height: 1.45; text-wrap: pretty }
+.nt-talks-why { flex: none; padding: var(--sp-2); color: var(--text); font-size: var(--nt-letters-m); line-height: 1.45; text-wrap: pretty }
+.nt-talks-why:empty { display: none }
+.nt-talks-list { display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; margin-top: var(--sp-3); overflow-y: auto; overscroll-behavior: contain }
+/* Low, or with large letters: all of it scrolls. Otherwise nothing would be left for the list. */
+@media (max-height: 30rem) { .nt-talks-body { overflow-y: auto; overscroll-behavior: contain } .nt-talks-body > .nt-talks-list { flex: none; overflow-y: visible } }
+.nt-talks-label { padding: var(--sp-1) var(--sp-2); color: var(--text-muted); font-size: var(--nt-letters-s); font-weight: 500 }
+.nt-talk { display: flex; flex: none; flex-direction: column; justify-content: center; gap: 2px; width: 100%; min-width: 0; min-height: 56px; padding: var(--sp-2); border-radius: var(--radius-md); color: var(--text); text-align: start }
+.nt-talk-name { overflow: hidden; font-size: var(--nt-letters-l); line-height: 1.35; text-overflow: ellipsis; white-space: nowrap }
+.nt-talk[data-new] .nt-talk-name { font-weight: 600 }
+.nt-talk-day { display: flex; flex-wrap: wrap; gap: 0 var(--sp-2); color: var(--text-muted); font-size: var(--nt-letters-s); line-height: 1.35 }
+.nt-talk-new { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--text); font-weight: 600 }
+.nt-talk-new::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent) }
+@media (hover: hover) and (pointer: fine) { .nt-talk:hover, .nt-talks-all:hover { background: var(--hover) } }
+.nt-talks-rail { display: flex; flex-direction: column; min-width: 0; padding-bottom: var(--sp-2) }
+.nt-talks-rail :is(.nt-talks-label, .nt-talks-why, .nt-talks-keeps, .nt-talks-all, .nt-talk) { padding-inline: var(--sp-3) }
+.nt-talks-rail .nt-talk { min-height: 44px; padding-block: var(--sp-1) }
+.nt-talks-rail .nt-talk-name { font-size: var(--nt-letters-m) }
+.nt-talks-all { min-height: 36px; padding-inline: var(--sp-2); border-radius: var(--radius-md); color: var(--text-muted); font-size: var(--nt-letters-s); text-align: start }
+@media (pointer: coarse) { .nt-talks-all { min-height: 44px } }
+.nt-talks-moved { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--sp-3); width: 100%; max-width: var(--prose-max); margin-inline: auto; padding: 0 var(--sp-5) var(--sp-2); color: var(--text-muted); font-size: var(--nt-letters-m); line-height: 1.45; text-wrap: pretty }
+.nt-talks-moved:not([data-novie-talk-moved]) { padding: 0 }
+.nt-talks-moved > p { flex: 1 1 20ch; min-width: 0; overflow-wrap: anywhere }
+.nt-talks-moved button { flex: none; min-height: 32px; color: var(--text); font-weight: 600; text-decoration: underline; text-underline-offset: 3px }
+.nt-talks-moved button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+@media (pointer: coarse) { .nt-talks-moved button { min-height: 44px } }
+@media (forced-colors: active) { .nt-talks-open[data-new]::after, .nt-talk-new::before { background: Highlight; forced-color-adjust: none } }
