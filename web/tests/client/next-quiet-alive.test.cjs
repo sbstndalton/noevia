@@ -92,7 +92,7 @@ test('rare plain white shooting star spawns on living Saturn and stops when stil
 
 test('shown.ts switches immediately from quiet planet/rest to a real active step, and moving-background uses 0.2 glow peak', () => {
   const shown = read('lib/dots/shown.ts');
-  assert.match(shown, /const stepArrived = QUIET_PICS\.has\(picture\) && now\.works && !now\.between && !QUIET_PICS\.has\(now\.picture\);/);
+  assert.match(shown, /const stepArrived = isNext\(\) && QUIET_PICS\.has\(picture\) && now\.works && !now\.between && !QUIET_PICS\.has\(now\.picture\);/);
   assert.match(shown, /left = stepArrived \? 0 :/);
   const bg = read('components/ui/moving-background.tsx');
   assert.match(bg, /glow > 1 \? 0\.2 : 0\.145/);

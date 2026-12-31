@@ -571,7 +571,7 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
   const versions = branchCount(m);
   if (editing) {
     return (
-      <div className={cn('ml-auto flex w-full flex-col gap-2 rounded-lg bg-elevated p-3', next ? 'max-w-[82%]' : 'max-w-4/5')}>
+      <div className={cn('ml-auto flex w-full flex-col gap-2 rounded-lg bg-elevated p-3', next ? 'nxr-user-wrap' : 'max-w-4/5')}>
         <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} aria-label={t('chat.editMessage')} autoFocus rows={3}
           onKeyDown={(e) => { if (e.key === 'Escape') setEditing(false); if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!draft.trim() || chat.streaming) return; setEditing(false); chat.editAndRerun(m.id, draft); } }} />
         <div className="flex justify-end gap-2">
@@ -586,7 +586,7 @@ function UserMessage({ m, arrive, chat }: { m: Message; arrive?: boolean; chat: 
     setActsOpen((v) => !v);
   } : undefined;
   return (
-    <div className={cn('group ml-auto flex min-w-0 flex-col items-end gap-1', next ? 'max-w-[82%]' : 'max-w-4/5')} data-role="user" data-open={next && actsOpen ? '' : undefined}>
+    <div className={cn('group ml-auto flex min-w-0 flex-col items-end gap-1', next ? 'nxr-user-wrap' : 'max-w-4/5')} data-role="user" data-open={next && actsOpen ? '' : undefined}>
       <AttachmentChips names={m.files ?? []} label={t('chat.filesAttachedToMessage')} />
       <div dir="auto" data-arrive={arrive ? 'true' : undefined} onClick={toggleActs} className={cn(arrive ? 'msg-u forced-outline whitespace-pre-wrap break-words nv-msg-in' : 'msg-u forced-outline whitespace-pre-wrap break-words', next && 'cursor-pointer')}>{m.content}</div>
       <div data-user-acts="" className="flex items-center gap-1 opacity-0 transition-opacity duration-fast group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 max-md:opacity-100">

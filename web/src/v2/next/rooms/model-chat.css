@@ -71,8 +71,8 @@ html[data-front="next"] .nxr-more-badge {
   position: absolute;
   top: 2px;
   inset-inline-end: 2px;
-  min-width: 16px;
-  height: 16px;
+  min-width: 1rem;
+  min-height: 1rem;
   padding: 0 4px;
   border-radius: var(--radius-full);
   background: var(--warning);
@@ -80,13 +80,13 @@ html[data-front="next"] .nxr-more-badge {
   font-size: 0.6875rem;
   font-style: normal;
   font-weight: 600;
-  line-height: 16px;
+  line-height: 1rem;
   text-align: center;
   pointer-events: none;
 }
 
 /* Empty chat keeps data-sky-scroll so SkyBehind anchors Saturn below the header (not at y=0), while never masking the sticky composer. */
-html[data-front="next"] [data-nav="next"] main .run [data-next-chat-ground] [data-next-chat] .run-scroll[data-home-docked][data-sky-scroll] {
+html[data-front="next"] [data-nav="next"] main [data-next-chat-ground] .run [data-next-chat] .run-scroll[data-home-docked][data-sky-scroll] {
   mask-image: none;
 }
 
@@ -232,6 +232,11 @@ html[data-front="next"] [data-next-chat-ground][data-sky-on] [data-next-chat] .r
   }
 }
 
+/* User bubble wrapper: 82% parent, 100% .msg-u so bubbles do not wrap early (no arbitrary Tailwind value). */
+html[data-front="next"] [data-next-chat] .nxr-user-wrap {
+  max-width: 82%;
+}
+
 /* User bubble (.me look from the concept: burgundy glass, generous rounded corner, full 100% of 82% parent). */
 html[data-front="next"] [data-next-chat] .msg-u {
   width: fit-content;
@@ -304,11 +309,24 @@ html[data-front="next"] [data-next-chat] .group\/think + div {
   border-inline-start: 1px solid var(--nx-line);
   color: var(--text-muted);
 }
-/* Steps and arrow together on one clean line (matches row height instead of clipping at 28px or pushing arrow 700px away). */
+/* Steps and arrow together on one clean line (matches row height instead of clipping at 28px or pushing arrow across the column). */
 html[data-front="next"] [data-next-chat] .nv-steps {
   --step-row: var(--tap);
-  width: fit-content;
   max-width: 100%;
+}
+html[data-front="next"] [data-next-chat] .nv-steps[data-open="false"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  width: fit-content;
+}
+html[data-front="next"] [data-next-chat] .nv-steps[data-open="false"] > .nv-steps-window {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+html[data-front="next"] [data-next-chat] .nv-steps[data-open="false"] .nv-step-row {
+  width: auto;
+  padding-inline-end: 2px;
 }
 html[data-front="next"] [data-next-chat] .nv-steps[data-open="true"] {
   width: 100%;
@@ -319,7 +337,15 @@ html[data-front="next"] [data-next-chat] .nv-step-row {
   padding-inline-end: 36px;
   border-radius: var(--nx-radius-chip);
 }
-html[data-front="next"] [data-next-chat] .nv-steps > [data-steps-toggle] {
+html[data-front="next"] [data-next-chat] .nv-steps[data-open="false"] > [data-steps-toggle] {
+  position: static;
+  flex: none;
+  width: auto;
+  min-width: 28px;
+  height: var(--tap);
+  padding: 0 6px;
+}
+html[data-front="next"] [data-next-chat] .nv-steps[data-open="true"] > [data-steps-toggle] {
   top: 0;
   height: var(--tap);
   padding-top: 0;
@@ -412,6 +438,7 @@ html[data-front="next"]:root [data-next-chat] .nv-approval [data-allow-around]:f
 }
 @media (forced-colors: active) {
   html[data-front="next"]:root [data-next-chat] .nv-approval {
+    /* design-lint: allow side-tab — the thick edge is how a question for a permission is known where no colour is */
     border: 1px solid CanvasText;
     border-left-width: 4px;
   }

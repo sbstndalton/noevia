@@ -103,15 +103,16 @@ export function arrange(list: readonly TaskLight[], box: SkyBox, taken: readonly
     const one = k.state !== 'working', own = taskSpot(k.place, k.state, one, box), far = reach(k.state);
     k.behind = !one && own[2]; k.hidden = k.aside = false;
     const apart = ([x, y]: [number, number], more: number): boolean => there.every(([a, b, r]) => Math.hypot(x - a, y - b) >= far + r + more);
-    if (planet) { // round the planet each has its own already; when words push waiting/ready lights to the edge, keep them EDGE apart so none stacks on another
+    if (planet) { // round the planet each has its own already; when words push waiting/ready lights to the edge, keep them EDGE apart so none stacks or merges on another
       let x = one ? words.beside(own[0], own[1], s.x, right) : own[0];
       let y = own[1];
       let aside = x !== own[0];
-      if (one && !apart([x, y], 0)) {
+      const clearEdge = (px: number, py: number) => there.every(([a, b]) => Math.hypot(px - a, py - b) >= EDGE);
+      if (one && !clearEdge(x, y)) {
         for (let step = 0; step < MAX_TASKS * 2; step++) {
           const cy = Math.min(H - 24, s.y + 26 + EDGE * step);
           const cx = words.beside(Math.max(own[0], s.x + 16), cy, s.x, right);
-          if (apart([cx, cy], 0)) { x = cx; y = cy; aside = cx !== own[0] || aside; break; }
+          if (clearEdge(cx, cy)) { x = cx; y = cy; aside = cx !== own[0] || aside; break; }
         }
       }
       k.slot = 0; k.aside = aside; k.spot = [x, y];

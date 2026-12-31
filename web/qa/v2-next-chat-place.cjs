@@ -137,7 +137,7 @@ async function inspect(page, phone) {
         win: innerWidth,
       };
     })() : null;
-    // Measure Saturn's pixel center vs the main column center (detects sidebar offset!).
+    // Measure Saturn's bright-dot centroid vs the main column center (ignores stray dust/stars; detects sidebar offset).
     const saturnOffset = (() => {
       const c = document.querySelector('[data-sky-canvas] > canvas[data-dots="back"]');
       const sc = document.querySelector('[data-sky-scroll]') ?? ground;
@@ -149,20 +149,24 @@ async function inspect(page, phone) {
       const scaleX = w / c.getBoundingClientRect().width;
       const yMax = Math.min(h, Math.round(320 * (h / c.getBoundingClientRect().height)));
       const data = ctx.getImageData(0, 0, w, yMax).data;
-      let minX = w, maxX = 0, count = 0;
+      const isLight = document.documentElement.dataset.theme === 'light';
+      let sumX = 0, sumW = 0, count = 0;
+      const xStart = Math.round(sr.left * scaleX);
       for (let y = 0; y < yMax; y += 2) {
-        for (let x = 0; x < w; x += 2) {
+        for (let x = xStart; x < w; x += 2) {
           const i = (y * w + x) * 4;
-          const bright = data[i + 3] > 100 && (data[i] + data[i + 1] + data[i + 2] > 120 || (document.documentElement.dataset.theme === 'light' && data[i] + data[i + 1] + data[i + 2] < 500));
+          const a = data[i + 3];
+          const l = data[i] + data[i + 1] + data[i + 2];
+          const bright = a > 120 && (isLight ? l < 480 : l > 200);
           if (bright) {
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
+            sumX += x * a;
+            sumW += a;
             count += 1;
           }
         }
       }
-      if (count < 20) return null;
-      const cxCss = ((minX + maxX) / 2) / scaleX;
+      if (count < 20 || !sumW) return null;
+      const cxCss = (sumX / sumW) / scaleX;
       const colCenter = sr.left + sr.width / 2;
       return { cxCss: Math.round(cxCss), colCenter: Math.round(colCenter), diff: Math.round(Math.abs(cxCss - colCenter)) };
     })();
@@ -400,16 +404,18 @@ async function walk(browser, at, phone) {
       await dePage.screenshot({ path: path.join(OUT, 'chat-stop-320-de-200.png') });
       const deInfo = await inspect(dePage, true);
       check(!!deInfo.stopInsideBox?.ok, '320px de 200%: Stop stays completely inside box while writing', deInfo.stopInsideBox);
-      // Planted fault: pushing Stop outside the box must be caught.
+      // Planted fault: pushing Stop outside the box must be caught (disable CSS transition for synchronous read).
       const stopFaultCaught = await dePage.evaluate(() => {
         const stop = document.querySelector('[data-next-chat] .send.stop');
         const box = document.querySelector('[data-next-chat] .nxr-composer > .composer')?.getBoundingClientRect();
         if (!stop || !box) return false;
-        const old = stop.style.transform;
+        const oldT = stop.style.transition, oldX = stop.style.transform;
+        stop.style.transition = 'none';
         stop.style.transform = 'translateX(200px)';
         const sr = stop.getBoundingClientRect();
         const bad = sr.right > box.right + 1 || sr.right > innerWidth + 1;
-        stop.style.transform = old;
+        stop.style.transform = oldX;
+        stop.style.transition = oldT;
         return bad;
       });
       check(stopFaultCaught, 'planted fault: Stop-inside-box check catches overflowed Stop button');
