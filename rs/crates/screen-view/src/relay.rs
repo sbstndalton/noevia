@@ -68,6 +68,15 @@ pub async fn turn_away<P: AsyncRead + AsyncWrite + Unpin>(mut page: PageSocket<P
     let _ = timeout(GOODBYE, page.send(Message::Close(Some(frame)))).await;
 }
 
+/// Closes the page's end without a reason code or message.
+pub async fn close_quiet<P: AsyncRead + AsyncWrite + Unpin>(mut page: PageSocket<P>) {
+    let frame = CloseFrame {
+        code: CloseCode::Normal,
+        reason: "".into(),
+    };
+    let _ = timeout(GOODBYE, page.send(Message::Close(Some(frame)))).await;
+}
+
 /// Shows `screen` on `page` until one of them ends it or `stop` does, and tells the page why it ended.
 pub async fn show<S, P>(
     screen: Screen<S>,
@@ -79,8 +88,25 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
     P: AsyncRead + AsyncWrite + Unpin,
 {
-    let why = run(screen, &mut page, pace, stop).await;
+    let why = run(screen, &mut page, pace, stop, false).await;
     turn_away(page, why).await;
+    why
+}
+
+/// Shows `screen` on a view-only card line: rejects key, pointer, and clipboard messages from the page and closes
+/// quietly (normal code, empty reason) for every ending so nothing leaks why it stopped.
+pub async fn show_card<S, P>(
+    screen: Screen<S>,
+    mut page: PageSocket<P>,
+    pace: Pace,
+    stop: impl Future<Output = Why>,
+) -> Why
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    P: AsyncRead + AsyncWrite + Unpin,
+{
+    let why = run(screen, &mut page, pace, stop, true).await;
+    close_quiet(page).await;
     why
 }
 
@@ -89,6 +115,7 @@ async fn run<S, P>(
     page: &mut PageSocket<P>,
     pace: Pace,
     stop: impl Future<Output = Why>,
+    strict: bool,
 ) -> Why
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -154,7 +181,11 @@ where
     };
 
     let answers = async {
-        let mut reader = PageReader::default();
+        let mut reader = if strict {
+            PageReader::strict()
+        } else {
+            PageReader::default()
+        };
         loop {
             match from_page.next().await {
                 Some(Ok(Message::Binary(bytes))) => match reader.feed(&bytes) {

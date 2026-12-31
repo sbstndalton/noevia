@@ -10,8 +10,9 @@
 use std::sync::{Arc, Mutex};
 
 use context_fit::{
-    build_compacted_prefix, compact_overflow, extract_hard_ctx_from_model_entry,
-    parse_ctx_size_from_args, resolve_hard_ctx, CompactionPolicy, PreservedState, Refused,
+    apply_summary, build_compacted_prefix, compact_overflow, compact_overflow_with_ceiling,
+    extract_hard_ctx_from_model_entry, fingerprint, parse_ctx_size_from_args,
+    remap_saved_to_raw_history, resolve_hard_ctx, CompactionPolicy, PreservedState, Refused, Saved,
     COMPACTION_THRESHOLD_CAP, FALLBACK_HARD_CTX, HEADER_ACTIVE_GOAL, HEADER_OPEN_DECISIONS,
     HEADER_SUMMARY, HEADER_TOOL_STATE, OVERFLOW_RESERVE_FLOOR,
 };
@@ -403,5 +404,127 @@ async fn overflow_compaction_falls_back_to_extractive_summary_without_error() {
         "used {} should be <= 0.5*T ({})",
         out.meter.used,
         policy.target
+    );
+}
+
+#[tokio::test]
+async fn shrink_tail_preserves_newest_tool_result() {
+    let mut messages = vec![
+        msg("system", "Synthetic system prompt."),
+        msg("user", "Inspect the older outputs and edit the active file."),
+    ];
+    for i in 0..6 {
+        let id = format!("old-{i}");
+        messages.push(tool_call(&id, "grep_logs", r#"{"pattern":"warn"}"#));
+        messages.push(tool_result(
+            &id,
+            &format!("OLD_{i}:{}", "o".repeat(20_000)),
+        ));
+    }
+    let newest_payload = format!("ACTIVE_FILE_HEAD:{}ACTIVE_FILE_TAIL", "n".repeat(30_000));
+    messages.push(tool_call("new-6", "read_file", r#"{"path":"active.rs"}"#));
+    messages.push(tool_result("new-6", &newest_payload));
+
+    let out = compact_overflow_with_ceiling(
+        &messages,
+        &JValue::Arr(Vec::new()),
+        131_072,
+        "reserve_exhausted_upstream",
+        None,
+        1_700_000_000_000,
+        Some(30_000),
+        |_| async { Ok(()) },
+        |_prev, _batch, _| async { Ok(JValue::Str("Summary.".into())) },
+        &mut |_, _| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(out.compacted);
+    assert!(out.meter.used <= 30_000);
+
+    let newest = out
+        .messages
+        .iter()
+        .find(|m| {
+            m.get("role").as_str() == Some("tool")
+                && m.get("tool_call_id").as_str() == Some("new-6")
+        })
+        .unwrap();
+    assert_eq!(
+        newest.get("content").as_str(),
+        Some(newest_payload.as_str()),
+        "newest 30 KB tool result must remain verbatim while older tool results shrink first"
+    );
+
+    let oldest = out
+        .messages
+        .iter()
+        .find(|m| {
+            m.get("role").as_str() == Some("tool")
+                && m.get("tool_call_id").as_str() == Some("old-0")
+        })
+        .unwrap();
+    assert!(
+        oldest.get("content").as_str().unwrap().len() < 20_000,
+        "oldest tool result must be shrunk before newer ones"
+    );
+}
+
+#[test]
+fn remap_saved_to_raw_history_maps_multi_compaction_and_rejects_in_flight_tools() {
+    let sys = msg("system", "Synthetic system prompt.");
+    let mut raw_original = Vec::new();
+    for i in 0..8 {
+        raw_original.push(msg("user", &format!("u{i}")));
+        raw_original.push(msg("assistant", &format!("a{i}")));
+    }
+
+    // Prior summary covered first 6 non-system messages.
+    let prior_saved = Saved {
+        summary: Some("prior".into()),
+        covered: 6,
+        prefix: Some(fingerprint(&JValue::Arr(raw_original[..6].to_vec()))),
+        compacted_at: Some(100),
+    };
+    let (applied, applied_cov) = apply_summary(&raw_original, &prior_saved);
+    assert_eq!(applied_cov, 6);
+
+    // 1. Clean multi-compaction cut covering 4 more raw messages (total 10).
+    let mut in_flight = vec![sys.clone()];
+    in_flight.extend(applied.clone());
+    let compacted_clean = Saved {
+        summary: Some("updated".into()),
+        covered: 5, // 1 synthetic summary + 4 raw messages
+        prefix: Some("in-flight-hash".into()),
+        compacted_at: Some(200),
+    };
+    let remapped =
+        remap_saved_to_raw_history(&in_flight, &compacted_clean, &raw_original, 6).unwrap();
+    assert_eq!(remapped.covered, 10);
+    let (_, replayed) = apply_summary(&raw_original, &remapped);
+    assert_eq!(replayed, 10);
+
+    // 2. Cut covering zero new raw messages returns None (preserve valid prior snapshot).
+    let compacted_noop = Saved {
+        summary: Some("updated".into()),
+        covered: 1,
+        prefix: Some("in-flight-hash".into()),
+        compacted_at: Some(200),
+    };
+    assert!(remap_saved_to_raw_history(&in_flight, &compacted_noop, &raw_original, 6).is_none());
+
+    // 3. Cut crossing into unfolded in-flight tool messages returns None (never corrupt snapshot).
+    let mut in_flight_tools = vec![sys];
+    in_flight_tools.push(tool_call("c1", "read_file", "{}"));
+    in_flight_tools.push(tool_result("c1", "payload"));
+    let compacted_tools = Saved {
+        summary: Some("updated".into()),
+        covered: 2,
+        prefix: Some("tool-hash".into()),
+        compacted_at: Some(200),
+    };
+    assert!(
+        remap_saved_to_raw_history(&in_flight_tools, &compacted_tools, &raw_original, 0).is_none()
     );
 }

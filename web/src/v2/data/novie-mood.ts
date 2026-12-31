@@ -29,13 +29,15 @@ export interface Her {
   showKeys?: () => void;
   /** The step she is at, as her door names it (data/novie-tab.ts, `Doing`). Null: none, or nobody knows. */
   step?: string | null;
+  /** How full her two memory notes are (integer 0..=100). Null: absent, locked, or unknown. */
+  memoryPercent?: number | null;
   /** Stops what she is doing, and says whether that worked. */
   stop: (() => Promise<boolean>) | null;
 }
 /** Older than this, nobody knows any more how she is: the page asks every minute or two. */
 const STALE_MS = 180_000;
 let stale: ReturnType<typeof setTimeout> | undefined;
-const NOBODY: Her = { at: 'checking', mood: null, working: false, running: false, asleepOver: false, wrote: false, asks: false, notes: false, stop: null };
+const NOBODY: Her = { at: 'checking', mood: null, working: false, running: false, asleepOver: false, wrote: false, asks: false, notes: false, memoryPercent: null, stop: null };
 let her = NOBODY;
 /** The object of her talk has her open here, and speaks for her. While it doesn't (her page was not opened yet, she is locked, her door gave no answer) data/novie-asks.ts asks. */
 let held = false;
@@ -60,11 +62,11 @@ export function asksOver(): void { if (her.asks && until <= Date.now()) put({ ..
 /** While nobody else speaks for her: only that she asks. */
 export function tellAsks(at: number, asksIn: string | null = null): void { if (!held) put({ ...her, asks: endsAt(at), asksIn }); }
 /** While nobody else speaks for her: what the quiet status check tells. Never marks her talk held or open, and never reveals private time or locks. */
-export function tellQuiet(next: Pick<Her, 'mood' | 'working' | 'step'>, at: number, asksIn: string | null = null): void {
+export function tellQuiet(next: Pick<Her, 'mood' | 'working' | 'step' | 'memoryPercent'>, at: number, asksIn: string | null = null): void {
   if (held) return;
   clearTimeout(stale);
-  if (next.mood) {
-    stale = setTimeout(() => { if (!held) put({ ...her, mood: null, working: false, step: null }); }, STALE_MS);
+  if (next.mood || typeof next.memoryPercent === 'number') {
+    stale = setTimeout(() => { if (!held) put({ ...her, mood: null, working: false, step: null, memoryPercent: null }); }, STALE_MS);
     (stale as { unref?: () => void }).unref?.();
   }
   put({ ...her, ...next, asks: endsAt(at), asksIn });
@@ -72,15 +74,15 @@ export function tellQuiet(next: Pick<Her, 'mood' | 'working' | 'step'>, at: numb
 export function tellHer(next: HerTold | null): void {
   held = next?.at === 'open';
   clearTimeout(stale);
-  if (next?.mood) {
-    stale = setTimeout(() => { put({ ...her, mood: null, working: false, running: false, asleepOver: false, wrote: false, step: null }); }, STALE_MS);
+  if (next?.mood || typeof next?.memoryPercent === 'number') {
+    stale = setTimeout(() => { put({ ...her, mood: null, working: false, running: false, asleepOver: false, wrote: false, step: null, memoryPercent: null }); }, STALE_MS);
     (stale as { unref?: () => void }).unref?.();
   }
   const { asksUntil = 0, ...rest } = next ?? NOBODY as HerTold;
   put({ ...rest, notes: rest.notes ?? false, asks: endsAt(asksUntil) });
 }
 function put(to: Her): void {
-  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && (to.notes ?? false) === (her.notes ?? false) && to.asks === her.asks && (to.asksIn ?? null) === (her.asksIn ?? null) && to.keys?.count === her.keys?.count && to.keys?.news === her.keys?.news && to.showKeys === her.showKeys && to.with === her.with && (to.step ?? null) === (her.step ?? null) && to.stop === her.stop) return;
+  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && (to.notes ?? false) === (her.notes ?? false) && to.asks === her.asks && (to.asksIn ?? null) === (her.asksIn ?? null) && to.keys?.count === her.keys?.count && to.keys?.news === her.keys?.news && to.showKeys === her.showKeys && to.with === her.with && (to.step ?? null) === (her.step ?? null) && (to.memoryPercent ?? null) === (her.memoryPercent ?? null) && to.stop === her.stop) return;
   her = to;
   for (const fn of [...readers]) fn();
 }

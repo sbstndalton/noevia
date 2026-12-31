@@ -229,7 +229,28 @@ impl Store {
         if version < SCHEMA {
             tx.pragma_update(None, "user_version", SCHEMA)?;
         }
+        let table_exists = |name: &str| -> rusqlite::Result<bool> {
+            let count: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                [name],
+                |r| r.get(0),
+            )?;
+            Ok(count > 0)
+        };
+        if table_exists("runs")? {
+            tx.execute(
+                "CREATE INDEX IF NOT EXISTS runs_active ON runs(state) WHERE state IN ('queued','running')",
+                [],
+            )?;
+        }
+        if table_exists("run_steps")? {
+            tx.execute(
+                "CREATE INDEX IF NOT EXISTS run_steps_running ON run_steps(state) WHERE state = 'running'",
+                [],
+            )?;
+        }
         tx.commit()?;
+        let _ = conn.execute_batch("PRAGMA optimize=0x10002;");
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -508,13 +529,23 @@ impl Store {
 
     /// Newest first, of one workflow or of all of the person's.
     pub fn runs(&self, user: &str, workflow_id: Option<&str>, limit: i64) -> Result<Vec<Run>> {
-        self.with(|c| {
-            let mut stmt = c.prepare(&format!(
-                "SELECT {RUN_COLS} FROM runs WHERE user_id=?1 AND (?2 IS NULL OR workflow_id=?2) \
-                 ORDER BY created_at DESC, rowid DESC LIMIT ?3"
-            ))?;
-            let rows = stmt.query_map(params![user, workflow_id, limit], run_of)?;
-            rows.collect()
+        self.with(|c| match workflow_id {
+            Some(wf) => {
+                let mut stmt = c.prepare(&format!(
+                    "SELECT {RUN_COLS} FROM runs WHERE user_id=?1 AND workflow_id=?2 \
+                     ORDER BY created_at DESC, rowid DESC LIMIT ?3"
+                ))?;
+                let rows = stmt.query_map(params![user, wf, limit], run_of)?;
+                rows.collect()
+            }
+            None => {
+                let mut stmt = c.prepare(&format!(
+                    "SELECT {RUN_COLS} FROM runs WHERE user_id=?1 \
+                     ORDER BY created_at DESC, rowid DESC LIMIT ?2"
+                ))?;
+                let rows = stmt.query_map(params![user, limit], run_of)?;
+                rows.collect()
+            }
         })
     }
 
@@ -551,5 +582,87 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(Some((run, steps)))
         })
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn eqp(conn: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn query_plans_and_v2_partial_index_upgrade() {
+        let d = tempfile::tempdir().unwrap();
+        let _store = Store::open(d.path()).unwrap();
+        let conn = Connection::open(d.path().join(FILE)).unwrap();
+
+        let q_wf = eqp(
+            &conn,
+            "SELECT id,workflow_id,trig,state,output,error,created_at,ended_at \
+             FROM runs WHERE user_id='u1' AND workflow_id='w1' ORDER BY created_at DESC, rowid DESC LIMIT 20",
+        );
+        let q_all = eqp(
+            &conn,
+            "SELECT id,workflow_id,trig,state,output,error,created_at,ended_at \
+             FROM runs WHERE user_id='u1' ORDER BY created_at DESC, rowid DESC LIMIT 20",
+        );
+        let q_rec_runs = eqp(
+            &conn,
+            "UPDATE runs SET state='interrupted', ended_at=1, error='x' WHERE state IN ('queued','running')",
+        );
+        let q_rec_steps = eqp(
+            &conn,
+            "UPDATE run_steps SET state='failed', ended_at=1, error='x' WHERE state='running'",
+        );
+        println!("EQP_WF_BY_WORKFLOW={q_wf:?}");
+        println!("EQP_WF_BY_USER={q_all:?}");
+        println!("EQP_WF_RECOVER_RUNS={q_rec_runs:?}");
+        println!("EQP_WF_RECOVER_STEPS={q_rec_steps:?}");
+
+        assert!(
+            q_wf.iter().any(|l| l.contains("runs_workflow")),
+            "workflow_id=Some must use runs_workflow: {q_wf:?}"
+        );
+        assert!(
+            q_all.iter().any(|l| l.contains("runs_user")),
+            "workflow_id=None must use runs_user: {q_all:?}"
+        );
+        assert!(
+            q_rec_runs.iter().any(|l| l.contains("runs_active")),
+            "recover runs must use runs_active: {q_rec_runs:?}"
+        );
+        assert!(
+            q_rec_steps.iter().any(|l| l.contains("run_steps_running")),
+            "recover run_steps must use run_steps_running: {q_rec_steps:?}"
+        );
+
+        // Verify an existing v2 DB missing both partial indexes gets them without bumping user_version.
+        let d2 = tempfile::tempdir().unwrap();
+        {
+            let c2 = Connection::open(d2.path().join(FILE)).unwrap();
+            c2.execute_batch(SCHEMA_SQL).unwrap();
+            c2.execute_batch(SCHEMA_2_SQL).unwrap();
+            c2.pragma_update(None, "user_version", SCHEMA).unwrap();
+        }
+        let _store2 = Store::open(d2.path()).unwrap();
+        let c2 = Connection::open(d2.path().join(FILE)).unwrap();
+        let v: i64 = c2.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA);
+        let idx_count: i64 = c2
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('runs_active','run_steps_running')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_count, 2);
     }
 }

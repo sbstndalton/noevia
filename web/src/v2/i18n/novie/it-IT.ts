@@ -480,4 +480,5 @@ export const IT_IT_NOVIE: Record<NovieKey, string> = {
   "novie.card.drawing.diagram": "Disegno dello schema…",
   "novie.card.bad": "Non è stato possibile mostrare questa scheda.",
   "novie.card.localOnly": "I segni di spunta restano solo su questo dispositivo. Per una lista condivisa, chiedila a Novie.",
+  "novie.screenCard.label": "Schermo di Novie (solo visualizzazione)",
 };

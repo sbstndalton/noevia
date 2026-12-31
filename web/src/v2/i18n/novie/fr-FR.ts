@@ -480,4 +480,5 @@ export const FR_FR_NOVIE: Record<NovieKey, string> = {
   "novie.card.drawing.diagram": "Création d’un schéma…",
   "novie.card.bad": "Cette carte n’a pas pu être affichée.",
   "novie.card.localOnly": "Les coches restent uniquement sur cet appareil. Pour une liste partagée, demande-la à Novie.",
+  "novie.screenCard.label": "Écran de Novie (lecture seule)",
 };

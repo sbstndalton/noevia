@@ -71,11 +71,14 @@ function pageHeaders(open) {
 // QA_NOVIE_HEAR=1: he may speak into the box, too. `hears` is that switch; POST /api/qa-novie-tab {"set":{"ear":"busy"}} makes the made-up listening service say
 // no (any of its codes, `lost`, or `ok` again), {"set":{"closed":true}} serves the next page without leave for the microphone.
 module.exports = (on, port, hears = false) => {
-  if (!on) return { flag: {}, serve: () => false, hear: () => false, page: () => ({}) };
+  if (!on) return { flag: {}, serve: () => false, hear: () => false, page: () => ({}), upgrade: () => false };
   const { makeDoor, signed, cbor, kindOf, PIECE } = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-door', 'made-up-door.cjs'));
   const door = makeDoor({ rpId: 'localhost', origins: [`http://localhost:${port}`] });
   const ears = require(path.join(__dirname, '..', '..', 'rs', 'contracts', 'novie-hear', 'made-up-ear.cjs'));
   let gone = false, ear = 'ok', closed = false, place = 'internet';
+  let screenCard = null, memoryPercent = null;
+  const cardSockets = new Set();
+  const cardScreen = require('./novie-screen-stub.cjs')('live');
   const sounds = [];
   // His tasks (qa/made-up-tasks.cjs). One whose words hold a `#` goes to the made-up door, in a talk of its own as the front does it; the others wait for what a script says.
   const { madeUpTasks } = require('./made-up-tasks.cjs'), tasks = madeUpTasks({
@@ -123,7 +126,9 @@ module.exports = (on, port, hears = false) => {
     const toSign = (purpose, x) => ({ ...x, options: { ...x.options, challenge: signed(purpose, Buffer.from(x.options.challenge, 'base64url')).toString('base64url') } });
     if (route === 'GET /status') { await one({ do: 'status', ...(pass ? { pass } : {}) }, (s) => {
       const its = s.unlocked && tasks.on ? { tasks: tasks.number, approval: s.approval ?? [...cards.values()][0] ?? null } : {}, { own, own_busy: _, ...rest } = s;
-      said(200, { ...rest, ...its, ...(s.doing ? { doing: doingTold(s.doing) } : {}) });
+      const card = s.unlocked && screenCard === true ? { screen: { shown: true } } : {};
+      const mem = s.unlocked && Number.isInteger(memoryPercent) && memoryPercent >= 0 && memoryPercent <= 100 ? { memory_percent: memoryPercent } : {};
+      said(200, { ...rest, ...its, ...card, ...mem, ...(s.doing ? { doing: doingTold(s.doing) } : {}) });
     }); return; }
     if (['GET /tasks', 'GET /task', 'GET /task-write', 'GET /task-version', 'POST /task'].includes(route)) {
       if (gone) { refuse({ event: 'error', code: 'lost', retry_after: null }); return; }
@@ -335,6 +340,11 @@ module.exports = (on, port, hears = false) => {
         // `tasks`: what happens to them, one after the other: ["add", title] or what she does, by name (qa/made-up-tasks.cjs). `withTasks`: whether the server has them at all.
         for (const [what, ...more] of b.set?.tasks ?? []) if (what === 'add') tasks.add(...more); else tasks.hers[what](...more);
         if ('withTasks' in (b.set ?? {})) tasks.on = b.set.withTasks;
+        if ('screenCard' in (b.set ?? {})) {
+          screenCard = b.set.screenCard;
+          if (screenCard !== true) for (const s of [...cardSockets]) { try { s.write(Buffer.from([0x88, 0x02, 0x03, 0xe8])); s.end(); } catch {} }
+        }
+        if ('memoryPercent' in (b.set ?? {})) memoryPercent = b.set.memoryPercent;
         if (b.set?.taskFlags && typeof b.set.taskFlags === 'object') Object.assign(tasks.flags, b.set.taskFlags);
         if (b.set) { door.set(b.set); if ('gone' in b.set) gone = b.set.gone; if ('ear' in b.set) ear = b.set.ear; if ('closed' in b.set) closed = b.set.closed; if ('place' in b.set) place = b.set.place; }
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -343,6 +353,20 @@ module.exports = (on, port, hears = false) => {
       }
       if (!p.startsWith(`${PREFIX}/`)) return false;
       void answer(req, res, `${req.method} ${p.slice(PREFIX.length)}`, b, new URL(req.url, 'http://h').searchParams);
+      return true;
+    },
+    /** Opt-in WebSocket upgrade for /api/novie-tab/screen-card during QA runs. */
+    upgrade(req, socket) {
+      const { pathname } = new URL(req.url, 'http://h');
+      if (pathname !== `${PREFIX}/screen-card`) return false;
+      const hasPass = /(?:^|;\s*)noevia_novie_pass=[^;]+/.test(req.headers.cookie || '');
+      if (screenCard !== true || !hasPass) { socket.write('HTTP/1.1 404 Not Found\r\ncache-control: no-store\r\n\r\n'); socket.destroy(); return true; }
+      cardSockets.add(socket);
+      socket.on('close', () => cardSockets.delete(socket));
+      const origUrl = req.url;
+      req.url = '/api/novie-screen/live';
+      cardScreen.upgrade(req, socket);
+      req.url = origUrl;
       return true;
     },
   };
