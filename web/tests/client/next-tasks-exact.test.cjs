@@ -64,7 +64,7 @@ test('Board renders group sections as direct children of .nxt-cols without displ
 
 test('Sky wiring passes active task row step and only he presses Done on ready task', async () => {
   const src = read('src/v2/next/tasks/NextTasks.tsx');
-  assert.match(src, /<Sky picture="planet" task=\{id \? state\.list\?\.rows\.find\(\(r\) => r\.task === id\) \?\? it : null\}/);
+  assert.match(src, /<Sky picture="planet" task=\{activeTask\} works=\{tasksQuiet \? false : sky\.works\}/);
 
   await withDom(server, answers(), async (d) => {
     const m = madeUp();

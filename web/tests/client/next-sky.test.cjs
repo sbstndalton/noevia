@@ -740,10 +740,11 @@ test('behind one of his tasks stands the step she is at; behind the list, and wh
   const WANT = { reading: 'read', memory: 'read', looking: 'look', searching: 'look', browsing: 'look', screen: 'look', writing: 'write', drawing: 'write', planning: 'weigh', thinking: 'weigh', asking: 'weigh', terminal: 'code', helping: 'code', listening: 'voice' };
   for (const [step, picture] of Object.entries(WANT)) assert.deepEqual(behindTask(row(step), true), { picture, works: true }, step);
   for (const step of [null, 'shortening', 'diary', '__proto__']) assert.deepEqual(behindTask(row(step), true), { picture: 'planet', works: true, between: true }, `${step}: none, and the last one goes on for a moment`);
-  // The list, a task that waits for him or is ready, and one whose own work has ended: whether the planet turns is a matter of the others.
-  for (const one of [null, row('reading', { state: 'needs_you' }), row('reading', { state: 'ready' }), row('reading', { why: 'helpers' })]) for (const works of [true, false]) assert.deepEqual(behindTask(one, works), { picture: 'planet', works });
+  // The list, a task that waits for him or is ready: whether the planet turns is a matter of the others. A working helper/agent task shows its real step picture (NV-2).
+  for (const one of [null, row('reading', { state: 'needs_you' }), row('reading', { state: 'ready' })]) for (const works of [true, false]) assert.deepEqual(behindTask(one, works), { picture: 'planet', works });
+  assert.deepEqual(behindTask(row('reading', { why: 'helpers' }), false), { picture: 'read', works: true }, 'helper/agent task drives its real step picture');
   const page = read('next/tasks/NextTasks.tsx'), behind = read('next/SkyBehind.tsx');
-  assert.match(page, /task=\{id \? state\.list\?\.rows\.find\(\(r\) => r\.task === id\) \?\? it : null\}/);
-  assert.match(behind, /useShown\(behindTask\(task \?\? null, rawWorks\)\)/);
+  assert.match(page, /<Sky picture="planet" task=\{activeTask\} works=\{tasksQuiet \? false : sky\.works\}/);
+  assert.match(behind, /useShown\(behindTask\(hideThinking \? null : task \?\? null, hideThinking \? false : rawWorks\)\)/);
   assert.match(behind, /picture=\{shownPic\}[\s\S]*?works=\{shownWorks\}[\s\S]*?tasks=\{shownTasks\}/);
 });

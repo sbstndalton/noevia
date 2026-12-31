@@ -11,6 +11,8 @@ import { measure, Words } from '../lib/dots/words';
 import { listenFinger } from '../lib/dots/finger';
 import { useShown } from '../lib/dots/shown';
 import { behindTask } from '../lib/dots/steps';
+import { useAgentOutline } from '../lib/dots/agent-outline-hook';
+import { isDiaryLocation } from './chat/task-offer';
 import { useSkyWithCodeLights } from './code/lights-ui';
 import { clearSkySilhouette, reserveSkyRoom, staticRect, type SkyPicture, type SkyProps } from './Sky';
 
@@ -157,7 +159,8 @@ export function watchSky(el: HTMLElement, deps: SkyWatchDeps): () => void {
   };
 }
 
-export default function SkyBehind({ picture: rawPicture, works: rawWorks = false, calm = false, task, tasks, done, known = true, asks = false }: SkyProps) {
+export default function SkyBehind({ picture: rawPicture, works: rawWorks = false, calm = false, task, tasks, done, known: rawKnown = true, asks = false, outlineKey = null, suppressed = false }: SkyProps) {
+  const known = rawKnown && !suppressed;
   const it = useRef<MovingBackgroundRef>(null);
   const talk = useRef<HTMLElement | null>(null);
   const asksRef = useRef(asks);
@@ -169,20 +172,24 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
   const storeLights = useTaskLights();
   asksRef.current = asks;
 
-  const taskNow = useShown(behindTask(task ?? null, rawWorks));
+  const isDiaryRoute = isDiaryLocation();
+  const hideThinking = suppressed || isDiaryRoute;
+  const taskNow = useShown(behindTask(hideThinking ? null : task ?? null, hideThinking ? false : rawWorks));
   const picture = task !== undefined ? taskNow.picture : rawPicture;
   const works = task !== undefined ? taskNow.works : rawWorks;
   const pictureRef = useRef<SkyPicture>(picture);
   pictureRef.current = picture;
 
   const isDiary = picture === 'moon';
+  const outlineBlocked = !known || isDiary || isDiaryRoute || asks;
+  const outline = useAgentOutline(outlineKey, outlineBlocked);
   const baseTasks = tasks !== undefined ? tasks : storeLights.tasks;
   const baseKnown = tasks !== undefined ? known : known && storeLights.known;
   const { tasks: effectiveTasks, known: effectiveKnown } = useSkyWithCodeLights(picture, baseTasks, baseKnown, tasks === undefined && known);
-  const shownPic = resolveSkyPicture(picture, lastPicture(), known);
-  const shownTasks = resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
-  const shownWorks = known && !isDiary && picture !== 'last' && works && !asks;
-  const quiet = isDiary || wasDiary.current || (!wasKnown.current && effectiveKnown);
+  const shownPic = outline ?? (suppressed ? PICTURES.planet : resolveSkyPicture(picture, lastPicture(), known));
+  const shownTasks = suppressed ? EMPTY_TASKS : resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
+  const shownWorks = known && !isDiary && !isDiaryRoute && picture !== 'last' && (outline ? !!outline.move : works) && !asks;
+  const quiet = isDiary || suppressed || wasDiary.current || (!wasKnown.current && effectiveKnown);
   const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? (tasks === undefined ? storeLights.done : EMPTY_DONE);
 
   useEffect(() => {
@@ -284,7 +291,7 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
       ref={it}
       picture={shownPic}
       works={shownWorks}
-      calm={calm}
+      calm={outline ? false : calm}
       asks={null}
       words={words}
       tasks={shownTasks}

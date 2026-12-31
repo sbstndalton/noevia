@@ -8,9 +8,12 @@ import { collectGlass } from '../lib/dots/glass';
 import { freeTop, pictureHeight, sky as skyHeight, start as wordStart } from '../lib/dots/room';
 import { useTaskLights } from '../lib/dots/task-lights';
 import { useDrawnPicture } from '../lib/dots/draw-hook';
+import { isPrivateTime } from '../lib/dots/draw-client';
+import { useAgentOutline } from '../lib/dots/agent-outline-hook';
 import { useShown } from '../lib/dots/shown';
 import { pictureOf, type Behind } from '../lib/dots/steps';
 import { measure, Words } from '../lib/dots/words';
+import { isDiaryLocation } from '../next/chat/task-offer';
 
 /** Room comes back only after so much quiet, never under his finger. */
 const QUIET_MS = 2000;
@@ -42,7 +45,16 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
   const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure(), tasks: lights }), told = useRef<Behind['picture']>(nextFace ? 'planet' : 'rest');
   if (now) told.current = now.picture;
   const shown = useShown(now ?? { picture: told.current, works: false });
-  const drawn = useDrawnPicture(state, tab, asks);
+  const inDiary = isDiaryLocation();
+  const doing = tab.doing();
+  const privateRound = doing?.kind === 'own' || doing?.kind === 'night';
+  const awayNow = !!tab.awayUntil() || state.mood === 'away';
+  const stopping = !!state.live?.stopping;
+  const hidden = !nextFace || state.at !== 'open' || inDiary || isPrivateTime(state, tab) || awayNow || stopping;
+  const outlineBlocked = hidden || !!asks || !!state.card || !!state.live?.lost;
+  const drawnPic = useDrawnPicture(state, tab, asks);
+  const outline = useAgentOutline('novie', outlineBlocked);
+  const drawn = outline ?? (hidden ? null : drawnPic);
   const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), went = useRef(-Infinity), stands = useRef(false);
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
@@ -175,5 +187,6 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
-  return <MovingBackground ref={it} picture={drawn ?? shown.picture} works={drawn ? !!drawn.move : shown.works} calm={drawn ? false : !!shown.between} asks={asks} words={words} tasks={nextFace ? lights.tasks : undefined} done={nextFace ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
+  const basePic = nextFace && (inDiary || privateRound || stopping) ? 'planet' : shown.picture;
+  return <MovingBackground ref={it} picture={drawn ?? basePic} works={drawn ? !!drawn.move : hidden ? false : shown.works} calm={drawn ? false : !!shown.between} asks={asks} words={words} tasks={nextFace && !hidden ? lights.tasks : undefined} done={nextFace && !hidden ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
 }
