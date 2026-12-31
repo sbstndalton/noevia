@@ -284,6 +284,7 @@ pub mod storage_metadata_worker;
 #[cfg(feature = "rust-storage-reads")]
 pub mod storage_read_routes;
 // noevia#2858: the in-app storage file tools in the front (NOEVIA_RUST_STORAGE_TOOLS).
+pub mod code_lights;
 pub mod constitution_routes;
 pub mod egress;
 pub mod fork_door;
@@ -1624,10 +1625,15 @@ async fn handle_request_inner(
             || identity::whatwg_pathname_of(req.uri())
                 .as_deref()
                 .is_some_and(mail_connect::is_back_path));
+    let is_code_lights = code_lights::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(code_lights::owns);
     if req.method() == Method::HEAD
         && !is_diary_bridge
         && !is_novies_place
         && !is_mail_back
+        && !is_code_lights
         && routes::head_is_get(req.uri().path())
         && identity::whatwg_pathname_of(req.uri())
             .as_deref()
@@ -1771,6 +1777,13 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     }
     if fork_door::is_main_host_door_route(&app, &req) {
         return fork_door::serve_main_host_endpoint(&app, req).await;
+    }
+    if code_lights::owns(req.uri().path())
+        || identity::whatwg_pathname_of(req.uri())
+            .as_deref()
+            .is_some_and(code_lights::owns)
+    {
+        return code_lights::serve(&app, req).await;
     }
     if let Some(creds) = mail_connect::knock(&app, &req) {
         return mail_connect::serve(&app, creds, req).await;
