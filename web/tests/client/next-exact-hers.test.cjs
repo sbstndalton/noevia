@@ -26,6 +26,22 @@ function declsFor(sheet, selector) {
   return out;
 }
 
+function mediaDeclsFor(sheet, mediaRegex, selector) {
+  const out = {};
+  const want = selector.replace(/\s+/g, ' ').trim();
+  sheet.walkAtRules('media', (at) => {
+    if (!mediaRegex.test(at.params)) return;
+    at.walkRules((rule) => {
+      const matches = rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === want);
+      if (!matches) return;
+      rule.each((node) => {
+        if (node.type === 'decl') out[node.prop] = node.value.replace(/\s+/g, ' ').trim();
+      });
+    });
+  });
+  return out;
+}
+
 test('talk: empty .nt-sky collapses so messages start at --start without a 40 px gap', () => {
   const css = parse('src/v2/next/chat/chat.css');
   assert.equal(declsFor(css, 'html[data-front="next"] .nt > .nt-sky:empty')['min-height'], '0');
@@ -232,4 +248,60 @@ test('her screen: ScreenUnder shows working task and last talk lines only when u
   for (const loc of ['de-DE', 'es-ES', 'fr-FR', 'it-IT', 'nb-NO', 'nl-NL', 'pt-BR', 'sv-SE']) {
     assert.ok(read(`src/v2/i18n/nextMenu/${loc}.ts`).includes('"nextMenu.screen.sheIsOn"'), `${loc} missing sheIsOn`);
   }
+});
+
+test('large letters (320/de/200%): header title, status and chip cap cleanly on narrow screens without shrinking 100% sizes', () => {
+  const css = parse('src/v2/next/frame.css');
+  const word = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-word');
+  assert.equal(word['font-size'], 'min(1.1875rem, 20px)');
+  assert.equal(word['overflow-wrap'], 'break-word');
+  assert.equal(word.hyphens, 'none');
+  const status = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-name p');
+  assert.equal(status['font-size'], 'min(0.875rem, 15px)');
+  const chip = mediaDeclsFor(css, /max-width:\s*480px/, '.nx-waits > .nx-chip');
+  assert.equal(chip['font-size'], 'min(0.9375rem, 16px)');
+  assert.ok(chip['padding-inline'].includes('clamp(10px'));
+});
+
+test('large letters (320/de/200%): no-picture Her screen frame grows with its words instead of clipping', () => {
+  const css = parse('src/v2/next/menu/hers.css');
+  const base = 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen]))';
+  const room = declsFor(css, base);
+  assert.equal(room.height, 'auto');
+  assert.equal(room['aspect-ratio'], 'auto');
+  assert.equal(room['container-type'], 'normal');
+  const frame = declsFor(css, `${base} .her-screen-frame`);
+  assert.equal(frame.position, 'relative');
+  assert.equal(frame.display, 'grid');
+  assert.equal(frame.height, 'auto');
+  assert.equal(frame['aspect-ratio'], 'var(--screen-w) / var(--screen-h)');
+  assert.equal(declsFor(css, `${base} .her-screen-scroll`).display, 'none');
+  const off = declsFor(css, `${base} .her-screen-off:not([data-over])`);
+  assert.equal(off.position, 'relative');
+  assert.equal(off.inset, 'auto');
+  assert.equal(off['overflow-wrap'], 'break-word');
+  const over = declsFor(css, 'html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-off[data-over]');
+  assert.equal(over['overflow-y'], 'auto');
+});
+
+test('large letters (320/de/200%): message box textarea truncates placeholder with an ellipsis instead of chopping off its last letter', () => {
+  const css = parse('src/v2/next/chat/chat.css');
+  const shown = declsFor(css, 'html[data-front="next"] .nx-box .composer > textarea:placeholder-shown');
+  assert.equal(shown.overflow, 'hidden');
+  assert.equal(shown['text-overflow'], 'ellipsis');
+  assert.equal(shown['white-space'], 'nowrap');
+});
+
+test('large letters (320/de/200%): menu pages cap long titles and wrap long buttons inside 320px', () => {
+  const menu = parse('src/v2/next/menu/menu.css');
+  const title = mediaDeclsFor(menu, /max-width:\s*480px/, 'html[data-front="next"] :is([data-next-page="made"], [data-next-page="channels"], [data-next-page="earlier"], .nx-place-head) > .nx-title');
+  assert.equal(title['font-size'], 'min(2rem, 36px)');
+  assert.equal(title['overflow-wrap'], 'break-word');
+  const btn = mediaDeclsFor(menu, /max-width:\s*480px/, 'html[data-front="next"] :is([data-next-page="made"], [data-next-page="channels"], [data-next-page="earlier"]) :is(.nx-btn, .nx-chip)');
+  assert.equal(btn['white-space'], 'normal');
+  assert.equal(btn['max-width'], '100%');
+  assert.equal(btn.height, 'auto');
+  const opens = parse('src/v2/next/menu/opens/opens.css');
+  assert.equal(mediaDeclsFor(opens, /max-width:\s*480px/, 'html[data-front="next"] .nx-opens > .nx-title')['font-size'], 'min(2rem, 36px)');
+  assert.equal(mediaDeclsFor(opens, /max-width:\s*480px/, 'html[data-front="next"] .nx-opens :is(.nx-btn, .nx-chip)')['white-space'], 'normal');
 });

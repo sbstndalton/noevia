@@ -48,6 +48,14 @@ html[data-front="next"] [data-nav="next"] .nxc-side:has(> [data-next-beside]) { 
 @media (max-width: 359px) { .nx-waits-two { width: min-content } }
 .nx-waits-two > span { position: relative; white-space: nowrap }
 .nx-waits-two i { position: absolute; inset-inline-start: -14px; width: 14px; font-style: normal; text-align: center }
+/* On narrow phones with large letters, cap header chrome so the page title stays readable in one or two whole lines instead of breaking mid-word. */
+@media (max-width: 480px) {
+  .nx-word { font-size: min(1.1875rem, 20px); overflow-wrap: break-word; hyphens: none }
+  .nx-name p { font-size: min(0.875rem, 15px) }
+  .nx-waits > .nx-chip { padding-inline: clamp(10px, calc(14px - (1rem - 16px) * 0.25), 14px); font-size: min(0.9375rem, 16px) }
+  html[data-front="next"] .top .back-btn { flex: 0 1 auto; min-width: var(--tap); max-width: 42%; padding-inline-end: var(--sp-1); overflow: hidden }
+  html[data-front="next"] .top .back-btn > span { display: none }
+}
 
 /* A page comes in. */
 @keyframes nx-in { from { opacity: 0; transform: translateY(6px) } }

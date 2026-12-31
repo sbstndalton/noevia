@@ -23,7 +23,7 @@ export interface HerLinesProps {
   sub: readonly string[];
   app: WorkspaceId | null;
   /** What this account has. */
-  places: { screen: boolean; place: boolean; projects: boolean; spaces: boolean; assistants: boolean; agents: boolean };
+  places: { screen: boolean; place: boolean; projects: boolean; spaces: boolean; assistants: boolean; agents: boolean; code?: boolean };
   /** The other apps that answer. */
   apps: readonly Workspace[];
   /** At the side of a wide screen: what stands in the groups above isn't said twice. */

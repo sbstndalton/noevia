@@ -28,7 +28,7 @@ export const NB_NO_NEXT: Record<NextKey, string> = {
   "next.her.working": "Arbeider",
   "next.her.awake": "Her",
   "next.her.asleep": "Sover",
-  "next.menu.earlierTalks": "Tidligere samtaler og oppgaver",
+  "next.menu.earlierTalks": "Tidligere chatter",
   "next.step.planning": "Planlegger",
   "next.step.memory": "Ser i hukommelsen sin",
   "next.step.reading": "Leser",

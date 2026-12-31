@@ -190,6 +190,7 @@ html[data-front="next"] .nxt[data-inside] { --start: clamp(104px, 20dvh, 220px);
 .nxt-line { margin: 0 0 12px; text-shadow: var(--nx-text-halo); }
 .nxt-later { margin: 0 0 12px; color: var(--text-muted); font-size: 0.875rem; text-shadow: var(--nx-text-halo); }
 .nxt-no-line { width: 100%; max-width: var(--prose-max); margin: 0 auto 8px; padding-inline: 16px; }
+.nxt-line-why { margin: 2px 0 6px; color: var(--text-muted); font-size: 0.875rem; line-height: 1.4; }
 .nxt-acts {
   display: flex;
   flex-wrap: wrap;
@@ -228,6 +229,73 @@ html[data-front="next"] .nxt-box .nx-box-input { max-height: min(9lh + 20px, cal
 
 /* No word here is pink: what folds out or leads on stands back. */
 html[data-front="next"] .nxt :is([data-task-along], .nk-record) button { color: var(--text-muted); }
+
+/* Concept one task: steps so far (.worked, ol), who helps (.crew), and messages sent while she worked. */
+.nxt-steps { margin: 4px 0 10px; }
+.nxt-worked {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--nx-line);
+  margin: 0 0 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.9375rem;
+  text-align: start;
+}
+.nxt-step-list {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 10px;
+  font-size: 0.9375rem;
+}
+.nxt-step-list > li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+.nxt-step-list > li.is-now { color: var(--text); font-weight: 500; }
+.nxt-step-list > li.is-failed { color: var(--text); }
+.nxt-step-state { font-size: 0.875rem; color: var(--text-muted); flex-shrink: 0; }
+.nxt-step-more { font-size: 0.875rem; font-style: italic; }
+
+.nxt-crew {
+  margin: 2px 0 12px;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+.nxt-crew > p {
+  margin: 0;
+  padding: 4px 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.nxt-crew b { color: var(--text); font-weight: 500; }
+
+.nxt-told {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+.nxt-told-item {
+  border-radius: var(--nx-radius-chip);
+  padding: 8px 12px;
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+.nxt-told-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.nxt-told-state { margin: 4px 0 0; font-size: 0.875rem; color: var(--text-muted); }
 
 /* Inside a task, the talk wears the concept's bubble, glow and card tokens instead of today's flat grey. */
 html[data-front="next"] .nxt-one .nk-record { gap: 14px; }

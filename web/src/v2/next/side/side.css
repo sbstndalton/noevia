@@ -215,6 +215,17 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   box-shadow: var(--nx-edge);
   color: var(--text);
 }
+@media (pointer: coarse) {
+  html[data-front="next"] .nx-side-shell .nx-side-places {
+    gap: 0;
+    padding-inline: 0;
+  }
+  html[data-front="next"] .nx-side-shell .nx-side-place-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 44px;
+  }
+}
 .nx-side-place-btn > .nx-icon {
   width: 18px;
   height: 18px;

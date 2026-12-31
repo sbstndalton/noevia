@@ -25,6 +25,12 @@ html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="
 html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-frame::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--nx-edge); pointer-events: none }
 /* On a touch screen her picture is placed by itself, so room inside the frame does nothing and 20 px would cut its corners, where her clock stands. */
 html[data-front="next"] .her-screen[data-framed][data-touch]:not([data-full], [data-has-it="mine"]) .her-screen-frame { padding: 0; border-radius: var(--radius-md) }
+/* When there is no picture or still frame yet, let the frame grow with its words so large letters are never clipped. */
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen])) { flex: none; height: auto; min-height: 0; aspect-ratio: auto; container-type: normal }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen])) .her-screen-frame { position: relative; display: grid; width: 100%; height: auto; aspect-ratio: var(--screen-w) / var(--screen-h) }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen])) .her-screen-scroll { display: none }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"], [data-novie-computer="live"]) .her-screen-room:not(:has([data-seen])) .her-screen-off:not([data-over]) { position: relative; inset: auto; padding: var(--sp-5) var(--sp-4); overflow-wrap: break-word }
+html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-off[data-over] { max-height: calc(100% - var(--sp-3)); overflow-y: auto; overflow-wrap: break-word }
 @media (max-width: 767px) {
   html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-line { align-items: center; min-height: 0 }
 }

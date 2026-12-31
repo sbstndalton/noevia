@@ -1,9 +1,10 @@
 // His tasks for Novie: the list, and one task with the whole of its talk. Everything that is said here comes from the server by way of data/novie-tasks.ts; this file works out nothing:
 // no state, no count, no order inside a group. The order of a row and of the page follows OpenDuet's `task-card` and `task-sheet` (CopilotKit/OpenDuet, MIT licence, (c) CopilotKit; see
 // THIRD_PARTY_NOTICES.md); the code is ours. The two parts draw no bar, no head and no menu; OurTasks.tsx puts them into today's page.
-import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, Check, ChevronRight, CircleCheck, Square } from 'lucide-react';
 import { Chip } from '../next/tasks/Chip';
+import { TaskTalkFiles } from '../next/tasks/files';
 import { HerButton } from '../components/HerButton';
 import { Textarea } from '../components/ui/textarea';
 import { SessionContext } from '../data/session';
@@ -20,6 +21,7 @@ import { NovieRichText } from './NovieCards';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
 import { CARD_LANG, novieMessagePlainText } from '../lib/novie-cards';
 import '../i18n/common';
+import '../i18n/nextTasks';
 import '../i18n/novie';
 import './novie-tasks.css';
 
@@ -190,7 +192,8 @@ export function NovieTask({ id, tab: given }: { id: string; tab?: NovieTab }) {
       </section>
     );
   }
-  const at = state.lost || one!.how === 'lost' ? null : now, asks = asksNow(it), says = reason(it, t, at !== null), busy = it.why !== 'helpers' && (it.state === 'waiting' || it.state === 'working' || it.state === 'checking');
+  const queued = state.line?.rows.some((r) => r.task === id && r.fits) ?? false;
+  const at = state.lost || one!.how === 'lost' ? null : now, asks = !queued && asksNow(it), says = reason(it, t, at !== null), busy = it.why !== 'helpers' && (it.state === 'waiting' || it.state === 'working' || it.state === 'checking');
   const going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id);
   return (
     <section className="nk" data-novie-task="here" data-state={it.state} aria-label={plain(it.title)}>
@@ -254,6 +257,7 @@ function Line({ line: l, words, tab }: { line: TaskLine; words: string; tab: Nov
       <p className="nk-whose" aria-hidden>{name} · {when}</p>
       {words && (l.who === 'him' || !words.includes(CARD_LANG) ? <p className="nk-words" dir="auto">{plain(words)}</p> : <div dir="auto" className="nk-words" data-novie-words=""><NovieRichText text={words} at={l.at} cut={l.cut} /></div>)}
       {l.cut && <p className="nk-whose">{t('novie.cut')}</p>}
+      {l.files && l.files.length > 0 && <TaskTalkFiles files={l.files} />}
       {l.made.length > 0 && <NovieMadeCards made={l.made} store={tab.made} />}
     </article>
   );
@@ -288,20 +292,26 @@ export function Question({ task, store }: { task: Task; store: NovieTasksStore }
 /** The longest the server takes. */
 const MOST = 16 * 1024;
 /** The box at the foot, for a new task or for words to one. What he types stays his until it is with her. */
-export function TaskBox({ store, state, name, placeholder, asks = null, floor, busy, send }: { /** Only the new front end says it, and gets the box of its look: whether this is the lowest thing in view, above which the sky ends. */ floor?: boolean; /** The question that what he sends is the answer to. */ asks?: number | null; store: NovieTasksStore; state: TasksState; /** The task, `''` for a new one. */ name: string; placeholder: string; busy: boolean; send: (text: string) => void }) {
-  const t = useT(), { sendKey } = useAccountPreferences(), draft = state.drafts[name] ?? '', long = new TextEncoder().encode(draft).length > MOST, box = useRef<HTMLTextAreaElement>(null), next = floor !== undefined;
-  const go = () => { if (draft.trim() && !busy && !long && !state.lost) { send(draft); if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) box.current?.focus(); } };
+export function TaskBox({ store, state, name, placeholder, asks = null, floor, busy, maxBytes = MOST, send, extraAbove, extraLeading, extraTrailing, allowEmptySend = false, sendBlocked = false, hidden = false, onPasteFiles, onDropFiles, inputRef }: { /** Only the new front end says it, and gets the box of its look: whether this is the lowest thing in view, above which the sky ends. */ floor?: boolean; /** The question that what he sends is the answer to. */ asks?: number | null; store: NovieTasksStore; state: TasksState; /** The task, `''` for a new one. */ name: string; placeholder: string; busy: boolean; /** Byte limit for the draft (defaults to 16 KB; 4 KB when telling her during a running task). */ maxBytes?: number; send: (text: string) => void; extraAbove?: ReactNode; extraLeading?: ReactNode; extraTrailing?: ReactNode; allowEmptySend?: boolean; sendBlocked?: boolean; /** Keeps the box mounted out of sight (and non-interactive) while her approval card hides it, so dictation can finish safely. */ hidden?: boolean; onPasteFiles?: (files: File[]) => void; onDropFiles?: (files: File[]) => void; inputRef?: RefObject<HTMLTextAreaElement | null> }) {
+  const t = useT(), { sendKey } = useAccountPreferences(), draft = state.drafts[name] ?? '', long = new TextEncoder().encode(draft).length > maxBytes, ownRef = useRef<HTMLTextAreaElement>(null), box = inputRef ?? ownRef, next = floor !== undefined, canSend = (allowEmptySend || !!draft.trim()) && !busy && !long && !sendBlocked && !state.lost;
+  const go = () => { if (canSend) { send(draft); if (window.matchMedia?.('(hover: hover) and (pointer: fine)').matches) box.current?.focus(); } };
   return (
-    <div className={next ? `nx-box nxt-box${asks === null ? '' : ' nx-box-asks'}` : 'nk-box'} data-sky-floor={floor ? '' : undefined} data-sky-glass={next && asks === null ? 'thick' : undefined} data-task-box={name || 'new'}>
+    <div className={next ? `nx-box nxt-box${asks === null ? '' : ' nx-box-asks'}` : 'nk-box'} hidden={hidden || undefined} inert={hidden || undefined} data-sky-floor={floor ? '' : undefined} data-sky-glass={next && asks === null ? 'thick' : undefined} data-task-box={name || 'new'}>
       <Way task={name} store={store} why={long ? 'too_large' : state.why[name]} />
       <Meant writing={!!draft.trim()} asks={asks} />
       <LeftOpen store={store} state={state} />
-      <form className={next ? 'nx-box-row' : undefined} onSubmit={(e) => { e.preventDefault(); go(); }}>
+      {extraAbove}
+      <form className={next ? 'nx-box-row' : undefined} onSubmit={(e) => { e.preventDefault(); go(); }}
+        onDragOver={(e) => { if (!onDropFiles || !Array.from(e.dataTransfer?.types ?? []).includes('Files')) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }}
+        onDrop={(e) => { if (!onDropFiles) return; const dropped = Array.from(e.dataTransfer?.files ?? []); if (!dropped.length) return; e.preventDefault(); onDropFiles(dropped); }}>
+        {extraLeading}
         <Textarea ref={box} rows={1} autoComplete="off" value={draft} placeholder={placeholder} aria-label={placeholder} className={next ? 'nx-box-input' : 'nk-field'} onChange={(e) => store.type(name, e.target.value)}
+          onPaste={(e) => { if (!onPasteFiles) return; const pasted = Array.from(e.clipboardData?.files ?? []); if (pasted.length) { e.preventDefault(); onPasteFiles(pasted); } }}
           onKeyDown={(e) => { if (composerKeyAction({ key: e.key, shiftKey: e.shiftKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, isComposing: e.nativeEvent.isComposing }, sendKey) !== 'send') return; e.preventDefault(); go(); }} />
+        {extraTrailing}
         {next
-          ? <Chip kind="main" type="submit" data-task-send="" disabled={!draft.trim() || busy || long || state.lost}>{t('common.send')}</Chip>
-          : <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!draft.trim() || busy || long || state.lost} />}
+          ? <Chip kind="main" type="submit" data-task-send="" disabled={!canSend}>{t('common.send')}</Chip>
+          : <HerButton kind="go" type="submit" icon={<ArrowUp />} label={t('common.send')} data-task-send="" disabled={!canSend} />}
       </form>
     </div>
   );
@@ -310,7 +320,7 @@ export function TaskBox({ store, state, name, placeholder, asks = null, floor, b
 function LeftOpen({ store, state: { left, lost } }: { store: NovieTasksStore; state: TasksState }) {
   const t = useT();
   // Which one it was: he may have done something new meanwhile, and that is not what this is about.
-  const what = { add: t('novie.task.left.add'), reply: t('novie.task.left.reply'), answer: t('novie.task.left.answer'), retry: `“${t('common.tryAgain')}”`, done: `“${t('novie.task.done')}”`, stop: `“${t('novie.task.stop')}”` };
+  const what = { add: t('novie.task.left.add'), reply: t('novie.task.left.reply'), tell: t('novie.task.left.reply'), answer: t('novie.task.left.answer'), retry: `“${t('common.tryAgain')}”`, done: `“${t('novie.task.done')}”`, stop: `“${t('novie.task.stop')}”`, move: `“${t('nextTasks.line.up')}”`, take_back: `“${t('nextTasks.line.back')}”`, start: `“${t('nextTasks.line.start')}”` };
   return (
     <div role="status">
       {left.map(({ write, act, how }) => (
@@ -337,7 +347,7 @@ export function Way({ task, store, why }: { task: string; store: NovieTasksStore
       <p role="status" className="nt-note" data-task-going={tries.length ? '' : undefined}>{lost ? t('novie.task.why.lost') : tries.length ? t('novie.sending') : ''}</p>
       {typeof words === 'string' && <p className="nk-words" dir="auto" data-task-unclear="">{plain(words)}</p>}
       {lost && <div className="nk-acts"><HerButton kind="pill" data-task-again="" disabled={state.lost} onClick={() => store.again(lost.write)}>{t('common.tryAgain')}</HerButton><HerButton kind="pill" data-task-drop="" onClick={() => store.leave(lost.write)}>{t('novie.task.leave')}</HerButton></div>}
-      <p role="alert" className="nt-note" data-task-why={why}>{why && t(`novie.task.why.${why}`)}</p>
+      <p role="alert" className="nt-note" data-task-why={why}>{why && (why === 'line_full' ? t('nextTasks.line.fullShort') : t(`novie.task.why.${why}`))}</p>
     </>
   );
 }
