@@ -236,7 +236,6 @@ export interface TaskFilesBoxProps {
   onSend: (payload: { text: string; files: string[]; held: HeldTaskFile[] }) => void;
 }
 
-/** Concept-matched Tasks message box (`+`, waiting file chips, `Talk`, `Send`), safe against older servers. */
 /** Keeps the voice bar, hear error, or a newly refused file note visible inside `.nxtf-tray` without scrolling the outer page. */
 export function useTrayReveal(trayRef: RefObject<HTMLDivElement | null>, hearActive: boolean, hearWhy: HearWhy | null, errorKeys: string): void {
   const prevHear = useRef(false);
@@ -269,6 +268,7 @@ export function useTrayReveal(trayRef: RefObject<HTMLDivElement | null>, hearAct
   }, [trayRef, hearActive, hearWhy, errorKeys]);
 }
 
+/** Concept-matched Tasks message box (`+`, waiting file chips, `Talk`, `Send`), safe against older servers. */
 export function TaskFilesBox({
   spot,
   kind,

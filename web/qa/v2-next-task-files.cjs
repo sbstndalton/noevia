@@ -257,6 +257,15 @@ async function run() {
         const postsBefore = taskPosts.length;
         await page.locator('[data-task-speak="off"]').click();
         await page.locator('[data-task-hear-bar]').waitFor({ timeout: 8000 });
+        const hearInTray = await page.evaluate(() => {
+          const tray = document.querySelector('[data-task-tray]');
+          const bar = document.querySelector('[data-task-hear-bar]');
+          if (!tray || !bar) return { ok: false, reason: 'missing' };
+          const tr = tray.getBoundingClientRect();
+          const br = bar.getBoundingClientRect();
+          return { ok: br.top >= tr.top - 0.5 && br.bottom <= tr.bottom + 0.5, tray: [Math.round(tr.top), Math.round(tr.bottom)], bar: [Math.round(br.top), Math.round(br.bottom)] };
+        });
+        check(hearInTray.ok, `${s.name}: voice bar visible inside tray`, JSON.stringify(hearInTray));
         await wait(250);
         await page.locator('[data-task-speak="listening"]').click();
         let val = '';
