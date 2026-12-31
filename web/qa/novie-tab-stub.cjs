@@ -7,7 +7,7 @@ const path = require('node:path');
 
 const PREFIX = '/api/novie-tab';
 const COOKIE = 'noevia_novie_pass';
-const STATUS = { bad_request: 400, too_large: 413, bad_type: 415, pdf_not_yet: 415, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
+const STATUS = { bad_request: 400, too_large: 413, bad_type: 415, pdf_not_yet: 415, locked: 423, touch_refused: 403, challenge_over: 409, not_found: 409, approval_over: 409, already_sent: 409, not_offered: 409, too_many: 429, busy: 409, wrong_number: 409, key_known: 409, keys_full: 409, bad_thing: 422, wrong: 403, weak: 422, need_passkey: 403, code_needed: 403 };
 /** What the stub's account signs in to Noevia with (v2-stub-server.cjs): the front refuses it for Novie. */
 const NOEVIAS = 'qa-v2-password';
 
@@ -163,6 +163,11 @@ module.exports = (on, port, hears = false) => {
       await one({ do: 'note', pass, note }, (x) => said(200, x));
       return;
     }
+    if (route === 'GET /choices' || route === 'POST /choose') {
+      if (!pass) { locked(); return; }
+      await one({ do: route === 'GET /choices' ? 'choices' : 'choose', pass, ...(route === 'GET /choices' ? {} : b) }, (x) => said(200, { thinking: x.thinking ?? null }));
+      return;
+    }
     if (route === 'POST /unlock') { await one({ do: 'unlock', ...b, ...(b.step === 'lock' ? { pass } : {}) }, (x) => (x.pass ? said(200, { until: x.until }, { 'set-cookie': cookies(x.pass, 43200) }) : said(200, x.options ? toSign('unlock', x) : x))); return; }
     if (route === 'POST /stop') { await one({ do: 'stop', ...b }, () => said(200, { stopping: true })); return; }
     if (route === 'POST /drop') { if (!pass) { locked(); return; } await one({ do: 'drop', pass, ...b }, () => said(200, { dropped: true })); return; }
@@ -232,6 +237,20 @@ module.exports = (on, port, hears = false) => {
         return;
       }
       await one({ do: 'add_key', ...b, ...(pass && !['wait', 'drop'].includes(step) ? { pass } : {}), ask: which }, (x) => said(200, x.options ? toSign('add-key', x) : x.state ? { state: x.state } : step === 'answer' ? { name: x.name, at: x.at, count: x.count } : { [step === 'refuse' ? 'refused' : 'noted']: true }));
+      return;
+    }
+    if (route === 'GET /log') {
+      if (!pass) { locked(); return; }
+      // As log.rs does it: nothing of her private time, no length, nothing of her own before it is over or without words, and a page is filled up from the ones behind it.
+      let running = null, before = query.get('before'); const entries = [];
+      do {
+        const lines = await all({ do: 'log', pass, ...(before ? { before } : {}) });
+        if (lines[0]?.event === 'error') { refuse(lines[0]); return; }
+        running ??= lines[0].chat;
+        entries.push(...lines.filter((l) => l.event === 'entry' && l.kind !== 'private' && (l.kind === 'chat' || (l.end && /[^\s\u200d\ufe0f]/.test(l.line ?? '')))).map(({ event, seconds, ...x }) => x));
+        before = lines.find((l) => l.event === 'page').older;
+      } while (before && entries.length <= 100);
+      said(200, { running, entries: entries.slice(0, 100), older: entries.length > 100 ? entries[99].entry : null });
       return;
     }
     if (route === 'POST /password') {
