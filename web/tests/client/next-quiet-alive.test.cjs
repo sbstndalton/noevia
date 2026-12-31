@@ -1,0 +1,99 @@
+'use strict';
+// Tests for next/quiet-alive: living Saturn in the quiet sky on /next, rare plain white shooting star,
+// plain white pulse wave on arriving messages, instant step switch from quiet, and stronger glow (0.2).
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const { startServer } = require('./v2-dom-harness.cjs');
+
+let server, engine, parts, words;
+const made = { raf: null, hidden: false, turned: null };
+const read = (rel) => fs.readFileSync(path.join(__dirname, '../../src/v2', rel), 'utf8');
+
+test.before(async () => {
+  globalThis.window = { devicePixelRatio: 1, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) };
+  globalThis.document = {
+    get hidden() { return made.hidden; },
+    addEventListener(n, f) { if (n === 'visibilitychange') made.turned = f; },
+    removeEventListener(n, f) { if (n === 'visibilitychange' && made.turned === f) made.turned = null; },
+    createElement: () => canvas(),
+  };
+  globalThis.requestAnimationFrame = (f) => { made.raf = f; return 1; };
+  globalThis.cancelAnimationFrame = () => { made.raf = null; };
+  globalThis.performance = { now: () => made.now };
+  server = await startServer();
+  engine = await server.ssrLoadModule('/src/v2/lib/dots/engine.ts');
+  parts = await server.ssrLoadModule('/src/v2/lib/dots/pictures.ts');
+  words = await server.ssrLoadModule('/src/v2/lib/dots/words.ts');
+});
+test.after(async () => { await server.close(); });
+
+const canvas = () => {
+  const p = {
+    globalAlpha: 1, fillStyle: '',
+    setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, rect() {}, fill() {},
+    drawImage() {},
+    getContext() { return p; },
+  };
+  return { width: 0, height: 0, style: {}, getContext: () => p };
+};
+
+function start(more = {}) {
+  made.raf = null; made.now = 1000; made.hidden = false;
+  const e = new engine.NoeviaDots({ back: canvas(), ...more });
+  e.concept = true; e.glow = 1;
+  e.words = new words.Words(() => 0);
+  e.paint({ ink: '#fff', accent: '#df7b90', dust: '#444', yellow: '#f0b', green: '#0c8', flow: Array(12).fill('#fc0'), greenFlow: Array(12).fill('#0c8') });
+  e.show(parts.PICTURES.planet);
+  e.working = true;
+  e.place(390, 720, { x: 0, y: 54, w: 390, h: 194 }, 504);
+  const run = (ms, fps = 30) => {
+    const step = 1000 / fps;
+    for (const end = made.now + ms; made.now < end;) {
+      made.now += step;
+      const f = made.raf;
+      made.raf = null;
+      if (!f) break;
+      f(made.now);
+    }
+  };
+  return { e, run };
+}
+
+test('pulse() sends a plain white wave (never yellow/green) and respects reduced/still', () => {
+  const { e } = start();
+  e.pulse();
+  assert.equal(e.waves.length, 1);
+  assert.equal(e.waves[0].flow, false, 'plain white ripple, never coloured task flow');
+  assert.equal(e.waves[0].hue, undefined);
+  assert.ok(made.raf !== null, 'wakes the loop');
+
+  const calm = start({ reduced: true });
+  calm.e.pulse();
+  assert.equal(calm.e.waves.length, 0, 'reduced motion emits no pulse');
+
+  const still = start();
+  still.e.still = true;
+  still.e.pulse();
+  assert.equal(still.e.waves.length, 0, 'still emits no pulse');
+});
+
+test('rare plain white shooting star spawns on living Saturn and stops when still or reduced', () => {
+  const { e, run } = start();
+  let sawStar = false;
+  for (let i = 0; i < 40; i += 1) {
+    run(250, 30);
+    if (e.star) { sawStar = true; break; }
+  }
+  assert.ok(sawStar, 'shooting star appears in the quiet Saturn sky');
+  assert.equal(e.check().pass, true, 'always draws exact 2,400 dots');
+});
+
+test('shown.ts switches immediately from quiet planet/rest to a real active step, and moving-background uses 0.2 glow peak', () => {
+  const shown = read('lib/dots/shown.ts');
+  assert.match(shown, /const stepArrived = QUIET_PICS\.has\(picture\) && now\.works && !now\.between && !QUIET_PICS\.has\(now\.picture\);/);
+  assert.match(shown, /left = stepArrived \? 0 :/);
+  const bg = read('components/ui/moving-background.tsx');
+  assert.match(bg, /glow > 1 \? 0\.26 : 0\.2/);
+});

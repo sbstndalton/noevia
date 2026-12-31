@@ -77,7 +77,7 @@ const haloOf = (glow: number): number => (document.documentElement.getAttribute(
 const NOT_YET = '-';
 /** The part of the ground the picture lies in, from its top; `floor`: no dot goes below that. */
 export interface Place { x?: number; width?: number; top: number; height: number; floor: number; /** Where the words that scroll begin: they fade there. */ edge: number }
-export interface MovingBackgroundRef { /** The page element (`el`), the canvas root (`root`), and where the canvas begins on screen (`x, y, width, height`). */ ground: () => { el: HTMLElement; root: HTMLElement; whole: boolean; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void; /** Frosted glass boxes on the page for soft dots. */ through: (list: readonly GlassBox[]) => void; /** His finger, in px of the screen; null: it is gone. `tap`: it only touched. */ finger: (at: { x: number; y: number; tap?: boolean } | null) => void }
+export interface MovingBackgroundRef { /** The page element (`el`), the canvas root (`root`), and where the canvas begins on screen (`x, y, width, height`). */ ground: () => { el: HTMLElement; root: HTMLElement; whole: boolean; x: number; y: number; width: number; height: number } | null; place: (at: Place) => void; /** Scrolled, or words stand elsewhere. */ over: () => void; /** Frosted glass boxes on the page for soft dots. */ through: (list: readonly GlassBox[]) => void; /** His finger, in px of the screen; null: it is gone. `tap`: it only touched. */ finger: (at: { x: number; y: number; tap?: boolean } | null) => void; /** Small plain white ripple for an arriving message. */ pulse: () => void }
 /** It lies behind the nearest [data-sky-ground] or its parent element. `asks`: what waits for an answer, one small yellow light until then. `words`: where they stand. */
 export function MovingBackground({ picture, works, asks, words, tasks, done, still = false, calm = false, quietTasks = false, concept = false, glow = 0, ref }: { picture: SceneName | Picture; works: boolean; asks: string | null; words: Words; tasks?: readonly TaskItem[]; done?: readonly string[]; still?: boolean; /** It hardly moves. */ calm?: boolean; quietTasks?: boolean; concept?: boolean; glow?: number; ref: Ref<MovingBackgroundRef> }) {
   const fade = useRef<HTMLDivElement>(null), here = useRef<HTMLDivElement>(null), all = useRef<HTMLDivElement>(null), was = useRef(NOT_YET), last = useRef<Place | null>(null), accentRef = useRef(''), glowTimer = useRef(0), prevConcept = useRef(concept);
@@ -99,7 +99,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     if (!it) return;
     const theme = document.documentElement.getAttribute('data-theme');
     const less = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-transparency: reduce)').matches;
-    const peak = concept && theme !== 'light' && !less && glow > 0 ? (glow > 1 ? 0.2 : 0.115) : 0;
+    const peak = concept && theme !== 'light' && !less && glow > 0 ? (glow > 1 ? 0.26 : 0.2) : 0;
     const geo = it.dots.geometry();
     const key = [peak, accentRef.current, geo.W, Math.round(geo.cx), Math.round(geo.cy), Math.round(geo.R)].join();
     if (key === it.glowKey) return;
@@ -143,7 +143,7 @@ export function MovingBackground({ picture, works, asks, words, tasks, done, sti
     made.dots.place(w, h, { x: stx, y: top, w: stw, h: height }, floor);
     syncGlow();
   };
-  useImperativeHandle(ref, () => ({ ground, place, over: () => made?.dots.over(), through: (list) => made?.dots.through(list), finger: (at) => { const g = at && ground(); if (at && g) made?.dots.touch(at.x - g.x, at.y - g.y, at.tap); else made?.dots.lift(); } }));
+  useImperativeHandle(ref, () => ({ ground, place, over: () => made?.dots.over(), through: (list) => made?.dots.through(list), finger: (at) => { const g = at && ground(); if (at && g) made?.dots.touch(at.x - g.x, at.y - g.y, at.tap); else made?.dots.lift(); }, pulse: () => made?.dots.pulse() }));
   useEffect(() => {
     const it = theDots(), host = all.current;
     if (!host) return undefined;

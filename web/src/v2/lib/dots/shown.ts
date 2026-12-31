@@ -9,15 +9,19 @@ const SHOWN_MS = 1200;
 /** So long the last picture goes on when a step is over: the next one mostly comes at once. */
 const BETWEEN_MS = 600;
 
+const QUIET_PICS = new Set<Behind['picture']>(['rest', 'planet']);
+
 export function useShown(now: Behind): Behind {
   const [picture, setPicture] = useState(now.picture), since = useRef(performance.now());
   useEffect(() => {
     if (picture === now.picture) return undefined;
-    const turn = () => { since.current = performance.now(); setPicture(now.picture); }, left = Math.max(now.between ? BETWEEN_MS : 0, SHOWN_MS - (performance.now() - since.current));
+    // A real active step arriving while quiet switches immediately instead of waiting out the 1.2 s hold.
+    const stepArrived = QUIET_PICS.has(picture) && now.works && !now.between && !QUIET_PICS.has(now.picture);
+    const turn = () => { since.current = performance.now(); setPicture(now.picture); }, left = stepArrived ? 0 : Math.max(now.between ? BETWEEN_MS : 0, SHOWN_MS - (performance.now() - since.current));
     if (left <= 0) { turn(); return undefined; }
     const timer = window.setTimeout(turn, left);
     return () => window.clearTimeout(timer);
-  }, [now.picture, now.between, picture]);
+  }, [now.picture, now.between, now.works, picture]);
   // What has stopped stands still at once, also while its picture is still there.
   return { picture, works: now.works, ...(now.between && now.picture === picture ? { between: true as const } : {}) };
 }

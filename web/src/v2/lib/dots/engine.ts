@@ -77,6 +77,10 @@ export class NoeviaDots {
   /** His finger on the background, in px of the canvas, with how fast it goes. */
   private finger: { x: number; y: number; vx: number; vy: number; at: number; gone: boolean } | null = null;
   private waves: Wave[] = [];
+  /** Rare plain white shooting star in the quiet sky (never yellow or green: those mean a task). */
+  private star: { x: number; y: number; vx: number; vy: number; t: number; life: number } | null = null;
+  private starIn = 5;
+  private starSeq = 1;
   private lens: readonly GlassBox[] = [];
   private frost: (HTMLCanvasElement | null)[] = [null, null, null, null];
   private halo: (HTMLCanvasElement | null)[] = [null, null, null, null];
@@ -416,6 +420,14 @@ export class NoeviaDots {
   }
   /** It is gone. The dots go back. */
   lift(): void { if (this.finger) this.finger.gone = true; }
+  /** Small plain white ripple when a new message arrives (never yellow or green). Wakes the quiet sky for a minute. */
+  pulse(): void {
+    if (this.reduced || this.still || !this.started || this.away) return;
+    this.waves.push({ x: this.cx, y: this.cy, t: 0, flow: false, speed: 280, band: 40, life: 0.9 });
+    this.hurry = Math.max(this.hurry, 0.8);
+    this.stir();
+    this.wake();
+  }
 
   // ---- Loop ----
   private wake(): void { if (!this.raf && this.started && !this.away && this.stamps && !document.hidden) this.raf = requestAnimationFrame(this.frame); }
@@ -501,6 +513,27 @@ export class NoeviaDots {
     for (const g of this.going) { g.t += dt; const z = clamp(g.t / MOTION.goes, 0, 1); this.a[g.i] = this.ta[g.i] = g.a * (1 - z) * (1 - z); if (g.head) this.s[g.i] = this.ts[g.i] = 4 + 1.5 * z; if (z >= 1) { this.free(g.i); busy = true; } } // one more drawing, as dust
     this.going = this.going.filter((g) => g.t < MOTION.goes);
     for (const v of this.waves) v.t += dt; this.waves = this.waves.filter((v) => v.t < (v.life ?? (v.flow ? MOTION.flow : MOTION.ring).life));
+    if (this.concept && !this.reduced && !this.still && this.working && this.picture.planet === true && !this.lens.some((b) => b.sheet)) {
+      if (this.star) {
+        this.star.t += dt;
+        this.star.x += this.star.vx * dt;
+        this.star.y += this.star.vy * dt;
+        if (this.star.t >= this.star.life) this.star = null;
+      } else {
+        this.starIn -= dt;
+        if (this.starIn <= 0) {
+          const s = (this.starSeq = (this.starSeq * 1664525 + 1013904223) >>> 0);
+          const fromRight = (s & 1) === 1;
+          const x0 = this.stage.x + this.stage.w * (fromRight ? 0.72 + ((s >>> 8) & 15) * 0.014 : 0.08 + ((s >>> 8) & 15) * 0.014);
+          const y0 = this.stage.y + Math.max(12, this.stage.h * (0.08 + ((s >>> 12) & 15) * 0.014));
+          const dir = fromRight ? -1 : 1;
+          this.star = { x: x0, y: y0, vx: dir * 240, vy: 110, t: 0, life: 0.75 };
+          this.starIn = 9 + ((s >>> 16) % 8);
+        }
+      }
+    } else if (this.star) {
+      this.star = null;
+    }
     if (this.fade < 1) this.fade = Math.min(1, this.fade + dt / 0.24);
     return busy;
   }
@@ -569,6 +602,19 @@ export class NoeviaDots {
       pen.globalAlpha = MOTION.dim; pen.fillStyle = dust; pen.beginPath();
       for (let i = 0; i < quiet.length; i += 3) { const s = quiet[i + 2] * 0.89; pen.rect(quiet[i] - s / 2, quiet[i + 1] - s / 2, s, s); }
       pen.fill();
+    }
+    // Rare plain white shooting star in the quiet sky (never yellow/green, never drawn behind words or the open phone sheet).
+    if (this.star && !sheet && stamps) {
+      const p = clamp(this.star.t / this.star.life, 0, 1);
+      const env = Math.sin(p * Math.PI);
+      const nx = -this.star.vx / 264, ny = -this.star.vy / 264;
+      for (let k = 0; k < 6; k++) {
+        const sx = this.star.x + nx * k * 7, sy = this.star.y + ny * k * 7;
+        if (sx < 4 || sx > this.W - 4 || sy < 4 || sy > this.floor - 4 || words.behind(sx, sy)) continue;
+        const sz = Math.max(1.1, 2.8 - k * 0.3);
+        pen.globalAlpha = env * (0.75 - k * 0.11);
+        pen.drawImage(stamps.ink, sx - sz / 2, sy - sz / 2, sz, sz);
+      }
     }
     st.frames++; st.min = Math.min(st.min, drawn); st.max = Math.max(st.max, drawn);
   }

@@ -84,6 +84,13 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     const g = it.current?.ground(), ask = talk.current?.querySelector('[data-novie-ask]');
     return g && ask ? { y: ask.getBoundingClientRect().top - g.y, room: parseFloat(getComputedStyle(talk.current!).paddingTop) || 0 } : null;
   };
+  // Send a small plain white wave through the dots when a new message arrives in /next.
+  const seenLines = useRef<number | null>(null);
+  useEffect(() => {
+    const n = state.lines.length;
+    if (nextFace && seenLines.current !== null && n > seenLines.current) it.current?.pulse();
+    seenLines.current = n;
+  }, [nextFace, state.lines.length]);
   // Before her question is drawn for the first time, and before the talk below goes to it (its effects run after this one): it stands where it would without a picture.
   useLayoutEffect(() => { look.current(); if (stands.current) it.current?.finger(null); }, [state.card?.request]);
   useEffect(() => {
