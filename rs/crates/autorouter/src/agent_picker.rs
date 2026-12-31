@@ -2638,13 +2638,13 @@ fn evaluate_quotas(
     let stale_delta_s = stale_min * 60.0;
 
     for prov in &policy.roles.cloud_providers {
-        let mut source_prov = prov.as_str();
         let mut prov_windows: Vec<&QuotaWindow> = latest_readings
             .iter()
             .filter(|((p, _), _)| p == prov)
             .map(|(_, qw)| qw)
             .collect();
-        if prov_windows.is_empty() {
+        let had_direct_primary_windows = !prov_windows.is_empty();
+        if !had_direct_primary_windows {
             if let Some(fbs) = policy.provider_fallbacks.get(prov) {
                 for fb in fbs {
                     let fb_wins: Vec<&QuotaWindow> = latest_readings
@@ -2654,29 +2654,46 @@ fn evaluate_quotas(
                         .collect();
                     if !fb_wins.is_empty() {
                         prov_windows = fb_wins;
-                        source_prov = fb.as_str();
                         break;
                     }
                 }
             }
         }
 
-        let unavail_entry = latest_unavail
-            .get(prov)
-            .or_else(|| latest_unavail.get(source_prov))
-            .or_else(|| {
-                if prov_windows.is_empty() {
-                    policy.provider_fallbacks.get(prov).and_then(|fbs| {
-                        fbs.iter().find_map(|fb| {
-                            latest_unavail
-                                .get(fb)
-                                .or_else(|| latest_unavail.get(&fb.trim().to_ascii_lowercase()))
-                        })
-                    })
-                } else {
-                    None
+        let lookup_unavail = |key: &str| -> Option<&(f64, String)> {
+            latest_unavail
+                .get(key)
+                .or_else(|| latest_unavail.get(&key.trim().to_ascii_lowercase()))
+        };
+
+        let unavail_entry = if had_direct_primary_windows {
+            lookup_unavail(prov)
+        } else {
+            let mut best: Option<(bool, &(f64, String))> =
+                lookup_unavail(prov).map(|entry| (true, entry));
+            if let Some(fbs) = policy.provider_fallbacks.get(prov) {
+                for fb in fbs {
+                    if let Some(entry) = lookup_unavail(fb) {
+                        let replace = match best {
+                            None => true,
+                            Some((best_is_primary, (best_obs, best_reason))) => {
+                                match entry.0.total_cmp(best_obs) {
+                                    Ordering::Greater => true,
+                                    Ordering::Less => false,
+                                    Ordering::Equal => {
+                                        !best_is_primary && entry.1.as_str() < best_reason.as_str()
+                                    }
+                                }
+                            }
+                        };
+                        if replace {
+                            best = Some((false, entry));
+                        }
+                    }
                 }
-            });
+            }
+            best.map(|(_, entry)| entry)
+        };
 
         if prov_windows.is_empty() {
             if let Some((_, r)) = unavail_entry {

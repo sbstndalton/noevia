@@ -2000,6 +2000,369 @@ fn fallback_alias_unavailable_record_stays_refused_under_offline_policy() {
 }
 
 #[test]
+fn fallback_alias_outage_selection_picks_newest_without_masking_direct_primary() {
+    let Some(policy) = load_policy_or_fail() else {
+        return;
+    };
+    let fb_pair_opt = policy
+        .provider_fallbacks
+        .iter()
+        .find_map(|(prov, fbs)| fbs.first().map(|fb| (prov.clone(), fb.clone())));
+    assert!(
+        fb_pair_opt.is_some(),
+        "policy must configure at least one provider_fallbacks alias"
+    );
+    let Some((primary_provider, fallback_alias)) = fb_pair_opt else {
+        return;
+    };
+    let primary_agent_opt = policy
+        .agents
+        .iter()
+        .find(|(_, info)| !info.is_local && info.provider == primary_provider)
+        .map(|(ag, _)| ag.clone());
+    assert!(
+        primary_agent_opt.is_some(),
+        "policy must define a cloud agent for primary fallback provider '{primary_provider}'"
+    );
+    let Some(primary_agent) = primary_agent_opt else {
+        return;
+    };
+    let other_cloud_provider = policy_cloud_providers(&policy)
+        .into_iter()
+        .find(|p| p != &primary_provider);
+
+    let make_unavail = |provider: &str, observed_at: &str, reason: &str| QuotaReadingRecord {
+        kind: Some("unavailable".to_owned()),
+        provider: Some(provider.to_owned()),
+        window: None,
+        window_minutes: None,
+        scope: None,
+        used_pct: None,
+        resets_at: None,
+        observed_at: Some(observed_at.to_owned()),
+        status: None,
+        reason: Some(reason.to_owned()),
+    };
+
+    // Build a two-alias policy derived from the embedded JSON (alias B uses mixed case and
+    // surrounding whitespace to exercise exact + trimmed ASCII-lowercased key lookup).
+    let alias_a = "fb_alias_a";
+    let alias_b_policy_key = " FB_ALIAS_B ";
+    let alias_b_record_key = "fb_alias_b";
+    let base_val_res: Result<serde_json::Value, _> =
+        serde_json::from_str(DEFAULT_AGENT_PICKER_POLICY_JSON);
+    assert!(base_val_res.is_ok());
+    let Some(mut custom_val) = base_val_res.ok() else {
+        return;
+    };
+    if let Some(fb_map) = custom_val
+        .get_mut("provider_fallbacks")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        fb_map.insert(
+            primary_provider.clone(),
+            serde_json::json!([alias_a, alias_b_policy_key]),
+        );
+    }
+    let two_alias_json = serde_json::to_string(&custom_val).unwrap_or_default();
+    let two_alias_res = AgentPickerPolicy::from_json_str(&two_alias_json);
+    assert!(
+        two_alias_res.is_ok(),
+        "two-alias policy must parse cleanly: {two_alias_res:?}"
+    );
+    let Some(two_alias_policy) = two_alias_res.ok() else {
+        return;
+    };
+
+    // (a) No primary readings, stale 20% window on alias A, newer explicit unavailable on alias B:
+    // must refuse as unavailable under both allow_offline_policy=true and false (no offline_policy).
+    let stale_alias_a_newer_alias_b_outage = QuotaInput::Readings(vec![
+        make_reading(
+            alias_a,
+            "7d",
+            10_080,
+            20.0,
+            "2026-12-31T06:30:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+        make_unavail(alias_b_record_key, "2026-12-31T06:58:00Z", "alias_b_outage"),
+    ]);
+    for offline in [true, false] {
+        let d = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(primary_agent.clone()),
+                quota_readings: stale_alias_a_newer_alias_b_outage.clone(),
+                allow_offline_policy: offline,
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &two_alias_policy,
+        );
+        assert!(
+            d.refused,
+            "stale alias A + newer alias B outage must refuse (allow_offline_policy={offline}): {d:?}"
+        );
+        assert_eq!(
+            d.wall_violation.as_deref(),
+            Some("owner_pick_quota_unavailable"),
+            "must refuse with owner_pick_quota_unavailable (allow_offline_policy={offline})"
+        );
+        assert_eq!(d.quota_status, "unavailable");
+        assert_eq!(
+            d.provider_quota_status
+                .get(&primary_provider)
+                .map(String::as_str),
+            Some("unavailable")
+        );
+        assert!(
+            d.reason.contains("alias_b_outage"),
+            "expected alias B outage reason in decision reason: {}",
+            d.reason
+        );
+        assert!(d
+            .walls_applied
+            .iter()
+            .any(|w| w == "owner_pick_quota_wall"));
+        if offline {
+            if let Some(ref other_prov) = other_cloud_provider {
+                assert_eq!(
+                    d.provider_quota_status.get(other_prov).map(String::as_str),
+                    Some("offline_policy"),
+                    "genuinely missing provider '{other_prov}' should still use offline_policy"
+                );
+            }
+        }
+    }
+    let d_a_regular = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            quota_readings: stale_alias_a_newer_alias_b_outage,
+            allow_offline_policy: true,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &two_alias_policy,
+    );
+    assert_eq!(
+        d_a_regular
+            .provider_quota_status
+            .get(&primary_provider)
+            .map(String::as_str),
+        Some("unavailable")
+    );
+    assert_ne!(
+        d_a_regular.chosen.as_deref(),
+        Some(primary_agent.as_str()),
+        "stale alias A + newer alias B outage must not route via offline_policy"
+    );
+
+    // (b) Embedded single-alias policy: older primary outage, intervening alias reading,
+    // newer alias outage -> newer alias outage must win (not masked by older primary outage).
+    let single_alias_masked = QuotaInput::Readings(vec![
+        make_unavail(&primary_provider, "2026-12-31T06:40:00Z", "primary_older_outage"),
+        make_reading(
+            &fallback_alias,
+            "5h",
+            300,
+            20.0,
+            "2026-12-31T06:50:00Z",
+            "2026-12-31T10:00:00Z",
+        ),
+        make_reading(
+            &fallback_alias,
+            "7d",
+            10_080,
+            20.0,
+            "2026-12-31T06:50:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+        make_unavail(&fallback_alias, "2026-12-31T06:58:00Z", "alias_newer_outage"),
+    ]);
+    for offline in [false, true] {
+        let d_b = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(primary_agent.clone()),
+                quota_readings: single_alias_masked.clone(),
+                allow_offline_policy: offline,
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &policy,
+        );
+        assert!(
+            d_b.refused,
+            "newer alias outage must beat older primary outage (allow_offline_policy={offline}): {d_b:?}"
+        );
+        assert_eq!(
+            d_b.wall_violation.as_deref(),
+            Some("owner_pick_quota_unavailable")
+        );
+        assert_eq!(d_b.quota_status, "unavailable");
+        assert_eq!(
+            d_b.provider_quota_status
+                .get(&primary_provider)
+                .map(String::as_str),
+            Some("unavailable")
+        );
+        assert!(
+            d_b.reason.contains("alias_newer_outage"),
+            "newer alias outage reason must win: {}",
+            d_b.reason
+        );
+        assert!(
+            !d_b.reason.contains("primary_older_outage"),
+            "older primary outage must not mask newer alias outage: {}",
+            d_b.reason
+        );
+    }
+
+    // Exact timestamp tie between alias outage and intervening alias reading stays refused
+    // under the existing `>=` convention.
+    let single_alias_tied = QuotaInput::Readings(vec![
+        make_unavail(&primary_provider, "2026-12-31T06:40:00Z", "primary_older_outage"),
+        make_reading(
+            &fallback_alias,
+            "7d",
+            10_080,
+            20.0,
+            "2026-12-31T06:50:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+        make_unavail(&fallback_alias, "2026-12-31T06:50:00Z", "alias_tied_outage"),
+    ]);
+    let d_tied = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            owner_pick: Some(primary_agent.clone()),
+            quota_readings: single_alias_tied,
+            allow_offline_policy: true,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &policy,
+    );
+    assert!(d_tied.refused, "tied alias outage must stay refused: {d_tied:?}");
+    assert_eq!(
+        d_tied.wall_violation.as_deref(),
+        Some("owner_pick_quota_unavailable")
+    );
+    assert!(d_tied.reason.contains("alias_tied_outage"));
+
+    // (c) Direct primary healthy readings remain unaffected even when a fallback alias has a
+    // newer explicit outage record.
+    let d_c = pick_agent(
+        &AgentPickRequest {
+            area: "server".to_owned(),
+            role: "build".to_owned(),
+            difficulty: "one_file".to_owned(),
+            owner_pick: Some(primary_agent.clone()),
+            quota_readings: QuotaInput::Readings(vec![
+                make_reading(
+                    &primary_provider,
+                    "5h",
+                    300,
+                    20.0,
+                    "2026-12-31T06:55:00Z",
+                    "2026-12-31T10:00:00Z",
+                ),
+                make_reading(
+                    &primary_provider,
+                    "7d",
+                    10_080,
+                    20.0,
+                    "2026-12-31T06:55:00Z",
+                    "2027-01-04T07:00:00Z",
+                ),
+                make_unavail(alias_a, "2026-12-31T06:58:00Z", "alias_a_newer_outage"),
+                make_unavail(
+                    alias_b_record_key,
+                    "2026-12-31T06:59:00Z",
+                    "alias_b_newest_outage",
+                ),
+            ]),
+            allow_offline_policy: true,
+            now_unix_s: 1_798_700_400,
+            ..AgentPickRequest::default()
+        },
+        &two_alias_policy,
+    );
+    assert!(
+        !d_c.refused,
+        "direct primary healthy readings must not be overridden by fallback alias outages: {d_c:?}"
+    );
+    assert_eq!(d_c.chosen.as_deref(), Some(primary_agent.as_str()));
+    assert_eq!(d_c.quota_status, "ok");
+    assert_eq!(
+        d_c.provider_quota_status
+            .get(&primary_provider)
+            .map(String::as_str),
+        Some("ok")
+    );
+
+    // (d) Alias A has a newer healthy reading than an older outage on alias B -> succeeds.
+    let newer_alias_a_older_alias_b_outage = QuotaInput::Readings(vec![
+        make_reading(
+            alias_a,
+            "5h",
+            300,
+            20.0,
+            "2026-12-31T06:58:00Z",
+            "2026-12-31T10:00:00Z",
+        ),
+        make_reading(
+            alias_a,
+            "7d",
+            10_080,
+            20.0,
+            "2026-12-31T06:58:00Z",
+            "2027-01-04T07:00:00Z",
+        ),
+        make_unavail(
+            alias_b_record_key,
+            "2026-12-31T06:40:00Z",
+            "alias_b_older_outage",
+        ),
+    ]);
+    for offline in [false, true] {
+        let d_d = pick_agent(
+            &AgentPickRequest {
+                area: "server".to_owned(),
+                role: "build".to_owned(),
+                difficulty: "one_file".to_owned(),
+                owner_pick: Some(primary_agent.clone()),
+                quota_readings: newer_alias_a_older_alias_b_outage.clone(),
+                allow_offline_policy: offline,
+                now_unix_s: 1_798_700_400,
+                ..AgentPickRequest::default()
+            },
+            &two_alias_policy,
+        );
+        assert!(
+            !d_d.refused,
+            "newer healthy reading on alias A must beat older outage on alias B (allow_offline_policy={offline}): {d_d:?}"
+        );
+        assert_eq!(d_d.chosen.as_deref(), Some(primary_agent.as_str()));
+        assert_eq!(d_d.quota_status, "ok");
+        assert_eq!(
+            d_d.provider_quota_status
+                .get(&primary_provider)
+                .map(String::as_str),
+            Some("ok")
+        );
+    }
+}
+
+#[test]
 fn regex_compile_bounds_nested_empty_exact_repetitions() {
     let base_val_res: Result<serde_json::Value, _> =
         serde_json::from_str(DEFAULT_AGENT_PICKER_POLICY_JSON);
