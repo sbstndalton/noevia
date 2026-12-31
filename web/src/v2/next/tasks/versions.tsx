@@ -12,18 +12,12 @@ import {
 } from './versions-model';
 import { useVersionsT } from './versions-i18n';
 import { useTooSoon } from '../chat/too-soon';
-import { formatSize } from '../../i18n/format';
-import { LOOKS } from '../../data/novie-made';
+import { formatDateTime, formatSize } from '../../i18n/format';
+import { useT } from '../../i18n';
+import '../../i18n/novie';
+import { LOOKS, type MadeState } from '../../data/novie-made';
 import { plain } from '../../surfaces/NovieTasks';
 import './versions.css';
-
-const formatTime = (ms: number, locale: string): string => {
-  try {
-    return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ms));
-  } catch {
-    return new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
-  }
-};
 
 export interface TaskVersionsSectionProps {
   taskId: string;
@@ -34,6 +28,7 @@ export interface TaskVersionsSectionProps {
   lost?: boolean;
   onOpenFile?: (file: TaskVersionFile) => void;
   onSaveFile?: (file: TaskVersionFile) => void;
+  fileStates?: MadeState['cards'];
 }
 
 /**
@@ -52,8 +47,10 @@ export function TaskVersionsSection({
   lost = false,
   onOpenFile,
   onSaveFile,
+  fileStates,
 }: TaskVersionsSectionProps) {
-  const t = useVersionsT();
+  const vt = useVersionsT();
+  const t = useT();
   const snap = useVersionsOf(store);
   if (!snap.supported) return null;
 
@@ -68,35 +65,35 @@ export function TaskVersionsSection({
   if (active) {
     const isEarlier = active.version < latest.version;
     const label = isEarlier
-      ? t('nextVersions.versionEarlier', { n: String(active.version) })
-      : t('nextVersions.version', { n: String(active.version) });
+      ? vt('nextVersions.versionEarlier', { n: String(active.version) })
+      : vt('nextVersions.version', { n: String(active.version) });
     const missing = active.detail ? missingFileCount(active.detail) : 0;
 
     return (
       <section className="nxv-view" data-version-viewer={active.version} aria-label={label}>
         <div className="nxv-head">
           <Chip data-version-close="" onClick={() => store.closeVersion()}>
-            {t('nextVersions.close')}
+            {vt('nextVersions.close')}
           </Chip>
           <span className="nxv-head-label" data-version-label="">{label}</span>
         </div>
 
         {active.how === 'loading' && (
           <p role="status" className="nxv-meta" data-version-loading="">
-            {t('nextVersions.loading')}
+            {vt('nextVersions.loading')}
           </p>
         )}
 
         {active.how === 'missing' && (
           <p role="alert" className="nxv-err" data-version-missing="">
-            {t('nextVersions.missing')}
+            {vt('nextVersions.missing')}
           </p>
         )}
 
         {active.how === 'lost' && (
           <div className="nxv-acts">
             <p role="alert" className="nxv-err" data-version-lost="">
-              {t('nextVersions.loadLost')}
+              {vt('nextVersions.loadLost')}
             </p>
             <Chip
               data-version-retry=""
@@ -105,7 +102,7 @@ export function TaskVersionsSection({
                 void store.openVersion(taskId, active.version);
               }}
             >
-              {t('nextVersions.retry')}
+              {vt('nextVersions.retry')}
             </Chip>
           </div>
         )}
@@ -114,7 +111,7 @@ export function TaskVersionsSection({
           <>
             {active.detail.gone ? (
               <p role="status" className="nxv-meta" data-version-gone="">
-                {t('nextVersions.gone')}
+                {vt('nextVersions.gone')}
               </p>
             ) : (
               <>
@@ -125,7 +122,7 @@ export function TaskVersionsSection({
                 )}
                 {active.detail.cut && (
                   <p className="nxv-meta" data-version-cut="">
-                    {t('nextVersions.cut')}
+                    {vt('nextVersions.cut')}
                   </p>
                 )}
               </>
@@ -133,53 +130,62 @@ export function TaskVersionsSection({
 
             {!active.detail.kept && (
               <p className="nxv-meta" data-version-not-kept="">
-                {t('nextVersions.notKept')}
+                {vt('nextVersions.notKept')}
               </p>
             )}
 
             {!active.detail.gone && (active.detail.files.length > 0 || missing > 0) && (
               <>
-                <h3 className="nxv-files-heading">{t('nextVersions.files')}</h3>
+                <h3 className="nxv-files-heading">{vt('nextVersions.files')}</h3>
                 {active.detail.files.length > 0 && (
-                  <ul className="nxv-files" data-version-files="" aria-label={t('nextVersions.files')}>
-                    {active.detail.files.map((file) => (
-                      <li key={file.made} className="nxv-file" data-version-file={file.made}>
-                        <div className="nxv-file-info">
-                          <span className="nxv-file-name" dir="auto">
-                            <bdi>{plain(file.name)}</bdi>
-                          </span>
-                          <span className="nxv-file-meta">
-                            {formatSize(file.size).replace(/\s/g, '\u00a0')}
-                          </span>
-                        </div>
-                        {(onOpenFile || onSaveFile) && (
-                          <div className="nxv-file-acts">
-                            {onOpenFile && LOOKS[file.type] !== null && (
-                              <Chip
-                                data-version-file-open={file.made}
-                                onClick={() => onOpenFile(file)}
-                              >
-                                {t('nextVersions.openFile')}
-                              </Chip>
-                            )}
-                            {onSaveFile && (
-                              <Chip
-                                kind="quiet"
-                                data-version-file-save={file.made}
-                                onClick={() => onSaveFile(file)}
-                              >
-                                {t('nextVersions.saveFile')}
-                              </Chip>
-                            )}
+                  <ul className="nxv-files" data-version-files="" aria-label={vt('nextVersions.files')}>
+                    {active.detail.files.map((file) => {
+                      const how = fileStates?.[file.made];
+                      const gone = how === 'gone';
+                      return (
+                        <li key={file.made} className="nxv-file" data-version-file={file.made} data-gone={gone ? 'true' : undefined} data-how={how}>
+                          <div className="nxv-file-info">
+                            <span className="nxv-file-name" dir="auto">
+                              <bdi>{plain(file.name)}</bdi>
+                            </span>
+                            <span className="nxv-file-meta">
+                              {formatSize(file.size).replace(/\s/g, '\u00a0')}
+                            </span>
                           </div>
-                        )}
-                      </li>
-                    ))}
+                          {(onOpenFile || onSaveFile) && (
+                            <div className="nxv-file-acts">
+                              {onOpenFile && LOOKS[file.type] !== null && (
+                                <Chip
+                                  data-version-file-open={file.made}
+                                  aria-disabled={gone || undefined}
+                                  onClick={() => { if (!gone) onOpenFile(file); }}
+                                >
+                                  {vt('nextVersions.openFile')}
+                                </Chip>
+                              )}
+                              {onSaveFile && (
+                                <Chip
+                                  kind="quiet"
+                                  data-version-file-save={file.made}
+                                  aria-disabled={gone || undefined}
+                                  onClick={() => { if (!gone) onSaveFile(file); }}
+                                >
+                                  {vt('nextVersions.saveFile')}
+                                </Chip>
+                              )}
+                            </div>
+                          )}
+                          <p role="status" className="nxv-file-status" data-version-file-status={how ?? undefined}>
+                            {how === 'fetching' ? t('novie.made.fetching') : how ? t(how === 'gone' ? 'novie.made.gone' : 'novie.made.lost') : ''}
+                          </p>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
                 {missing > 0 && (
                   <p className="nxv-meta" data-version-files-missing={missing}>
-                    {t.plural('nextVersions.filesMissing', missing)}
+                    {vt.plural('nextVersions.filesMissing', missing)}
                   </p>
                 )}
               </>
@@ -191,9 +197,9 @@ export function TaskVersionsSection({
   }
 
   const cardSubtitle = (v: TaskVersionSummary): string => {
-    if (!over) return t('nextVersions.before');
+    if (!over) return vt('nextVersions.before');
     if (v.summary) return plain(v.summary);
-    return `${t('nextVersions.version', { n: String(v.version) })} · ${formatTime(v.at, t.locale)}`;
+    return `${vt('nextVersions.version', { n: String(v.version) })} · ${formatDateTime(v.at, vt.locale)}`;
   };
 
   return (
@@ -213,12 +219,12 @@ export function TaskVersionsSection({
           <small dir="auto">{cardSubtitle(latest)}</small>
         </span>
         <span className="nxv-open-word">
-          {t('nextVersions.open')} · {t('nextVersions.version', { n: String(latest.version) })}
+          {vt('nextVersions.open')} · {vt('nextVersions.version', { n: String(latest.version) })}
         </span>
       </button>
 
       {over && earlier.length > 0 && (
-        <ul className="nxv-list" aria-label={t('nextVersions.listLabel')}>
+        <ul className="nxv-list" aria-label={vt('nextVersions.listLabel')}>
           {earlier.map((v) => (
             <li key={v.version}>
               <Chip
@@ -230,8 +236,8 @@ export function TaskVersionsSection({
                 }}
               >
                 {v.summary
-                  ? t('nextVersions.version', { n: String(v.version) })
-                  : `${t('nextVersions.version', { n: String(v.version) })} · ${formatTime(v.at, t.locale)}`}
+                  ? vt('nextVersions.version', { n: String(v.version) })
+                  : `${vt('nextVersions.version', { n: String(v.version) })} · ${formatDateTime(v.at, vt.locale)}`}
               </Chip>
             </li>
           ))}
@@ -272,7 +278,7 @@ export function TaskVersionActions({
   onStop,
   stopDisabled = false,
 }: TaskVersionActionsProps) {
-  const t = useVersionsT();
+  const vt = useVersionsT();
   const snap = useVersionsOf(store);
   const [noteOpen, setNoteOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -318,19 +324,19 @@ export function TaskVersionActions({
       <div className="nxv-acts">
         {showDone && (
           <Chip kind="main" data-version-done="" disabled={lost || doneDisabled} onClick={onDone}>
-            {t('nextVersions.done')}
+            {vt('nextVersions.done')}
           </Chip>
         )}
 
         {showNotQuite && (
           <Chip data-version-not-quite="" disabled={disabled} onClick={submit}>
-            {pending?.act === 'not_quite' ? t('nextVersions.sending') : t('nextVersions.notQuite')}
+            {pending?.act === 'not_quite' ? vt('nextVersions.sending') : vt('nextVersions.notQuite')}
           </Chip>
         )}
 
         {showReopen && (
           <Chip kind="main" data-version-reopen="" disabled={disabled || reopenTooSoon} onClick={submit}>
-            {pending?.act === 'reopen' ? t('nextVersions.sending') : t('nextVersions.reopen')}
+            {pending?.act === 'reopen' ? vt('nextVersions.sending') : vt('nextVersions.reopen')}
           </Chip>
         )}
 
@@ -343,7 +349,7 @@ export function TaskVersionActions({
               store.stopWin(taskId);
             }}
           >
-            {t('nextVersions.stop')}
+            {vt('nextVersions.stop')}
           </Chip>
         )}
       </div>
@@ -351,8 +357,8 @@ export function TaskVersionActions({
       {isQueued && (
         <p role="status" className="nxv-meta" data-version-queued="">
           {queuedPlace
-            ? t('nextVersions.inLinePlace', { n: String(queuedPlace) })
-            : t('nextVersions.inLine')}
+            ? vt('nextVersions.inLinePlace', { n: String(queuedPlace) })
+            : vt('nextVersions.inLine')}
         </p>
       )}
 
@@ -362,8 +368,8 @@ export function TaskVersionActions({
             ref={inputRef}
             className="nxv-note"
             data-version-note=""
-            aria-label={t('nextVersions.noteLabel')}
-            placeholder={t(showReopen ? 'nextVersions.reopenPlaceholder' : 'nextVersions.notePlaceholder')}
+            aria-label={vt('nextVersions.noteLabel')}
+            placeholder={vt(showReopen ? 'nextVersions.reopenPlaceholder' : 'nextVersions.notePlaceholder')}
             value={draft}
             disabled={disabled}
             required
@@ -372,7 +378,7 @@ export function TaskVersionActions({
           />
           <div className="nxv-acts">
             <Chip kind="main" data-version-send="" disabled={disabled} onClick={submit}>
-              {pending ? t('nextVersions.sending') : t('nextVersions.sendNote')}
+              {pending ? vt('nextVersions.sending') : vt('nextVersions.sendNote')}
             </Chip>
           </div>
         </div>
@@ -380,7 +386,7 @@ export function TaskVersionActions({
 
       {error && (
         <p role="alert" className="nxv-err" data-version-error={error}>
-          {t(`nextVersions.err.${error}`)}
+          {vt(`nextVersions.err.${error}`)}
         </p>
       )}
     </div>

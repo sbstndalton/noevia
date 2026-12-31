@@ -270,10 +270,12 @@ test('Settings restricts Who draws and photo to /next, gates Who draws on useFea
   assert.match(row, /tabIndex=\{whoDraws === choice \? 0 : -1\}/);
   assert.match(hook, /const nextFace = isNext\(\);/);
   assert.match(hook, /!nextFace/);
-  assert.match(hook, /STEP_HOLD_MS/);
+  assert.doesNotMatch(hook, /STEP_HOLD_MS|pendingStepRef/);
+  assert.match(hook, /const netBlocked = safetyBlocked \|\| !featureOn \|\| lost \|\| replying;/);
   assert.match(hook, /useFeature\('drawBlocks'\)\.on/);
-  assert.match(hook, /pendingStepRef/);
   assert.ok(hook.indexOf('if (photo) return photo;') < hook.indexOf('if (!featureOn || whoDraws !== \'tiny\') return null;'));
+  const workerClient = read('lib/dots/draw-worker-client.ts');
+  assert.match(workerClient, /typeof window !== 'undefined' && typeof Worker !== 'undefined'\) return null;/);
   assert.ok(row.indexOf('data-ap-draw-photo=""') > row.indexOf('nextFace && drawBlocksOn'));
   assert.ok(row.indexOf('data-ap-draw-photo=""') > row.indexOf(')}', row.indexOf('data-ap-draw=""')));
   assert.match(client, /buildBlocksPicture/);
