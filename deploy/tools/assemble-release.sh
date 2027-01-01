@@ -3411,7 +3411,7 @@ if [ "$mcpd_rs_owner" = rust ]; then
       print $1
     }')" || die "MCP directory ownership pairing: every method of the paths must belong to Rust"
   mcpd_routes="$(printf '%s\n' "$mcpd_routes" | LC_ALL=C sort | tr '\n' ' ')"
-  [ "$mcpd_routes" = "/api/admin/mcp-directory /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview /api/admin/mcp-directory/{*} /api/admin/mcp-directory/{*}/keys /api/admin/mcp-directory/{id}/oauth-client " ] \
+  [ "$mcpd_routes" = "/api/admin/mcp-directory /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview /api/admin/mcp-directory/{*} /api/admin/mcp-directory/{*}/keys /api/admin/mcp-directory/{id}/file-access /api/admin/mcp-directory/{id}/oauth-client " ] \
     || die "MCP directory ownership pairing: incomplete route ownership"
   discovery_pair_ok || die "MCP directory ownership pairing: Core does not publish the discovery snapshot the front reads"
   # Node re-reads the table and never writes it: a Core that still writes it beside the front would be a second writer.
