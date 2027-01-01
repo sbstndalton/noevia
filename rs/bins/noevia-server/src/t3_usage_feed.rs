@@ -205,7 +205,7 @@ pub fn validate_snapshot_path(raw: &str) -> Result<PathBuf, String> {
         .is_some_and(|p| !p.as_os_str().is_empty());
     let has_name = path
         .file_name()
-        .is_some_and(|n| !n.as_os_str().is_empty() && n != ".jsonl");
+        .is_some_and(|n| !n.is_empty() && n != ".jsonl");
     if !has_parent || !has_name {
         return Err(format!(
             "{SNAPSHOT_PATH_ENV}: must name a .jsonl file inside a directory"
