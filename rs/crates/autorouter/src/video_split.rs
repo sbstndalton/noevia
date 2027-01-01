@@ -518,7 +518,7 @@ pub fn parse_vtt(input: &str) -> Result<Vec<CaptionCue>, VideoSplitError> {
     // Skip optional WEBVTT header block up to first blank line.
     if let Some(first) = lines.peek() {
         if first.trim().starts_with("WEBVTT") {
-            while let Some(line) = lines.next() {
+            for line in lines.by_ref() {
                 if line.trim().is_empty() {
                     break;
                 }
