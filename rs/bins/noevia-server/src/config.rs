@@ -306,6 +306,9 @@ pub struct Config {
     /// H55 (`NOEVIA_USAGE_ROUTER_API`, strict, off by default): admin-only read-only
     /// `GET /api/admin/usage-router` (usage_router_routes.rs).
     pub usage_router_api: bool,
+    /// Sanitized QuotaHub -> `usage-snapshot.jsonl` feed (`NOEVIA_T3_USAGE_SNAPSHOT_PATH`; off by
+    /// default): `t3_usage_feed.rs`.
+    pub t3_usage_feed: Option<crate::t3_usage_feed::Settings>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -1511,9 +1514,11 @@ impl Config {
         let usage_router_api = crate::usage_router_routes::parse_switch(
             get(crate::usage_router_routes::SWITCH).as_deref(),
         )?;
+        let t3_usage_feed = crate::t3_usage_feed::Settings::from_env(&get)?;
         Ok(Config {
             quota_hub,
             usage_router_api,
+            t3_usage_feed,
             system_one_deadline_ms,
             front_only,
             per_chat_model,

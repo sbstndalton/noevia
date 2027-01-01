@@ -227,32 +227,36 @@ fn estimate_burn_pct_per_hour(
     }
 }
 
-fn push_usage_row(
-    usages: &mut Vec<ProviderWindowUsage>,
-    summaries: &mut Vec<Value>,
-    provider: &str,
+struct UsageRow<'a> {
+    provider: &'a str,
     window_name: String,
     used_pct: f64,
     resets_at_epoch_s: i64,
     now_epoch_s: i64,
     burn_pct_per_hour: f64,
+}
+
+fn push_usage_row(
+    usages: &mut Vec<ProviderWindowUsage>,
+    summaries: &mut Vec<Value>,
+    row: UsageRow<'_>,
 ) {
     let mut usage = ProviderWindowUsage::new(
-        provider.to_owned(),
-        window_name.clone(),
-        used_pct,
-        resets_at_epoch_s,
-        now_epoch_s,
-        burn_pct_per_hour,
+        row.provider.to_owned(),
+        row.window_name.clone(),
+        row.used_pct,
+        row.resets_at_epoch_s,
+        row.now_epoch_s,
+        row.burn_pct_per_hour,
     );
     usage.hard_stop_pct = DEFAULT_HARD_STOP_PCT;
-    let hard_stopped = used_pct >= usage.effective_hard_stop_pct();
+    let hard_stopped = row.used_pct >= usage.effective_hard_stop_pct();
     summaries.push(json!({
-        "provider": provider,
-        "window": window_name,
-        "usedPct": used_pct,
-        "resetsAtEpochS": (resets_at_epoch_s > 0).then_some(resets_at_epoch_s),
-        "burnPctPerHour": burn_pct_per_hour,
+        "provider": row.provider,
+        "window": row.window_name,
+        "usedPct": row.used_pct,
+        "resetsAtEpochS": (row.resets_at_epoch_s > 0).then_some(row.resets_at_epoch_s),
+        "burnPctPerHour": row.burn_pct_per_hour,
         "hardStopPct": DEFAULT_HARD_STOP_PCT,
         "hardStopped": hard_stopped,
     }));
@@ -323,12 +327,14 @@ fn quota_hub_to_usages(
                 push_usage_row(
                     &mut usages,
                     &mut summaries,
-                    &provider_name,
-                    window_name,
-                    used_pct,
-                    resets_at_epoch_s,
-                    now_epoch_s,
-                    burn,
+                    UsageRow {
+                        provider: &provider_name,
+                        window_name,
+                        used_pct,
+                        resets_at_epoch_s,
+                        now_epoch_s,
+                        burn_pct_per_hour: burn,
+                    },
                 );
                 added_from_meters = true;
             }
@@ -341,12 +347,14 @@ fn quota_hub_to_usages(
                 push_usage_row(
                     &mut usages,
                     &mut summaries,
-                    &provider_name,
-                    "default".to_owned(),
-                    used_pct,
-                    0,
-                    now_epoch_s,
-                    0.0,
+                    UsageRow {
+                        provider: &provider_name,
+                        window_name: "default".to_owned(),
+                        used_pct,
+                        resets_at_epoch_s: 0,
+                        now_epoch_s,
+                        burn_pct_per_hour: 0.0,
+                    },
                 );
             }
         }
