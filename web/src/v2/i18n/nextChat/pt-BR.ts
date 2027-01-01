@@ -48,6 +48,8 @@ export const PT_BR_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.t3.openFullScreen": "Abrir em tela cheia",
   "nextChat.t3.todayTitle": "Chat como hoje",
   "nextChat.t3.todayNote": "Abrir o chat integrado do Noevia",
+  "nextChat.t3.useUnifiedBtn": "Usar chat unificado",
+  "nextChat.t3.fallbackBanner": "Exibindo o chat integrado atual.",
   "nextChat.t3.starting": "O chat está iniciando. Tente novamente em instantes.",
   "nextChat.t3.unavailable": "Não é possível acessar o chat agora.",
   "nextChat.t3.authRequired": "Entre novamente para abrir o chat.",

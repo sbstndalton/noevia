@@ -48,6 +48,8 @@ export const NB_NO_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.t3.openFullScreen": "Åpne i fullskjerm",
   "nextChat.t3.todayTitle": "Chat som i dag",
   "nextChat.t3.todayNote": "Åpne Noevias innebygde chat",
+  "nextChat.t3.useUnifiedBtn": "Bruk samlet chat",
+  "nextChat.t3.fallbackBanner": "Viser dagens innebygde chat.",
   "nextChat.t3.starting": "Chatten starter opp. Prøv igjen om et øyeblikk.",
   "nextChat.t3.unavailable": "Chatten kan ikke nås akkurat nå.",
   "nextChat.t3.authRequired": "Logg inn igjen for å åpne chatten.",

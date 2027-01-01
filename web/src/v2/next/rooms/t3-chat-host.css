@@ -68,6 +68,28 @@ html[data-front="next"] .nx-t3-chat-frame {
   background: var(--bg);
 }
 
+html[data-front="next"] .nx-t3-chat-banner {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-3);
+  width: 100%;
+  min-width: 0;
+  padding: var(--sp-1) var(--sp-3);
+  border-bottom: 1px solid var(--nx-line);
+  background: var(--nx-card);
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+html[data-front="next"] .nx-t3-chat-banner-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 html[data-front="next"] .nx-t3-chat-status-wrap[data-next-page="chat"] {
   display: flex;
   flex: 1 1 0;
@@ -153,7 +175,8 @@ html[data-front="next"] .nx-t3-chat-btn:focus-visible {
     color: CanvasText;
     border-bottom-color: CanvasText;
   }
-  html[data-front="next"] .nx-t3-chat-card {
+  html[data-front="next"] .nx-t3-chat-card,
+  html[data-front="next"] .nx-t3-chat-banner {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;

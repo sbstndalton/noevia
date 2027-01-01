@@ -151,8 +151,8 @@ export function buildT3EmbedUrl(
 
   const threadId = hasThread ? safeLinkId(rawThread) : null;
   const fromTaskId = hasTask ? safeLinkId(rawTask) : null;
-  if (hasThread && !threadId) return null;
-  if (hasTask && !fromTaskId) return null;
+  if (hasThread && (!threadId || hasForbiddenDecodedContent(rawThread as string))) return null;
+  if (hasTask && (!fromTaskId || hasForbiddenDecodedContent(rawTask as string))) return null;
 
   const pathPart = threadId ? `${safeBase}/threads/${encodeURIComponent(threadId)}` : `${safeBase}/`;
   const queryPart = fromTaskId ? `?embed=noevia&fromTask=${encodeURIComponent(fromTaskId)}` : '?embed=noevia';
@@ -175,7 +175,7 @@ export function buildT3ChatEmbedUrl(basePath: string, threadId?: string | null):
 
   const hasThread = threadId !== undefined && threadId !== null && threadId !== '';
   const safeThread = hasThread ? safeLinkId(threadId) : null;
-  if (hasThread && !safeThread) return null;
+  if (hasThread && (!safeThread || hasForbiddenDecodedContent(threadId as string))) return null;
 
   const pathPart = safeThread ? `${safeBase}/threads/${encodeURIComponent(safeThread)}` : `${safeBase}/`;
   const result = `${pathPart}?embed=noevia&room=chat`;
@@ -197,7 +197,7 @@ export function buildT3ChatFullUrl(basePath: string, threadId?: string | null): 
 
   const hasThread = threadId !== undefined && threadId !== null && threadId !== '';
   const safeThread = hasThread ? safeLinkId(threadId) : null;
-  if (hasThread && !safeThread) return null;
+  if (hasThread && (!safeThread || hasForbiddenDecodedContent(threadId as string))) return null;
 
   const pathPart = safeThread ? `${safeBase}/threads/${encodeURIComponent(safeThread)}` : `${safeBase}/`;
   const result = `${pathPart}?room=chat`;
@@ -411,7 +411,8 @@ export function useT3BridgeStatus(mode: T3Mode = 'code', enabled = true): [T3Bri
 
   const load = useCallback(() => {
     abortRef.current?.abort();
-    if (!enabled) {
+    const onDiaryHash = typeof window !== 'undefined' && /^#\/diary(?:\/|\?|$)/i.test(window.location.hash);
+    if (!enabled || onDiaryHash) {
       setState({ status: 'off' });
       return;
     }

@@ -10,6 +10,7 @@ import type { NovieState, NovieTab } from '../../data/novie-tab';
 import { useRunFoot } from '../../lib/run-foot';
 import { goPath } from '../../shell/routes';
 import { SurfaceLayout } from '../../shell/SurfaceLayout';
+import { useSurfaceOccluded } from '../../shell/surface-occluded';
 import { TASKS_SUB } from '../../shell/nav-tasks';
 import { activeLocale, useT, type Translate } from '../../i18n';
 import { NovieMadeOpen, useMade } from '../../surfaces/NovieMade';
@@ -79,6 +80,7 @@ function getCompanions(store: NovieTasksStore, fileDeps?: FileDeps) {
 
 /** All tasks, or one of them. Locked, the frame stands in front of this page (WhileLocked). */
 export function NextTasks({ id, tab: given, fileDeps, hearDeps }: { id?: string; tab?: NovieTab; fileDeps?: FileDeps; hearDeps?: HearDeps }) {
+  const occluded = useSurfaceOccluded();
   const t = useT(), { tab, her, open: isOpen, store, state } = useHers(given), shown = isOpen && state.on, foot = useRunFoot(), it = id ? state.tasks[id]?.it ?? null : null;
   const { bags, versions, idRef } = useMemo(() => getCompanions(store, fileDeps), [store, fileDeps]);
   idRef.current = id;
@@ -129,7 +131,7 @@ export function NextTasks({ id, tab: given, fileDeps, hearDeps }: { id?: string;
       clearAgentOutline(id);
     }
   }, [tasksQuiet, id, activeTask]);
-  const t3TasksActive = isNext() && her.at === 'open' && !tasksQuiet && !isDiaryLocation();
+  const t3TasksActive = isNext() && her.at === 'open' && !tasksQuiet && !isDiaryLocation() && !occluded;
   if (her.at === 'locked') return null;
   // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
   const nativeTasks = (
