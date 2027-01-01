@@ -464,7 +464,12 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
         let mut exact_ident = false;
         let mut matched_terms: usize = 0;
 
-        for (idx, (&idf, &tf_u32)) in idf_by_term.iter().zip(doc_tf.iter()).take(q_count).enumerate() {
+        for (idx, (&idf, &tf_u32)) in idf_by_term
+            .iter()
+            .zip(doc_tf.iter())
+            .take(q_count)
+            .enumerate()
+        {
             let bit = 1u64 << idx;
             let tf = tf_u32 as f64;
             let in_file = (m.file_mask & bit) != 0;
