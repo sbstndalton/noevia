@@ -261,6 +261,29 @@ const CASES = [
     await page.locator('[data-novie-not-me]').click(); await page.locator('[data-novie-password-said="closed"]').waitFor({ timeout: 8000 });
     await back(there.page); await there.page.locator('[data-novie-tab="locked"]').waitFor({ timeout: 8000 }); check(true, 'broken-line: the second press closes it');
   }),
+  // A door that keeps every opening: one that was here for a second, one that is open, and what he says about them counts in his other browser too.
+  (browser) => withDoor(browser, 'openings', async ({ base, door, make }) => {
+    await door({ password: WORD, seenNames: true });
+    const away = [await make(LARGE, 'none'), await make(LIGHT, 'none')];
+    for (const [i, a] of away.entries()) { await door({ place: i ? 'internet DE' : 'internet' }); await open(a.page, base); await word(a.page).waitFor({ timeout: 10000 }); await enter(a.page, WORD); await isOpen(a.page); }
+    await away[0].page.evaluate(() => fetch('/api/novie-tab/unlock', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"step":"lock"}' }));
+    const his = await make(SMALL, 'hers'), page = his.page, notice = page.locator('[data-novie-openings]');
+    await open(page, base); await unlock(page); await notice.waitFor({ timeout: 10000 });
+    const text = (await page.locator('[data-novie-opening]').allInnerTexts()).join(' | ').replace(/\n/g, ' ');
+    check(await notice.getAttribute('data-novie-openings') === '2' && /Gerade offen/.test(text) && /Auf dem Gerät selbst geschlossen/.test(text), 'openings: the one that is open, and the one that was here for a second', text);
+    const gap = await notice.evaluate((e) => e.querySelector('li').getBoundingClientRect().top - e.firstElementChild.getBoundingClientRect().bottom);
+    check(gap >= 0 && gap <= 24, 'openings: the first one stands right below the heading', String(gap));
+    await looks(his, 'openings-320');
+    await page.locator('[data-novie-were-me]').scrollIntoViewIfNeeded(); await looks(his, 'openings-320-end'); await page.waitForTimeout(700); /* what has just moved can't be pressed */ await page.locator('[data-novie-were-me]').click(); await notice.waitFor({ state: 'detached', timeout: 8000 });
+    const other = await make({ ...LARGE, locale: 'de-DE' }, 'hers'); await open(other.page, base); await unlock(other.page); await other.page.waitForTimeout(1500);
+    check(await other.page.locator('[data-novie-openings]').count() === 0, 'openings: his other browser doesn’t ask again');
+    // With the password: seen, not answered, and it can be taken away there.
+    await panel(away[1]); await looks(away[1], 'openings-remove');
+    await away[1].page.locator('[data-novie-password-remove]').click(); await away[1].page.locator('[data-novie-password-remove-yes]').click();
+    await away[1].page.locator('[data-novie-password-taken]').waitFor({ timeout: 8000 }); await looks(away[1], 'openings-taken');
+    check(await away[1].page.locator('[data-novie-tab="locked"]').count() === 1, 'openings: the password is gone, and that page with it');
+    check(await word(away[1].page).count() === 0 && await away[1].page.locator('[data-novie-password]').innerText() === 'I have set a new one', 'openings: and its lock offers no password that isn’t there');
+  }),
   // Her door says that a tap is enough: then it is enough on a page the password has opened, too, and nothing else is.
   ...[['tap-320', SMALL], ['tap-computer', LARGE]].map(([name, how]) => (browser) => withDoor(browser, name, async ({ base, door, make }) => {
     await door({ password: WORD, byTap: true });
@@ -302,6 +325,8 @@ const CASES = [
     const known = await make(LARGE, 'hers'), there = await make(SMALL, 'none');
     await open(there.page, base); await there.page.waitForTimeout(1500);
     check(await word(there.page).count() === 0 && await there.page.locator('[data-novie-password]').count() === 0 && await there.page.locator('[data-novie-unlock]').count() === 1, 'older: a door without passwords offers none, and the lock is as it was');
+    await there.page.locator('[data-novie-unlock]').click({ timeout: 8000 }); await there.page.locator('[data-novie-key]').waitFor({ timeout: 8000 });
+    check(/gehen Passkeys nicht/.test(await there.page.locator('[data-novie-key]').innerText()) && await there.page.locator('[data-novie-phone]').count() === 0, 'older: and without passkeys a press says why, and offers no phone');
     await open(known.page, base); await unlock(known.page);
     await known.page.locator('.nav-i:has(.lucide-key-round)').click(); await known.page.locator('[data-novie-keys]').waitFor({ timeout: 8000 });
     check(await known.page.locator('[data-novie-password-set], [data-novie-sessions]').count() === 0, 'older: nor in her menu');

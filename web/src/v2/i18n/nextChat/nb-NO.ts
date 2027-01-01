@@ -39,4 +39,8 @@ export const NB_NO_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.moreOptions": "Vedlegg og verktøy",
   "nextChat.toolsActive": "verktøy endret",
   "nextChat.replyPlaceholder": "Melding",
+  "nextChat.live.workingSince": "Novie jobber, siden {time}",
+  "nextChat.live.working": "Novie jobber",
+  "nextChat.live.lastFinishedAt": "Sist ferdig {time}: {words}",
+  "nextChat.live.lastFinished": "Sist ferdig: {words}",
 };

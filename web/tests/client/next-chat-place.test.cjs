@@ -173,3 +173,107 @@ test('planet mode keeps two waiting yellow lights apart when words push both to 
   const dist = Math.hypot(list[0].spot[0] - list[1].spot[0], list[0].spot[1] - list[1].spot[1]);
   assert.ok(dist >= EDGE - 1, `expected waiting lights >= ${EDGE}px apart on planet, got ${dist}px (${JSON.stringify(list.map((k) => k.spot))})`);
 });
+
+test('planet mode moves a waiting yellow light off a word box when beside() still lands behind text', async () => {
+  const { arrange, EDGE } = await server.ssrLoadModule('/src/v2/lib/dots/lights.ts');
+  const makeLight = (id, place) => ({
+    id, place, state: 'needs', crew: [place + 1], merged: true, loud: false, aside: false, behind: false, slot: -1, spot: [0, 0], hidden: false,
+  });
+  const list = [makeLight('t1', 0), makeLight('t2', 1)];
+  // Simulate a word/bubble pushing lights to x=60, with the first row (y < 100) still occluded by left-edge text.
+  const fakeWords = { beside: () => 60, behind: (_x, y) => y < 100 };
+  arrange(list, { stage: { x: 0, y: 54, w: 320, h: 250 }, W: 320, H: 640, R: 86, cx: 160, cy: 159, cover: 300, sky: 0, words: fakeWords, planet: true });
+  for (const k of list) assert.equal(fakeWords.behind(k.spot[0], k.spot[1]), false, `light ${k.id} landed behind text at ${JSON.stringify(k.spot)}`);
+  const dist = Math.hypot(list[0].spot[0] - list[1].spot[0], list[0].spot[1] - list[1].spot[1]);
+  assert.ok(dist >= Math.max(EDGE, 44) - 1, `expected waiting lights >= 44px apart, got ${dist}px (${JSON.stringify(list.map((k) => k.spot))})`);
+});
+
+test('measure() ignores text and solid nodes inside 1x1 overflow-hidden/clip ancestors while keeping visible ones', async () => {
+  await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
+    const { measure, Words } = await d.ssr('/src/v2/lib/dots/words.ts');
+    const mkRect = (left, top, right, bottom) => ({
+      left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON() {},
+    });
+    const setRect = (el, r) => {
+      el.getBoundingClientRect = () => r;
+      el.getClientRects = () => [r];
+    };
+    const textRects = new WeakMap();
+    const origCreateRange = document.createRange.bind(document);
+    document.createRange = () => {
+      let node = null;
+      return {
+        selectNodeContents(n) { node = n; },
+        getClientRects() { const r = textRects.get(node); return r ? [r] : []; },
+      };
+    };
+    try {
+      const page = document.createElement('div');
+      const scroll = document.createElement('div');
+      const col = document.createElement('div');
+      const msg = document.createElement('div');
+      setRect(page, mkRect(0, 0, 320, 640));
+      setRect(scroll, mkRect(0, 54, 320, 640));
+      setRect(col, mkRect(0, 54, 320, 640));
+      setRect(msg, mkRect(0, 40, 320, 200));
+
+      // Hidden 1x1 overflow:hidden .nxc-row with full-width child button text (Kopieren).
+      const hiddenRow = document.createElement('div');
+      hiddenRow.className = 'nxc-row';
+      hiddenRow.style.overflow = 'hidden';
+      setRect(hiddenRow, mkRect(0, 48, 1, 49));
+      const hiddenBtn = document.createElement('button');
+      setRect(hiddenBtn, mkRect(6, 48, 70, 68));
+      const hiddenText = document.createTextNode('Kopieren');
+      textRects.set(hiddenText, mkRect(6, 48, 70, 68));
+      hiddenBtn.appendChild(hiddenText);
+      hiddenRow.appendChild(hiddenBtn);
+
+      // Hidden 1x1 overflow:clip wrapper with full-width text + solid/svg child.
+      const clipRow = document.createElement('div');
+      clipRow.style.overflow = 'clip';
+      setRect(clipRow, mkRect(100, 48, 101, 49));
+      const clipBtn = document.createElement('button');
+      setRect(clipBtn, mkRect(104, 48, 160, 68));
+      const clipText = document.createTextNode('Zitieren');
+      textRects.set(clipText, mkRect(104, 48, 160, 68));
+      clipBtn.appendChild(clipText);
+      const clipSolid = document.createElement('div');
+      clipSolid.setAttribute('data-sky-solid', '');
+      setRect(clipSolid, mkRect(170, 48, 220, 68));
+      clipRow.appendChild(clipBtn);
+      clipRow.appendChild(clipSolid);
+
+      // Visible text and visible solid element.
+      const visTextEl = document.createElement('p');
+      setRect(visTextEl, mkRect(82, 80, 240, 101));
+      const visText = document.createTextNode('The seeds are ordered.');
+      textRects.set(visText, mkRect(82, 80, 240, 101));
+      visTextEl.appendChild(visText);
+
+      const visSolid = document.createElement('div');
+      visSolid.setAttribute('data-sky-solid', '');
+      setRect(visSolid, mkRect(68, 140, 304, 190));
+
+      msg.appendChild(hiddenRow);
+      msg.appendChild(clipRow);
+      msg.appendChild(visTextEl);
+      msg.appendChild(visSolid);
+      col.appendChild(msg);
+      scroll.appendChild(col);
+      page.appendChild(scroll);
+      document.body.appendChild(page);
+
+      const w = new Words(() => 0);
+      assert.equal(measure(w, page, scroll, 0, 0), true);
+      w.look();
+      assert.equal(w.behind(20, 58), false, '1x1 overflow:hidden .nxc-row text must be ignored');
+      assert.equal(w.behind(120, 58), false, '1x1 overflow:clip text must be ignored');
+      assert.equal(w.behind(185, 58), false, '1x1 overflow:clip solid child must be ignored');
+      assert.equal(w.behind(120, 90), true, 'visible text must remain excluded');
+      assert.equal(w.behind(150, 160), true, 'visible [data-sky-solid] must remain excluded');
+    } finally {
+      document.createRange = origCreateRange;
+    }
+  });
+});

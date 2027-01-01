@@ -288,6 +288,9 @@
   "components/ModelPicker.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },
+  "components/ScreenModelSelector.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
   "components/model-selector/ProviderModelPicker.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },
@@ -631,6 +634,9 @@
    "place": "Menu > What opens her"
   },
   "next/menu/code/index.tsx": {
+   "place": "Code"
+  },
+  "next/menu/code/T3CodeHost.tsx": {
    "place": "Code"
   },
   "next/code/lights-ui.tsx": {

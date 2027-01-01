@@ -6,6 +6,8 @@ import { useSyncExternalStore } from 'react';
 import { keepTasks, keptTasks, leftTasks, trimTasks, type KeptTask } from '../../shared/novie-hints';
 import { madeOf, type Made } from './novie-made';
 import { isScreenCardShown } from './novie-screen-card';
+import { clearAgentOutline, clearAllAgentOutlines, pushOutlineFromRow } from '../lib/dots/agent-outline';
+import { isDiaryLocation } from '../next/chat/task-offer';
 import { parseTalkFiles, parseTaskFilesCap, type TalkFile, type TaskFilesCap } from '../next/tasks/files-contract';
 
 /** `waiting`: she has it and hasn't begun. `put_off`: she put it off with her own reason (in memory only). `checking`: nobody saw how it went on, and her door is being asked. `unclear`: it was asked, and nobody can say. `unknown`: a word of a later server. Then nothing is said of how it
@@ -396,6 +398,14 @@ export class NovieTasksStore {
       if (this.closed || mine !== this.turn) return;
       // Half a list is none.
       if (!rows || rows.length !== said.tasks!.length || typeof said.needs_you !== 'number' || typeof said.number !== 'number') throw { code: 'door_failed' }; // eslint-disable-line @typescript-eslint/only-throw-error
+      const diary = isDiaryLocation();
+      if (diary) clearAllAgentOutlines();
+      else {
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i]!;
+          pushOutlineFromRow(row.task, said.tasks![i], { blocked: row.state !== 'working' || row.stopping });
+        }
+      }
       const line = 'line' in said ? lineQueueOf(said.line) : null;
       const filesCap = 'files' in said ? parseTaskFilesCap(said.files) : null;
       const versionsOn = said.versions === true;
@@ -424,6 +434,7 @@ export class NovieTasksStore {
       if (!it) throw { code: 'door_failed' }; // eslint-disable-line @typescript-eslint/only-throw-error
       // Without its talk this time, what is here of that is old: it stays, that is said, and the next look asks again (`tell`).
       if (!this.closed && this.turns.get(id) === mine) {
+        pushOutlineFromRow(id, raw, { blocked: isDiaryLocation() || it.state !== 'working' || it.stopping });
         const hasVersions = !!(raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).versions));
         this.set({ rawTasks: { ...this.state.rawTasks, [id]: raw }, ...(hasVersions && !this.state.versionsOn ? { versionsOn: true } : {}) });
         this.put(it, !it.talk && this.state.tasks[id]?.it?.talk ? 'lost' : 'here');
@@ -431,7 +442,8 @@ export class NovieTasksStore {
     } catch (e) {
       if (this.closed || this.turns.get(id) !== mine) return;
       const code = codeOf(e);
-      if (code === 'locked') { this.deps.locked(); return; }
+      if (code === 'locked') { clearAllAgentOutlines(); this.deps.locked(); return; }
+      clearAgentOutline(id);
       const was = this.state.tasks[id]?.it ?? null;
       this.set({ tasks: { ...this.state.tasks, [id]: { it: code === 'not_found' || !was ? null : { ...was, screenShown: false }, how: code === 'not_found' ? 'gone' : 'lost', loadingOlder: false } } });
     }
@@ -611,7 +623,12 @@ export class NovieTasksStore {
         const since = this.state.drafts[box];
         this.set({ drafts: { ...this.state.drafts, [box]: since ? `${said.text}\n\n${since}` : said.text } });
       }
-      if (its) { this.turns.set(its.task, (this.turns.get(its.task) ?? 0) + 1); this.put(its); if (this.open.has(its.task)) void this.read(its.task); }
+      if (its) {
+        pushOutlineFromRow(its.task, said.task, { blocked: isDiaryLocation() || its.state !== 'working' || its.stopping });
+        this.turns.set(its.task, (this.turns.get(its.task) ?? 0) + 1);
+        this.put(its);
+        if (this.open.has(its.task)) void this.read(its.task);
+      }
       void this.load();
     } catch (e) {
       if (!there()) return;
@@ -659,12 +676,14 @@ export class NovieTasksStore {
     // N4: keep `returnedTold` across a lock so unread told text isn't put back into the draft twice.
     this.takeBackKind.clear();
     this.refuseFiles.clear();
+    clearAllAgentOutlines();
     for (const fn of [...this.lifecycleListeners]) fn('clear');
     this.set({ ...START, drafts: this.state.drafts, tries: this.state.tries, left: this.state.left });
   }
   /** Another account, a sign-out: his words go, too. */
   close(): void {
     this.returnedTold.clear();
+    clearAllAgentOutlines();
     for (const fn of [...this.lifecycleListeners]) fn('close');
     this.lifecycleListeners.clear();
     this.clear();
