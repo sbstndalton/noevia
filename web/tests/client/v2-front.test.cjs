@@ -78,8 +78,8 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
       assert.equal(d.qa('[data-agent-stop]').length, 0, 'nothing runs, nothing to stop');
       assert.ok(d.q('[data-next-side], [data-next-menu]'), 'side bar or phone sheet is present');
       await moves(d, '#/settings', () => { d.w.location.hash = '#/settings'; });
-      await d.waitFor(() => d.q('[data-next-line="today"]'), { what: "Today's Noevia inside Settings" });
-      assert.equal(d.q('[data-next-line="today"]').getAttribute('href'), '/');
+      await d.waitFor(() => d.q('[data-settings-page]'), { what: 'Settings inside /next' });
+      assert.equal(d.qa('[data-next-line="today"], [data-today-front]').length, 0, "no Today's Noevia switch-back button in /next Settings");
     });
   }
 });

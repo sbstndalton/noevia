@@ -238,7 +238,7 @@ test('entryAction keeps /ui-v2.html when keepLegacy is true even if servedAtRoot
   assert.deepEqual(entryAction({ pathname: '/ui-v2.html', hash: '#/diary' }, { servedAtRoot: true, keepLegacy: true }), { kind: 'keep' });
 });
 
-test('DOM integration: TryNext preserves active route and persists choice; Today\'s Noevia is 1-tap reachable on phone & desktop Settings and persists choice', async () => {
+test('DOM integration: TryNext preserves active route and persists choice; /next Settings has no Today\'s Noevia switch-back button', async () => {
   // Today's app on #/diary: TryNext preserves #/diary and persists 'next' on click.
   await app({ next: false, phone: false, flags: { ...BOTH, nextPage: true }, hash: '#/diary' }, async (d) => {
     const link = d.q('[data-try-next]');
@@ -249,31 +249,24 @@ test('DOM integration: TryNext preserves active route and persists choice; Today
     assert.equal(d.w.localStorage.getItem('noevia.v2.frontChoice.u1'), 'next');
   });
 
-  // Desktop /next: visiting #/diary then opening Settings renders [data-next-line="today"] with href="/#/diary" and persists 'today'.
+  // Desktop /next: visiting #/diary then opening Settings renders NO [data-next-line="today"] or [data-today-front].
   await app({ next: true, phone: false, flags: { ...BOTH, nextPage: true }, hash: '#/diary' }, async (d) => {
     await moves(d, '#/settings', () => { d.w.location.hash = '#/settings'; });
-    const today = await d.waitFor(() => d.q('[data-next-line="today"]'), { what: "Today's Noevia in desktop Settings" });
-    assert.equal(today.getAttribute('href'), '/#/diary');
-    today.addEventListener('click', (e) => e.preventDefault());
-    await d.click(today);
-    assert.equal(d.w.localStorage.getItem('noevia.v2.frontChoice.u1'), 'today');
+    await d.waitFor(() => d.q('[data-side-body="settings"]'), { what: 'desktop Settings sidebar in /next' });
+    assert.equal(d.qa('[data-next-line="today"], [data-today-front], [data-settings-group="front-way-back"]').length, 0, "0 Today's Noevia switch-back buttons in desktop /next Settings");
   });
 
-  // Phone /next: visiting #/diary then opening Settings renders 1-tap [data-today-front] directly on phone Settings list!
+  // Phone /next: visiting #/diary then opening Settings renders NO [data-today-front] or [data-next-line="today"].
   await app({ next: true, phone: true, flags: { ...BOTH, nextPage: true }, hash: '#/diary' }, async (d) => {
     await moves(d, '#/settings', () => { d.w.location.hash = '#/settings'; });
-    const today = await d.waitFor(() => d.q('[data-today-front]'), { what: "1-tap Today's Noevia on phone Settings list" });
-    assert.equal(today.getAttribute('href'), '/#/diary');
-    assert.match(today.textContent, /Today.*Noevia/);
-    // Searching "Today" in phone Settings keeps it visible with no "No page matches" message.
+    await d.waitFor(() => d.q('[data-settings-page]'), { what: 'phone Settings list in /next' });
+    assert.equal(d.qa('[data-today-front], [data-next-line="today"], [data-settings-group="front-way-back"]').length, 0, "0 Today's Noevia switch-back buttons in phone /next Settings");
+    // Searching "Today" in phone Settings yields honest no-match instead of a switch-back row.
     const search = d.q('[data-settings-search]');
     await d.setValue(search, 'Today');
     await quiet(d);
-    assert.ok(d.q('[data-today-front]'), 'searchable in phone Settings');
-    assert.equal(d.q('[data-testid="settings-no-match"]'), null, 'not treated as no-match');
-    today.addEventListener('click', (e) => e.preventDefault());
-    await d.click(today);
-    assert.equal(d.w.localStorage.getItem('noevia.v2.frontChoice.u1'), 'today');
+    assert.equal(d.q('[data-today-front]'), null, 'no switch-back link in phone Settings search');
+    assert.ok(d.q('[data-testid="settings-no-match"]'), 'honest no-match when searching Today on phone Settings');
   });
 });
 

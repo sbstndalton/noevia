@@ -2,7 +2,7 @@
 // Cross-mode contract & regression tests for ONE-APP Step 5:
 // - all 4 modes fail closed independently
 // - all 4 URL builders reject Diary, encoded traversal, and cross-origin paths
-// - NextChatGround offers "Use unified chat" after "Chat as today"
+// - NextChatGround mounts unified chat iframe with no "Chat as today" fallback button
 // - NextCodePage, NextChatGround, and NextTasks unmount T3 iframes & skip /api/t3/status when occluded by Settings
 // - Transition race: useT3BridgeStatus refuses /api/t3/status whenever window.location.hash is #/diary
 const assert = require('node:assert/strict');
@@ -129,7 +129,7 @@ test('t3-bridge: all 4 URL builders emit same-origin embed URLs and reject Diary
   assert.equal(t3TasksFrameUrl('/t3', { taskId: 'diary-secret' }), null);
 });
 
-test('NextChatGround: "Chat as today" shows "Use unified chat" banner and restores iframe', async () => {
+test('NextChatGround: renders unified chat iframe with zero "Chat as today" button or fallback banner', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/t3/status') return ALL_ON;
@@ -147,14 +147,9 @@ test('NextChatGround: "Chat as today" shows "Use unified chat" banner and restor
           E(NextChatGround, null, E('div', { 'data-classic-chat-stub': '' }, 'Classic Chat')))),
     );
     await d.waitFor(() => d.q('[data-t3-chat-frame]'), { what: 'unified chat iframe' });
-    await d.click(d.q('[data-next-chat-today]'));
-    await d.waitFor(() => d.q('[data-classic-chat-stub]'), { what: 'classic chat stub' });
-    assert.equal(d.q('[data-t3-chat-frame]'), null);
-    const btn = d.q('[data-t3-chat-use-unified]');
-    assert.ok(btn, 'expected Use unified chat button');
-    await d.click(btn);
-    await d.waitFor(() => d.q('[data-t3-chat-frame]'), { what: 'restored unified chat iframe' });
     assert.equal(d.q('[data-t3-chat-frame]').getAttribute('src'), '/t3/?embed=noevia&room=chat');
+    assert.equal(d.qa('[data-next-chat-today]').length, 0, 'expected 0 Chat as today buttons');
+    assert.equal(d.qa('[data-t3-chat-banner]').length, 0, 'expected 0 fallback banners');
   });
 });
 

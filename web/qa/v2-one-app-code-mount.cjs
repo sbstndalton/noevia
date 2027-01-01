@@ -89,6 +89,7 @@ async function runBridgeOn(browser, label, phone) {
     });
     check(layout.over <= 0 && layout.w > 200 && layout.h > 200, `${label}: full-bleed iframe without horizontal overflow`, layout);
     check(layout.acts.every((h) => h >= 43.5), `${label}: utility controls meet tap target`, layout.acts);
+    check(await page.locator('[data-next-code-today]').count() === 0, `${label}: 0 Code as today buttons in live T3 host bar`);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${label}-ready.png`) });
 
     // Cross-origin postMessage MUST be ignored.
@@ -138,6 +139,7 @@ async function runBridgeOffAndRetry(browser) {
     await page.reload();
     await page.locator('[data-next-code-t3="error"]').waitFor({ timeout: 10000 });
     check(await page.locator('[data-next-code-t3-retry]').isVisible(), 'off: 500 shows honest error with Retry button');
+    check(await page.locator('[data-next-code-today]').count() === 0, 'off: 500 has 0 Code as today buttons');
 
     statusMode = 'ready';
     await page.locator('[data-next-code-t3-retry]').click();

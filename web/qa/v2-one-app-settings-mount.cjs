@@ -105,7 +105,7 @@ async function runDesktopBridgeOn(browser, themeMode) {
       };
     });
     check(layout.over <= 0 && layout.w > 300 && layout.h > 250, `${label}: iframe sized cleanly with 0 horizontal overflow`, layout);
-    check(layout.acts.length >= 1 && layout.acts.every((h) => h >= 44), `${label}: controls >= 44px`, layout.acts);
+    check(layout.acts.every((h) => h >= 44), `${label}: controls >= 44px`, layout.acts);
     if (themeMode === 'paper') {
       check(layout.hostShadow === 'none' && layout.barShadow === 'none', `${label}: zero glow/box-shadow on Paper-light`, layout);
     }
@@ -125,19 +125,7 @@ async function runDesktopBridgeOn(browser, themeMode) {
     await page.evaluate(() => { window.location.hash = '#/settings/notices'; });
     await page.waitForFunction(() => document.querySelector('[data-t3-settings-frame]')?.getAttribute('src') === '/t3/settings?embed=noevia&section=notices', null, { timeout: 10000 });
     check(true, `${label}: #/settings/notices mounts section=notices`);
-
-    // Toggle "Settings as today" and switch back.
-    await page.locator('[data-t3-settings-fallback-btn]').click();
-    await page.locator('[data-t3-settings-fallback]').waitFor({ timeout: 10000 });
-    await page.waitForFunction(() => !document.querySelector('[data-lazy-loading]'), null, { timeout: 10000 }).catch(() => {});
-    await page.waitForTimeout(200);
-    check(await page.locator('[data-t3-settings-frame]').count() === 0, `${label}: fallback hides iframe`);
-    check(await page.locator('[data-t3-settings-use-unified]').isVisible(), `${label}: Use unified settings button visible`);
-    if (SHOTS && themeMode === 'dark') await page.screenshot({ path: path.join(SHOTS, `${label}-fallback-banner.png`) });
-
-    await page.locator('[data-t3-settings-use-unified]').click();
-    await page.locator('[data-t3-settings-frame]').waitFor({ timeout: 10000 });
-    check(await page.locator('[data-t3-settings-frame]').count() === 1, `${label}: Use unified settings restores iframe`);
+    check(await page.locator('[data-t3-settings-fallback-btn]').count() === 0, `${label}: 0 Settings as today buttons in live T3 host bar`);
 
     // Zero /api/t3/status calls on Noevia-exclusive panes.
     for (const [name, hash] of [['privacy', '#/settings/privacy'], ['appearance', '#/settings/appearance'], ['about', '#/settings/about'], ['account', '#/settings/account']]) {
@@ -218,7 +206,7 @@ async function runMobileAndOffError(browser) {
     await page.reload();
     await page.locator('[data-t3-settings-state="error"]').waitFor({ timeout: 10000 });
     check(await page.locator('[data-t3-settings-retry]').isVisible(), 'error: Retry button visible');
-    check(await page.locator('[data-t3-settings-fallback-btn]').isVisible(), 'error: Settings as today button visible');
+    check(await page.locator('[data-t3-settings-fallback-btn]').count() === 0, 'error: 0 Settings as today buttons');
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'desktop-error.png') });
 
     mode = 'ready';

@@ -28,7 +28,6 @@ export interface T3TasksHostProps {
 export function T3TasksHost({ active, taskId, fallback, onBackToTask, onWatchInCode }: T3TasksHostProps) {
   const t = useT();
   const [bridge, retry] = useT3BridgeStatus('tasks', active);
-  const [useFallback, setUseFallback] = useState(false);
   const [handoverRetry, setHandoverRetry] = useState(0);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -49,7 +48,7 @@ export function T3TasksHost({ active, taskId, fallback, onBackToTask, onWatchInC
     frameOrigin,
     handoverPath,
     targetPath: frameUrl,
-    enabled: active && !useFallback && bridge.status === 'ready' && Boolean(frameUrl),
+    enabled: active && bridge.status === 'ready' && Boolean(frameUrl),
     retryNonce: handoverRetry,
   });
 
@@ -86,43 +85,11 @@ export function T3TasksHost({ active, taskId, fallback, onBackToTask, onWatchInC
     return <>{fallback}</>;
   }
 
-  if (useFallback) {
-    if (bridge.status !== 'ready') {
-      return <>{fallback}</>;
-    }
-    return (
-      <div className="nx-t3-tasks-fallback" data-t3-tasks-fallback="">
-        <div className="nx-t3-tasks-banner" data-t3-tasks-banner="">
-          <span className="nx-t3-tasks-banner-note">{t('nextTasks.unified.fallbackBanner')}</span>
-          <button
-            type="button"
-            className="nx-t3-tasks-act"
-            data-t3-tasks-use-unified=""
-            onClick={() => setUseFallback(false)}
-          >
-            {t('nextTasks.unified.useUnifiedBtn')}
-          </button>
-        </div>
-        {fallback}
-      </div>
-    );
-  }
-
   if (bridge.status === 'loading' || (bridge.status === 'ready' && frameUrl && frameState.status === 'loading')) {
     return (
       <div className="nx-t3-tasks-state-wrap">
         <div className="nx-t3-tasks-card" role="status" data-t3-tasks-state="loading">
           <p className="nx-t3-tasks-note">{t('nextTasks.unified.loading')}</p>
-          <div className="nx-t3-tasks-acts">
-            <button
-              type="button"
-              className="nx-t3-tasks-btn"
-              data-t3-tasks-fallback-btn=""
-              onClick={() => setUseFallback(true)}
-            >
-              {t('nextTasks.unified.fallbackBtn')}
-            </button>
-          </div>
         </div>
       </div>
     );
@@ -173,14 +140,6 @@ export function T3TasksHost({ active, taskId, fallback, onBackToTask, onWatchInC
             >
               {t('nextTasks.unified.retry')}
             </button>
-            <button
-              type="button"
-              className="nx-t3-tasks-btn"
-              data-t3-tasks-fallback-btn=""
-              onClick={() => setUseFallback(true)}
-            >
-              {t('nextTasks.unified.fallbackBtn')}
-            </button>
           </div>
         </div>
       </div>
@@ -192,14 +151,6 @@ export function T3TasksHost({ active, taskId, fallback, onBackToTask, onWatchInC
       <div className="nx-t3-tasks-bar" data-t3-tasks-bar="">
         <span className="nx-t3-tasks-label">{t('nextTasks.unified.title')}</span>
         <span className="nx-t3-tasks-sp" aria-hidden />
-        <button
-          type="button"
-          className="nx-t3-tasks-act"
-          data-t3-tasks-fallback-btn=""
-          onClick={() => setUseFallback(true)}
-        >
-          {t('nextTasks.unified.fallbackBtn')}
-        </button>
       </div>
       <iframe
         ref={frameRef}

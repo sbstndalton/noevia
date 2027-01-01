@@ -90,14 +90,9 @@ async function runBridgeOn(browser, label, phone) {
       };
     });
     check(layout.over <= 0 && layout.w > 200 && layout.h > 200, `${label}: full-bleed iframe without horizontal overflow`, layout);
-    check(layout.acts.length >= 2 && layout.acts.every((h) => h >= 43.5), `${label}: ALL utility bar controls >= 43.5px`, layout.acts);
+    check(layout.acts.length >= 1 && layout.acts.every((h) => h >= 43.5), `${label}: ALL utility bar controls >= 43.5px`, layout.acts);
+    check(await page.locator('[data-next-chat-today]').count() === 0, `${label}: 0 Chat as today buttons in live T3 host bar`);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${label}-ready.png`) });
-
-    // One-click "Chat as today" switches cleanly back to classic Chat.
-    await page.locator('[data-next-chat-today]').click();
-    await page.locator('[data-next-chat]').waitFor({ timeout: 10000 });
-    check(await page.locator('[data-t3-chat-frame]').count() === 0, `${label}: Chat as today returns cleanly to classic Chat`);
-    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${label}-classic-toggle.png`) });
   } finally {
     child.kill();
     await ctx?.close().catch(() => {});
@@ -128,7 +123,7 @@ async function runBridgeOffRetryAndDiary(browser) {
     await page.reload();
     await page.locator('[data-next-chat-t3="error"]').waitFor({ timeout: 10000 });
     check(await page.locator('[data-next-chat-t3-retry]').isVisible(), 'off: 500 shows honest error card with Retry button');
-    check(await page.locator('[data-next-chat-today]').isVisible(), 'off: 500 shows Chat as today fallback button');
+    check(await page.locator('[data-next-chat-today]').count() === 0, 'off: 500 has 0 Chat as today buttons');
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'desktop-error.png') });
 
     statusMode = 'ready';

@@ -329,7 +329,8 @@ async function runSingleSession(browser, engineName, profile) {
     const chatProbe = await probeBarAndFrame(page, '[data-t3-chat-frame]', '[data-t3-chat-bar]', '.nx-t3-chat-act', '[data-t3-chat-host]');
     check(chatProbe.src === '/t3/?embed=noevia&room=chat', `${label} chat: exact iframe src`, chatProbe.src);
     check(chatProbe.framesAll.length === 1, `${label} chat: 0 leftover T3 iframes`, chatProbe.framesAll);
-    check(chatProbe.acts.length >= 2 && chatProbe.acts.every((a) => a.h >= 43.5), `${label} chat: controls >= 44px`, chatProbe.acts);
+    check(chatProbe.acts.length >= 1 && chatProbe.acts.every((a) => a.h >= 43.5), `${label} chat: controls >= 44px`, chatProbe.acts);
+    check((await page.locator('[data-next-chat-today]').count()) === 0, `${label} chat: 0 Chat as today buttons`);
     check(chatProbe.docScrollDiff <= 1 && chatProbe.h >= 200, `${label} chat: zero double scrollbar & fills viewport`, chatProbe);
     if (themeMode === 'paper') {
       check(chatProbe.barShadow === 'none' && chatProbe.hostShadow === 'none', `${label} chat: Paper-light zero glow`, { barShadow: chatProbe.barShadow, hostShadow: chatProbe.hostShadow });
@@ -337,16 +338,6 @@ async function runSingleSession(browser, engineName, profile) {
     await expectClean('chat-unified');
     if (SHOTS && shotPrefix && isMobile && themeMode === 'dark') {
       await page.screenshot({ path: path.join(SHOTS, `${shotPrefix}-mobile-393-unified-chat.png`) });
-    }
-
-    await page.locator('[data-next-chat-today]').click();
-    await page.locator('[data-next-chat]').waitFor({ timeout: 10000 });
-    check((await page.locator('[data-t3-chat-frame]').count()) === 0, `${label} chat: "Chat as today" hides iframe`);
-    const useUnifiedChatBtn = page.locator('[data-t3-chat-use-unified]');
-    if (check(await useUnifiedChatBtn.waitFor({ timeout: 2500 }).then(() => true, () => false), `${label} chat: "Use unified chat" button visible`)) {
-      await useUnifiedChatBtn.click();
-      await page.locator('[data-t3-chat-frame]').waitFor({ timeout: 10000 });
-      check((await page.locator('[data-t3-chat-frame]').getAttribute('src')) === '/t3/?embed=noevia&room=chat', `${label} chat: "Use unified chat" restores iframe`);
     }
 
     // 3. Novie Locked (#/agents & #/agents/our-tasks) — zero /api/t3/status & zero iframes.
@@ -383,7 +374,8 @@ async function runSingleSession(browser, engineName, profile) {
     const tasksProbe = await probeBarAndFrame(page, '[data-t3-tasks-frame]', '[data-t3-tasks-bar]', '.nx-t3-tasks-act', '[data-t3-tasks-host]');
     check(tasksProbe.src === '/t3/tasks?embed=noevia', `${label} tasks: exact iframe src`, tasksProbe.src);
     check(tasksProbe.framesAll.length === 1, `${label} tasks: 0 leftover T3 iframes`, tasksProbe.framesAll);
-    check(tasksProbe.acts.length >= 1 && tasksProbe.acts.every((a) => a.h >= 43.5), `${label} tasks: controls >= 44px`, tasksProbe.acts);
+    check(tasksProbe.acts.every((a) => a.h >= 43.5), `${label} tasks: controls >= 44px`, tasksProbe.acts);
+    check((await page.locator('[data-t3-tasks-fallback-btn]').count()) === 0, `${label} tasks: 0 Tasks as today buttons`);
     check(tasksProbe.docScrollDiff <= 1 && tasksProbe.h >= 200, `${label} tasks: zero double scrollbar & fills viewport`, tasksProbe);
     if (themeMode === 'paper') {
       check(tasksProbe.barShadow === 'none' && tasksProbe.hostShadow === 'none', `${label} tasks: Paper-light zero glow`, { barShadow: tasksProbe.barShadow, hostShadow: tasksProbe.hostShadow });
@@ -393,17 +385,6 @@ async function runSingleSession(browser, engineName, profile) {
       const name = isMobile ? `${shotPrefix}-mobile-393-unified-tasks.png` : `${shotPrefix}-desktop-dark-unified-tasks.png`;
       await page.screenshot({ path: path.join(SHOTS, name) });
     }
-
-    // "Tasks as today" -> native v67 3-group Tasks -> "Use unified tasks"
-    await page.locator('[data-t3-tasks-fallback-btn]').click();
-    await page.locator('[data-task-group="working"]').waitFor({ timeout: 15000 });
-    const groupIds = await page.locator('[data-task-group]').evaluateAll((els) => els.map((e) => e.dataset.taskGroup));
-    check(JSON.stringify(groupIds) === JSON.stringify(['needs_you', 'working', 'done']), `${label} tasks: native v67 3 groups`, groupIds);
-    check((await page.locator('[data-task="run:run-diary-leak"]').count()) === 0, `${label} tasks: 0 diary run leak`);
-    check((await page.locator('[data-t3-tasks-frame]').count()) === 0, `${label} tasks: "Tasks as today" hides iframe`);
-    await page.locator('[data-t3-tasks-use-unified]').click();
-    await page.locator('[data-t3-tasks-frame]').waitFor({ timeout: 10000 });
-    check((await page.locator('[data-t3-tasks-frame]').count()) === 1, `${label} tasks: "Use unified tasks" restores iframe`);
 
     // 4c. Make (#/agents/more/made)
     await page.evaluate(() => { location.hash = '#/agents/more/made'; });
@@ -428,7 +409,8 @@ async function runSingleSession(browser, engineName, profile) {
     const codeProbe = await probeBarAndFrame(page, '[data-t3-code-frame]', '[data-t3-code-bar]', '.nx-t3-act', '[data-t3-code-host]');
     check(codeProbe.src === '/t3/?embed=noevia', `${label} code: exact iframe src`, codeProbe.src);
     check(codeProbe.framesAll.length === 1, `${label} code: 0 leftover Tasks/Chat/Settings iframes`, codeProbe.framesAll);
-    check(codeProbe.acts.length >= 2 && codeProbe.acts.every((a) => a.h >= 43.5), `${label} code: controls >= 44px`, codeProbe.acts);
+    check(codeProbe.acts.length >= 1 && codeProbe.acts.every((a) => a.h >= 43.5), `${label} code: controls >= 44px`, codeProbe.acts);
+    check((await page.locator('[data-next-code-today]').count()) === 0, `${label} code: 0 Code as today buttons`);
     check(codeProbe.docScrollDiff <= 1 && codeProbe.h >= 200, `${label} code: zero double scrollbar & fills viewport`, codeProbe);
     if (themeMode === 'paper') {
       check(codeProbe.barShadow === 'none' && codeProbe.hostShadow === 'none', `${label} code: Paper-light zero glow`, { barShadow: codeProbe.barShadow, hostShadow: codeProbe.hostShadow });
@@ -447,7 +429,8 @@ async function runSingleSession(browser, engineName, profile) {
     const setProbe = await probeBarAndFrame(page, '[data-t3-settings-frame]', '[data-t3-settings-bar]', '.nx-t3-settings-act', '[data-t3-settings-host]');
     check(setProbe.src === '/t3/settings?embed=noevia&section=providers', `${label} settings/providers: exact iframe src`, setProbe.src);
     check(setProbe.framesAll.length === 1, `${label} settings/providers: 0 leftover T3 iframes`, setProbe.framesAll);
-    check(setProbe.acts.length >= 1 && setProbe.acts.every((a) => a.h >= 43.5), `${label} settings/providers: controls >= 44px`, setProbe.acts);
+    check(setProbe.acts.every((a) => a.h >= 43.5), `${label} settings/providers: controls >= 44px`, setProbe.acts);
+    check((await page.locator('[data-t3-settings-fallback-btn]').count()) === 0, `${label} settings/providers: 0 Settings as today buttons`);
     check(setProbe.docScrollDiff <= 1 && setProbe.h >= 200, `${label} settings/providers: zero double scrollbar & fills host`, setProbe);
     if (themeMode === 'paper') {
       check(setProbe.barShadow === 'none' && setProbe.hostShadow === 'none', `${label} settings/providers: Paper-light zero glow`, { barShadow: setProbe.barShadow, hostShadow: setProbe.hostShadow });
@@ -460,17 +443,11 @@ async function runSingleSession(browser, engineName, profile) {
     await page.evaluate(() => { location.hash = '#/settings/schedules'; });
     await page.waitForFunction(() => document.querySelector('[data-t3-settings-frame]')?.getAttribute('src') === '/t3/settings?embed=noevia&section=schedules', null, { timeout: 10000 });
     check(true, `${label} settings/schedules: exact iframe src`);
-
-    await page.locator('[data-t3-settings-fallback-btn]').click();
-    await page.locator('[data-t3-settings-fallback]').waitFor({ timeout: 10000 });
-    check((await page.locator('[data-t3-settings-frame]').count()) === 0, `${label} settings: "Settings as today" hides iframe`);
-    await page.locator('[data-t3-settings-use-unified]').click();
-    await page.locator('[data-t3-settings-frame]').waitFor({ timeout: 10000 });
-    check((await page.locator('[data-t3-settings-frame]').count()) === 1, `${label} settings: "Use unified settings" restores iframe`);
+    check((await page.locator('[data-t3-settings-fallback-btn]').count()) === 0, `${label} settings/schedules: 0 Settings as today buttons`);
 
     if (!isMobile) {
-      const todayHref = await page.locator('[data-today-front], [data-next-line="today"]').first().getAttribute('href').catch(() => null);
-      check(typeof todayHref === 'string' && todayHref.length > 0 && todayHref.startsWith('/'), `${label} settings: "Today's Noevia" way-back link valid`, todayHref);
+      const backCount = await page.locator('[data-today-front], [data-next-line="today"], [data-settings-group="front-way-back"]').count();
+      check(backCount === 0, `${label} settings: 0 Today's Noevia switch-back buttons`, backCount);
     }
 
     // 6b. Noevia-exclusive Settings panes (#/settings/privacy & #/settings/appearance) — 0 /api/t3/status calls!
@@ -484,15 +461,15 @@ async function runSingleSession(browser, engineName, profile) {
     }
     check(t3StatusCalls === 0, `${label} settings/privacy+appearance: 0 /api/t3/status requests`, t3StatusCalls);
 
-    // 7. Phone checks: #/settings root ([data-today-front] + h1) and #/code (h1).
+    // 7. Phone checks: #/settings root (0 [data-today-front] + h1) and #/code (h1).
     if (isMobile) {
       await page.evaluate(() => { location.hash = '#/settings'; });
       await page.locator('[data-settings-page]').waitFor({ timeout: 15000 });
       await wait(300);
       const setH = await expectClean('phone-settings-root');
       check(setH.h1s.some((s) => s.length > 0), `${label} phone #/settings: non-empty <h1>`, setH.h1s);
-      const todayHref = await page.locator('[data-today-front]').first().getAttribute('href').catch(() => null);
-      check(typeof todayHref === 'string' && todayHref.length > 0 && todayHref.startsWith('/'), `${label} phone #/settings: [data-today-front] valid`, todayHref);
+      const backCount = await page.locator('[data-today-front], [data-next-line="today"], [data-settings-group="front-way-back"]').count();
+      check(backCount === 0, `${label} phone #/settings: 0 Today's Noevia switch-back buttons`, backCount);
 
       await page.evaluate(() => { location.hash = '#/code'; });
       await page.locator('[data-code-page], .code-note').first().waitFor({ timeout: 15000 });

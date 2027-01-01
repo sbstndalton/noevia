@@ -135,24 +135,6 @@ html[data-front="next"] [data-settings-page] .snav-list .snav-group > button {
   background: transparent;
   padding: 12px 10px;
 }
-html[data-front="next"] [data-settings-page] .snav-list .snav-group > a[data-today-front] {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: var(--tap);
-  padding: 12px 10px;
-  border-radius: 0;
-  background: transparent;
-  color: var(--text);
-  text-decoration: none;
-  transition: background-color var(--nx-dur-chip), color var(--nx-dur-chip);
-}
-html[data-front="next"] [data-settings-page] .snav-list .snav-group > a[data-today-front]:is(:hover, :active) {
-  background: var(--nx-on);
-}
-html[data-front="next"] [data-settings-page] .snav-list .snav-group > a[data-today-front]:focus-visible {
-  box-shadow: var(--nx-focus-ring);
-}
 html[data-front="next"] [data-settings-page] .snav-list .snav-group > button:is(:hover, :active) {
   background: var(--nx-on);
 }
@@ -444,11 +426,11 @@ html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) [da
 
 /* ── Reduced motion & high contrast ──────────────────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
-  html[data-front="next"] [data-settings-page] .snav :is(button, a[data-today-front]) {
+  html[data-front="next"] [data-settings-page] .snav button {
     transition: none;
   }
 }
-html[data-front="next"][data-motion="reduce"] [data-settings-page] .snav :is(button, a[data-today-front]) {
+html[data-front="next"][data-motion="reduce"] [data-settings-page] .snav button {
   transition: none;
 }
 @media (forced-colors: active) {

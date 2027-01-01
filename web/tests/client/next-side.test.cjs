@@ -140,8 +140,9 @@ test('every line of today\'s menu exists in SidePlaces.tsx or NextSideBar.tsx (0
   assert.deepEqual(missingLines(combined), [], '0 lines from today\'s menu may be lost');
 
   // Planted fault: removing a single line must be caught
-  const tampered = combined.replace('data-next-line="today"', 'data-removed="today"').replace("id: 'today'", "id: 'gone'");
-  assert.deepEqual(missingLines(tampered), ['today']);
+  const tampered = combined.replace('id="opens"', 'data-removed="opens"').replace("id: 'opens'", "id: 'gone'");
+  assert.deepEqual(missingLines(tampered), ['opens']);
+  assert.equal(placesSrc.includes('data-next-line="today"'), false, 'Today\'s Noevia switch-back removed from /next SidePlaces');
 });
 
 test('locked guard in SidePlaces.tsx never mounts unlocked hooks or DiaryRecentDays when locked + planted faults', () => {

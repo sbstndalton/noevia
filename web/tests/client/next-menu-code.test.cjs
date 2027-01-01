@@ -25,7 +25,7 @@ async function mountCode(d, props = {}) {
   await d.mount(E(UnfinishedProvider, null, E(WorkspaceProvider, null, E(ActiveTasksProvider, null, E(NextCodePage, props)))));
 }
 
-test('code page: door on shows same-tab link without ready mark, the link to today\'s Code, and waiting count', async () => {
+test('code page: door on shows same-tab link without ready mark and no "Code as today" row', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/features') return { flags: { codeHarness: true }, continue: { origin: 'https://code.example' } };
@@ -40,16 +40,12 @@ test('code page: door on shows same-tab link without ready mark, the link to tod
   await withDom(server, { role: 'admin', hash: '#/code', handler }, async (d) => {
     await mountCode(d);
     await d.waitFor(() => d.q('[data-next-code-door="on"]'), { what: 'door on row' });
-    await d.waitFor(() => /1 waiting question/.test(d.q('[data-next-code-today]').textContent), { what: 'waiting count' });
     const door = d.q('[data-next-code-door="on"]');
     assert.equal(door.tagName, 'A');
     assert.equal(door.getAttribute('href'), 'https://code.example/_door/start');
     assert.equal(door.getAttribute('target'), null);
     assert.equal(door.querySelector('.nx-mark').getAttribute('data-state'), null);
-    const today = d.q('[data-next-code-today]');
-    assert.equal(today.tagName, 'A');
-    assert.equal(today.getAttribute('href'), '#/code');
-    assert.equal(today.querySelector('.nx-mark').getAttribute('data-state'), 'needs');
+    assert.equal(d.qa('[data-next-code-today]').length, 0, 'no Code as today row on /next launcher');
     assert.equal(d.q('[data-next-code-lights]'), null, 'nothing announces what is not there');
   });
 });
@@ -85,8 +81,7 @@ test('code page: failed features read shows Can’t tell right now and Try again
     await mountCode(d);
     await d.waitFor(() => d.q('[data-next-code-door="error"]'), { what: 'door error' });
     assert.match(d.q('[data-next-code-door="error"]').textContent, /Can’t tell right now\./);
-    assert.match(d.q('[data-next-code-today]').textContent, /Can’t tell right now\./);
-    assert.equal(d.q('[data-next-code-today] .nx-mark').getAttribute('data-state'), null);
+    assert.equal(d.qa('[data-next-code-today]').length, 0);
 
     featuresFail = false;
     await d.click(d.q('[data-next-code-retry]'));

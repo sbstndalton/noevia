@@ -189,7 +189,7 @@ test('NextCodePage: mounts real T3 iframe when H40 ready and handles same-origin
     assert.equal(frame.getAttribute('src'), '/t3/threads/thr-1?embed=noevia&fromTask=task-9');
     assert.equal(frame.getAttribute('allow'), 'clipboard-read; clipboard-write');
     assert.equal(d.q('[data-t3-open-full]').getAttribute('href'), '/t3/threads/thr-1?embed=noevia&fromTask=task-9');
-    assert.equal(d.q('[data-next-code-today]').getAttribute('href'), '#/code');
+    assert.equal(d.qa('[data-next-code-today]').length, 0, 'no Code as today button in live T3 host bar');
     assert.ok(d.q('[data-t3-back-to-task]'));
 
     // Cross-origin postMessage MUST be ignored.

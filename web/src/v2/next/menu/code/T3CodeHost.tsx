@@ -160,11 +160,6 @@ export function T3CodeHost({
               </div>
             )}
           </div>
-          <a className="nx-row" href="#/code" data-next-code-today="">
-            <span className="nx-mark" aria-hidden />
-            <b className="nx-row-title">{t('nextMenu.code.todayTitle')}</b>
-            <small className="nx-row-meta">{t('nextMenu.code.todayNote')}</small>
-          </a>
         </div>
       </div>
     );
@@ -181,11 +176,6 @@ export function T3CodeHost({
               <small className="nx-row-meta">{t('nextMenu.code.loading')}</small>
             </div>
           )}
-          <a className="nx-row" href="#/code" data-next-code-today="">
-            <span className="nx-mark" aria-hidden />
-            <b className="nx-row-title">{t('nextMenu.code.todayTitle')}</b>
-            <small className="nx-row-meta">{t('nextMenu.code.todayNote')}</small>
-          </a>
         </div>
       </div>
     );
@@ -226,9 +216,6 @@ export function T3CodeHost({
             {t('nextMenu.code.openFullScreen')}
           </a>
         )}
-        <a className="nx-t3-act" href="#/code" data-next-code-today="">
-          {t('nextMenu.code.todayTitle')}
-        </a>
       </div>
       <iframe
         ref={frameRef}

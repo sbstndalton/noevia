@@ -21,7 +21,7 @@ export const SIDE_PLACES: readonly SidePlace[] = ['diary', 'chat', 'novie', 'tas
 /** Every data-next-line id that existed in HerMenu.tsx before next/side (used to assert 0 lost). */
 export const EVERY_TODAY_LINE: readonly string[] = [
   'search', 'screen', 'made', 'place', 'our-talk', 'channels', 'earlier',
-  'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings', 'today',
+  'projects', 'spaces', 'assistants', 'model', 'make', 'opens', 'models', 'settings',
 ];
 
 /** Map the current route to which place's side bar content is shown. */

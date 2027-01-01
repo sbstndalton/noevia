@@ -66,13 +66,12 @@ export function NextChatGround({ children }: { children: ReactNode }) {
   const surface = useSurface();
   const isChatRoute = surface === 'chat';
   const [t3, retryT3] = useT3BridgeStatus('chat', isChatRoute && !occluded);
-  const [useClassic, setUseClassic] = useState(false);
   const herState = useHer();
   const her = useBehindHer();
   const [sky, setSky] = useState<ChatSkyState>({ writing: false, picture: null, asks: null });
   const [header, setHeader] = useState<ChatHeaderState | null>(null);
 
-  if (isChatRoute && !occluded && !useClassic && t3.status === 'ready') {
+  if (isChatRoute && !occluded && t3.status === 'ready') {
     return (
       <div className="nxm-ground" data-next-chat-ground="" data-t3-chat-active="ready">
         <SurfaceLayout bare title={t('nextChat.t3.title')} ownHeading>
@@ -80,7 +79,6 @@ export function NextChatGround({ children }: { children: ReactNode }) {
             basePath={t3.basePath}
             frameOrigin={t3.origin}
             handoverPath={t3.handoverPath}
-            onUseClassic={() => setUseClassic(true)}
             onRetry={retryT3}
           />
         </SurfaceLayout>
@@ -88,7 +86,7 @@ export function NextChatGround({ children }: { children: ReactNode }) {
     );
   }
 
-  if (isChatRoute && !occluded && !useClassic && (t3.status === 'not-ready' || t3.status === 'error')) {
+  if (isChatRoute && !occluded && (t3.status === 'not-ready' || t3.status === 'error')) {
     return (
       <div className="nxm-ground" data-next-chat-ground="" data-t3-chat-active={t3.status}>
         <SurfaceLayout title={t('nextChat.t3.title')} ownHeading>
@@ -96,14 +94,11 @@ export function NextChatGround({ children }: { children: ReactNode }) {
             state={t3.status}
             code={t3.status === 'error' ? t3.code : undefined}
             onRetry={retryT3}
-            onUseClassic={() => setUseClassic(true)}
           />
         </SurfaceLayout>
       </div>
     );
   }
-
-  const showUnifiedBanner = isChatRoute && !occluded && useClassic && t3.status === 'ready';
 
   const quietPic: ChatScene = her.picture === 'rest' ? 'planet' : her.picture;
   const asking = Boolean(sky.asks);
@@ -120,19 +115,6 @@ export function NextChatGround({ children }: { children: ReactNode }) {
       data-chat-works={activeWorks ? 'true' : undefined}
     >
       <Sky picture={activePic} works={activeWorks} calm={activeCalm} asks={asking} />
-      {showUnifiedBanner && (
-        <div className="nx-t3-chat-banner" data-t3-chat-banner="">
-          <span className="nx-t3-chat-banner-note">{t('nextChat.t3.fallbackBanner')}</span>
-          <button
-            type="button"
-            className="nx-t3-chat-act"
-            data-t3-chat-use-unified=""
-            onClick={() => setUseClassic(false)}
-          >
-            {t('nextChat.t3.useUnifiedBtn')}
-          </button>
-        </div>
-      )}
       <ChatWritingContext.Provider value={setSky}>
         <ChatSetHeaderContext.Provider value={setHeader}>
           <ChatHeaderContext.Provider value={header}>
