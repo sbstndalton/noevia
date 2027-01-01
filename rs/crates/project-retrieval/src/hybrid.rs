@@ -295,7 +295,6 @@ fn emit_non_ascii_span<F: FnMut(&[u8])>(
     if trimmed.is_empty() {
         return;
     }
-    let needs_len_check = trimmed.len() > MAX_TOKEN_CHARS;
     lower_buf.clear();
     let mut count = 0usize;
     let mut has_conn = false;
@@ -335,19 +334,21 @@ fn emit_non_ascii_span<F: FnMut(&[u8])>(
         }
     }
     if has_sigma {
-        if needs_len_check && trimmed.chars().nth(MAX_TOKEN_CHARS).is_some() {
-            *had_long_span = true;
-        }
         lower_buf.clear();
         has_conn = false;
-        count = 0;
+        let mut sigma_count = 0usize;
         // Context-sensitive Greek final sigma requires full-string lowercasing.
-        for ch in trimmed.to_lowercase().chars().take(MAX_TOKEN_CHARS) {
+        let lowered_full = trimmed.to_lowercase();
+        for ch in lowered_full.chars() {
+            if sigma_count >= MAX_TOKEN_CHARS {
+                *had_long_span = true;
+                break;
+            }
             if is_connector(ch) {
                 has_conn = true;
             }
             lower_buf.push(ch);
-            count += 1;
+            sigma_count += 1;
         }
     } else if truncated {
         *had_long_span = true;
@@ -361,14 +362,15 @@ fn emit_non_ascii_span<F: FnMut(&[u8])>(
     if lowered.is_empty() {
         return;
     }
+    let lowered_char_count = lowered.chars().count();
     if !has_conn || !lowered.chars().any(is_connector) {
-        if count >= 2 && !is_stopword_bytes(lowered.as_bytes()) {
+        if lowered_char_count >= 2 && !is_stopword_bytes(lowered.as_bytes()) {
             on_token(lowered.as_bytes());
             *emitted += 1;
         }
         return;
     }
-    if lowered.chars().count() >= 2
+    if lowered_char_count >= 2
         && lowered.chars().any(char::is_alphanumeric)
         && !is_stopword_bytes(lowered.as_bytes())
     {
@@ -1415,6 +1417,55 @@ mod tests {
         assert!(
             hits.first().is_some_and(|h| h.exact_ident),
             "long connector span must disable phrase skip so exact_phrase still matches"
+        );
+        assert!(hits.first().is_some_and(|h| h.score > 2.0));
+    }
+
+    #[test]
+    fn non_ascii_truncated_connector_trim_single_char_not_emitted() {
+        let s = format!("é{}b", "_".repeat(63));
+        let tokens = tokenize_with_limit(&s, MAX_DOC_CHARS, MAX_DOC_TOKENS);
+        assert!(
+            tokens.is_empty(),
+            "expected empty token list after truncating and trimming connectors, got {tokens:?}"
+        );
+    }
+
+    #[test]
+    fn non_ascii_sigma_plus_expanding_casefold_marks_long_span() {
+        // 1 Σ + 33 İ = 34 input chars (<= 64), lowercased to 67 chars (> 64).
+        let span = format!("Σ{}", "İ".repeat(33));
+        assert!(span.chars().count() <= MAX_TOKEN_CHARS);
+        assert!(span.to_lowercase().chars().count() > MAX_TOKEN_CHARS);
+        let mut emitted = 0usize;
+        let mut lower_buf = String::new();
+        let mut had_long_span = false;
+        let mut out = Vec::new();
+        emit_non_ascii_span(
+            &span,
+            &mut emitted,
+            MAX_DOC_TOKENS,
+            &mut lower_buf,
+            &mut had_long_span,
+            &mut |tok| out.push(tok.to_vec()),
+        );
+        assert!(
+            had_long_span,
+            "expanding Unicode casefold with final sigma must mark had_long_span=true"
+        );
+        assert_eq!(out.len(), 1);
+
+        let body = format!("{span}_foo bar");
+        let docs = [Doc {
+            id: 1,
+            file: "sigma-expand.md",
+            body: &body,
+        }];
+        let hits = score_lexical("foo bar", &docs, 5);
+        assert_eq!(hits.len(), 1);
+        assert!(
+            hits.first().is_some_and(|h| h.exact_ident),
+            "long sigma+expanding casefold span must disable phrase skip so exact_phrase still matches"
         );
         assert!(hits.first().is_some_and(|h| h.score > 2.0));
     }
