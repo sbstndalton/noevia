@@ -597,6 +597,9 @@
   "next/tasks/NextTasks.tsx": {
    "place": "Tasks"
   },
+  "next/tasks/T3TasksHost.tsx": {
+   "place": "Tasks"
+  },
   "next/tasks/Schedules.tsx": {
    "place": "Tasks > On a schedule"
   },

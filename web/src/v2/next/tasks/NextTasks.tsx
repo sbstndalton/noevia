@@ -19,6 +19,8 @@ import { asButtons, HisAnswer } from '../HisAnswer';
 import { Sky } from '../Sky';
 import { skyOf } from './lights';
 import { isDiaryLocation } from '../chat/task-offer';
+import { isNext } from '../../front';
+import { T3TasksHost } from './T3TasksHost';
 import { clearAgentOutline, clearAllAgentOutlines } from '../../lib/dots/agent-outline';
 import { Schedules } from './Schedules';
 import { TaskFileBags } from './files-contract';
@@ -127,46 +129,50 @@ export function NextTasks({ id, tab: given, fileDeps, hearDeps }: { id?: string;
       clearAgentOutline(id);
     }
   }, [tasksQuiet, id, activeTask]);
+  const t3TasksActive = isNext() && her.at === 'open' && !tasksQuiet && !isDiaryLocation();
   if (her.at === 'locked') return null;
   // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
+  const nativeTasks = (
+    <div className="nt nxt" data-next-tasks={shown ? '' : undefined} data-inside={shown && id ? '' : undefined} data-asks={shown && id && her.card?.task === id ? '' : undefined}>
+      <Sky picture="planet" task={activeTask} works={tasksQuiet ? false : sky.works} tasks={tasksQuiet ? [] : sky.tasks} done={tasksQuiet ? [] : sky.done} known={!tasksQuiet && sky.known} asks={!!(id && her.card?.task === id)} outlineKey={outlineKey} suppressed={tasksQuiet} />
+      {shown
+        ? <>
+          <div className={`nxt-ws${id ? ' is-open' : ''}`}>
+            <Board state={state} store={store} tab={tab} at={id ?? null} />
+            {id?.startsWith('run:') ? <RunPage key={id} id={id.slice(4)} /> : id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} versions={versions} />}
+          </div>
+          {/* One box for the whole page: for a new task, or for the one that is open. What scrolls runs on under it. */}
+          {(!id || it) && <div ref={foot} className="run-foot nt-foot-run" data-sky-floor={id && her.card?.task === id ? '' : undefined}>{/* Her command to allow: the card, the room and the guard of the talk (AskAboveBox), and only for the command of this very task. Nothing else stands below then. */}
+            {it && id && <AskAboveBox key={id} state={her.card && her.card.task !== id ? { ...her, card: null } : her} tab={tab} stop={it.can.stop ? { off: store.busy('stop', id) || it.stopping, under: store.busy('stop', id) || it.stopping, go: () => store.stop(id), why: state.why[id] && state.why[id] !== 'line_full' ? t(`novie.task.why.${state.why[id]}`) : null } : null} />}
+            {it && id
+            ? <Foot key={id} it={it} id={id} cardHere={her.card?.task === id} tab={tab} store={store} state={state} bags={bags} hearDeps={hearDeps} t={t} />
+            : <NextTaskBox
+              floor
+              tab={tab}
+              store={store}
+              state={state.why[''] === 'line_full' ? { ...state, why: Object.fromEntries(Object.entries(state.why).filter(([k]) => k !== '')) } : state}
+              name=""
+              mode="add"
+              placeholder={t('nextTasks.add')}
+              busy={store.busy('add')}
+              bags={bags}
+              hearDeps={hearDeps}
+              aboveNotes={
+                <>
+                  {state.why[''] === 'one_at_a_time' && !state.line && <p className="nxt-no-line" data-task-no-line="">{t('nextTasks.noLine')}</p>}
+                  {state.why[''] === 'line_full' && <p role="alert" className="nxt-no-line" data-task-line-full="">{t('nextTasks.line.full', { max: String(state.line?.max ?? 20) })}</p>}
+                  {state.line && state.list?.rows.some((r) => r.state === 'working') && !state.why[''] && <p className="nxt-no-line" data-task-adds-line="">{t('nextTasks.line.adds')}</p>}
+                </>
+              }
+              send={(text, files, onRefuseFiles) => store.add(text, files, onRefuseFiles)}
+            />}</div>}
+        </>
+        : <Closed her={her} tab={tab} state={state} />}
+    </div>
+  );
   return (
     <SurfaceLayout bare runs calm title={t('nextTasks.title')}>
-      <div className="nt nxt" data-next-tasks={shown ? '' : undefined} data-inside={shown && id ? '' : undefined} data-asks={shown && id && her.card?.task === id ? '' : undefined}>
-        <Sky picture="planet" task={activeTask} works={tasksQuiet ? false : sky.works} tasks={tasksQuiet ? [] : sky.tasks} done={tasksQuiet ? [] : sky.done} known={!tasksQuiet && sky.known} asks={!!(id && her.card?.task === id)} outlineKey={outlineKey} suppressed={tasksQuiet} />
-        {shown
-          ? <>
-            <div className={`nxt-ws${id ? ' is-open' : ''}`}>
-              <Board state={state} store={store} tab={tab} at={id ?? null} />
-              {id?.startsWith('run:') ? <RunPage key={id} id={id.slice(4)} /> : id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} versions={versions} />}
-            </div>
-            {/* One box for the whole page: for a new task, or for the one that is open. What scrolls runs on under it. */}
-            {(!id || it) && <div ref={foot} className="run-foot nt-foot-run" data-sky-floor={id && her.card?.task === id ? '' : undefined}>{/* Her command to allow: the card, the room and the guard of the talk (AskAboveBox), and only for the command of this very task. Nothing else stands below then. */}
-              {it && id && <AskAboveBox key={id} state={her.card && her.card.task !== id ? { ...her, card: null } : her} tab={tab} stop={it.can.stop ? { off: store.busy('stop', id) || it.stopping, under: store.busy('stop', id) || it.stopping, go: () => store.stop(id), why: state.why[id] && state.why[id] !== 'line_full' ? t(`novie.task.why.${state.why[id]}`) : null } : null} />}
-              {it && id
-              ? <Foot key={id} it={it} id={id} cardHere={her.card?.task === id} tab={tab} store={store} state={state} bags={bags} hearDeps={hearDeps} t={t} />
-              : <NextTaskBox
-                floor
-                tab={tab}
-                store={store}
-                state={state.why[''] === 'line_full' ? { ...state, why: Object.fromEntries(Object.entries(state.why).filter(([k]) => k !== '')) } : state}
-                name=""
-                mode="add"
-                placeholder={t('nextTasks.add')}
-                busy={store.busy('add')}
-                bags={bags}
-                hearDeps={hearDeps}
-                aboveNotes={
-                  <>
-                    {state.why[''] === 'one_at_a_time' && !state.line && <p className="nxt-no-line" data-task-no-line="">{t('nextTasks.noLine')}</p>}
-                    {state.why[''] === 'line_full' && <p role="alert" className="nxt-no-line" data-task-line-full="">{t('nextTasks.line.full', { max: String(state.line?.max ?? 20) })}</p>}
-                    {state.line && state.list?.rows.some((r) => r.state === 'working') && !state.why[''] && <p className="nxt-no-line" data-task-adds-line="">{t('nextTasks.line.adds')}</p>}
-                  </>
-                }
-                send={(text, files, onRefuseFiles) => store.add(text, files, onRefuseFiles)}
-              />}</div>}
-          </>
-          : <Closed her={her} tab={tab} state={state} />}
-      </div>
+      <T3TasksHost active={t3TasksActive} taskId={id} fallback={nativeTasks} />
     </SurfaceLayout>
   );
 }
