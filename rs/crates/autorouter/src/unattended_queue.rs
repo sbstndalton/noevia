@@ -431,9 +431,7 @@ pub struct UnattendedQueueAdvancer {
 
 impl Drop for UnattendedQueueAdvancer {
     fn drop(&mut self) {
-        for byte in &mut self.signing_key {
-            *byte = 0;
-        }
+        self.signing_key.fill(0);
     }
 }
 
