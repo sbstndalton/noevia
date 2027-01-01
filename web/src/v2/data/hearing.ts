@@ -223,6 +223,8 @@ async function openMicrophone(ended: () => void, gone: AbortSignal): Promise<Ear
           timer = setTimeout(finish, LAST_PIECE_MS);
         });
         last.port.postMessage('stop');
+        // #4614: shut tracks synchronously within the Stop press (after posting 'stop'), even if the audio thread never acks.
+        letGo();
         await over;
         close();
         return pieces;
