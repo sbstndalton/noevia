@@ -29,7 +29,8 @@ export function NextCodePage(props: NextCodePageProps = {}) {
   const [door, retryDoor] = useDoorState();
   const active = useOptionalActiveTasks();
   const codeTasks = useCodeTasks();
-  const source = useHashParts()[2];
+  const rawSource = useHashParts()[2];
+  const source = rawSource ? rawSource.split('?')[0] : undefined;
   const run = useTaskRuns().runs.find((r) => r.id === source);
   const detail = useRunDetail(run);
   const linked = detail?.codeTask ?? run?.codeTask;
@@ -42,8 +43,8 @@ export function NextCodePage(props: NextCodePageProps = {}) {
   }, []);
 
   const linkParams = readCodeLinkParams(hash);
-  const threadId = props.threadId ?? linkParams.threadId;
-  const fromTaskId = props.fromTaskId ?? linkParams.fromTaskId;
+  const threadId = props.threadId ?? (linked?.id ? linked.id : undefined) ?? linkParams.threadId ?? source;
+  const fromTaskId = props.fromTaskId ?? linkParams.fromTaskId ?? (run ? runKey(run.id) : undefined);
 
   if (t3.status === 'ready') {
     return (

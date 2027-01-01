@@ -234,7 +234,10 @@ async function probeBarAndFrame(page, frameSel, barSel, actSel, hostSel) {
     const frame = document.querySelector(frameSel);
     const bar = document.querySelector(barSel);
     const host = document.querySelector(hostSel);
-    const rect = frame ? frame.getBoundingClientRect() : null;
+    const frameRect = frame ? frame.getBoundingClientRect() : null;
+    const barRect = bar ? bar.getBoundingClientRect() : null;
+    const hostRect = host ? host.getBoundingClientRect() : null;
+    const docScrollDiff = Math.round(document.documentElement.scrollHeight - window.innerHeight);
     const acts = [...document.querySelectorAll(actSel)].map((el) => {
       const r = el.getBoundingClientRect();
       return { text: (el.textContent || '').trim(), h: Math.round(r.height * 10) / 10, w: Math.round(r.width * 10) / 10 };
@@ -245,8 +248,11 @@ async function probeBarAndFrame(page, frameSel, barSel, actSel, hostSel) {
       .map((el) => el.getAttribute('src'));
     return {
       src: frame ? frame.getAttribute('src') : null,
-      w: rect ? Math.round(rect.width) : 0,
-      h: rect ? Math.round(rect.height) : 0,
+      w: frameRect ? Math.round(frameRect.width) : 0,
+      h: frameRect ? Math.round(frameRect.height) : 0,
+      barH: barRect ? Math.round(barRect.height) : 0,
+      hostH: hostRect ? Math.round(hostRect.height) : 0,
+      docScrollDiff,
       acts,
       barShadow,
       hostShadow,
@@ -324,6 +330,7 @@ async function runSingleSession(browser, engineName, profile) {
     check(chatProbe.src === '/t3/?embed=noevia&room=chat', `${label} chat: exact iframe src`, chatProbe.src);
     check(chatProbe.framesAll.length === 1, `${label} chat: 0 leftover T3 iframes`, chatProbe.framesAll);
     check(chatProbe.acts.length >= 2 && chatProbe.acts.every((a) => a.h >= 43.5), `${label} chat: controls >= 44px`, chatProbe.acts);
+    check(chatProbe.docScrollDiff <= 1 && chatProbe.h >= 200, `${label} chat: zero double scrollbar & fills viewport`, chatProbe);
     if (themeMode === 'paper') {
       check(chatProbe.barShadow === 'none' && chatProbe.hostShadow === 'none', `${label} chat: Paper-light zero glow`, { barShadow: chatProbe.barShadow, hostShadow: chatProbe.hostShadow });
     }
@@ -377,6 +384,7 @@ async function runSingleSession(browser, engineName, profile) {
     check(tasksProbe.src === '/t3/tasks?embed=noevia', `${label} tasks: exact iframe src`, tasksProbe.src);
     check(tasksProbe.framesAll.length === 1, `${label} tasks: 0 leftover T3 iframes`, tasksProbe.framesAll);
     check(tasksProbe.acts.length >= 1 && tasksProbe.acts.every((a) => a.h >= 43.5), `${label} tasks: controls >= 44px`, tasksProbe.acts);
+    check(tasksProbe.docScrollDiff <= 1 && tasksProbe.h >= 200, `${label} tasks: zero double scrollbar & fills viewport`, tasksProbe);
     if (themeMode === 'paper') {
       check(tasksProbe.barShadow === 'none' && tasksProbe.hostShadow === 'none', `${label} tasks: Paper-light zero glow`, { barShadow: tasksProbe.barShadow, hostShadow: tasksProbe.hostShadow });
     }
@@ -421,6 +429,7 @@ async function runSingleSession(browser, engineName, profile) {
     check(codeProbe.src === '/t3/?embed=noevia', `${label} code: exact iframe src`, codeProbe.src);
     check(codeProbe.framesAll.length === 1, `${label} code: 0 leftover Tasks/Chat/Settings iframes`, codeProbe.framesAll);
     check(codeProbe.acts.length >= 2 && codeProbe.acts.every((a) => a.h >= 43.5), `${label} code: controls >= 44px`, codeProbe.acts);
+    check(codeProbe.docScrollDiff <= 1 && codeProbe.h >= 200, `${label} code: zero double scrollbar & fills viewport`, codeProbe);
     if (themeMode === 'paper') {
       check(codeProbe.barShadow === 'none' && codeProbe.hostShadow === 'none', `${label} code: Paper-light zero glow`, { barShadow: codeProbe.barShadow, hostShadow: codeProbe.hostShadow });
     }
@@ -439,6 +448,7 @@ async function runSingleSession(browser, engineName, profile) {
     check(setProbe.src === '/t3/settings?embed=noevia&section=providers', `${label} settings/providers: exact iframe src`, setProbe.src);
     check(setProbe.framesAll.length === 1, `${label} settings/providers: 0 leftover T3 iframes`, setProbe.framesAll);
     check(setProbe.acts.length >= 1 && setProbe.acts.every((a) => a.h >= 43.5), `${label} settings/providers: controls >= 44px`, setProbe.acts);
+    check(setProbe.docScrollDiff <= 1 && setProbe.h >= 200, `${label} settings/providers: zero double scrollbar & fills host`, setProbe);
     if (themeMode === 'paper') {
       check(setProbe.barShadow === 'none' && setProbe.hostShadow === 'none', `${label} settings/providers: Paper-light zero glow`, { barShadow: setProbe.barShadow, hostShadow: setProbe.hostShadow });
       if (SHOTS && shotPrefix && !isMobile) {
@@ -622,7 +632,7 @@ async function startOriginB(parentOrigin, parentRedeemBase) {
         'content-security-policy': `default-src 'self' 'unsafe-inline'; frame-ancestors ${parentOrigin}`,
         'cache-control': 'no-store',
       });
-      return res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic T3 Option C</title></head><body data-synthetic-t3="1" data-synthetic-t3-opt-c="1" style="margin:0;padding:24px;font:16px system-ui"><h1>Synthetic T3 Option C</h1><p id="t3-url"></p><p id="t3-sop" data-sop-blocked="unknown"></p><button type="button" id="t3-back" data-t3-stub-back="">Back to task</button><script>
+      return res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic T3 Option C</title></head><body data-synthetic-t3="1" data-synthetic-t3-opt-c="1" style="margin:0;padding:24px;font:16px system-ui"><h1>Synthetic T3 Option C</h1><p id="t3-url"></p><p id="t3-sop" data-sop-blocked="unknown"></p><button type="button" id="t3-back" data-t3-stub-back="">Back to task</button><button type="button" id="t3-watch-in-code" data-t3-stub-watch="">Watch in Code</button><script>
 var p = new URLSearchParams(location.search);
 document.getElementById('t3-url').textContent = location.pathname + location.search;
 var sopEl = document.getElementById('t3-sop');
@@ -636,6 +646,9 @@ try {
 }
 document.getElementById('t3-back').addEventListener('click', function () {
   window.parent.postMessage({ type: 'noevia:back-to-task', taskId: p.get('fromTask') || 'task-opt-c-1' }, ${JSON.stringify(parentOrigin)});
+});
+document.getElementById('t3-watch-in-code').addEventListener('click', function () {
+  window.parent.postMessage({ type: 'noevia:watch-in-code', threadId: p.get('thread') || 'thr-opt-c-42', taskId: p.get('fromTask') || 'run:run-work-1' }, ${JSON.stringify(parentOrigin)});
 });
 </script></body></html>`);
     }
@@ -749,6 +762,48 @@ async function runOptionCTwoOrigin(browser, engineName) {
     const tasksUrl = await page.frameLocator('[data-t3-tasks-frame]').locator('#t3-url').textContent();
     check(tasksSop === 'true', 'option-c tasks: browser SOP blocks cross-origin parent access', tasksSop);
     check(tasksUrl === '/t3/tasks?embed=noevia', 'option-c tasks: Origin B redirected to exact targetPath', tasksUrl);
+
+    // 4b. UI-B03 cross-origin noevia:watch-in-code spoof rejection + real Origin B jump into Code mode + Back to task!
+    await page.evaluate(({ evilOrigin }) => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: window.location.origin,
+        source: document.querySelector('[data-t3-tasks-frame]')?.contentWindow || null,
+        data: { type: 'noevia:watch-in-code', threadId: 'spoof-origin-a', taskId: 'run:run-work-1' },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: evilOrigin,
+        source: window,
+        data: { type: 'noevia:watch-in-code', threadId: 'spoof-wrong-source', taskId: 'run:run-work-1' },
+      }));
+    }, { evilOrigin: originB.origin });
+    await wait(150);
+    const tasksHashAfterSpoof = await page.evaluate(() => location.hash);
+    check(tasksHashAfterSpoof === '#/agents/our-tasks', 'option-c tasks: spoofed Origin A / wrong-source watch-in-code rejected', tasksHashAfterSpoof);
+
+    await page.frameLocator('[data-t3-tasks-frame]').locator('#t3-watch-in-code').click();
+    let jumpedToCode = false;
+    for (let i = 0; i < 100; i += 1) {
+      if ((await page.evaluate(() => location.hash)) === '#/agents/more/code/thr-opt-c-42?fromTask=run%3Arun-work-1') {
+        jumpedToCode = true;
+        break;
+      }
+      await wait(100);
+    }
+    check(jumpedToCode, 'option-c tasks: real Origin B noevia:watch-in-code navigated to Code thread with fromTask');
+    await page.frameLocator('[data-t3-code-frame]').locator('[data-synthetic-t3-opt-c="1"]').waitFor({ timeout: 15000 });
+    const watchedCodeUrl = await page.frameLocator('[data-t3-code-frame]').locator('#t3-url').textContent();
+    check(watchedCodeUrl === '/t3/threads/thr-opt-c-42?embed=noevia&fromTask=run%3Arun-work-1', 'option-c tasks->code: Code iframe loaded exact thread + fromTask', watchedCodeUrl);
+    check((await page.locator('[data-t3-back-to-task]').count()) === 1, 'option-c tasks->code: [data-t3-back-to-task] visible');
+    await page.locator('[data-t3-back-to-task]').click();
+    let returnedToRun = false;
+    for (let i = 0; i < 100; i += 1) {
+      if ((await page.evaluate(() => location.hash)) === '#/agents/our-tasks/run%3Arun-work-1') {
+        returnedToRun = true;
+        break;
+      }
+      await wait(100);
+    }
+    check(returnedToRun, 'option-c tasks->code: Back to task returned to #/agents/our-tasks/run%3Arun-work-1');
 
     // 5. Settings (#/settings/providers)
     await page.evaluate(() => { location.hash = '#/settings/providers'; });
