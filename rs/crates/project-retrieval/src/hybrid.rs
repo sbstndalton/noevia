@@ -334,8 +334,9 @@ struct DocMatch {
     file_mask: u64,
 }
 
+const _: () = assert!(MAX_QUERY_TOKENS <= 64);
+
 pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<LexicalHit> {
-    debug_assert!(MAX_QUERY_TOKENS <= 64);
     if docs.is_empty() || limit == 0 {
         return Vec::new();
     }
@@ -375,7 +376,9 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
             |tok| {
                 if let Some(&idx) = q_index.get(tok) {
                     body_mask |= 1u64 << idx;
-                    doc_tf[idx] += 1;
+                    if let Some(c) = doc_tf.get_mut(idx) {
+                        *c += 1;
+                    }
                 }
             },
         );
@@ -394,7 +397,9 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
         }
         while any_mask != 0 {
             let idx = any_mask.trailing_zeros() as usize;
-            df[idx] += 1;
+            if let Some(c) = df.get_mut(idx) {
+                *c += 1;
+            }
             any_mask &= any_mask - 1;
         }
 
@@ -403,8 +408,12 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
         let mut bm = body_mask;
         while bm != 0 {
             let idx = bm.trailing_zeros() as usize;
-            let tf = doc_tf[idx];
-            doc_tf[idx] = 0;
+            let Some(slot) = doc_tf.get_mut(idx) else {
+                bm &= bm - 1;
+                continue;
+            };
+            let tf = *slot;
+            *slot = 0;
             tf_arena.push((idx as u8, tf));
             tf_len += 1;
             bm &= bm - 1;
@@ -426,19 +435,25 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
     let n = docs.len() as f64;
     let avg_dl = (total_dl as f64 / n).max(1.0);
     let mut idf_by_term = [0.0_f64; MAX_QUERY_TOKENS];
-    for (idx, idf) in idf_by_term.iter_mut().take(q_count).enumerate() {
-        let doc_freq = df[idx] as f64;
-        *idf = ((n - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
+    for (idf, &doc_freq) in idf_by_term.iter_mut().zip(df.iter()).take(q_count) {
+        let df_f = doc_freq as f64;
+        *idf = ((n - df_f + 0.5) / (df_f + 0.5) + 1.0).ln();
     }
 
     let mut norm_buf = String::new();
     let mut scored: Vec<LexicalHit> = Vec::new();
     for m in &matches {
-        let doc = &docs[m.doc_idx];
+        let Some(doc) = docs.get(m.doc_idx) else {
+            continue;
+        };
         let tf_start = m.tf_start as usize;
-        let tf_slice = &tf_arena[tf_start..tf_start + m.tf_len as usize];
+        let Some(tf_slice) = tf_arena.get(tf_start..tf_start + m.tf_len as usize) else {
+            continue;
+        };
         for &(idx, tf) in tf_slice {
-            doc_tf[idx as usize] = tf;
+            if let Some(slot) = doc_tf.get_mut(idx as usize) {
+                *slot = tf;
+            }
         }
 
         let dl_f = m.dl as f64;
@@ -449,9 +464,9 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
         let mut exact_ident = false;
         let mut matched_terms: usize = 0;
 
-        for (idx, &idf) in idf_by_term.iter().take(q_count).enumerate() {
+        for (idx, (&idf, &tf_u32)) in idf_by_term.iter().zip(doc_tf.iter()).take(q_count).enumerate() {
             let bit = 1u64 << idx;
-            let tf = doc_tf[idx] as f64;
+            let tf = tf_u32 as f64;
             let in_file = (m.file_mask & bit) != 0;
             let is_ident = (q_ident_mask & bit) != 0;
             if tf > 0.0 || in_file {
@@ -470,7 +485,9 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
         }
 
         for &(idx, _) in tf_slice {
-            doc_tf[idx as usize] = 0;
+            if let Some(slot) = doc_tf.get_mut(idx as usize) {
+                *slot = 0;
+            }
         }
 
         let exact_phrase = if phrase_active {
