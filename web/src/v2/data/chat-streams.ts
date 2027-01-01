@@ -325,34 +325,34 @@ function cancelPendingEmit(entry: ChatStreamEntry): void {
 function flushStreamEmit(entry: ChatStreamEntry): void {
   if (!pendingEmitDirty.has(entry) && !pendingEmitRaf.has(entry)) return;
   cancelPendingEmit(entry);
-  emitEntry(entry);
+  emitEntry(entry, true);
 }
 
 function scheduleStreamEmit(entry: ChatStreamEntry): void {
   if (entries.get(entry.chatId) !== entry) return;
   if (typeof requestAnimationFrame !== 'function') {
-    emitEntry(entry);
+    emitEntry(entry, true);
     return;
   }
   pendingEmitDirty.add(entry);
   if (pendingEmitRaf.has(entry)) return;
   const elapsed = streamNow() - (lastEmitAt.get(entry) ?? -Infinity);
   if (elapsed > FRAME_BUDGET_MS) {
-    emitEntry(entry);
+    emitEntry(entry, true);
     return;
   }
   const rafId = requestAnimationFrame(() => {
     pendingEmitRaf.delete(entry);
     if (!pendingEmitDirty.delete(entry)) return;
-    emitEntry(entry);
+    emitEntry(entry, true);
   });
   pendingEmitRaf.set(entry, rafId);
 }
 
-function emitEntry(entry: ChatStreamEntry): void {
+function emitEntry(entry: ChatStreamEntry, recordFrame = false): void {
   cancelPendingEmit(entry);
   if (entries.get(entry.chatId) !== entry) return;
-  lastEmitAt.set(entry, streamNow());
+  if (recordFrame) lastEmitAt.set(entry, streamNow());
   snapshots.set(entry.chatId, {
     messages: entry.messages,
     streaming: entry.streaming,
@@ -698,6 +698,7 @@ export async function startChatStream(opts: {
     });
   }
   markChatStreaming(chatId, true);
+  lastEmitAt.delete(entry);
   emitEntry(entry);
   let cancelledBeforeAccept = false;
   let resolveAttempt: ((outcome: 'accepted' | 'not_accepted') => void) | null = null;
@@ -1217,6 +1218,7 @@ export async function startTaskTurn(opts: {
   }
   const isCurrentRun = (): boolean => entries.get(chatId) === entry && entry.runToken === runToken;
   markChatStreaming(chatId, true);
+  lastEmitAt.delete(entry);
   emitEntry(entry);
   const sentAt = Date.now();
   await opts.upsertChat(projectId, chatId, (meta) => meta
