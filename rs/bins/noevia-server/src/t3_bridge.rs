@@ -2635,6 +2635,17 @@ pub async fn serve_frame_host(app: &Arc<App>, req: Request<Body>) -> Response<Bo
             "bad_origin",
         );
     }
+    if !is_ws
+        && !matches!(*req.method(), Method::GET | Method::HEAD)
+        && (!header_origin_equals(req.headers(), frame_origin, true)
+            || !sec_fetch_site_same_origin_or_absent(req.headers()))
+    {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "Cross-origin state-changing request refused.",
+            "bad_origin",
+        );
+    }
     let token = match single_cookie_value(req.headers(), FRAME_COOKIE) {
         Ok(Some(t)) if decode_canonical_b64url_32(&t).is_some() => t,
         _ => return unauthorized_clear_frame_cookie(),
@@ -5701,6 +5712,341 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some(reply::CSP)
         );
+    }
+
+    #[tokio::test]
+    async fn option_c_frame_mutating_origin_and_sec_fetch_site_csrf() {
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+        const FRAME_HOST: &str = "next.example.test";
+        const TASK_PATH: &str = "/t3/api/noevia/duet/tasks";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hit_c = Arc::clone(&hit_count);
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = Vec::with_capacity(4096);
+                let mut tmp = [0u8; 2048];
+                let mut header_end = None;
+                while header_end.is_none() && buf.len() < 16_384 {
+                    let Ok(n) = sock.read(&mut tmp).await else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    header_end = buf.windows(4).position(|w| w == b"\r\n\r\n");
+                }
+                let Some(end) = header_end else { continue };
+                let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+                if head.starts_with("GET /api/health HTTP/1.1\r\n") {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await;
+                    continue;
+                }
+                let content_len = head
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.trim()
+                            .eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                let already = buf.len().saturating_sub(end + 4);
+                let mut rem = content_len.saturating_sub(already);
+                while rem > 0 {
+                    let to_read = rem.min(tmp.len());
+                    let Ok(n) = sock.read(&mut tmp[..to_read]).await else { break };
+                    if n == 0 {
+                        break;
+                    }
+                    rem -= n;
+                }
+                hit_c.fetch_add(1, Ordering::SeqCst);
+                if head.starts_with("HEAD ") {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}")
+                        .await;
+                }
+            }
+        });
+
+        let fx = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+                (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+            ],
+        );
+
+        // Mint and exchange a valid __Host-noevia_t3_frame cookie.
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(HANDOVER_PATH)
+                .header(header::HOST, "noevia.example.test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(
+                    header::COOKIE,
+                    format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"),
+                )
+                .body(Body::from(r#"{"targetPath":"/t3/"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "mint body={body}");
+        let ticket = serde_json::from_str::<serde_json::Value>(&body).unwrap()["handoverUrl"]
+            .as_str()
+            .unwrap()
+            .strip_prefix(&format!("{FRAME_ORIGIN}{FRAME_HANDOVER_PATH}#"))
+            .unwrap()
+            .to_owned();
+        let (st, ex_hdrs, ex_body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(FRAME_HANDOVER_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ORIGIN, FRAME_ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(FRAME_HANDOVER_HEADER, "1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "ticket": ticket }).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "exchange body={ex_body}");
+        let frame_cookie_val = ex_hdrs
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix(&format!("{FRAME_COOKIE}="))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let cookie_hdr = format!("{FRAME_COOKIE}={frame_cookie_val}");
+
+        // 1. Same-origin POST/PUT/PATCH/DELETE with Origin + Sec-Fetch-Site: same-origin proxy 200.
+        let mut expected_hits = 0usize;
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            let (st, _, resp_body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(method.clone())
+                    .uri(TASK_PATH)
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::COOKIE, cookie_hdr.as_str())
+                    .header(header::ORIGIN, FRAME_ORIGIN)
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await;
+            expected_hits += 1;
+            assert_eq!(st, StatusCode::OK, "{method} same-origin body={resp_body}");
+            assert_eq!(resp_body, "{\"ok\":true}");
+            assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+        }
+
+        // Absent Sec-Fetch-Site with valid exact Origin still succeeds.
+        let (st, _, resp_body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(TASK_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, cookie_hdr.as_str())
+                .header(header::ORIGIN, FRAME_ORIGIN)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await;
+        expected_hits += 1;
+        assert_eq!(st, StatusCode::OK, "absent sec-fetch-site body={resp_body}");
+        assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+
+        // 2. Missing Origin on mutating methods fails closed 403 bad_origin without hitting upstream.
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            for sfs in [Some("same-origin"), None] {
+                let mut builder = Request::builder()
+                    .method(method.clone())
+                    .uri(TASK_PATH)
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::COOKIE, cookie_hdr.as_str())
+                    .header(header::CONTENT_TYPE, "application/json");
+                if let Some(val) = sfs {
+                    builder = builder.header("sec-fetch-site", val);
+                }
+                let (st, _, resp_body) = send_oneshot(
+                    &fx.app,
+                    builder.body(Body::from("{}")).unwrap(),
+                )
+                .await;
+                assert_eq!(st, StatusCode::FORBIDDEN, "{method} missing origin sfs={sfs:?} body={resp_body}");
+                let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
+                assert_eq!(v["code"], "bad_origin", "{method} missing origin body={resp_body}");
+                assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+            }
+        }
+
+        // 3. Wrong/malformed/duplicate Origin on POST (and parent origin on PUT) fails closed 403 bad_origin.
+        for bad_origin in [
+            "https://noevia.example.test",
+            "https://evil.example",
+            "null",
+            "",
+        ] {
+            let (st, _, resp_body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(TASK_PATH)
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::COOKIE, cookie_hdr.as_str())
+                    .header(header::ORIGIN, bad_origin)
+                    .header("sec-fetch-site", "same-origin")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "bad_origin={bad_origin:?} body={resp_body}");
+            let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
+            assert_eq!(v["code"], "bad_origin");
+            assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+        }
+
+        let (st, _, resp_body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::PUT)
+                .uri(TASK_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, cookie_hdr.as_str())
+                .header(header::ORIGIN, "https://noevia.example.test")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "PUT parent origin body={resp_body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&resp_body).unwrap()["code"], "bad_origin");
+        assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+
+        // Duplicate Origin headers fail closed 403 bad_origin.
+        for second_origin in [FRAME_ORIGIN, "https://evil.example"] {
+            let mut req = Request::builder()
+                .method(Method::POST)
+                .uri(TASK_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, cookie_hdr.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap();
+            req.headers_mut().append(header::ORIGIN, HeaderValue::from_static(FRAME_ORIGIN));
+            req.headers_mut().append(header::ORIGIN, HeaderValue::from_static(second_origin));
+            let (st, _, resp_body) = send_oneshot(&fx.app, req).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "dup origin second={second_origin} body={resp_body}");
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&resp_body).unwrap()["code"], "bad_origin");
+            assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+        }
+
+        // 4. Non-same-origin Sec-Fetch-Site fails closed 403 bad_origin even with valid Origin + cookie.
+        for bad_sfs in ["same-site", "cross-site", "none"] {
+            let (st, _, resp_body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(TASK_PATH)
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::COOKIE, cookie_hdr.as_str())
+                    .header(header::ORIGIN, FRAME_ORIGIN)
+                    .header("sec-fetch-site", bad_sfs)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "POST bad sfs={bad_sfs} body={resp_body}");
+            let v: serde_json::Value = serde_json::from_str(&resp_body).unwrap();
+            assert_eq!(v["code"], "bad_origin");
+            assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+        }
+
+        let (st, _, resp_body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::DELETE)
+                .uri(TASK_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, cookie_hdr.as_str())
+                .header(header::ORIGIN, FRAME_ORIGIN)
+                .header("sec-fetch-site", "same-site")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "DELETE same-site body={resp_body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&resp_body).unwrap()["code"], "bad_origin");
+        assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+
+        // Duplicate Sec-Fetch-Site headers fail closed 403 bad_origin.
+        let mut dup_sfs = Request::builder()
+            .method(Method::POST)
+            .uri(TASK_PATH)
+            .header(header::HOST, FRAME_HOST)
+            .header(header::COOKIE, cookie_hdr.as_str())
+            .header(header::ORIGIN, FRAME_ORIGIN)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        dup_sfs.headers_mut().append("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        dup_sfs.headers_mut().append("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        let (st, _, resp_body) = send_oneshot(&fx.app, dup_sfs).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "dup sec-fetch-site body={resp_body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&resp_body).unwrap()["code"], "bad_origin");
+        assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+
+        // 5. GET/HEAD /t3/ with Sec-Fetch-Site: same-site (parent /next iframe navigation) still succeed 200.
+        for method in [Method::GET, Method::HEAD] {
+            let (st, _, resp_body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(method.clone())
+                    .uri("/t3/")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::COOKIE, cookie_hdr.as_str())
+                    .header("sec-fetch-site", "same-site")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            expected_hits += 1;
+            assert_eq!(st, StatusCode::OK, "{method} /t3/ same-site body={resp_body}");
+            assert_eq!(hit_count.load(Ordering::SeqCst), expected_hits);
+        }
+
+        srv.abort();
     }
 
     #[tokio::test]
