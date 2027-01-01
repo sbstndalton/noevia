@@ -94,13 +94,14 @@ async function unlockWithPasskey(ctx, page, base) {
       signCount: 0,
     },
   });
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(700);
-  const lock = page.locator('[data-novie-unlock]');
-  if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
-    await lock.last().click({ timeout: 5000 }).catch(() => {});
+  await page.goto(`${base}/ui-next.html#/agents`, { waitUntil: 'domcontentloaded' });
+  const unlock = page.locator('[data-novie-unlock]');
+  const box = page.locator('[data-novie-box], [data-novie-tab="open"]');
+  await unlock.or(box).first().waitFor({ timeout: 20000 });
+  if (await unlock.count()) {
+    await unlock.first().click({ timeout: 5000 }).catch(() => {});
   }
-  await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 12000 });
+  await box.first().waitFor({ timeout: 20000 });
   await page.waitForTimeout(500);
 }
 
@@ -116,9 +117,11 @@ async function main() {
 
     // ── Desktop 1440×900 ──────────────────────────────────────────────────────
     const dCtx = await browser.newContext({ viewport: { width: 1440, height: 900 }, ignoreHTTPSErrors: true });
+    if (!(await dCtx.request.post(`${stub.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) {
+      throw new Error('desktop login failed');
+    }
     const dPage = await dCtx.newPage();
-    await dPage.goto(`${stub.base}/#/agents`, { waitUntil: 'domcontentloaded' });
-    await dPage.waitForTimeout(800);
+    dPage.on('pageerror', (err) => console.log('PAGEERROR(desktop):', String(err)));
     await unlockWithPasskey(dCtx, dPage, stub.base);
 
     // UI-B13 (desktop sidebar dot)
@@ -134,7 +137,7 @@ async function main() {
     await dPage.screenshot({ path: path.join(OUT, 'desktop-novie-sidebar-dot.png') });
 
     // UI-B10 (desktop NovieComputer h1 + zero overlap above HerFoot)
-    await dPage.goto(`${stub.base}/#/workspace/novie-computer`, { waitUntil: 'domcontentloaded' });
+    await dPage.evaluate(() => { window.location.hash = '#/workspace/novie-computer'; });
     await dPage.waitForSelector('.her-screen', { timeout: 12000 });
     await dPage.waitForTimeout(1500);
     const comp = await dPage.evaluate(() => {
@@ -176,7 +179,7 @@ async function main() {
     await dPage.screenshot({ path: path.join(OUT, 'desktop-novie-computer.png') });
 
     // UI-B08 (desktop Settings home + Coding agents unclipped + sub-routes distinct)
-    await dPage.goto(`${stub.base}/#/settings`, { waitUntil: 'domcontentloaded' });
+    await dPage.evaluate(() => { window.location.hash = '#/settings'; });
     await dPage.waitForSelector('[data-settings-modal] [data-providers-models]', { timeout: 12000 });
     await dPage.waitForTimeout(900);
     const provInfo = await dPage.evaluate(() => {
@@ -233,10 +236,12 @@ async function main() {
     await dCtx.close();
 
     // ── Phone 390×844 ─────────────────────────────────────────────────────────
-    const pCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, ignoreHTTPSErrors: true });
+    const pCtx = await browser.newContext({ viewport: { width: 390, height: 844 }, ignoreHTTPSErrors: true, isMobile: true, hasTouch: true });
+    if (!(await pCtx.request.post(`${stub.base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } })).ok()) {
+      throw new Error('phone login failed');
+    }
     const pPage = await pCtx.newPage();
-    await pPage.goto(`${stub.base}/#/agents`, { waitUntil: 'domcontentloaded' });
-    await pPage.waitForTimeout(800);
+    pPage.on('pageerror', (err) => console.log('PAGEERROR(phone):', String(err)));
     await unlockWithPasskey(pCtx, pPage, stub.base);
     const menuBtn = pPage.locator('[data-menu-button], header button[aria-label*="menu" i], header button[aria-label*="Menu" i]').first();
     await menuBtn.click({ timeout: 8000 });
