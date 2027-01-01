@@ -1063,6 +1063,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
+            "bins/noevia-server/src/t3_bridge.rs",
+            (
+                &["UnixStream::connect"][..],
+                "Local Unix-domain socket upstream for the network-isolated T3 bridge sidecar (NOEVIA_T3_UPSTREAM_UNIX or unix:// in NOEVIA_T3_UPSTREAM_ORIGIN); strictly validated absolute non-symlink socket path <=104 bytes with Diary/Novie/OpenCloud rejection before connect; all TCP upstreams still go through egress::tcp_connect_checked",
+            ),
+        ),
+        (
             "bins/noevia-server/src/novie_tab/door.rs",
             (
                 &["Command::new"][..],

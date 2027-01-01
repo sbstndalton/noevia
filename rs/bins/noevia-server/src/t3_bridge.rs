@@ -4,7 +4,9 @@
 //! Off by default (`NOEVIA_T3_UNIFIED_BRIDGE` unset, empty, or `0`). When enabled:
 //! - Serves `GET /api/t3/status` with authenticated person browser session.
 //! - Reverse-proxies `/t3/*` (HTTP + optional canonicalized static assets) and `GET /t3/ws`
-//!   (WebSocket upgrade) to a strictly loopback-only upstream (`127.0.0.1:<port>` or `[::1]:<port>`).
+//!   (WebSocket upgrade) to a strictly loopback-only TCP upstream (`127.0.0.1:<port>` or
+//!   `[::1]:<port>`) or, on Unix, a strictly validated local Unix-domain socket upstream
+//!   (`NOEVIA_T3_UPSTREAM_UNIX=/path/to.sock` or `NOEVIA_T3_UPSTREAM_ORIGIN=unix:///path/to.sock`).
 //! - Reuses `fork_door`'s Ed25519 signing (`sign_door_assertion`), header allowlists,
 //!   `ws_guard::WsFrameGuard`, and immediate sign-out stream-cut mechanics.
 //! - Strips client `x-noevia-door-*` / `authorization` / `cookie` headers and injects a fresh
@@ -36,9 +38,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::AbortHandle;
 use tokio::time::timeout;
@@ -46,6 +50,7 @@ use zeroize::Zeroizing;
 
 pub const ENABLE_ENV: &str = "NOEVIA_T3_UNIFIED_BRIDGE";
 pub const UPSTREAM_ORIGIN_ENV: &str = "NOEVIA_T3_UPSTREAM_ORIGIN";
+pub const UPSTREAM_UNIX_ENV: &str = "NOEVIA_T3_UPSTREAM_UNIX";
 pub const SIGNING_KEY_FILE_ENV: &str = "NOEVIA_T3_SIGNING_KEY_FILE";
 pub const AUD_ENV: &str = "NOEVIA_T3_AUD";
 pub const ASSETS_DIR_ENV: &str = "NOEVIA_T3_ASSETS_DIR";
@@ -63,6 +68,20 @@ pub const ASSERTION_HEADER: &str = "x-noevia-door-assertion";
 
 const HEALTH_PROBE_PATH: &str = "/api/health";
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+const MAX_UNIX_SOCKET_PATH_LEN: usize = 104;
+const UNIX_UPSTREAM_HOST: &str = "127.0.0.1";
+const FORBIDDEN_UNIX_PATH_NEEDLES: &[&str] = &[
+    "/var/lib/noevia-diary",
+    "noevia-diary",
+    "/var/lib/diaryro",
+    "diaryro",
+    "cowork/state/diary",
+    "notes to check",
+    "novie-home",
+    "opencloud-drive",
+    "opencloud",
+    "novie",
+];
 const REVOKED_TTL_MS: i64 = 60_000;
 const MAX_REVOKED_ENTRIES: usize = 256;
 const HTTP_MAX_OPEN: usize = 32;
@@ -108,10 +127,17 @@ const DIARY_HEADER_NAMES: &[&str] = &[
     "location",
 ];
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpstreamTarget {
+    Tcp(SocketAddr),
+    #[cfg(unix)]
+    Unix(PathBuf),
+}
+
 #[derive(Clone)]
 pub struct Settings {
     pub upstream_origin: String,
-    pub upstream_addr: SocketAddr,
+    pub upstream_target: UpstreamTarget,
     pub upstream_host: String,
     pub signing_key: Arc<SigningKey>,
     pub aud: String,
@@ -157,6 +183,144 @@ pub fn parse_loopback_upstream_origin(raw: &str) -> Result<(String, SocketAddr, 
     };
     let origin = format!("http://{host}");
     Ok((origin, addr, host))
+}
+
+fn path_targets_forbidden_area(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    if matches_diary_forms(&lower) {
+        return true;
+    }
+    FORBIDDEN_UNIX_PATH_NEEDLES
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// Strictly validates a Unix-domain socket upstream path:
+/// - Absolute path starting with `/`
+/// - Length `2..=104` bytes (fits inside `sun_path` with NUL terminator)
+/// - No NUL, control, whitespace, `%` percent-encoding, `\`, `?`, or `#`
+/// - No empty (`//` or trailing `/`), `.`, or `..` segments
+/// - No Diary, Novie, or OpenCloud-Drive needles in raw, lowercased, or canonicalized parent paths
+/// - Rejects symlinks at the socket leaf and symlinks resolving into forbidden areas
+#[cfg(unix)]
+pub fn parse_unix_upstream_path(raw: &str) -> Result<PathBuf, String> {
+    if !raw.starts_with('/') {
+        return Err(format!(
+            "{UPSTREAM_UNIX_ENV}: must be an absolute path starting with /"
+        ));
+    }
+    if !(2..=MAX_UNIX_SOCKET_PATH_LEN).contains(&raw.len()) {
+        return Err(format!(
+            "{UPSTREAM_UNIX_ENV}: path length must be 2..={MAX_UNIX_SOCKET_PATH_LEN} bytes"
+        ));
+    }
+    if raw
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7f || b == b'\\' || b == b'%' || b == b'?' || b == b'#')
+        || raw.chars().any(char::is_whitespace)
+    {
+        return Err(format!(
+            "{UPSTREAM_UNIX_ENV}: contains forbidden characters"
+        ));
+    }
+    if raw
+        .split('/')
+        .skip(1)
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!(
+            "{UPSTREAM_UNIX_ENV}: must not contain empty, '.', or '..' path segments"
+        ));
+    }
+    let path = PathBuf::from(raw);
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err(format!(
+            "{UPSTREAM_UNIX_ENV}: must not contain '.' or '..' path components"
+        ));
+    }
+    if path_targets_forbidden_area(raw) {
+        return Err(format!(
+            "{UPSTREAM_UNIX_ENV}: path targets a forbidden area"
+        ));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "{UPSTREAM_UNIX_ENV}: symlink socket paths are forbidden"
+            ));
+        }
+    }
+    let mut ancestor = path.parent();
+    while let Some(dir) = ancestor {
+        if let Ok(meta) = std::fs::symlink_metadata(dir) {
+            match std::fs::canonicalize(dir) {
+                Ok(canon) => {
+                    if path_targets_forbidden_area(&canon.to_string_lossy()) {
+                        return Err(format!(
+                            "{UPSTREAM_UNIX_ENV}: parent resolves into a forbidden area"
+                        ));
+                    }
+                }
+                Err(_) if meta.file_type().is_symlink() => {
+                    return Err(format!(
+                        "{UPSTREAM_UNIX_ENV}: dangling symlink in parent path"
+                    ));
+                }
+                Err(_) => {}
+            }
+            break;
+        }
+        ancestor = dir.parent();
+    }
+    Ok(path)
+}
+
+/// Parses either a loopback TCP origin (`NOEVIA_T3_UPSTREAM_ORIGIN=http://127.0.0.1:<port>`) or
+/// a validated Unix-domain socket path (`NOEVIA_T3_UPSTREAM_UNIX=/...` or
+/// `NOEVIA_T3_UPSTREAM_ORIGIN=unix:///...`). Fails closed if both env vars are non-empty.
+pub fn parse_upstream_target(
+    raw_origin: &str,
+    raw_unix: &str,
+) -> Result<(String, UpstreamTarget, String), String> {
+    if !raw_origin.is_empty() && !raw_unix.is_empty() {
+        return Err(format!(
+            "{UPSTREAM_ORIGIN_ENV} and {UPSTREAM_UNIX_ENV} are mutually exclusive"
+        ));
+    }
+    if !raw_unix.is_empty() {
+        #[cfg(unix)]
+        {
+            let path = parse_unix_upstream_path(raw_unix)?;
+            let origin = format!("unix://{}", path.display());
+            return Ok((origin, UpstreamTarget::Unix(path), UNIX_UPSTREAM_HOST.to_owned()));
+        }
+        #[cfg(not(unix))]
+        {
+            return Err(format!(
+                "{UPSTREAM_UNIX_ENV}: Unix-domain socket upstream is only supported on Unix"
+            ));
+        }
+    }
+    if let Some(sock_path) = raw_origin.strip_prefix("unix://") {
+        #[cfg(unix)]
+        {
+            let path = parse_unix_upstream_path(sock_path)?;
+            let origin = format!("unix://{}", path.display());
+            return Ok((origin, UpstreamTarget::Unix(path), UNIX_UPSTREAM_HOST.to_owned()));
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = sock_path;
+            return Err(format!(
+                "{UPSTREAM_ORIGIN_ENV}: unix:// upstream is only supported on Unix"
+            ));
+        }
+    }
+    let (origin, addr, host) = parse_loopback_upstream_origin(raw_origin)?;
+    Ok((origin, UpstreamTarget::Tcp(addr), host))
 }
 
 fn read_signing_key_file(raw_path: &str) -> Result<Arc<SigningKey>, String> {
@@ -283,8 +447,8 @@ impl Settings {
                 crate::fork_door::ENABLE_ENV
             ));
         }
-        let (upstream_origin, upstream_addr, upstream_host) =
-            parse_loopback_upstream_origin(&val(UPSTREAM_ORIGIN_ENV))?;
+        let (upstream_origin, upstream_target, upstream_host) =
+            parse_upstream_target(&val(UPSTREAM_ORIGIN_ENV), &val(UPSTREAM_UNIX_ENV))?;
         let signing_key = read_signing_key_file(&val(SIGNING_KEY_FILE_ENV))?;
         let aud = {
             let a = val(AUD_ENV);
@@ -309,7 +473,7 @@ impl Settings {
         let modes = parse_modes(&raw_modes)?;
         Ok(Some(Self {
             upstream_origin,
-            upstream_addr,
+            upstream_target,
             upstream_host,
             signing_key,
             aud,
@@ -925,6 +1089,42 @@ pub fn strip_and_validate_t3_path(uri: &Uri) -> Result<(String, Option<String>),
     if raw_path.split('/').any(|seg| seg == "." || seg == "..") {
         return Err(Box::new(bad_path_response()));
     }
+    // Reject percent-encoded unreserved ASCII characters in paths (e.g. `/%61pi/...`, `/%77s`)
+    // and any percent-encoding that decodes to control chars, slashes, backslashes, `%`, or dot segments.
+    if raw_path.contains('%') {
+        let Some(decoded_path) = decode_percent_once_strict(raw_path) else {
+            return Err(Box::new(bad_path_response()));
+        };
+        if decoded_path
+            .bytes()
+            .any(|b| b < 0x20 || b == 0x7f || b == b'\\' || b == b'%')
+            || decoded_path.contains("//")
+            || decoded_path.split('/').any(|seg| seg == "." || seg == "..")
+        {
+            return Err(Box::new(bad_path_response()));
+        }
+        let pb = raw_path.as_bytes();
+        let mut idx = 0usize;
+        while idx < pb.len() {
+            if pb.get(idx) == Some(&b'%') {
+                let (Some(&h1), Some(&h2)) = (pb.get(idx + 1), pb.get(idx + 2)) else {
+                    return Err(Box::new(bad_path_response()));
+                };
+                let (Some(n1), Some(n2)) = (decode_hex_digit(h1), decode_hex_digit(h2)) else {
+                    return Err(Box::new(bad_path_response()));
+                };
+                let byte = (n1 << 4) | n2;
+                if byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/' | b'\\' | b'%')
+                {
+                    return Err(Box::new(bad_path_response()));
+                }
+                idx += 3;
+                continue;
+            }
+            idx += 1;
+        }
+    }
     let stripped = if raw_path == BASE_PATH || raw_path == PREFIX {
         "/".to_owned()
     } else if let Some(rest) = raw_path.strip_prefix(BASE_PATH) {
@@ -1084,9 +1284,131 @@ fn sanitize_bridge_response_headers(
     Ok(())
 }
 
-async fn probe_upstream_ready(addr: SocketAddr, host: &str) -> bool {
+enum UpstreamStream {
+    Tcp(tokio::net::TcpStream),
+    #[cfg(unix)]
+    Unix(tokio::net::UnixStream),
+}
+
+impl AsyncRead for UpstreamStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            #[cfg(unix)]
+            Self::Unix(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for UpstreamStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            #[cfg(unix)]
+            Self::Unix(s) => Pin::new(s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_flush(cx),
+            #[cfg(unix)]
+            Self::Unix(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            #[cfg(unix)]
+            Self::Unix(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Tcp(s) => Pin::new(s).poll_write_vectored(cx, bufs),
+            #[cfg(unix)]
+            Self::Unix(s) => Pin::new(s).poll_write_vectored(cx, bufs),
+        }
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        match self {
+            Self::Tcp(s) => s.is_write_vectored(),
+            #[cfg(unix)]
+            Self::Unix(s) => s.is_write_vectored(),
+        }
+    }
+}
+
+#[cfg(unix)]
+async fn verify_unix_socket_nofollow(path: &Path) -> std::io::Result<()> {
+    let p = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use std::os::unix::fs::FileTypeExt;
+        let meta = std::fs::symlink_metadata(&p).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "unix upstream unavailable")
+        })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "unix upstream must be a non-symlink socket",
+            ));
+        }
+        if let Some(parent) = p.parent() {
+            let canon_parent = std::fs::canonicalize(parent).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "unix upstream parent invalid",
+                )
+            })?;
+            if path_targets_forbidden_area(&canon_parent.to_string_lossy()) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "unix upstream resolves into forbidden area",
+                ));
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|_| std::io::Error::other("unix upstream check failed"))?
+}
+
+#[cfg(unix)]
+async fn unix_connect_checked(path: &Path) -> std::io::Result<tokio::net::UnixStream> {
+    verify_unix_socket_nofollow(path).await?;
+    tokio::net::UnixStream::connect(path).await
+}
+
+async fn connect_upstream(target: &UpstreamTarget) -> std::io::Result<UpstreamStream> {
+    match target {
+        UpstreamTarget::Tcp(addr) => egress::tcp_connect_checked(*addr)
+            .await
+            .map(UpstreamStream::Tcp),
+        #[cfg(unix)]
+        UpstreamTarget::Unix(path) => unix_connect_checked(path)
+            .await
+            .map(UpstreamStream::Unix),
+    }
+}
+
+async fn probe_upstream_ready(target: &UpstreamTarget, host: &str) -> bool {
     let run = async {
-        let stream = egress::tcp_connect_checked(addr).await.ok()?;
+        let stream = connect_upstream(target).await.ok()?;
         let (mut sender, conn) = egress::http1_handshake_io(hyper_util::rt::TokioIo::new(stream))
             .await
             .ok()?;
@@ -1158,7 +1480,7 @@ pub async fn serve_status(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
         apply_plain_security_headers(res.headers_mut());
         return res;
     };
-    let ready = probe_upstream_ready(settings.upstream_addr, &settings.upstream_host).await;
+    let ready = probe_upstream_ready(&settings.upstream_target, &settings.upstream_host).await;
     let mut res = reply::json(
         StatusCode::OK,
         &json!({
@@ -1479,7 +1801,7 @@ async fn serve_http_proxy(
     };
     parts.uri = pq;
     parts.headers = out_headers;
-    let stream = match timeout(CONNECT_TIMEOUT, egress::tcp_connect_checked(settings.upstream_addr)).await {
+    let stream = match timeout(CONNECT_TIMEOUT, connect_upstream(&settings.upstream_target)).await {
         Ok(Ok(s)) => s,
         _ => return error_json(StatusCode::BAD_GATEWAY, "T3 backend unavailable.", "upstream_unavailable"),
     };
@@ -1582,7 +1904,7 @@ async fn serve_ws(
         Err(_) => return error_json(StatusCode::INTERNAL_SERVER_ERROR, "Bridge signing failed.", "signing_error"),
     };
     let on_upgrade = hyper::upgrade::on(&mut req);
-    let stream = match timeout(CONNECT_TIMEOUT, egress::tcp_connect_checked(settings.upstream_addr)).await {
+    let stream = match timeout(CONNECT_TIMEOUT, connect_upstream(&settings.upstream_target)).await {
         Ok(Ok(s)) => s,
         _ => return error_json(StatusCode::BAD_GATEWAY, "T3 backend unavailable.", "upstream_unavailable"),
     };
@@ -1894,10 +2216,12 @@ mod tests {
         if enabled {
             let key_file = write_key_file(dir.path());
             env.insert(ENABLE_ENV.into(), "1".into());
-            env.insert(
-                UPSTREAM_ORIGIN_ENV.into(),
-                upstream_origin.unwrap_or("http://127.0.0.1:3773").to_owned(),
-            );
+            if !extra_env.iter().any(|(k, _)| *k == UPSTREAM_UNIX_ENV) {
+                env.insert(
+                    UPSTREAM_ORIGIN_ENV.into(),
+                    upstream_origin.unwrap_or("http://127.0.0.1:3773").to_owned(),
+                );
+            }
             env.insert(SIGNING_KEY_FILE_ENV.into(), key_file);
             if let Some(ad) = assets_dir {
                 env.insert(ASSETS_DIR_ENV.into(), ad.display().to_string());
@@ -2931,5 +3255,499 @@ mod tests {
             assert_eq!(v["authMode"], "noevia-session");
             assert_eq!(v["modes"], expected, "raw_modes={raw_modes}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_upstream_config_and_path_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = write_key_file(dir.path());
+
+        // 1. Valid NOEVIA_T3_UPSTREAM_UNIX
+        let unix_env: HashMap<&str, String> = HashMap::from([
+            (ENABLE_ENV, "1".into()),
+            (UPSTREAM_UNIX_ENV, "/run/t3-bridge/t3.sock".into()),
+            (SIGNING_KEY_FILE_ENV, key_file.clone()),
+        ]);
+        let parsed = Settings::read(&|k| unix_env.get(k).cloned()).unwrap().unwrap();
+        assert_eq!(
+            parsed.upstream_target,
+            UpstreamTarget::Unix(PathBuf::from("/run/t3-bridge/t3.sock"))
+        );
+        assert_eq!(parsed.upstream_origin, "unix:///run/t3-bridge/t3.sock");
+        assert_eq!(parsed.upstream_host, "127.0.0.1");
+
+        // 2. Valid unix:// scheme in NOEVIA_T3_UPSTREAM_ORIGIN
+        let scheme_env: HashMap<&str, String> = HashMap::from([
+            (ENABLE_ENV, "1".into()),
+            (UPSTREAM_ORIGIN_ENV, "unix:///run/t3-bridge/t3.sock".into()),
+            (SIGNING_KEY_FILE_ENV, key_file.clone()),
+        ]);
+        let parsed_scheme = Settings::read(&|k| scheme_env.get(k).cloned()).unwrap().unwrap();
+        assert_eq!(parsed_scheme.upstream_target, parsed.upstream_target);
+        assert_eq!(parsed_scheme.upstream_origin, parsed.upstream_origin);
+        assert_eq!(parsed_scheme.upstream_host, "127.0.0.1");
+
+        // 3. Exact 104-byte path accepted; 105-byte path rejected.
+        let exact_104 = format!("/{}", "a".repeat(103));
+        assert_eq!(exact_104.len(), 104);
+        assert!(parse_unix_upstream_path(&exact_104).is_ok());
+        let too_long_105 = format!("/{}", "a".repeat(104));
+        assert_eq!(too_long_105.len(), 105);
+        assert!(parse_unix_upstream_path(&too_long_105).is_err());
+
+        // 4. Mutual exclusion when both TCP origin and NOEVIA_T3_UPSTREAM_UNIX are set.
+        let both_tcp_unix: HashMap<&str, String> = HashMap::from([
+            (ENABLE_ENV, "1".into()),
+            (UPSTREAM_ORIGIN_ENV, "http://127.0.0.1:3773".into()),
+            (UPSTREAM_UNIX_ENV, "/run/t3-bridge/t3.sock".into()),
+            (SIGNING_KEY_FILE_ENV, key_file.clone()),
+        ]);
+        let err = Settings::read(&|k| both_tcp_unix.get(k).cloned()).unwrap_err();
+        assert!(
+            err.contains(UPSTREAM_ORIGIN_ENV) && err.contains(UPSTREAM_UNIX_ENV),
+            "err={err}"
+        );
+
+        let both_unix: HashMap<&str, String> = HashMap::from([
+            (ENABLE_ENV, "1".into()),
+            (UPSTREAM_ORIGIN_ENV, "unix:///run/a.sock".into()),
+            (UPSTREAM_UNIX_ENV, "/run/b.sock".into()),
+            (SIGNING_KEY_FILE_ENV, key_file.clone()),
+        ]);
+        assert!(Settings::read(&|k| both_unix.get(k).cloned()).is_err());
+
+        // 5. Reject malformed, relative, traversal, encoded, and Diary/Novie/OpenCloud paths.
+        for bad in [
+            "",
+            "/",
+            "run/t3.sock",
+            "/run/t3.sock/",
+            "/run//t3.sock",
+            "/run/./t3.sock",
+            "/run/../tmp/t3.sock",
+            "/run/%2f/t3.sock",
+            "/run/%61/t3.sock",
+            "/run/t3\0.sock",
+            "/run/t3\n.sock",
+            "/run/t3 sock",
+            "/run/t3.sock ",
+            "/run/t3\\sock",
+            "/run/t3.sock?x=1",
+            "/run/t3.sock#frag",
+            "/var/lib/noevia-diary/t3.sock",
+            "/var/lib/diaryro/t3.sock",
+            "/tmp/diary/t3.sock",
+            "/tmp/DIARY/t3.sock",
+            "/tmp/journal/t3.sock",
+            "/tmp/novie/t3.sock",
+            "/tmp/novie-home/t3.sock",
+            "/tmp/OpenCloud-Drive/t3.sock",
+            "/tmp/opencloud/t3.sock",
+        ] {
+            assert!(
+                parse_unix_upstream_path(bad).is_err(),
+                "expected rejection for unix path {bad:?}"
+            );
+            let env: HashMap<&str, String> = HashMap::from([
+                (ENABLE_ENV, "1".into()),
+                (UPSTREAM_UNIX_ENV, bad.to_owned()),
+                (SIGNING_KEY_FILE_ENV, key_file.clone()),
+            ]);
+            if !bad.is_empty() {
+                assert!(
+                    Settings::read(&|k| env.get(k).cloned()).is_err(),
+                    "expected Settings::read rejection for {bad:?}"
+                );
+            }
+        }
+        for bad_origin in [
+            "unix://run/t3.sock",
+            "unix://localhost/run/t3.sock",
+            "unix:////run/t3.sock",
+            "unix:///tmp/diary/t3.sock",
+        ] {
+            let env: HashMap<&str, String> = HashMap::from([
+                (ENABLE_ENV, "1".into()),
+                (UPSTREAM_ORIGIN_ENV, bad_origin.to_owned()),
+                (SIGNING_KEY_FILE_ENV, key_file.clone()),
+            ]);
+            assert!(
+                Settings::read(&|k| env.get(k).cloned()).is_err(),
+                "expected rejection for origin {bad_origin:?}"
+            );
+        }
+
+        // 6. Reject symlink leaf AND symlink parent resolving into a forbidden area.
+        let sock_dir = tempfile::tempdir().unwrap();
+        let real_sock = sock_dir.path().join("real.sock");
+        std::fs::write(&real_sock, b"").unwrap();
+        let leaf_link = sock_dir.path().join("link.sock");
+        std::os::unix::fs::symlink(&real_sock, &leaf_link).unwrap();
+        assert!(
+            parse_unix_upstream_path(&leaf_link.to_string_lossy()).is_err(),
+            "symlink socket leaf must be rejected"
+        );
+
+        let diary_dir = sock_dir.path().join("diary");
+        std::fs::create_dir_all(&diary_dir).unwrap();
+        let parent_link = sock_dir.path().join("innocent-alias");
+        std::os::unix::fs::symlink(&diary_dir, &parent_link).unwrap();
+        let via_parent = parent_link.join("nested").join("t3.sock");
+        assert!(
+            parse_unix_upstream_path(&via_parent.to_string_lossy()).is_err(),
+            "parent symlink resolving into forbidden area must be rejected"
+        );
+
+        // 7. Reject dangling parent symlink.
+        let dangling = sock_dir.path().join("dangling");
+        std::os::unix::fs::symlink(sock_dir.path().join("missing-target"), &dangling).unwrap();
+        assert!(
+            parse_unix_upstream_path(&dangling.join("t3.sock").to_string_lossy()).is_err(),
+            "dangling symlink parent must be rejected"
+        );
+    }
+
+    #[test]
+    fn percent_encoded_route_obfuscation_rejected() {
+        for bad in [
+            "/t3/%61pi/auth/session",
+            "/t3/api/%61uth/session",
+            "/t3/%77s",
+            "/t3/api/%2e%2e/secret",
+            "/t3/api/%2fsecret",
+            "/t3/api/%5csecret",
+            "/t3/api/test%00.js",
+            "/t3/api/%252e%252e",
+            "/t3/api/%ZZ",
+        ] {
+            let uri: Uri = bad.parse().unwrap();
+            assert!(
+                strip_and_validate_t3_path(&uri).is_err(),
+                "expected rejection for encoded uri {bad}"
+            );
+        }
+        // Valid non-unreserved percent encoding (space) stays allowed.
+        let ok_uri: Uri = "/t3/assets/my%20file.js".parse().unwrap();
+        assert_eq!(
+            strip_and_validate_t3_path(&ok_uri).ok(),
+            Some(("/assets/my%20file.js".to_owned(), None))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_socket_end_to_end_status_proxy_walls_and_ws() {
+        let sock_dir = tempfile::tempdir().unwrap();
+        let sock_path = sock_dir.path().join("t3.sock");
+        assert!(
+            sock_path.to_string_lossy().len() <= MAX_UNIX_SOCKET_PATH_LEN,
+            "temp unix socket path exceeds 104 bytes: {}",
+            sock_path.display()
+        );
+        let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
+
+        // Symlink to the live socket and regular file must both fail connect-time verification.
+        let leaf_link = sock_dir.path().join("alias.sock");
+        std::os::unix::fs::symlink(&sock_path, &leaf_link).unwrap();
+        assert!(verify_unix_socket_nofollow(&leaf_link).await.is_err());
+        let regular_file = sock_dir.path().join("not-a-sock");
+        std::fs::write(&regular_file, b"nope").unwrap();
+        assert!(verify_unix_socket_nofollow(&regular_file).await.is_err());
+
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hit_c = Arc::clone(&hit_count);
+        let captured_reqs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let reqs_c = Arc::clone(&captured_reqs);
+
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let hit_inner = Arc::clone(&hit_c);
+                let reqs_inner = Arc::clone(&reqs_c);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let Ok(n) = sock.read(&mut buf).await else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    let req_text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    hit_inner.fetch_add(1, Ordering::SeqCst);
+                    reqs_inner.lock().unwrap().push(req_text.clone());
+
+                    if req_text.starts_with("GET /api/health HTTP/1.1\r\n") {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                            )
+                            .await;
+                        return;
+                    }
+                    if req_text.starts_with("GET /ws HTTP/1.1\r\n") {
+                        let Some(key) = req_text.lines().find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("sec-websocket-key")
+                                .then(|| v.trim().to_owned())
+                        }) else {
+                            return;
+                        };
+                        let accept = screen_view::accept_key(key.as_bytes());
+                        let proto_hdr = req_text
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.eq_ignore_ascii_case("sec-websocket-protocol")
+                                    .then(|| format!("Sec-WebSocket-Protocol: {}\r\n", v.trim()))
+                            })
+                            .unwrap_or_default();
+                        let resp = format!(
+                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n{proto_hdr}\r\n"
+                        );
+                        if sock.write_all(resp.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        let mut frame = vec![0u8; 1024];
+                        if let Ok(rn) = sock.read(&mut frame).await {
+                            if rn >= 6 {
+                                let len = usize::from(frame[1] & 0x7f);
+                                let mask = [frame[2], frame[3], frame[4], frame[5]];
+                                let mut payload = vec![0u8; len];
+                                for i in 0..len {
+                                    payload[i] = frame[6 + i] ^ mask[i % 4];
+                                }
+                                let mut reply = vec![0x81u8, len as u8];
+                                reply.extend_from_slice(&payload);
+                                let _ = sock.write_all(&reply).await;
+                            }
+                        }
+                        let mut sink = [0u8; 64];
+                        while matches!(sock.read(&mut sink).await, Ok(r) if r > 0) {}
+                        return;
+                    }
+                    let reply = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: t3_unix=evil; Path=/\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{\"transport\":\"unix\"}";
+                    let _ = sock.write_all(reply).await;
+                });
+            }
+        });
+
+        let sock_str = sock_path.to_string_lossy().into_owned();
+        let fx = build_fixture_with_extra(true, None, None, &[(UPSTREAM_UNIX_ENV, &sock_str)]);
+
+        // 1. Fail-closed checks BEFORE touching the Unix socket.
+        let (st, _, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/auth/session")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/auth/session")
+                .header(header::AUTHORIZATION, format!("Bearer {DEVICE_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "device body={body}");
+
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/auth/session")
+                .header(header::AUTHORIZATION, format!("Bearer {SERVICE_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "service body={body}");
+
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/diary/entries")
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "diary body={body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"], "diary_forbidden");
+
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/%64iary")
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "encoded diary body={body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"], "diary_forbidden");
+
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/%61pi/auth/session")
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "encoded api body={body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"], "bad_path");
+
+        assert_eq!(
+            hit_count.load(Ordering::SeqCst),
+            0,
+            "Unix socket was touched on refused requests!"
+        );
+
+        // 2. GET /api/t3/status -> enabled: true, ready: true over real Unix socket.
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "status body={body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["enabled"], true);
+        assert_eq!(v["ready"], true);
+        assert_eq!(v["basePath"], "/t3");
+        assert_eq!(v["authMode"], "noevia-session");
+
+        // 3. Authenticated HTTP proxy over Unix socket with Ed25519 assertion & header stripping.
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/auth/session")
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header(header::AUTHORIZATION, "Bearer spoofed")
+                .header("x-noevia-door-assertion", "spoofed.sig")
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "proxy body={body}");
+        assert_eq!(body, "{\"transport\":\"unix\"}");
+        assert!(hdrs.get(header::SET_COOKIE).is_none());
+
+        let expected_sid = URL_SAFE_NO_PAD.encode(sha256_bytes(&format!(
+            "t3:{OWNER_ID}:{}",
+            digest(OWNER_SESSION)
+        )));
+        {
+            let reqs = captured_reqs.lock().unwrap();
+            assert!(reqs[0].to_ascii_lowercase().contains("host: 127.0.0.1\r\n"));
+            let proxy_req = &reqs[1];
+            assert!(proxy_req.starts_with("GET /api/auth/session HTTP/1.1\r\n"));
+            assert!(proxy_req.to_ascii_lowercase().contains("host: 127.0.0.1\r\n"));
+            assert!(!proxy_req.to_ascii_lowercase().contains("spoofed"));
+            assert!(!proxy_req.to_ascii_lowercase().contains("\ncookie:"));
+            let assertion = proxy_req
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case(ASSERTION_HEADER).then(|| v.trim())
+                })
+                .expect("missing assertion on unix HTTP proxy");
+            verify_assertion_header(assertion, DEFAULT_AUD, OWNER_ID, &expected_sid);
+        }
+
+        // 4. WebSocket /t3/ws over real Unix socket + frame echo + instant cut on revocation.
+        let front_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let front_addr = front_listener.local_addr().unwrap();
+        let app_c = Arc::clone(&fx.app);
+        let front_task = tokio::spawn(async move {
+            axum::serve(
+                front_listener,
+                crate::router(app_c).into_make_service_with_connect_info::<serve::Conn>(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let mut client = TcpStream::connect(front_addr).await.unwrap();
+        let ws_req = format!(
+            "GET /t3/ws HTTP/1.1\r\nHost: noevia.example.test\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nCookie: __Host-noevia_session={OWNER_SESSION}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: t3.v1\r\n\r\n",
+            fx.origin
+        );
+        client.write_all(ws_req.as_bytes()).await.unwrap();
+        let mut resp_buf = vec![0u8; 1024];
+        let n = client.read(&mut resp_buf).await.unwrap();
+        let resp_text = String::from_utf8_lossy(&resp_buf[..n]);
+        assert!(resp_text.starts_with("HTTP/1.1 101 Switching Protocols"), "got: {resp_text}");
+        assert!(resp_text.to_ascii_lowercase().contains("sec-websocket-protocol: t3.v1"));
+
+        let mask = [0x37u8, 0xfa, 0x21, 0x3d];
+        let out_frame = [
+            0x81u8,
+            0x82,
+            mask[0],
+            mask[1],
+            mask[2],
+            mask[3],
+            b'h' ^ mask[0],
+            b'i' ^ mask[1],
+        ];
+        client.write_all(&out_frame).await.unwrap();
+        let mut echo_buf = [0u8; 16];
+        let en = timeout(Duration::from_secs(3), client.read(&mut echo_buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&echo_buf[..en], b"\x81\x02hi");
+
+        {
+            let reqs = captured_reqs.lock().unwrap();
+            let ws_up_req = &reqs[2];
+            assert!(ws_up_req.starts_with("GET /ws HTTP/1.1\r\n"));
+            assert!(ws_up_req.to_ascii_lowercase().contains("host: 127.0.0.1\r\n"));
+            let ws_assertion = ws_up_req
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case(ASSERTION_HEADER).then(|| v.trim())
+                })
+                .expect("missing assertion on unix WS proxy");
+            verify_assertion_header(ws_assertion, DEFAULT_AUD, OWNER_ID, &expected_sid);
+        }
+
+        let sid_hash = digest(OWNER_SESSION);
+        assert_eq!(fx.app.t3_bridge.as_ref().unwrap().active_ws_count(&sid_hash), 1);
+        assert_eq!(
+            fx.app.t3_bridge.as_ref().unwrap().cut_session_streams(&sid_hash),
+            1
+        );
+        let mut after_buf = [0u8; 16];
+        let closed = timeout(Duration::from_secs(2), client.read(&mut after_buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed, 0, "unix ws stream was not cut on revocation");
+
+        front_task.abort();
+        srv.abort();
     }
 }
