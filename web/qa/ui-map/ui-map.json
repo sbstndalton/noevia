@@ -288,6 +288,9 @@
   "components/ModelPicker.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },
+  "components/ScreenModelSelector.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
   "components/model-selector/ProviderModelPicker.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },

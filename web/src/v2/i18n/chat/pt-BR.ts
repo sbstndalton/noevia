@@ -629,4 +629,6 @@ export const PT_BR_CHAT: Record<ChatKey, string> = {
   "chat.model.gone": "{name} não está mais disponível aqui. Escolha outro modelo.",
   "chat.model.accountsOff": "Suas contas não podem responder nos chats agora: isso está desativado neste servidor, ou ele não informa nada a respeito.",
   "chat.model.accountsNoChoice": "Neste servidor, um chat não pode escolher o próprio modelo, então suas contas só podem responder em um projeto.",
+  "chat.model.saveSettingFailed": "Não foi possível salvar a configuração do modelo.",
+  "chat.model.saveEffortFailed": "Não foi possível salvar o esforço de raciocínio.",
 };
