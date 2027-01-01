@@ -1,0 +1,49 @@
+/* UI-B12: Calm Her shelf subsection inside Hers on #/agents/more/made.
+ * Separate from tasks: zero badges, zero unread counts, zero reminders, zero ranking.
+ * Semantic tokens only, zero literal colors, zero Paper-light glow. */
+html[data-front="next"] .nxm-shelf {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+  margin-block: var(--sp-4) var(--sp-2);
+  padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4);
+  border-radius: var(--nx-radius-chip);
+  border: 1px solid var(--nx-line);
+  background: var(--nx-on-pane);
+  overflow-wrap: anywhere;
+}
+
+html[data-front="next"] .nxm-shelf-title {
+  margin: 0;
+  color: var(--text);
+}
+
+html[data-front="next"] .nxm-shelf-empty {
+  margin: 0;
+  color: var(--text);
+}
+
+html[data-front="next"] .nxm-shelf-note {
+  margin: 0;
+  color: var(--nx-menu-muted);
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
+html[data-front="next"][data-theme="light"] .nxm-shelf,
+html[data-front="next"][data-theme="light"] .nxm-shelf-title {
+  text-shadow: none;
+}
+
+@media (forced-colors: active) {
+  html[data-front="next"] .nxm-shelf {
+    background: Canvas;
+    border-color: CanvasText;
+  }
+  html[data-front="next"] .nxm-shelf-title,
+  html[data-front="next"] .nxm-shelf-empty,
+  html[data-front="next"] .nxm-shelf-note {
+    color: CanvasText;
+  }
+}

@@ -1,9 +1,11 @@
 // Make separates his agent outputs from files Novie shared. The shelf never reads private media.
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowUpRight, Download, FilePlus2 } from 'lucide-react';
 import { relativeTime } from '../../../../shared/spaces-format';
 import { useAgentsAvailable, useAgentsProbeError, useAgentsProbeSettled } from '../../../data/agents-availability';
 import { useMakeOutputs, useMakeSpaces } from '../../../data/make-data';
+import { herIsHeld, useHer } from '../../../data/novie-mood';
+import { novieTabOf } from '../../../data/novie-tab';
 import { useSession } from '../../../data/session';
 import { formatOutputMarkdown, outputDownloadName, type MakeOutputItem } from '../../../lib/make-model';
 import { useNavFacts } from '../../../shell/nav-facts';
@@ -20,8 +22,41 @@ import '../menu.css';
 import '../../alive/drop-menu.css';
 import { EmptyHonest } from '../EmptyHonest';
 import { AllSheMade } from './AllSheMade';
+import './made.css';
 
 const OUTPUTS_LIMIT = 24;
+
+function HerShelfContent() {
+  const t = useT();
+  return (
+    <section className="nxm-shelf" data-make-shelf="" data-her-shelf="" aria-labelledby="make-shelf">
+      <h3 className="nx-row-title nxm-shelf-title" id="make-shelf">{t('next.make.shelf')}</h3>
+      <p className="nx-row-meta nxm-shelf-empty">{t('next.make.shelfEmpty')}</p>
+      <p className="nxm-shelf-note">{t('next.make.shelfNote')}</p>
+    </section>
+  );
+}
+
+function HerShelfHeldGate({ userId }: { userId: string }) {
+  const tab = novieTabOf(userId);
+  const state = useSyncExternalStore(tab.subscribe, tab.snapshot, tab.snapshot);
+  const doing = tab.doing();
+  if (state.at === 'locked' || state.at === 'unreachable') return null;
+  if (state.at === 'open') {
+    if (state.mood === 'asleep' || state.mood === 'away' || state.live?.asleepUntil) return null;
+    if (doing?.kind === 'own' || doing?.kind === 'night') return null;
+  }
+  return <HerShelfContent />;
+}
+
+/** Calm Her shelf (HER-SHELF.md): separate from tasks, zero counts/badges/reminders/ranking.
+ *  Strictly hidden (renders NOTHING!) when Novie is locked, sleeping, or in a private round. */
+function HerShelf({ userId }: { userId: string }) {
+  const her = useHer();
+  if (her.at !== 'open' || her.mood !== 'awake' || her.asleepOver) return null;
+  if (userId && herIsHeld()) return <HerShelfHeldGate userId={userId} />;
+  return <HerShelfContent />;
+}
 
 function downloadMarkdown(title: string, markdown: string): void {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
@@ -300,10 +335,7 @@ export function NextMadePage() {
           <section data-make-owner="hers" aria-labelledby="make-hers">
             <h2 className="nx-heading" id="make-hers">{t('next.make.hers')}</h2>
             <AllSheMade userId={userId} />
-            <section data-make-shelf="" aria-labelledby="make-shelf">
-              <h3 className="nx-row-title" id="make-shelf">{t('next.make.shelf')}</h3>
-              <p className="nx-row-meta">{t('next.make.shelfEmpty')}</p>
-            </section>
+            <HerShelf userId={userId} />
           </section>
         )}
       </div></div>
