@@ -10,6 +10,38 @@ pub struct Exchange {
     /// Legacy field name retained: both Assistant and Claude labels populate it.
     pub claude: String,
     pub xid: Option<String>,
+    /// The label the answer stands under: `Assistant` (the home model), `Claude` (old days), `Novie`. Empty without one.
+    /// Told to the Python side only where it is hers: a Python service from before her label refuses a day with a field it
+    /// doesn't know, and the two halves needn't be updated at the same moment.
+    #[serde(skip_serializing_if = "not_hers")]
+    pub by: &'static str,
+}
+fn not_hers(by: &&'static str) -> bool {
+    *by != "Novie"
+}
+impl Exchange {
+    /// The label this answer is passed on with. An old `**Claude:**` goes on as `**Assistant:**`, as it always has: the
+    /// search index holds these texts, and another word in them would make all of it new.
+    pub fn shown_by(&self) -> &'static str {
+        if self.by == "Novie" {
+            "Novie"
+        } else {
+            "Assistant"
+        }
+    }
+}
+/// The label of the answer in one exchange (its text after `**Me:**`), as (start, end, who). A release before `**Novie:**`
+/// did not escape that line in the person's own words, and it always wrote `**Assistant:**`: so where one of the older
+/// labels stands, that is the label, and hers counts only where there is none.
+fn answer_label(rest: &str) -> Option<(usize, usize, &'static str)> {
+    let (start, end) = role_end(rest, &["**Assistant:**", "**Claude:**"])
+        .or_else(|| role_end(rest, &["**Novie:**"]))?;
+    let by = ["Assistant", "Claude", "Novie"].into_iter().find(|by| {
+        rest.get(start..end)
+            .and_then(|label| label.strip_prefix("**"))
+            .is_some_and(|label| label.starts_with(by))
+    })?;
+    Some((start, end, by))
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SubSection {
@@ -252,21 +284,22 @@ fn parse_part(sub: &mut SubSection, part: &str) {
         return;
     };
     let rest = part.get(end..).unwrap_or_default();
-    let (me, assistant) =
-        if let Some((start, end)) = role_end(rest, &["**Assistant:**", "**Claude:**"]) {
-            (
-                trim(rest.get(..start).unwrap_or_default()),
-                trim(rest.get(end..).unwrap_or_default()),
-            )
-        } else {
-            (trim(rest), "")
-        };
+    let (me, assistant, by) = if let Some((start, end, by)) = answer_label(rest) {
+        (
+            trim(rest.get(..start).unwrap_or_default()),
+            trim(rest.get(end..).unwrap_or_default()),
+            by,
+        )
+    } else {
+        (trim(rest), "", "")
+    };
     let (me, me_xid) = markers(me);
     let (assistant, assistant_xid) = markers(assistant);
     sub.exchanges.push(Exchange {
         me: trim(&me).to_owned(),
         claude: trim(&assistant).to_owned(),
         xid: assistant_xid.or(me_xid),
+        by,
     });
 }
 fn flush(days: &mut [DaySection], index: Option<usize>, buf: &mut Vec<&str>) {
@@ -340,7 +373,7 @@ pub fn chunks_from_days(days: &[DaySection]) -> Vec<Chunk> {
                     if ex.claude.is_empty() {
                         format!("**Me:** {}", ex.me)
                     } else {
-                        format!("**Me:** {}\n\n**Assistant:** {}", ex.me, ex.claude)
+                        format!("**Me:** {}\n\n**{}:** {}", ex.me, ex.shown_by(), ex.claude)
                     }
                 })
                 .collect::<Vec<_>>()

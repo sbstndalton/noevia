@@ -20,6 +20,8 @@ import { Along, Known, lasts, nextOf, plain, reason, standing, Talk, TaskBox, Un
 import { asButtons, HisAnswer } from '../HisAnswer';
 import { Sky } from '../Sky';
 import { skyOf } from './lights';
+import { isDiaryLocation } from '../chat/task-offer';
+import { clearAgentOutline, clearAllAgentOutlines } from '../../lib/dots/agent-outline';
 import { Schedules } from './Schedules';
 import { TaskFileBags } from './files-contract';
 import { filesText } from './files-i18n';
@@ -95,14 +97,45 @@ export function NextTasks({ id, tab: given, fileDeps, hearDeps }: { id?: string;
     versions.ingestTask(state.rawTasks[id]);
   }, [versions, id, state.versionsOn, state.rawTasks]);
   useEffect(() => store.looks(), [store]);
-  // The planet behind them: it turns only while one really works. What is being checked nobody can tell, and then all of it stands still, as it was.
+  // The planet behind them: it turns only while one really works (hers or any other agent's/helper's). Private rounds, sleep hour, Stop, locked, or Diary suppress thinking pictures and agent outlines.
   const sky = useMemo(() => skyOf(shown, state), [shown, state]);
+  const herDoing = tab.doing();
+  const tasksQuiet =
+    her.at !== 'open' ||
+    her.mood === 'asleep' ||
+    her.mood === 'away' ||
+    !!her.live?.asleepUntil ||
+    !!her.live?.stopping ||
+    !!her.live?.lost ||
+    !!tab.awayUntil() ||
+    herDoing?.kind === 'own' ||
+    herDoing?.kind === 'night' ||
+    isDiaryLocation();
+  const activeTask = useMemo(() => {
+    if (!shown || tasksQuiet || state.lost || !state.list || state.list.rows.some((r) => r.state === 'checking')) return null;
+    if (id) {
+      const row = state.list.rows.find((r) => r.task === id) ?? it;
+      return row && row.state === 'working' && !row.stopping ? row : null;
+    }
+    const workingRows = state.list.rows.filter((r) => r.state === 'working' && !r.stopping);
+    return workingRows.find((r) => r.step && r.step !== 'shortening' && Object.hasOwn(STEP_LABEL, r.step)) ?? workingRows[0] ?? null;
+  }, [shown, tasksQuiet, state.lost, state.list, id, it]);
+  const outlineKey = activeTask && !tasksQuiet ? activeTask.task : null;
+  useEffect(() => {
+    if (tasksQuiet) {
+      clearAllAgentOutlines();
+      return;
+    }
+    if (id && (!activeTask || activeTask.task !== id)) {
+      clearAgentOutline(id);
+    }
+  }, [tasksQuiet, id, activeTask]);
   if (her.at === 'locked') return null;
   // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
   return (
     <SurfaceLayout bare runs calm title={t('nextTasks.title')}>
       <div className="nt nxt" data-next-tasks={shown ? '' : undefined} data-inside={shown && id ? '' : undefined} data-asks={shown && id && her.card?.task === id ? '' : undefined}>
-        <Sky picture="planet" task={id ? state.list?.rows.find((r) => r.task === id) ?? it : null} works={sky.works} tasks={sky.tasks} done={sky.done} known={sky.known} />
+        <Sky picture="planet" task={activeTask} works={tasksQuiet ? false : sky.works} tasks={tasksQuiet ? [] : sky.tasks} done={tasksQuiet ? [] : sky.done} known={!tasksQuiet && sky.known} asks={!!(id && her.card?.task === id)} outlineKey={outlineKey} suppressed={tasksQuiet} />
         {shown
           ? <>
             <div className={`nxt-ws${id ? ' is-open' : ''}`}>

@@ -156,6 +156,15 @@ pub fn post(ctx: Ctx<'_>, raw_project: &str, body: &[u8], over: bool) -> Reply {
             ),
         );
     }
+    // Enforce upload-sniff 262-byte header-magic parity on legacy /assets so spoofed archives
+    // or executables under image/* cannot bypass sniffing.
+    let head = bytes.get(..upload_sniff::SNIFF_BYTES).unwrap_or(&bytes);
+    if upload_sniff::spoofed_header_refusal(&name, head).is_some() {
+        return Reply::error(
+            400,
+            "Archive bundles are not supported. Upload their individual files instead.",
+        );
+    }
     let too_many = || {
         Reply::error(
             400,
@@ -686,5 +695,26 @@ mod tests {
     #[test]
     fn body_limit_is_nodes() {
         assert_eq!(BODY_LIMIT, 11_709_100);
+    }
+
+    #[test]
+    fn spoofed_archive_and_executable_headers_are_refused_on_legacy_assets() {
+        let f = Fixture::new(ONE);
+        // ZIP magic (PK\x03\x04) base64: "UEsDBBQAAAA="
+        let zip_body = r#"{"name":"fake.png","mime":"image/png","dataBase64":"UEsDBBQAAAA="}"#;
+        assert_eq!(
+            post_json(&f, "proj-1", zip_body),
+            Reply::error(
+                400,
+                "Archive bundles are not supported. Upload their individual files instead."
+            )
+        );
+        // gzip magic (\x1f\x8b\x08\x00) base64: "H4sIAA=="
+        let gz_body = r#"{"name":"fake.jpg","mime":"image/jpeg","dataBase64":"H4sIAA=="}"#;
+        assert_eq!(post_json(&f, "proj-1", gz_body).status, 400);
+        // ELF magic (\x7fELF\x02\x01) base64: "f0VMRgIB"
+        let elf_body = r#"{"name":"fake.webp","mime":"image/webp","dataBase64":"f0VMRgIB"}"#;
+        assert_eq!(post_json(&f, "proj-1", elf_body).status, 400);
+        assert!(!f.user().join("project-assets").exists());
     }
 }

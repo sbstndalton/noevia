@@ -585,6 +585,7 @@ impl Tasks {
             Some((q, c)) => (Some(q), Some(json!(c).to_string())),
             None => (None, None),
         };
+        let it = Arc::clone(self);
         let done = self
             .with(move |c| {
                 let (tx, at) = (c.transaction()?, identity::now_ms());
@@ -610,13 +611,31 @@ impl Tasks {
                      stopping=CASE WHEN ?2 IN ('waiting','working','checking') OR ?3='approval' THEN stopping ELSE 0 END WHERE id=?1",
                     params![which, state, why, question, choices, result, cut || long, touched, at],
                 )?;
-                tx.commit().map(|()| true)
+                // Publish in-memory words before committing while holding both locks (db -> live),
+                // so a concurrent poll never sees needs_you/ready/put_off without its question/result.
+                let mut live = whole.as_ref().map(|_| held(&it.live));
+                let prev = if let (Some(said), Some(live)) = (whole, live.as_mut()) {
+                    let entry = live.entry(which.clone()).or_default();
+                    Some(std::mem::replace(&mut entry.said, Some((n, said, cut))))
+                } else {
+                    None
+                };
+                match tx.commit() {
+                    Ok(()) => Ok(true),
+                    Err(err) => {
+                        if let (Some(prev), Some(live)) = (prev, live.as_mut()) {
+                            if let Some(entry) = live.get_mut(&which) {
+                                entry.said = prev;
+                            }
+                        }
+                        Err(err.into())
+                    }
+                }
             })
             .await?;
-        if let Some(said) = whole.filter(|_| done) {
-            self.live(id, |l| l.said = Some((n, said, cut)));
+        if done {
+            self.changed();
         }
-        self.changed();
         Ok(())
     }
 

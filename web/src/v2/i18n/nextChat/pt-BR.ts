@@ -39,4 +39,8 @@ export const PT_BR_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.moreOptions": "Anexos e ferramentas",
   "nextChat.toolsActive": "ferramentas alteradas",
   "nextChat.replyPlaceholder": "Mensagem",
+  "nextChat.live.workingSince": "Novie está trabalhando, desde {time}",
+  "nextChat.live.working": "Novie está trabalhando",
+  "nextChat.live.lastFinishedAt": "Último concluído {time}: {words}",
+  "nextChat.live.lastFinished": "Último concluído: {words}",
 };

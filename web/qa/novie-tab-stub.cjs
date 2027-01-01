@@ -304,7 +304,7 @@ module.exports = (on, port, hears = false) => {
     }
     if (route === 'POST /sessions') {
       if (!pass) { locked(); return; }
-      await one({ do: 'sessions', pass, ...(b.step === 'list' ? {} : b) }, (x) => said(200, { list: x.list }));
+      await one({ do: 'sessions', pass, ...(b.step === 'list' ? {} : b) }, (x) => said(200, { list: x.list, ...(x.openings ? { openings: x.openings, openings_dropped: x.openings_dropped } : {}) }));
       return;
     }
     if (route === 'GET /things') {

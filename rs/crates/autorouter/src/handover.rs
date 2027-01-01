@@ -11,6 +11,10 @@
 //! 3. `HandoverAudit` and telemetry carry strictly counts and enum codes — never prompt/goal/context text.
 //! 4. Hydration rendering is UTF-8 char-safe and strictly bounded to `max_chars` (prevents 413 overflows).
 
+use crate::action_events::{
+    ActionEvent, ActionEventEmitter, ActionKind, ActionSilenceContext, LightState,
+};
+use crate::two_stage::TargetProviderKind;
 use crate::types::ProjectContext;
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
@@ -676,6 +680,576 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
     out.push_str("...");
     out
+}
+
+// ============================================================================
+// Task Handover v1 (`rs/contracts/harness/v1/handover.schema.json`, H16)
+// Strictly OFF by default (`NOEVIA_HANDOVER_ENABLED == "1"` required to activate).
+// ============================================================================
+
+/// Environment variable that gates Task Handover v1 activation (`"1"` enables; default OFF).
+pub const TASK_HANDOVER_ENV_VAR: &str = "NOEVIA_HANDOVER_ENABLED";
+
+/// Schema contract version for Task Handover v1 payloads.
+pub const TASK_HANDOVER_CONTRACT_VERSION: u32 = 1;
+
+/// Feature-flag configuration for Task Handover v1 (strictly OFF by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TaskHandoverConfig {
+    /// Master activation flag (default `false` — strictly OFF until Novie's activation YES).
+    pub enabled: bool,
+}
+
+impl TaskHandoverConfig {
+    /// Parse activation from an explicit optional flag value (`Some("1")` activates; all else OFF).
+    #[must_use]
+    pub fn from_flag_value(raw: Option<&str>) -> Self {
+        Self {
+            enabled: raw == Some("1"),
+        }
+    }
+
+    /// Read activation from `NOEVIA_HANDOVER_ENABLED` (strictly OFF unless exactly `"1"`).
+    #[must_use]
+    pub fn from_env() -> Self {
+        let raw = std::env::var(TASK_HANDOVER_ENV_VAR).ok();
+        Self::from_flag_value(raw.as_deref())
+    }
+}
+
+/// Typed errors for Task Handover v1 validation and grading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskHandoverError {
+    InvalidSchemaVersion(u32),
+    EmptyField(&'static str),
+    EmptyPreserveInvariants,
+    CloudForbiddenAllAtHome,
+    CloudForbiddenDiaryTainted,
+    HelperSelfGradingForbidden,
+    TrainingDataForbidden,
+    MissingRejectionReason,
+    InvalidSubmittedBy,
+    JobIdMismatch,
+    InvalidSubmissionJson(String),
+}
+
+impl std::fmt::Display for TaskHandoverError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidSchemaVersion(v) => {
+                write!(f, "unsupported task handover contract version: {v}")
+            }
+            Self::EmptyField(field) => write!(f, "required task handover field is empty: {field}"),
+            Self::EmptyPreserveInvariants => {
+                write!(f, "preserveInvariants must contain at least one invariant")
+            }
+            Self::CloudForbiddenAllAtHome => {
+                write!(f, "cloud target forbidden when allAtHome is true")
+            }
+            Self::CloudForbiddenDiaryTainted => {
+                write!(f, "non-home target forbidden when diaryTainted is true")
+            }
+            Self::HelperSelfGradingForbidden => {
+                write!(
+                    f,
+                    "helper self-grading forbidden: only Host or Novie may set HostPreserveVerdict"
+                )
+            }
+            Self::TrainingDataForbidden => {
+                write!(
+                    f,
+                    "helper write-up must have trainingEligible=false (zero cloud text in training)"
+                )
+            }
+            Self::MissingRejectionReason => {
+                write!(
+                    f,
+                    "gutted_rejected HostPreserveVerdict requires a non-empty reason"
+                )
+            }
+            Self::InvalidSubmittedBy => {
+                write!(f, "HandoverSubmission submittedBy must be 'helper'")
+            }
+            Self::JobIdMismatch => write!(f, "HandoverSubmission jobId does not match request"),
+            Self::InvalidSubmissionJson(msg) => {
+                write!(f, "invalid HandoverSubmission JSON: {msg}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TaskHandoverError {}
+
+/// Request payload handed from Novie to a helper model (`HandoverRequest` in `handover.schema.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskHandoverRequest {
+    pub v: u32,
+    pub job_id: String,
+    pub plan: String,
+    pub base_version_ref: String,
+    pub preserve_invariants: Vec<String>,
+    pub all_at_home: bool,
+    pub target_model: String,
+    #[serde(default)]
+    pub target_provider_kind: TargetProviderKind,
+    #[serde(default)]
+    pub diary_tainted: bool,
+}
+
+impl TaskHandoverRequest {
+    /// Validate required fields and hard privacy/home-only boundaries.
+    pub fn validate(&self) -> Result<(), TaskHandoverError> {
+        if self.v != TASK_HANDOVER_CONTRACT_VERSION {
+            return Err(TaskHandoverError::InvalidSchemaVersion(self.v));
+        }
+        if self.job_id.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("jobId"));
+        }
+        if self.plan.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("plan"));
+        }
+        if self.base_version_ref.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("baseVersionRef"));
+        }
+        if self.preserve_invariants.is_empty() {
+            return Err(TaskHandoverError::EmptyPreserveInvariants);
+        }
+        for inv in &self.preserve_invariants {
+            if inv.trim().is_empty() {
+                return Err(TaskHandoverError::EmptyField("preserveInvariants[]"));
+            }
+        }
+        if self.target_model.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("targetModel"));
+        }
+        if self.diary_tainted && self.target_provider_kind != TargetProviderKind::Home {
+            return Err(TaskHandoverError::CloudForbiddenDiaryTainted);
+        }
+        if self.all_at_home && self.target_provider_kind == TargetProviderKind::Cloud {
+            return Err(TaskHandoverError::CloudForbiddenAllAtHome);
+        }
+        Ok(())
+    }
+}
+
+/// Mandatory structured write-up returned by a helper (`HandoverWriteUp` in `handover.schema.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoverWriteUp {
+    pub changed: String,
+    pub why: String,
+    pub how_checked: String,
+    pub next_step: String,
+}
+
+impl HandoverWriteUp {
+    /// Validate that all four write-up fields are present and non-blank.
+    pub fn validate(&self) -> Result<(), TaskHandoverError> {
+        if self.changed.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("writeUp.changed"));
+        }
+        if self.why.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("writeUp.why"));
+        }
+        if self.how_checked.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("writeUp.howChecked"));
+        }
+        if self.next_step.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("writeUp.nextStep"));
+        }
+        Ok(())
+    }
+}
+
+/// Submission returned by a helper (`HandoverSubmission` in `handover.schema.json`).
+///
+/// Helpers may NEVER supply `preserveVerdict`, `verdict`, or `gradedBy`, and helper write-ups
+/// are strictly `training_eligible: false` (her notes only, zero cloud text in training).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HandoverSubmission {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    pub improved_version_ref: String,
+    pub write_up: HandoverWriteUp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted_by: Option<String>,
+    #[serde(default)]
+    pub training_eligible: bool,
+}
+
+impl HandoverSubmission {
+    /// Validate submission structure and invariants.
+    pub fn validate(&self) -> Result<(), TaskHandoverError> {
+        if let Some(v) = self.v {
+            if v != TASK_HANDOVER_CONTRACT_VERSION {
+                return Err(TaskHandoverError::InvalidSchemaVersion(v));
+            }
+        }
+        if let Some(job_id) = self.job_id.as_deref() {
+            if job_id.trim().is_empty() {
+                return Err(TaskHandoverError::EmptyField("jobId"));
+            }
+        }
+        if self.improved_version_ref.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("improvedVersionRef"));
+        }
+        if let Some(submitted_by) = self.submitted_by.as_deref() {
+            if submitted_by != "helper" {
+                return Err(TaskHandoverError::InvalidSubmittedBy);
+            }
+        }
+        if self.training_eligible {
+            return Err(TaskHandoverError::TrainingDataForbidden);
+        }
+        self.write_up.validate()
+    }
+}
+
+/// Forbidden JSON keys that indicate a helper attempting to self-grade its own submission.
+const FORBIDDEN_HELPER_GRADING_KEYS: [&str; 5] = [
+    "preserveVerdict",
+    "preserve_verdict",
+    "verdict",
+    "gradedBy",
+    "graded_by",
+];
+
+/// Parse and validate a raw helper submission JSON payload, explicitly rejecting helper
+/// self-grading attempts and `trainingEligible: true`.
+pub fn parse_helper_submission_json(raw_json: &str) -> Result<HandoverSubmission, TaskHandoverError> {
+    let value: serde_json::Value = serde_json::from_str(raw_json)
+        .map_err(|e| TaskHandoverError::InvalidSubmissionJson(e.to_string()))?;
+    let Some(obj) = value.as_object() else {
+        return Err(TaskHandoverError::InvalidSubmissionJson(
+            "submission must be a JSON object".to_owned(),
+        ));
+    };
+    for forbidden_key in FORBIDDEN_HELPER_GRADING_KEYS {
+        if obj.contains_key(forbidden_key) {
+            return Err(TaskHandoverError::HelperSelfGradingForbidden);
+        }
+    }
+    if obj.get("trainingEligible").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Err(TaskHandoverError::TrainingDataForbidden);
+    }
+    let submission: HandoverSubmission = serde_json::from_value(value)
+        .map_err(|e| TaskHandoverError::InvalidSubmissionJson(e.to_string()))?;
+    submission.validate()?;
+    Ok(submission)
+}
+
+/// Authorized grader for `HostPreserveVerdict` (`"host" | "novie"` ONLY).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreserveGrader {
+    Host,
+    Novie,
+}
+
+/// Caller actor attempting to supply a preserve verdict (helpers are strictly rejected).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerdictActor {
+    Helper,
+    Host,
+    Novie,
+}
+
+/// Verdict outcome set strictly by Host or Novie (`HostPreserveVerdict` in `handover.schema.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreserveVerdict {
+    Kept,
+    GuttedRejected,
+}
+
+/// Host/Novie-evaluated preserve verdict (`HostPreserveVerdict` in `handover.schema.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostPreserveVerdict {
+    pub v: u32,
+    pub job_id: String,
+    pub graded_by: PreserveGrader,
+    pub verdict: PreserveVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl HostPreserveVerdict {
+    /// Validate that a `gutted_rejected` verdict carries a non-empty reason.
+    pub fn validate(&self) -> Result<(), TaskHandoverError> {
+        if self.v != TASK_HANDOVER_CONTRACT_VERSION {
+            return Err(TaskHandoverError::InvalidSchemaVersion(self.v));
+        }
+        if self.job_id.trim().is_empty() {
+            return Err(TaskHandoverError::EmptyField("jobId"));
+        }
+        if self.verdict == PreserveVerdict::GuttedRejected {
+            let has_reason = self
+                .reason
+                .as_deref()
+                .is_some_and(|r| !r.trim().is_empty());
+            if !has_reason {
+                return Err(TaskHandoverError::MissingRejectionReason);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn deserialize_training_eligible_false<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = bool::deserialize(deserializer)?;
+    if val {
+        return Err(serde::de::Error::custom(
+            "handover notes record trainingEligible must be false",
+        ));
+    }
+    Ok(false)
+}
+
+/// Accepted helper write-up handed to Novie's own notes (strictly `training_eligible: false`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoverNotesRecord {
+    pub job_id: String,
+    pub improved_version_ref: String,
+    pub write_up: HandoverWriteUp,
+    #[serde(default, deserialize_with = "deserialize_training_eligible_false")]
+    training_eligible: bool,
+}
+
+impl HandoverNotesRecord {
+    /// Always `false`: helper write-ups may only inform Novie's own notes, never training data.
+    #[must_use]
+    pub const fn is_training_eligible(&self) -> bool {
+        self.training_eligible
+    }
+}
+
+/// Outcome of preparing a `TaskHandoverRequest` for dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum TaskHandoverDispatchOutcome {
+    /// Task Handover is OFF (`NOEVIA_HANDOVER_ENABLED != "1"`).
+    Disabled,
+    /// Request validated and ready for dispatch; optional `ActionKind::Handing` event emitted.
+    ReadyForDispatch {
+        request: Box<TaskHandoverRequest>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        action_event: Option<ActionEvent>,
+    },
+}
+
+/// Outcome of evaluating a `HandoverSubmission` against `HostPreserveVerdict`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum TaskHandoverReviewOutcome {
+    /// Task Handover is OFF (`NOEVIA_HANDOVER_ENABLED != "1"`).
+    Disabled,
+    /// Preserved work accepted by Host/Novie; write-up tagged `trainingEligible: false`.
+    Accepted {
+        verdict: HostPreserveVerdict,
+        notes_record: HandoverNotesRecord,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        action_event: Option<ActionEvent>,
+    },
+    /// Gutted candidate rejected by Host/Novie; emits `ActionKind::Back` when not silenced.
+    SentBack {
+        verdict: HostPreserveVerdict,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        action_event: Option<ActionEvent>,
+    },
+}
+
+/// Guard predicate: ONLY Host or Novie may set `HostPreserveVerdict` (helpers NEVER self-grade).
+#[must_use]
+const fn is_authorized_preserve_grader(actor: VerdictActor) -> bool {
+    matches!(actor, VerdictActor::Host | VerdictActor::Novie)
+}
+
+fn resolve_preserve_grader(actor: VerdictActor) -> Result<PreserveGrader, TaskHandoverError> {
+    if !is_authorized_preserve_grader(actor) {
+        return Err(TaskHandoverError::HelperSelfGradingForbidden);
+    }
+    Ok(match actor {
+        VerdictActor::Novie => PreserveGrader::Novie,
+        VerdictActor::Host | VerdictActor::Helper => PreserveGrader::Host,
+    })
+}
+
+/// Task Handover v1 engine (strictly OFF by default until `NOEVIA_HANDOVER_ENABLED == "1"`).
+#[derive(Debug, Clone, Default)]
+pub struct TaskHandoverEngine {
+    pub config: TaskHandoverConfig,
+}
+
+impl TaskHandoverEngine {
+    #[must_use]
+    pub const fn new(config: TaskHandoverConfig) -> Self {
+        Self { config }
+    }
+
+    /// Construct from `NOEVIA_HANDOVER_ENABLED` environment variable (default OFF).
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::new(TaskHandoverConfig::from_env())
+    }
+
+    /// Returns true only when `NOEVIA_HANDOVER_ENABLED == "1"` activated handover.
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.config.enabled
+    }
+
+    /// Validate and prepare a `TaskHandoverRequest` for dispatch.
+    ///
+    /// When OFF (`enabled == false`), returns clean `TaskHandoverDispatchOutcome::Disabled`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_dispatch(
+        &self,
+        request: TaskHandoverRequest,
+        emitter: &mut ActionEventEmitter,
+        run_id: &str,
+        at: &str,
+        public_who: Option<&str>,
+        silence: ActionSilenceContext,
+    ) -> Result<TaskHandoverDispatchOutcome, TaskHandoverError> {
+        if !self.config.enabled {
+            return Ok(TaskHandoverDispatchOutcome::Disabled);
+        }
+        request.validate()?;
+
+        let effective_silence = ActionSilenceContext {
+            is_diary: silence.is_diary || request.diary_tainted,
+            novie_private_time: silence.novie_private_time,
+            novie_sleep_hour: silence.novie_sleep_hour,
+        };
+        let action_event = emitter
+            .emit_kind(
+                run_id,
+                Some(&request.job_id),
+                at,
+                ActionKind::Handing,
+                LightState::Working,
+                public_who,
+                None,
+                effective_silence,
+            )
+            .ok()
+            .flatten();
+
+        Ok(TaskHandoverDispatchOutcome::ReadyForDispatch {
+            request: Box::new(request),
+            action_event,
+        })
+    }
+
+    /// Grade a helper's [`HandoverSubmission`] under Host or Novie authority.
+    ///
+    /// - When OFF (`enabled == false`), returns clean `TaskHandoverReviewOutcome::Disabled`.
+    /// - Hard-rejects `VerdictActor::Helper` (`HelperSelfGradingForbidden`).
+    /// - Validates all 4 mandatory `writeUp` fields and `training_eligible == false`.
+    /// - On `PreserveVerdict::GuttedRejected`, requires non-empty `reason` and emits
+    ///   `ActionKind::Back` (respecting `ActionSilenceContext`).
+    /// - On `PreserveVerdict::Kept`, produces a `HandoverNotesRecord` with
+    ///   `training_eligible: false` (her notes only, zero cloud text in training).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_submission(
+        &self,
+        request: &TaskHandoverRequest,
+        submission: HandoverSubmission,
+        actor: VerdictActor,
+        verdict_kind: PreserveVerdict,
+        reason: Option<String>,
+        emitter: &mut ActionEventEmitter,
+        run_id: &str,
+        at: &str,
+        public_who: Option<&str>,
+        silence: ActionSilenceContext,
+    ) -> Result<TaskHandoverReviewOutcome, TaskHandoverError> {
+        if !self.config.enabled {
+            return Ok(TaskHandoverReviewOutcome::Disabled);
+        }
+
+        let graded_by = resolve_preserve_grader(actor)?;
+        request.validate()?;
+        submission.validate()?;
+        if let Some(sub_job_id) = submission.job_id.as_deref() {
+            if sub_job_id != request.job_id {
+                return Err(TaskHandoverError::JobIdMismatch);
+            }
+        }
+
+        let verdict = HostPreserveVerdict {
+            v: TASK_HANDOVER_CONTRACT_VERSION,
+            job_id: request.job_id.clone(),
+            graded_by,
+            verdict: verdict_kind,
+            reason,
+        };
+        verdict.validate()?;
+
+        let effective_silence = ActionSilenceContext {
+            is_diary: silence.is_diary || request.diary_tainted,
+            novie_private_time: silence.novie_private_time,
+            novie_sleep_hour: silence.novie_sleep_hour,
+        };
+
+        match verdict.verdict {
+            PreserveVerdict::GuttedRejected => {
+                let action_event = emitter
+                    .emit_kind(
+                        run_id,
+                        Some(&request.job_id),
+                        at,
+                        ActionKind::Back,
+                        LightState::Working,
+                        public_who,
+                        None,
+                        effective_silence,
+                    )
+                    .ok()
+                    .flatten();
+                Ok(TaskHandoverReviewOutcome::SentBack {
+                    verdict,
+                    action_event,
+                })
+            }
+            PreserveVerdict::Kept => {
+                let notes_record = HandoverNotesRecord {
+                    job_id: request.job_id.clone(),
+                    improved_version_ref: submission.improved_version_ref,
+                    write_up: submission.write_up,
+                    training_eligible: false,
+                };
+                let action_event = emitter
+                    .emit_kind(
+                        run_id,
+                        Some(&request.job_id),
+                        at,
+                        ActionKind::Helping,
+                        LightState::Ready,
+                        public_who,
+                        None,
+                        effective_silence,
+                    )
+                    .ok()
+                    .flatten();
+                Ok(TaskHandoverReviewOutcome::Accepted {
+                    verdict,
+                    notes_record,
+                    action_event,
+                })
+            }
+        }
+    }
 }
 
 #[cfg(test)]

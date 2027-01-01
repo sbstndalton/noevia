@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:noevia:harness:handover:v1",
+  "title": "Noevia Harness Task Handover Contract v1",
+  "description": "Versioned Draft 2020-12 JSON Schema for Task Handover (HandoverRequest, HandoverSubmission, HostPreserveVerdict). Helper submissions may never self-grade preserveVerdict and are never training-eligible (trainingEligible: false); only Host or Novie may set HostPreserveVerdict.",
+  "oneOf": [
+    { "$ref": "#/$defs/HandoverRequest" },
+    { "$ref": "#/$defs/HandoverSubmission" },
+    { "$ref": "#/$defs/HostPreserveVerdict" }
+  ],
+  "$defs": {
+    "NonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "TargetProviderKind": {
+      "type": "string",
+      "enum": ["home", "cloud", "split_moe"]
+    },
+    "HandoverRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "jobId",
+        "plan",
+        "baseVersionRef",
+        "preserveInvariants",
+        "allAtHome",
+        "targetModel"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "jobId": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "plan": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "baseVersionRef": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "preserveInvariants": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/NonEmptyString"
+          }
+        },
+        "allAtHome": {
+          "type": "boolean"
+        },
+        "targetModel": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "targetProviderKind": {
+          "$ref": "#/$defs/TargetProviderKind"
+        },
+        "diaryTainted": {
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["allAtHome"],
+            "properties": {
+              "allAtHome": { "const": true }
+            }
+          },
+          "then": {
+            "properties": {
+              "targetProviderKind": {
+                "not": { "const": "cloud" }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["diaryTainted"],
+            "properties": {
+              "diaryTainted": { "const": true }
+            }
+          },
+          "then": {
+            "properties": {
+              "targetProviderKind": {
+                "const": "home"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "HandoverWriteUp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["changed", "why", "howChecked", "nextStep"],
+      "properties": {
+        "changed": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "why": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "howChecked": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "nextStep": {
+          "$ref": "#/$defs/NonEmptyString"
+        }
+      }
+    },
+    "HandoverSubmission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["improvedVersionRef", "writeUp"],
+      "not": {
+        "anyOf": [
+          { "required": ["preserveVerdict"] },
+          { "required": ["preserve_verdict"] },
+          { "required": ["verdict"] },
+          { "required": ["gradedBy"] },
+          { "required": ["graded_by"] }
+        ]
+      },
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "jobId": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "improvedVersionRef": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "writeUp": {
+          "$ref": "#/$defs/HandoverWriteUp"
+        },
+        "submittedBy": {
+          "const": "helper"
+        },
+        "trainingEligible": {
+          "const": false
+        }
+      }
+    },
+    "PreserveGrader": {
+      "type": "string",
+      "enum": ["host", "novie"]
+    },
+    "PreserveVerdict": {
+      "type": "string",
+      "enum": ["kept", "gutted_rejected"]
+    },
+    "HostPreserveVerdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verdict"],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "jobId": {
+          "$ref": "#/$defs/NonEmptyString"
+        },
+        "gradedBy": {
+          "$ref": "#/$defs/PreserveGrader"
+        },
+        "verdict": {
+          "$ref": "#/$defs/PreserveVerdict"
+        },
+        "reason": {
+          "$ref": "#/$defs/NonEmptyString"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["verdict"],
+            "properties": {
+              "verdict": { "const": "gutted_rejected" }
+            }
+          },
+          "then": {
+            "required": ["reason"]
+          }
+        }
+      ]
+    }
+  }
+}

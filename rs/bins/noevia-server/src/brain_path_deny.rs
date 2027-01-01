@@ -38,8 +38,16 @@ const JSON_LAYERS: usize = 3;
 /// A longer value is not tried against the file system.
 const MAX_FS_VALUE: usize = 4096;
 
-/// Folder names that are the Diary's, compared lowercased and whole-segment.
-const DIARY_SEGMENTS: [&str; 2] = ["diary", "cowork-diary-extras"];
+/// Folder names that are the Diary's or Novie's private storage, compared lowercased and whole-segment.
+const PRIVATE_PATH_SEGMENTS: [&str; 7] = [
+    "diary",
+    "cowork-diary-extras",
+    "noevia-diary",
+    "diaryro",
+    "novie-home",
+    "novie-memory",
+    "novie-dreams",
+];
 
 /// The refusal text when the call must not run, else `None`.
 ///
@@ -186,10 +194,24 @@ fn is_brain(folded: &str) -> bool {
     folded == crate::chat_graph::FOLDER.to_lowercase()
 }
 
+fn has_novie_home_pair(segments: &[String]) -> bool {
+    segments
+        .windows(2)
+        .any(|w| matches!(w, [a, b] if a == "home" && b == "novie"))
+}
+
 fn segments_private(text: &str, pathlike: bool) -> bool {
-    text.split('/')
-        .map(fold)
-        .any(|s| is_brain(&s) || (pathlike && DIARY_SEGMENTS.contains(&s.as_str())))
+    let folded: Vec<String> = text.split('/').map(fold).collect();
+    if folded.iter().any(|s| is_brain(s)) {
+        return true;
+    }
+    if !pathlike {
+        return false;
+    }
+    folded
+        .iter()
+        .any(|s| PRIVATE_PATH_SEGMENTS.contains(&s.as_str()))
+        || has_novie_home_pair(&folded)
 }
 
 fn lower(p: &Path) -> String {
@@ -215,9 +237,13 @@ fn fs_private(plain: &str, dir: &Path, pathlike: bool) -> bool {
         // First, where the system sends it (`..` after a symlink included), then the folded reading.
         let real = resolve_os(candidate);
         let folded = resolve_folded(candidate);
-        [&real, &folded].iter().any(|p| {
-            under(p, &root_real) || under(p, &root_lexical) || segments_private(&lower(p), pathlike)
-        })
+        let symlink_redirected = lower(&real) != lower(&folded);
+        under(&real, &root_real)
+            || under(&real, &root_lexical)
+            || segments_private(&lower(&real), pathlike || symlink_redirected)
+            || under(&folded, &root_real)
+            || under(&folded, &root_lexical)
+            || segments_private(&lower(&folded), pathlike)
     })
 }
 
@@ -537,5 +563,18 @@ mod tests {
     fn the_refusal_names_no_path() {
         assert!(!REFUSAL.contains('/'));
         assert!(!REFUSAL.to_lowercase().contains("brain"));
+    }
+
+    #[test]
+    fn diary_and_novie_private_home_paths_are_refused() {
+        let s = setup();
+        let cloud = |v: &str| brain_path_refusal(None, Some(&s.user_dir), &args("path", v));
+        assert_eq!(cloud("synthetic/noevia-diary/entries/2026.md"), Some(REFUSAL));
+        assert_eq!(cloud("synthetic/diaryro/day.md"), Some(REFUSAL));
+        assert_eq!(cloud("synthetic/home/novie/memory.md"), Some(REFUSAL));
+        assert_eq!(cloud("~/novie-home/notes.md"), Some(REFUSAL));
+        assert_eq!(cloud("../novie-dreams/entry.md"), Some(REFUSAL));
+        // Plain non-path words remain allowed.
+        assert_eq!(cloud("novie"), None);
     }
 }

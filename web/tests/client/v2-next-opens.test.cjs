@@ -126,7 +126,7 @@ test('what opens her: three rows in one card; each opens its own page; "Close al
   await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'devices view' });
   assert.equal(d.w.document.activeElement, d.q('[data-nx-opens-back]'), 'focus moves to Back');
   assert.deepEqual(d.qa('[data-novie-keys] .nx-row-title').map((e) => e.textContent), ['Set up on Novie’s machine', 'iPhone']);
-  assert.doesNotMatch(d.q('[data-novie-keys]').textContent, /No day was noted/);
+  assert.deepEqual(d.qa('[data-novie-keys] .nx-row-meta').map((e) => e.textContent), ['No day was noted', 'Added on 28 Dec 2026']);
   assert.match(d.q('[data-nx-opens-add]').textContent, /it offers “Add this device”/);
   await d.click(d.q('[data-nx-opens-back]'));
   assert.equal(d.w.document.activeElement, d.q('[data-nx-opens-row="devices"]'), 'focus returns to row');
@@ -218,4 +218,67 @@ test('what opens her leaves room for the sky only when open, not when locked', (
   assert.equal(scroller.firstElementChild, stage);
   assert.ok(scroller.contains(page));
   assert.ok(stage.compareDocumentPosition(page) & 4, 'stage precedes the page heading');
+}));
+
+test('passkey list renders novie.keys.since when at is present and novie.keys.noDay in .nx-row-meta when at is missing', () => withDom(server, {}, async (d) => {
+  const dated = '2026-12-28T10:00:00Z';
+  const m = madeUp({
+    unlocked: true,
+    keys: {
+      most: 8,
+      asking: null,
+      list: [
+        { ask: 'k_dated', name: 'MacBook', at: dated, noted: true },
+        { ask: null, name: null, at: null, noted: true },
+        { ask: 'k_undef', name: 'Old Key', at: undefined, noted: true },
+        { ask: 'k_empty', name: 'Empty Day', at: '', noted: true },
+        { ask: 'k_invalid', name: 'Invalid Day', at: 'invalid', noted: true },
+        { ask: 'k_not_a_date', name: 'Not A Date', at: 'not-a-date', noted: true },
+      ],
+    },
+  });
+  await mount(d, m, opens(d));
+  await d.click(d.q('[data-nx-opens-row="devices"]'));
+  await d.waitFor(() => d.q('[data-novie-keys]'), { what: 'devices view' });
+  const { formatDay } = await d.ssr('/src/v2/i18n/format.ts');
+  const metas = d.qa('[data-novie-keys] li .nx-row-meta').map((el) => el.textContent);
+  assert.deepEqual(metas, [
+    `Added on ${formatDay(new Date(dated), 'en-GB')}`,
+    'No day was noted',
+    'No day was noted',
+    'No day was noted',
+    'No day was noted',
+    'No day was noted',
+  ]);
+  for (const text of metas) {
+    assert.ok(text.trim().length > 0, 'row meta is never blank');
+    assert.ok(!/^Added on\s*$/.test(text), 'row meta never renders an incomplete "Added on " label');
+  }
+
+  await d.ssr('/src/v2/i18n/novie/index.ts');
+  const { SUPPORTED, lookup } = await d.ssr('/src/v2/i18n/registry.ts');
+  assert.equal(SUPPORTED.length, 10, 'expected 10 supported locales');
+  const ownTableExports = {
+    'en-GB': ['/src/v2/i18n/novie/en-GB.ts', 'EN_GB_NOVIE'],
+    'de-DE': ['/src/v2/i18n/novie/de-DE.ts', 'DE_DE_NOVIE'],
+    'es-ES': ['/src/v2/i18n/novie/es-ES.ts', 'ES_ES_NOVIE'],
+    'fr-FR': ['/src/v2/i18n/novie/fr-FR.ts', 'FR_FR_NOVIE'],
+    'it-IT': ['/src/v2/i18n/novie/it-IT.ts', 'IT_IT_NOVIE'],
+    'nb-NO': ['/src/v2/i18n/novie/nb-NO.ts', 'NB_NO_NOVIE'],
+    'nl-NL': ['/src/v2/i18n/novie/nl-NL.ts', 'NL_NL_NOVIE'],
+    'pt-BR': ['/src/v2/i18n/novie/pt-BR.ts', 'PT_BR_NOVIE'],
+    'sv-SE': ['/src/v2/i18n/novie/sv-SE.ts', 'SV_SE_NOVIE'],
+  };
+  for (const locale of SUPPORTED) {
+    if (locale === 'en-US') {
+      const usMod = await d.ssr('/src/v2/i18n/novie/en-US.ts');
+      const val = usMod.EN_US_NOVIE['novie.keys.noDay'] ?? lookup(locale, 'novie.keys.noDay');
+      assert.ok(typeof val === 'string' && val.trim().length > 0, `novie.keys.noDay missing for ${locale}`);
+    } else {
+      const [file, exportName] = ownTableExports[locale];
+      const mod = await d.ssr(file);
+      const val = mod[exportName]?.['novie.keys.noDay'];
+      assert.ok(typeof val === 'string' && val.trim().length > 0, `novie.keys.noDay missing for ${locale}`);
+    }
+  }
 }));
