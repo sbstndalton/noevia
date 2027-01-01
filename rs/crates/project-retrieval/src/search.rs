@@ -1082,7 +1082,8 @@ mod tests {
     }
 
     #[test]
-    fn explain_single_eval_cosine_opcode_is_exactly_one() -> Result<(), Box<dyn std::error::Error>> {
+    fn explain_single_eval_cosine_opcode_is_exactly_one() -> Result<(), Box<dyn std::error::Error>>
+    {
         sqlite_vec_loader::register()?;
         let conn = rusqlite::Connection::open_in_memory()?;
         conn.execute_batch(
@@ -1178,17 +1179,18 @@ mod tests {
         );
         let new_text_sql =
             super::text_hits_sql(&slot, "c.version", "c.kind", VersionCut::AfterLimit);
-        let run_text = |sql: &str,
-                        floor: f64,
-                        limit: i64|
-         -> Result<Vec<(String, String, Option<String>, u64)>, rusqlite::Error> {
-            let mut stmt = conn.prepare(sql)?;
-            let rows = stmt.query_map(rusqlite::params![q, floor, limit], |r| {
-                let s: f64 = r.get(3)?;
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
-            })?;
-            rows.collect()
-        };
+        let run_text =
+            |sql: &str,
+             floor: f64,
+             limit: i64|
+             -> Result<Vec<(String, String, Option<String>, u64)>, rusqlite::Error> {
+                let mut stmt = conn.prepare(sql)?;
+                let rows = stmt.query_map(rusqlite::params![q, floor, limit], |r| {
+                    let s: f64 = r.get(3)?;
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
+                })?;
+                rows.collect()
+            };
         // Empty table check.
         assert_eq!(
             run_text(&old_text_sql, 0.3, 10)?,
@@ -1226,17 +1228,19 @@ mod tests {
             super::CURRENT_SQL
         );
         let new_insql = super::text_hits_sql(&slot, "c.version", "c.kind", VersionCut::InSql);
-        let run_insql = |sql: &str,
-                         floor: f64,
-                         limit: i64|
-         -> Result<Vec<(String, String, Option<String>, u64)>, rusqlite::Error> {
-            let mut stmt = conn.prepare(sql)?;
-            let rows = stmt.query_map(rusqlite::params![q, floor, limit, versions_json], |r| {
-                let s: f64 = r.get(3)?;
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
-            })?;
-            rows.collect()
-        };
+        let run_insql =
+            |sql: &str,
+             floor: f64,
+             limit: i64|
+             -> Result<Vec<(String, String, Option<String>, u64)>, rusqlite::Error> {
+                let mut stmt = conn.prepare(sql)?;
+                let rows =
+                    stmt.query_map(rusqlite::params![q, floor, limit, versions_json], |r| {
+                        let s: f64 = r.get(3)?;
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
+                    })?;
+                rows.collect()
+            };
         for floor in [-0.6, 0.3, 0.6] {
             for limit in [1, 2, 10] {
                 assert_eq!(
