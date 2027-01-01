@@ -24,19 +24,22 @@ export type T3BridgeState =
 
 const SAME_ORIGIN_BASE = 'https://noevia.invalid';
 const SAFE_BASE_PATH_RE = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const SAFE_LINK_ID_RE = /^[A-Za-z0-9._:@-]+$/;
+const FORBIDDEN_PATH_RE = /diary|notes[-_.]*to[-_.]*check/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const ENCODED_SLASH_RE = /%2f|%5c/i;
 
 /** Validates that `basePath` is a strictly same-origin, non-protocol-relative path prefix (default `/t3`). */
 export function safeT3BasePath(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length === 0) return null;
-  if (!raw.startsWith('/') || raw.startsWith('//')) return null;
+  if (!raw.startsWith('/') || raw.includes('//')) return null;
   if (CONTROL_CHAR_RE.test(raw) || raw.includes('\\') || raw.includes(':')) return null;
-  if (raw.includes('?') || raw.includes('#') || ENCODED_SLASH_RE.test(raw)) return null;
-  const trimmed = raw.replace(/\/+$/, '');
-  if (!trimmed || !SAFE_BASE_PATH_RE.test(trimmed)) return null;
+  if (raw.includes('?') || raw.includes('#') || raw.includes('%') || ENCODED_SLASH_RE.test(raw)) return null;
+  if (FORBIDDEN_PATH_RE.test(raw)) return null;
+  const trimmed = raw.endsWith('/') && raw.length > 1 ? raw.slice(0, -1) : raw;
+  if (!trimmed || trimmed === '/' || !SAFE_BASE_PATH_RE.test(trimmed)) return null;
   const segments = trimmed.slice(1).split('/');
-  if (segments.some((seg) => seg === '.' || seg === '..' || seg.toLowerCase() === 'diary')) return null;
+  if (segments.some((seg) => seg === '.' || seg === '..' || FORBIDDEN_PATH_RE.test(seg))) return null;
   try {
     const parsed = new URL(trimmed, SAME_ORIGIN_BASE);
     if (parsed.origin !== SAME_ORIGIN_BASE || parsed.pathname !== trimmed || parsed.search || parsed.hash) {
@@ -48,12 +51,12 @@ export function safeT3BasePath(raw: unknown): string | null {
   return trimmed;
 }
 
-/** Validates an opaque thread or task identifier before placing it into a URL or route hash. */
+/** Validates an opaque thread or task identifier against a strict allowlist before placing it into a URL or route hash. */
 export function safeLinkId(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   if (raw.length === 0 || raw.length > MAX_LINK_ID_LENGTH) return null;
-  if (raw.trim().length === 0 || CONTROL_CHAR_RE.test(raw)) return null;
-  if (raw === '.' || raw === '..') return null;
+  if (raw === '.' || raw.includes('..')) return null;
+  if (!SAFE_LINK_ID_RE.test(raw)) return null;
   return raw;
 }
 

@@ -48,6 +48,16 @@ test('t3-bridge: safeT3BasePath accepts canonical same-origin paths and rejects 
     '/t3/%5cevil',
     '/t3/diary',
     '/diary',
+    '/t3/var/lib/noevia-diary',
+    '/noevia-diary',
+    '/t3/diaryro',
+    '/t3/Notes-to-check',
+    '/t3/100%',
+    '/%64iary/100%',
+    '/t3/Notes%20to%20check',
+    '/t3//',
+    '/t3///',
+    '/t3//sub',
     '/t3?embed=noevia',
     '/t3#hash',
     '/t3\nfoo',
@@ -65,19 +75,20 @@ test('t3-bridge: buildT3EmbedUrl formats exact same-origin URLs and fails closed
   assert.equal(buildT3EmbedUrl('/t3'), '/t3/?embed=noevia');
   assert.equal(buildT3EmbedUrl('/t3/'), '/t3/?embed=noevia');
   assert.equal(buildT3EmbedUrl('/t3', { fromTaskId: 'task-1' }), '/t3/?embed=noevia&fromTask=task-1');
-  assert.equal(buildT3EmbedUrl('/t3', { threadId: 'thr/a b' }), '/t3/threads/thr%2Fa%20b?embed=noevia');
+  assert.equal(buildT3EmbedUrl('/t3', { threadId: 'thr:a@b_c.d-e' }), '/t3/threads/thr%3Aa%40b_c.d-e?embed=noevia');
   assert.equal(
-    buildT3EmbedUrl('/t3', { threadId: 'thr-1', fromTaskId: 'task 9' }),
-    '/t3/threads/thr-1?embed=noevia&fromTask=task%209',
+    buildT3EmbedUrl('/t3', { threadId: 'thr-1', fromTaskId: 'task_9:ok' }),
+    '/t3/threads/thr-1?embed=noevia&fromTask=task_9%3Aok',
   );
 
   assert.equal(buildT3EmbedUrl('javascript:alert(1)'), null);
   assert.equal(buildT3EmbedUrl('//evil.example/t3'), null);
   assert.equal(buildT3EmbedUrl('https://evil.example/t3'), null);
   assert.equal(buildT3EmbedUrl('data:text/html,hi'), null);
-  assert.equal(buildT3EmbedUrl('/t3', { threadId: '..' }), null);
-  assert.equal(buildT3EmbedUrl('/t3', { fromTaskId: 'a\u0000b' }), null);
-  assert.equal(buildT3EmbedUrl('/t3', { fromTaskId: 'x'.repeat(129) }), null);
+  for (const badId of ['..', '../diary', '../../etc/passwd', 'a/b', 'a\\b', 'a?b=1#c', '<script>alert(1)</script>', 'bad id', 'a\nb', 'a\u0000b', 'x'.repeat(129)]) {
+    assert.equal(buildT3EmbedUrl('/t3', { threadId: badId }), null, `expected threadId reject for ${JSON.stringify(badId)}`);
+    assert.equal(buildT3EmbedUrl('/t3', { fromTaskId: badId }), null, `expected fromTaskId reject for ${JSON.stringify(badId)}`);
+  }
 });
 
 test('t3-bridge: parseT3Status handles enabled/ready/not-ready/off/modes/invalid basePath', async () => {
@@ -124,6 +135,14 @@ test('t3-bridge: parseBackToTaskMessage enforces strict same-origin and taskId b
     { origin, data: { type: 'noevia:back-to-task', taskId: 'a'.repeat(129) } },
     { origin, data: { type: 'noevia:back-to-task', taskId: 123 } },
     { origin, data: { type: 'noevia:back-to-task', taskId: '..' } },
+    { origin, data: { type: 'noevia:back-to-task', taskId: '../diary' } },
+    { origin, data: { type: 'noevia:back-to-task', taskId: '../../etc/passwd' } },
+    { origin, data: { type: 'noevia:back-to-task', taskId: 'a/b' } },
+    { origin, data: { type: 'noevia:back-to-task', taskId: 'a\\b' } },
+    { origin, data: { type: 'noevia:back-to-task', taskId: 'a?b=1#c' } },
+    { origin, data: { type: 'noevia:back-to-task', taskId: '<script>alert(1)</script>' } },
+    { origin, data: { type: 'noevia:back-to-task', taskId: 'bad id' } },
+    { origin, data: { type: 'noevia:back-to-task', taskId: 'a\nb' } },
     { origin, data: { type: 'noevia:back-to-task', taskId: 'bad\nid' } },
     { origin, data: null },
   ]) {
@@ -147,6 +166,10 @@ test('t3-bridge: readCodeLinkParams parses thread and fromTask deep links safely
     readCodeLinkParams('#/agents/more/code?fromTask=task-9'),
     { fromTaskId: 'task-9' },
   );
+  for (const badId of ['../diary', '../../etc/passwd', 'a/b', 'a\\b', 'a?b=1#c', '<script>alert(1)</script>', 'bad id', 'a\nb']) {
+    assert.equal(readCodeLinkParams(`#/agents/more/code/${encodeURIComponent(badId)}`).threadId, undefined, `expected threadId reject for ${JSON.stringify(badId)}`);
+    assert.equal(readCodeLinkParams(`#/agents/more/code/thr-7?fromTask=${encodeURIComponent(badId)}`).fromTaskId, undefined, `expected fromTaskId reject for ${JSON.stringify(badId)}`);
+  }
 });
 
 test('NextCodePage: mounts real T3 iframe when H40 ready and handles same-origin vs cross-origin postMessage', async () => {
@@ -173,15 +196,37 @@ test('NextCodePage: mounts real T3 iframe when H40 ready and handles same-origin
     await d.act(async () => {
       window.dispatchEvent(new window.MessageEvent('message', {
         origin: 'https://evil.example',
+        source: frame.contentWindow,
         data: { type: 'noevia:back-to-task', taskId: 'task-evil' },
       }));
     });
     assert.equal(window.location.hash, '#/agents/more/code/thr-1?fromTask=task-9');
 
-    // Same-origin postMessage navigates cleanly back to the task.
+    // Same-origin postMessage with source: null MUST be ignored (fail-closed).
     await d.act(async () => {
       window.dispatchEvent(new window.MessageEvent('message', {
         origin: window.location.origin,
+        source: null,
+        data: { type: 'noevia:back-to-task', taskId: 'task-null-src' },
+      }));
+    });
+    assert.equal(window.location.hash, '#/agents/more/code/thr-1?fromTask=task-9');
+
+    // Same-origin postMessage from a foreign window MUST be ignored.
+    await d.act(async () => {
+      window.dispatchEvent(new window.MessageEvent('message', {
+        origin: window.location.origin,
+        source: window,
+        data: { type: 'noevia:back-to-task', taskId: 'task-foreign-src' },
+      }));
+    });
+    assert.equal(window.location.hash, '#/agents/more/code/thr-1?fromTask=task-9');
+
+    // Same-origin postMessage from the embedded iframe navigates cleanly back to the task.
+    await d.act(async () => {
+      window.dispatchEvent(new window.MessageEvent('message', {
+        origin: window.location.origin,
+        source: frame.contentWindow,
         data: { type: 'noevia:back-to-task', taskId: 'task-42' },
       }));
     });

@@ -88,7 +88,7 @@ async function runBridgeOn(browser, label, phone) {
       };
     });
     check(layout.over <= 0 && layout.w > 200 && layout.h > 200, `${label}: full-bleed iframe without horizontal overflow`, layout);
-    if (phone) check(layout.acts.every((h) => h >= 43.5), `${label}: utility controls meet phone tap target`, layout.acts);
+    check(layout.acts.every((h) => h >= 43.5), `${label}: utility controls meet tap target`, layout.acts);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${label}-ready.png`) });
 
     // Cross-origin postMessage MUST be ignored.

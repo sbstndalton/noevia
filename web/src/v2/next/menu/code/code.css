@@ -87,3 +87,13 @@ html[data-front="next"] .nx-t3-frame {
   border: 0;
   background: var(--bg);
 }
+@media (forced-colors: active) {
+  html[data-front="next"] .nx-t3-bar {
+    background: Canvas;
+    border-bottom-color: CanvasText;
+  }
+  html[data-front="next"] .nx-t3-act:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

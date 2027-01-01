@@ -27,7 +27,7 @@ export function T3CodeHost({ basePath, threadId, fromTaskId, onBackToTask, onRet
     if (!embedUrl) return undefined;
     const onMessage = (ev: MessageEvent) => {
       const frameWin = frameRef.current?.contentWindow;
-      if (ev.source !== null && frameWin && ev.source !== frameWin) return;
+      if (!frameWin || ev.source !== frameWin) return;
       const taskId = parseBackToTaskMessage(ev, window.location.origin);
       if (!taskId) return;
       if (onBackToTask) {
