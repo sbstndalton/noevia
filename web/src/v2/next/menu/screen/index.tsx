@@ -104,7 +104,7 @@ export function NextScreen({ there }: { there: boolean }) {
       <div className="nxm-ground">
         <Sky {...sky} />
         <SkyRoom.Provider value>
-          <NextHead title={t('next.menu.screen')} />
+          <NextHead title={t('next.menu.screen')} heading={false} />
           <div className="nx-screen-scroll run-scroll" data-sky-scroll="">
             <div data-sky-stage="" aria-hidden="true" />
             <NovieComputer framed back={t('next.screen.back')} />

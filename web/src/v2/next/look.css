@@ -643,6 +643,22 @@ html[data-front="next"] :is(.nx-not-yet, .nx-unknown) {
   color: var(--text);
 }
 
+/* Keep sidebar live and channel status dots compact circles (frame.css .nx-line > span sets flex: 1). */
+html[data-front="next"] .nx-line > span.nx-side-live-dot {
+  flex: 0 0 8px;
+  width: 8px;
+  min-width: 8px;
+  height: 8px;
+  border-radius: var(--radius-full);
+}
+html[data-front="next"] .nx-line > span.nx-ch-dot {
+  flex: 0 0 7px;
+  width: 7px;
+  min-width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+}
+
 /* Reduced motion: no travel or shrink. */
 @media (prefers-reduced-motion: reduce) {
   html[data-front="next"] :is(.nx-btn, .nx-chip, .nx-row, .nx-menu, .nx-menu-panel, .nx-menu-veil, .nx-box, .nx-seg-item) {
