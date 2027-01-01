@@ -205,13 +205,55 @@ export const ringAt = (th: number, m = 1): Point => {
   const x = RING.a * m * Math.cos(th), y = RING.b * m * Math.sin(th), c = Math.cos(RING.tilt), s = Math.sin(RING.tilt);
   return [x * c - y * s, x * s + y * c];
 };
+/** Fixed number of ring dots (7 beads × 2 dots) lent for Saturn's small orbiting working moon when she works for you. */
+export const WORKING_MOON_DOTS = 14;
+/** Orbit radius multiplier on Saturn's -20° / 0.27 tilted ring plane. */
+export const WORKING_MOON_ORBIT = 1.28;
+/** Initial orbital phase (rad) and angular speed (rad/s) of Saturn's working moon. */
+export const WORKING_MOON_PHASE = 0.15;
+export const WORKING_MOON_SPEED = 0.22;
+const PLANET_ROWS = 20;
+const PLANET_SE = 0.27;
+const PLANET_LEAN = Math.asin(PLANET_SE);
+const PLANET_LAT = Array.from({ length: PLANET_ROWS }, (_, j) => PLANET_LEAN + Math.asin(1 - (2 * j + 1) / PLANET_ROWS));
+const PLANET_LAT_SUM = PLANET_LAT.reduce((n, f) => n + Math.abs(Math.cos(f)), 0);
+const PLANET_BEAD_COUNT = PLANET_LAT.reduce((acc, f) => acc + Math.max(3, Math.round((560 * Math.abs(Math.cos(f))) / PLANET_LAT_SUM)), 0);
+const PLANET_RING_Q = Math.floor((PICTURE - PLANET_BEAD_COUNT * 2) / 6);
+/** Seven evenly spaced outer-ring pairs (14 dots) lent from Saturn's existing 1,600 picture dots so the ring stays continuous. */
+export const WORKING_MOON_SLOTS: readonly number[] = (() => {
+  const outerStart = PLANET_BEAD_COUNT * 2 + PLANET_RING_Q * 4;
+  const pairs = WORKING_MOON_DOTS >> 1;
+  const out: number[] = [];
+  for (let b = 0; b < pairs; b++) {
+    const pair = outerStart + Math.floor(((b + 0.5) * PLANET_RING_Q) / pairs) * 2;
+    out.push(pair, pair + 1);
+  }
+  return out;
+})();
+/** Computes dot `n` (0..13) of Saturn's small orbiting working moon on the -20° / 0.27 tilted ring plane at time `t`. Returns true when occluded behind Saturn's body. */
+export function workingMoonAt(t: number, n: number, R: number, o: Dot): boolean {
+  const th = WORKING_MOON_PHASE + t * WORKING_MOON_SPEED;
+  const [hu, hv] = ringAt(th, WORKING_MOON_ORBIT);
+  const behind = Math.sin(th) < 0 && Math.hypot(hu, hv) < SAT + 0.06;
+  const m = n >> 1;
+  const rad = R > 0 ? clamp(R * 0.048, 3.6, 5.2) / R : 0.048;
+  const bth = (m - 1) * 1.0472 + t * 0.12;
+  const mx = m ? rad * Math.cos(bth) : 0;
+  const my = m ? rad * Math.sin(bth) : 0;
+  const lit = clamp(0.66 - (mx / (rad || 1)) * 0.44 - (my / (rad || 1)) * 0.39, 0.2, 1);
+  o.u = hu + mx;
+  o.v = hv + my;
+  o.s = 3.6 + 0.8 * lit;
+  o.a = behind ? 0.12 : Math.max(0.12, 1 - Math.sqrt(1 - Math.min(0.95, 0.32 + 0.65 * lit)));
+  o.c = 1;
+  return behind;
+}
 SCENES.planet = ((): Scene => {
-  const ROWS = 20, BLUSH = [3, 6, 7, 10, 14, 15], ct = Math.cos(-RING.tilt), st = Math.sin(-RING.tilt), se = 0.27, ce = Math.sqrt(1 - se * se), lean = Math.asin(se);
+  const BLUSH = [3, 6, 7, 10, 14, 15], ct = Math.cos(-RING.tilt), st = Math.sin(-RING.tilt), se = PLANET_SE, ce = Math.sqrt(1 - se * se);
   const M = [ct, -st, 0] as const, P = [-st * ce, -ct * ce, se] as const, D = [st * se, ct * se, ce] as const, L = [-0.62, -0.55, 0.56] as const;
   const LP = L[0] * P[0] + L[1] * P[1] + L[2] * P[2], beads: [number, number, number, boolean][] = [], ring: [number, number, number][] = [];
-  const lat = Array.from({ length: ROWS }, (_, j) => lean + Math.asin(1 - (2 * j + 1) / ROWS)), sum = lat.reduce((n, f) => n + Math.abs(Math.cos(f)), 0);
-  lat.forEach((f, j) => { const n = Math.max(3, Math.round((560 * Math.abs(Math.cos(f))) / sum)); for (let i = 0; i < n; i++) beads.push([Math.sin(f), Math.cos(f), (i + (j % 2) / 2) / n, BLUSH.includes(j)]); });
-  const S = beads.length * 2, Q = Math.floor((PICTURE - S) / 6);
+  PLANET_LAT.forEach((f, j) => { const n = Math.max(3, Math.round((560 * Math.abs(Math.cos(f))) / PLANET_LAT_SUM)); for (let i = 0; i < n; i++) beads.push([Math.sin(f), Math.cos(f), (i + (j % 2) / 2) / n, BLUSH.includes(j)]); });
+  const S = beads.length * 2, Q = PLANET_RING_Q;
   [[0.81, 0.85], [0.89, 1], [1, 0.82]].forEach(([m, a], j) => { for (let i = 0; i < Q; i++) ring.push([((i + (j % 2) / 2) / Q) * TAU, m, a]); });
   const NB = beads.length, NR = ring.length;
   const sGen = new Int32Array(NB), sU = new Float64Array(NB), sV = new Float64Array(NB), sS = new Float64Array(NB), sA = new Float64Array(NB), sFlag = new Uint8Array(NB);
