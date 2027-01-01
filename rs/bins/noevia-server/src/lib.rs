@@ -1643,6 +1643,33 @@ async fn enforce_fork_door_taint_gate(
     None
 }
 
+/// Pre-`t3_bridge` frame-host Diary-taint gate: runs BEFORE `t3_bridge::serve_frame_host`
+/// so a Diary-tainted frame session can NEVER reach T3 and fails closed with `403`.
+async fn enforce_t3_frame_taint_gate(
+    app: &Arc<App>,
+    headers: &axum::http::HeaderMap,
+    egress_ctx: &egress::EgressContext,
+) -> Option<Response<Body>> {
+    let lineage_hdr = hermes_diary_bridge::extract_lineage_header(headers);
+    egress_ctx.set_lineage(lineage_hdr);
+    let frame_uid = match t3_bridge::resolve_frame_cookie_user(app, headers) {
+        Ok(uid) => uid,
+        Err(()) => {
+            egress_ctx.mark_refused();
+            return Some(hermes_diary_bridge::diary_tainted_refused_response());
+        }
+    };
+    if let Some(uid) = frame_uid.as_deref() {
+        egress_ctx.set_tenant(uid);
+        egress_ctx.set_credential_scope(egress::CredentialScope::BrowserSession);
+        if hermes_diary_bridge::diary_egress_tainted_for_ctx(app, uid).await {
+            egress_ctx.mark_refused();
+            return Some(hermes_diary_bridge::diary_tainted_refused_response());
+        }
+    }
+    None
+}
+
 async fn handle_request(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
@@ -1670,6 +1697,27 @@ async fn handle_request(
             .await;
         }
         return fork_door::not_found_response();
+    }
+    if let Some(route) = t3_bridge::classify_frame_host(&app, &req) {
+        if route == t3_bridge::FrameHostRoute::Bridge {
+            let egress_ctx = egress::EgressContext::for_app(&app);
+            let ctx_check = egress_ctx.clone();
+            return egress::scope_context(egress_ctx, async move {
+                let gate_headers = req.headers().clone();
+                if let Some(refused) =
+                    enforce_t3_frame_taint_gate(&app, &gate_headers, &ctx_check).await
+                {
+                    return refused;
+                }
+                let res = t3_bridge::serve_frame_host(&app, req).await;
+                if ctx_check.was_taint_refused() && res.status() != StatusCode::FORBIDDEN {
+                    return hermes_diary_bridge::diary_tainted_refused_response();
+                }
+                res
+            })
+            .await;
+        }
+        return t3_bridge::frame_not_found_response();
     }
     let egress_ctx = egress::EgressContext::for_app(&app);
     // Extract optional additive session-lineage header (never exempts a tainted token; malformed
@@ -1952,6 +2000,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     }
     if t3_bridge::owns_status(req.uri().path(), identity::whatwg_pathname_of(req.uri()).as_deref()) {
         return t3_bridge::serve_status(&app, req).await;
+    }
+    if t3_bridge::owns_handover(req.uri().path(), identity::whatwg_pathname_of(req.uri()).as_deref()) {
+        return t3_bridge::serve_handover(&app, req).await;
     }
     if t3_bridge::owns_bridge(req.uri().path(), identity::whatwg_pathname_of(req.uri()).as_deref()) {
         return t3_bridge::serve_bridge(&app, req).await;
@@ -2835,6 +2886,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             let statics = app.statics.clone();
             let (method, headers) = (req.method().clone(), req.headers().clone());
             let creds = novie_tab::creds(&method, &headers);
+            let is_next_page_html = path == next_page::FILE_PATH;
             // File reads and first-time compression are blocking work.
             let mut res =
                 tokio::task::spawn_blocking(move || statics.serve(&method, &headers, &path))
@@ -2844,6 +2896,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                     });
             novie_tab::page_may_hear(&app, &creds, &mut res).await;
             fork_door::allow_form_action_on_html(&app, &mut res);
+            if is_next_page_html {
+                t3_bridge::allow_frame_src_on_html(&app, &mut res);
+            }
             res
         }
         // The refusal table (residual_fallback.rs TABLE): a method a route row leaves out, which Node
