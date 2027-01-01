@@ -37,8 +37,9 @@ pub mod telemetry;
 pub mod tick;
 pub mod two_stage;
 pub mod types;
-pub mod usage_router;
 pub mod unattended_queue;
+pub mod usage_router;
+pub mod video_split;
 pub mod watchdog;
 
 use crate::cost_model::{
