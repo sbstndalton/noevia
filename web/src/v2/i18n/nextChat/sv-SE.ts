@@ -48,6 +48,8 @@ export const SV_SE_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.t3.openFullScreen": "Öppna i helskärm",
   "nextChat.t3.todayTitle": "Chatt som idag",
   "nextChat.t3.todayNote": "Öppna Noevias inbyggda chatt",
+  "nextChat.t3.useUnifiedBtn": "Använd enhetlig chatt",
+  "nextChat.t3.fallbackBanner": "Visar dagens inbyggda chatt.",
   "nextChat.t3.starting": "Chatten startar. Försök igen om en stund.",
   "nextChat.t3.unavailable": "Chatten går inte att nå just nu.",
   "nextChat.t3.authRequired": "Logga in igen för att öppna chatten.",

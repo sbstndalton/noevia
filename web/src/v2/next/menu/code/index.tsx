@@ -8,6 +8,7 @@ import { useTaskRuns, useRunDetail } from '../../tasks/task-runs';
 import { useOptionalActiveTasks } from '../../../data/active-tasks';
 import { useCodeTasks } from '../../../data/code-tasks';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
+import { useSurfaceOccluded } from '../../../shell/surface-occluded';
 import { useT } from '../../../i18n';
 import '../../../i18n/nextMenu';
 import { useDoorState } from './door-state';
@@ -23,7 +24,8 @@ export interface NextCodePageProps {
 /** Its address is #/agents/more/code. Today's Code stays at #/code, with every address into it. */
 export function NextCodePage(props: NextCodePageProps = {}) {
   const t = useT();
-  const [t3, retryT3] = useT3BridgeStatus();
+  const occluded = useSurfaceOccluded();
+  const [t3, retryT3] = useT3BridgeStatus('code', !occluded);
   const [door, retryDoor] = useDoorState();
   const active = useOptionalActiveTasks();
   const codeTasks = useCodeTasks();
@@ -47,12 +49,14 @@ export function NextCodePage(props: NextCodePageProps = {}) {
     return (
       <SurfaceLayout bare title={t('nextMenu.code.title')} ownHeading>
         <h1 className="sr-only">{t('nextMenu.code.title')}</h1>
-        <T3CodeHost
-          basePath={t3.basePath}
-          threadId={threadId}
-          fromTaskId={fromTaskId}
-          onRetry={retryT3}
-        />
+        {!occluded && (
+          <T3CodeHost
+            basePath={t3.basePath}
+            threadId={threadId}
+            fromTaskId={fromTaskId}
+            onRetry={retryT3}
+          />
+        )}
       </SurfaceLayout>
     );
   }

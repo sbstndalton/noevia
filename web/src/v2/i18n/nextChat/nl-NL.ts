@@ -48,6 +48,8 @@ export const NL_NL_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.t3.openFullScreen": "Volledig scherm openen",
   "nextChat.t3.todayTitle": "Chat zoals vandaag",
   "nextChat.t3.todayNote": "Open Noevia’s ingebouwde chat",
+  "nextChat.t3.useUnifiedBtn": "Verenigde chat gebruiken",
+  "nextChat.t3.fallbackBanner": "Toont de huidige ingebouwde chat.",
   "nextChat.t3.starting": "Chat wordt gestart. Probeer het zo opnieuw.",
   "nextChat.t3.unavailable": "Chat is nu niet bereikbaar.",
   "nextChat.t3.authRequired": "Log opnieuw in om Chat te openen.",

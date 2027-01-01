@@ -48,6 +48,8 @@ export const DE_DE_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.t3.openFullScreen": "Vollbild öffnen",
   "nextChat.t3.todayTitle": "Chat wie heute",
   "nextChat.t3.todayNote": "Noevias integrierten Chat öffnen",
+  "nextChat.t3.useUnifiedBtn": "Einheitlichen Chat nutzen",
+  "nextChat.t3.fallbackBanner": "Zeigt den bisherigen integrierten Chat.",
   "nextChat.t3.starting": "Der Chat startet gerade. Bitte kurz erneut versuchen.",
   "nextChat.t3.unavailable": "Der Chat ist gerade nicht erreichbar.",
   "nextChat.t3.authRequired": "Bitte erneut anmelden, um den Chat zu öffnen.",

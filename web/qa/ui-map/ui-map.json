@@ -645,6 +645,9 @@
   "next/rooms/T3ChatHost.tsx": {
    "place": "Everyday bar > Chat"
   },
+  "next/rooms/ChatSky.tsx": {
+   "place": "Everyday bar > Chat"
+  },
   "shell/T3SettingsHost.tsx": {
    "place": "Settings"
   },

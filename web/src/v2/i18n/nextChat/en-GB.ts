@@ -47,6 +47,8 @@ export const EN_GB_NEXTCHAT = {
   "nextChat.t3.openFullScreen": "Open full screen",
   "nextChat.t3.todayTitle": "Chat as today",
   "nextChat.t3.todayNote": "Open Noevia’s built-in chat view",
+  "nextChat.t3.useUnifiedBtn": "Use unified chat",
+  "nextChat.t3.fallbackBanner": "Showing today’s built-in chat view.",
   "nextChat.t3.starting": "Chat is starting up. Try again in a moment.",
   "nextChat.t3.unavailable": "Chat can’t be reached right now.",
   "nextChat.t3.authRequired": "Sign in again to open Chat.",
