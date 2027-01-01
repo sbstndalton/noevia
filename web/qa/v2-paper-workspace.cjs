@@ -146,7 +146,30 @@ async function measureSurface(page, expectLight) {
     const realCard = document.querySelector('[data-slot="card"], .pcard, .mh-hero, .nx-card');
     const realCardShadow = realCard ? getComputedStyle(realCard).boxShadow : cardShadow;
     const realCardBgImg = realCard ? getComputedStyle(realCard).backgroundImage : 'none';
-    const hasZeroZeroHalo = (sh) => /(?<!inset\s)rgba?\([^)]+\)\s+0px\s+0px\s+(?!0px)[\d.]+px/.test(String(sh)) || /(?<!inset\s)0px\s+0px\s+(?!0px)[\d.]+px/.test(String(sh));
+    const hasZeroZeroHalo = (sh) => {
+      const raw = String(sh || '').trim();
+      if (!raw || raw === 'none') return false;
+      const layers = [];
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < raw.length; i += 1) {
+        if (raw[i] === '(') depth += 1;
+        else if (raw[i] === ')') depth -= 1;
+        else if (raw[i] === ',' && depth === 0) {
+          layers.push(raw.slice(start, i).trim());
+          start = i + 1;
+        }
+      }
+      layers.push(raw.slice(start).trim());
+      return layers.some((layer) => {
+        // Strip color functions (rgba(...), color(srgb ...), etc.) and "inset" so only length tokens remain.
+        const lengths = layer.replace(/\b[a-z-]+\([^)]*\)/gi, '').match(/-?[\d.]+(?:px|em|rem)?/g) || [];
+        const x = parseFloat(lengths[0] || '0');
+        const y = parseFloat(lengths[1] || '0');
+        const blur = parseFloat(lengths[2] || '0');
+        return x === 0 && y === 0 && blur > 0;
+      });
+    };
 
     const out = {
       theme: root.dataset.theme || '',
