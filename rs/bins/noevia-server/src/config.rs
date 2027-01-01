@@ -303,6 +303,9 @@ pub struct Config {
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
     /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
     pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
+    /// H55 (`NOEVIA_USAGE_ROUTER_API`, strict, off by default): admin-only read-only
+    /// `GET /api/admin/usage-router` (usage_router_routes.rs).
+    pub usage_router_api: bool,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -1505,8 +1508,12 @@ impl Config {
             get(crate::quota_hub_routes::URL_ENV),
             get(crate::quota_hub_routes::TOKEN_FILE_ENV),
         );
+        let usage_router_api = crate::usage_router_routes::parse_switch(
+            get(crate::usage_router_routes::SWITCH).as_deref(),
+        )?;
         Ok(Config {
             quota_hub,
+            usage_router_api,
             system_one_deadline_ms,
             front_only,
             per_chat_model,
@@ -3405,6 +3412,29 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().task_offer);
+        for bad in ["true", "on", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn usage_router_api_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().usage_router_api);
+        let key = crate::usage_router_routes::SWITCH;
+        for v in ["", "0"] {
+            let mut off = base.to_vec();
+            off.push((key, v));
+            assert!(!lookup(&off).unwrap().usage_router_api, "{v:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().usage_router_api);
         for bad in ["true", "on", "2", " 1", "01"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));
