@@ -13,6 +13,7 @@ import { WORKSPACES } from '../../../data/workspaces';
 import { WorkspaceFrame } from '../../../shell/WorkspaceBar';
 import { NovieThingsRailRows } from '../../../surfaces/NovieThings';
 import '../../../i18n/next';
+import '../../../i18n/shell';
 import { NextHead } from '../../Head';
 import { Sky } from '../../Sky';
 import { SkyRoom } from '../../sky-room';

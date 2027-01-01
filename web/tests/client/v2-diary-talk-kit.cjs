@@ -16,6 +16,10 @@ const onPage = (options, fn) => withDom(server, options, fn);
 const pad = (n) => String(n).padStart(2, '0');
 const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const shift = (day, n) => { const d = new Date(`${day}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+// The English conversation labels include the year only across a year boundary.
+const talkDate = (day, relativeTo) => new Date(`${day}T12:00:00`).toLocaleDateString('en-GB', {
+  weekday: 'long', day: 'numeric', month: 'long', year: day.slice(0, 4) === relativeTo.slice(0, 4) ? undefined : 'numeric',
+});
 const gate = () => { let open; const wait = new Promise((r) => { open = r; }); return { wait, open }; };
 
 function answerOf(p, net) {
@@ -68,4 +72,4 @@ const OID = '11111111-1111-4111-8111-111111111111';
 const box1 = (day, words, extra = {}) => JSON.stringify([{ id: OID, day, words, at: 1, entryTime: `${day}T21:00:00+00:00`, state: 'unsaved', code: 'offline', ...extra }]);
 const failRec = (p, id, code) => { const r = p.st.records.get(id); r.words = { state: 'failed', code }; r.state = 'failed'; };
 
-module.exports = { pad, localDay, shift, gate, answerOf, diary, saved, say, yest, ID1, OID, box1, failRec, onPage, json, world, play, longDate };
+module.exports = { pad, localDay, shift, talkDate, gate, answerOf, diary, saved, say, yest, ID1, OID, box1, failRec, onPage, json, world, play, longDate };

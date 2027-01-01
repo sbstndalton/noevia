@@ -1286,15 +1286,37 @@ stop() {
   # Revoking the proof cannot retract a previously admitted native batch.
   if [ -n "$front_pid" ]; then
     kill -TERM "$front_pid" 2>/dev/null || true
-    # Reserve Core's 3s shutdown-hook budget inside Docker's default 10s stop.
+    # Reserve Core's 2s shutdown-hook budget (#3276) inside Docker's default 10s stop.
+    # Match web-supervisor FRONT_STOP_DEADLINE = 7s (5s DRAIN + 1.5s bounded cleanup = 6.5s).
     # Force a stuck front to exit before signalling Core; never overlap owners.
-    local front_deadline=$((SECONDS + 5))
+    local front_now_ms front_deadline_ms="" front_ticks=0
+    front_now_ms="$(date +%s%3N 2>/dev/null || true)"
+    case "$front_now_ms" in
+      [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9])
+        front_deadline_ms=$((front_now_ms + 7000))
+        ;;
+    esac
     while kill -0 "$front_pid" 2>/dev/null; do
-      if [ "$SECONDS" -ge "$front_deadline" ]; then
+      if [ -n "$front_deadline_ms" ]; then
+        front_now_ms="$(date +%s%3N 2>/dev/null || true)"
+        case "$front_now_ms" in
+          [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9])
+            if [ "$front_now_ms" -ge "$front_deadline_ms" ]; then
+              echo "web-supervisor: front stop deadline reached; killing the front before stopping Core" >&2
+              kill -KILL "$front_pid" 2>/dev/null || true
+              break
+            fi
+            ;;
+          *)
+            front_deadline_ms=""
+            ;;
+        esac
+      elif [ "$front_ticks" -ge 140 ]; then
         echo "web-supervisor: front stop deadline reached; killing the front before stopping Core" >&2
         kill -KILL "$front_pid" 2>/dev/null || true
         break
       fi
+      front_ticks=$((front_ticks + 1))
       sleep 0.05
     done
     wait "$front_pid" 2>/dev/null || true

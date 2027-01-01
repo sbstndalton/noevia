@@ -1201,7 +1201,7 @@ fn the_directory_rows_take_only_the_directory_statements_and_the_shared_key_is_a
     // sbstndalton/noevia#2202 round 2: the front writes directory_mcp_servers, per statement.
     let (dir, node) = node_db();
     node.execute_batch(
-        "CREATE TABLE IF NOT EXISTS directory_mcp_servers(id TEXT PRIMARY KEY, registry_name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, url TEXT NOT NULL, added_by TEXT, added_at INTEGER NOT NULL, headers_enc TEXT, oauth INTEGER NOT NULL DEFAULT 0, personal INTEGER NOT NULL DEFAULT 0, declared_json TEXT NOT NULL DEFAULT '[]');",
+        "CREATE TABLE IF NOT EXISTS directory_mcp_servers(id TEXT PRIMARY KEY, registry_name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, url TEXT NOT NULL, added_by TEXT, added_at INTEGER NOT NULL, headers_enc TEXT, oauth INTEGER NOT NULL DEFAULT 0, personal INTEGER NOT NULL DEFAULT 0, declared_json TEXT NOT NULL DEFAULT '[]', file_access TEXT NOT NULL DEFAULT 'sees_files');",
     )
     .unwrap();
     let w = Writer::open(dir.path(), RustAuth::owned()).unwrap();
@@ -1210,6 +1210,14 @@ fn the_directory_rows_take_only_the_directory_statements_and_the_shared_key_is_a
     let key = |id: &str| -> Option<String> {
         node.query_row(
             "SELECT headers_enc FROM directory_mcp_servers WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let file_access = |id: &str| -> String {
+        node.query_row(
+            "SELECT file_access FROM directory_mcp_servers WHERE id=?1",
             [id],
             |r| r.get(0),
         )
@@ -1238,6 +1246,7 @@ fn the_directory_rows_take_only_the_directory_statements_and_the_shared_key_is_a
                 false,
                 true,
                 "[]",
+                "sees_files",
             )
         })
     };
@@ -1248,6 +1257,50 @@ fn the_directory_rows_take_only_the_directory_statements_and_the_shared_key_is_a
     assert_eq!(count("SELECT count(*) FROM directory_mcp_servers"), 2);
     assert_eq!(
         count("SELECT personal FROM directory_mcp_servers WHERE id='dir-a'"),
+        1
+    );
+    assert_eq!(file_access("dir-a"), "sees_files");
+    assert_eq!(
+        w.write(|tx| tx.mcp_directory_set_file_access(cap, "dir-a", "public"))
+            .unwrap(),
+        1
+    );
+    assert_eq!(file_access("dir-a"), "public");
+    for coerced in ["PUBLIC", "unknown", ""] {
+        assert_eq!(
+            w.write(|tx| tx.mcp_directory_set_file_access(cap, "dir-a", coerced))
+                .unwrap(),
+            1,
+            "coerces {coerced:?}"
+        );
+        assert_eq!(file_access("dir-a"), "sees_files", "coerces {coerced:?}");
+    }
+    assert_eq!(
+        w.write(|tx| tx.mcp_directory_set_file_access(cap, "nope", "public"))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        w.write(|tx| tx.mcp_directory_insert(
+            cap,
+            "dir-c",
+            "c",
+            "t",
+            "https://x/mcp",
+            Some("admin"),
+            7,
+            None,
+            false,
+            false,
+            "[]",
+            "PUBLIC",
+        ))
+        .unwrap(),
+        1
+    );
+    assert_eq!(file_access("dir-c"), "sees_files");
+    assert_eq!(
+        w.write(|tx| tx.mcp_directory_delete(cap, "dir-c")).unwrap(),
         1
     );
     // The shared key changes only from the value it started from (None means "no key yet").

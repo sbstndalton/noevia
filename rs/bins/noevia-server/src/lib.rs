@@ -298,6 +298,7 @@ pub mod novies_place_routes;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
 pub mod sweep_host;
+pub mod task_code_bridge;
 pub mod task_offer_routes;
 pub mod task_routes;
 #[cfg(feature = "rust-storage-reads")]

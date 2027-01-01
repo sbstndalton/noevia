@@ -15,6 +15,8 @@ export interface Her {
   asleepOver: boolean;
   /** She has written to him first, and he hasn't seen it yet. */
   wrote: boolean;
+  /** True only when unlocked and her door supports shared notes (false on older doors or when locked). */
+  notes?: boolean;
   /** She asks him something and waits for his answer. Never what: that stands only on its own card, on her page. False while she is locked or out of reach: then nobody knows. */
   asks: boolean;
   /** The task in whose talk she asks, for the way there. Null: her open talk. */
@@ -35,7 +37,7 @@ export interface Her {
 /** Older than this, nobody knows any more how she is: the page asks every minute or two. */
 const STALE_MS = 180_000;
 let stale: ReturnType<typeof setTimeout> | undefined;
-const NOBODY: Her = { at: 'checking', mood: null, working: false, running: false, asleepOver: false, wrote: false, asks: false, memoryPercent: null, stop: null };
+const NOBODY: Her = { at: 'checking', mood: null, working: false, running: false, asleepOver: false, wrote: false, asks: false, notes: false, memoryPercent: null, stop: null };
 let her = NOBODY;
 /** The object of her talk has her open here, and speaks for her. While it doesn't (her page was not opened yet, she is locked, her door gave no answer) data/novie-asks.ts asks. */
 let held = false;
@@ -77,10 +79,10 @@ export function tellHer(next: HerTold | null): void {
     (stale as { unref?: () => void }).unref?.();
   }
   const { asksUntil = 0, ...rest } = next ?? NOBODY as HerTold;
-  put({ ...rest, asks: endsAt(asksUntil) });
+  put({ ...rest, notes: rest.notes ?? false, asks: endsAt(asksUntil) });
 }
 function put(to: Her): void {
-  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && to.asks === her.asks && (to.asksIn ?? null) === (her.asksIn ?? null) && to.keys?.count === her.keys?.count && to.keys?.news === her.keys?.news && to.showKeys === her.showKeys && to.with === her.with && (to.step ?? null) === (her.step ?? null) && (to.memoryPercent ?? null) === (her.memoryPercent ?? null) && to.stop === her.stop) return;
+  if (to.at === her.at && to.mood === her.mood && to.working === her.working && to.running === her.running && to.asleepOver === her.asleepOver && to.wrote === her.wrote && (to.notes ?? false) === (her.notes ?? false) && to.asks === her.asks && (to.asksIn ?? null) === (her.asksIn ?? null) && to.keys?.count === her.keys?.count && to.keys?.news === her.keys?.news && to.showKeys === her.showKeys && to.with === her.with && (to.step ?? null) === (her.step ?? null) && (to.memoryPercent ?? null) === (her.memoryPercent ?? null) && to.stop === her.stop) return;
   her = to;
   for (const fn of [...readers]) fn();
 }
