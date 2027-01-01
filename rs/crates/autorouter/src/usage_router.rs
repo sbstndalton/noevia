@@ -886,14 +886,19 @@ pub fn route_deterministic_with_config(
         )
     };
 
+    let chosen_model_id = winner_score.model_id.clone();
+    let provider = winner_score.provider.clone();
+    let is_local = winner_score.is_local;
+    let pacing_status = winner_score.pacing_status;
+
     RoutingDecision {
-        chosen_model_id: Some(winner_score.model_id.clone()),
-        provider: Some(winner_score.provider.clone()),
-        is_local: winner_score.is_local,
+        chosen_model_id: Some(chosen_model_id),
+        provider: Some(provider),
+        is_local,
         reason_code,
         explanation,
         score_breakdown: breakdown,
-        pacing_status: winner_score.pacing_status,
+        pacing_status,
         selected_tools: tool_sel.selected_tools,
         search_first_enforced: tool_sel.search_first_enforced,
         private_search_required: tool_sel.private_search_required,
