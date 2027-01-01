@@ -417,7 +417,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
     setActsOpen((v) => !v);
   } : undefined;
   return (
-    <div onClick={onReplyTap} className={arrive ? 'msg-a group flex min-w-0 flex-col gap-2 nv-msg-in' : 'msg-a group flex min-w-0 flex-col gap-2'} data-role="assistant" data-open={next && actsOpen ? '' : undefined} data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
+    <div onClick={onReplyTap} className={cn('msg-a group flex min-w-0 flex-col gap-2', arrive && 'nv-msg-in', last ? undefined : 'nv-chat-row-settled')} data-role="assistant" data-open={next && actsOpen ? '' : undefined} data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {account ? <AccountBy by={account} /> : !isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
       {engineSaid && <EngineLine view={m.engine!} said={engineSaid} since={m.at} />}
       {!(live && !m.content && waitsForEngine) && <LiveSteps steps={steps} live={live} last={last} alone={!live && !m.content && !!m.reasoning} running={stepping} parts={callParts}
@@ -1156,13 +1156,16 @@ function ChatScreen() {
                   const firstReply = messages[firstUserIndex + 1];
                   const firstReplyEmptyStop = !!firstReply && firstReply.role === 'assistant' && !!firstReply.stopped && !firstReply.content;
                   const firstDiary = messages.findIndex(usedDiary);
-                  const turns = messages.map((m, i) => m.role === 'user' ? (
-                    <div key={m.id} className="@container flex min-w-0 flex-col gap-3">
-                      <UserRow m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
-                    </div>
-                  ) : (
-                    <AssistantRow key={m.id} m={m} firstMessage={i === firstUserIndex + 1} shorten={i === messages.length - 1 ? shortenFor(messages[i - 1], m) : undefined} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={i === messages.length - 1} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
-                  ));
+                  const turns = messages.map((m, i) => {
+                    const isLast = i === messages.length - 1;
+                    return m.role === 'user' ? (
+                      <div key={m.id} className={cn('@container flex min-w-0 flex-col gap-3', isLast ? undefined : 'nv-chat-row-settled')}>
+                        <UserRow m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
+                      </div>
+                    ) : (
+                      <AssistantRow key={m.id} m={m} firstMessage={i === firstUserIndex + 1} shorten={isLast ? shortenFor(messages[i - 1], m) : undefined} diaryBefore={firstDiary >= 0 && firstDiary < i} arrive={arrivedIds.has(m.id)} prev={messages[i - 1]?.role === 'user' ? messages[i - 1] : undefined} last={isLast} chat={chat} project={project} resetModel={modelChoice.enabled && modelChoice.choice ? modelChoice.clear : undefined} contextLimit={context.view?.meter.limit ?? null} />
+                    );
+                  });
                   const answered = firstReply?.role === 'assistant' && !firstReplyEmptyStop && !(chat.streaming && messages.length === firstUserIndex + 2);
                   if (!next && answered && framing && frame.drafts[chatId]) turns.splice(firstUserIndex + 2, 0, (
                     <FrameChips key="filing" draft={frame.drafts[chatId]} projects={chatDestinations(projects).map((p) => ({ id: p.id, name: p.name }))}
