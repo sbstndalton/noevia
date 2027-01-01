@@ -2,13 +2,14 @@
 // Quiet state shows the living Saturn (never the flat grey half sun). While a model streams,
 // real running tool calls drive the scene (look/read/code/weigh), falling back to write.
 // While any tool approval is pending, the sky stands still (asks=true, works=false).
-import { createContext, useState, type ReactNode } from 'react';
+import { createContext, useEffect, useState, type ReactNode } from 'react';
 import { useHer } from '../../data/novie-mood';
 import { useBehindHer } from '../../lib/dots/shown';
 import { useT } from '../../i18n';
 import '../../i18n/nextChat';
 import { SurfaceLayout } from '../../shell/SurfaceLayout';
 import { useSurface } from '../../shell/routes';
+import { useSurfaceOccluded } from '../../shell/surface-occluded';
 import type { ToolCallView } from '../../../shared/types';
 import { useT3BridgeStatus } from '../menu/code/t3-bridge';
 import { Sky, type SkyPicture } from '../Sky';
@@ -61,9 +62,14 @@ export function chatToolScene(
 
 export function NextChatGround({ children }: { children: ReactNode }) {
   const t = useT();
+  const occluded = useSurfaceOccluded();
+  const [everVisible, setEverVisible] = useState(!occluded);
+  useEffect(() => {
+    if (!occluded && !everVisible) setEverVisible(true);
+  }, [occluded, everVisible]);
   const surface = useSurface();
   const isChatRoute = surface === 'chat';
-  const [t3, retryT3] = useT3BridgeStatus('chat', isChatRoute);
+  const [t3, retryT3] = useT3BridgeStatus('chat', isChatRoute && everVisible);
   const [useClassic, setUseClassic] = useState(false);
   const herState = useHer();
   const her = useBehindHer();

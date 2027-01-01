@@ -1021,4 +1021,13 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.tryNew.note": "Bare på denne enheten. Slått av er alt som før.",
   "settings.tryNew.tasks": "Oppgavene våre med Novie",
   "settings.tryNew.nav": "Ny navigasjon",
+  "settings.unified.frameTitle": "Innstillingsområde for {page}",
+  "settings.unified.fallbackBtn": "Innstillinger som i dag",
+  "settings.unified.useUnifiedBtn": "Bruk samlede innstillinger",
+  "settings.unified.fallbackBanner": "Viser Noevias innebygde innstillinger.",
+  "settings.unified.loading": "Laster innstillinger…",
+  "settings.unified.starting": "Disse innstillingene starter opp. Prøv igjen om et øyeblikk.",
+  "settings.unified.unavailable": "Disse innstillingene kan ikke nås akkurat nå.",
+  "settings.unified.authRequired": "Logg inn på nytt for å åpne disse innstillingene.",
+  "settings.unified.retry": "Prøv igjen",
 };

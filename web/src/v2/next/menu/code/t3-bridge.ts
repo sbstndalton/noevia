@@ -7,7 +7,23 @@ export const T3_STATUS_ENDPOINT = '/api/t3/status';
 export const BACK_TO_TASK_MESSAGE_TYPE = 'noevia:back-to-task';
 export const MAX_LINK_ID_LENGTH = 128;
 
-export type T3Mode = 'code' | 'chat';
+export type T3Mode = 'code' | 'chat' | 'settings';
+
+export const T3_SETTINGS_SECTIONS = [
+  'providers',
+  'models',
+  'ai',
+  'schedules',
+  'notices',
+  'usage',
+  'environments',
+  'agent',
+  'integrations',
+  'engine',
+] as const;
+
+export type T3SettingsSection = (typeof T3_SETTINGS_SECTIONS)[number];
+const T3_SETTINGS_SECTION_SET = new Set<string>(T3_SETTINGS_SECTIONS);
 
 export interface T3BridgeStatus {
   enabled: boolean;
@@ -27,9 +43,28 @@ export type T3BridgeState =
 const SAME_ORIGIN_BASE = 'https://noevia.invalid';
 const SAFE_BASE_PATH_RE = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 const SAFE_LINK_ID_RE = /^[A-Za-z0-9._:@-]+$/;
-const FORBIDDEN_PATH_RE = /diary|notes[-_.]*to[-_.]*check/i;
+const FORBIDDEN_PATH_RE = /diary|journal|notes[-_.]*to[-_.]*check/i;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const ENCODED_SLASH_RE = /%2f|%5c/i;
+
+/** Iteratively percent-decodes a string (up to 4 passes) and fails closed if malformed encoding, traversal, control chars, or Diary needles appear. */
+function hasForbiddenDecodedContent(raw: string): boolean {
+  let current = raw;
+  for (let pass = 0; pass < 4; pass += 1) {
+    if (CONTROL_CHAR_RE.test(current) || current.includes('\\') || current.includes('..')) return true;
+    if (FORBIDDEN_PATH_RE.test(current)) return true;
+    if (!current.includes('%')) return false;
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return true;
+    }
+    if (next === current) return false;
+    current = next;
+  }
+  return current.includes('%') || CONTROL_CHAR_RE.test(current) || current.includes('\\') || current.includes('..') || FORBIDDEN_PATH_RE.test(current);
+}
 
 /** Validates that `basePath` is a strictly same-origin, non-protocol-relative path prefix (default `/t3`). */
 export function safeT3BasePath(raw: unknown): string | null {
@@ -37,7 +72,7 @@ export function safeT3BasePath(raw: unknown): string | null {
   if (!raw.startsWith('/') || raw.includes('//')) return null;
   if (CONTROL_CHAR_RE.test(raw) || raw.includes('\\') || raw.includes(':')) return null;
   if (raw.includes('?') || raw.includes('#') || raw.includes('%') || ENCODED_SLASH_RE.test(raw)) return null;
-  if (FORBIDDEN_PATH_RE.test(raw)) return null;
+  if (hasForbiddenDecodedContent(raw)) return null;
   const trimmed = raw.endsWith('/') && raw.length > 1 ? raw.slice(0, -1) : raw;
   if (!trimmed || trimmed === '/' || !SAFE_BASE_PATH_RE.test(trimmed)) return null;
   const segments = trimmed.slice(1).split('/');
@@ -168,6 +203,90 @@ export function buildT3ChatFullUrl(basePath: string, threadId?: string | null): 
   const result = `${pathPart}?room=chat`;
 
   if (!result.startsWith('/') || result.startsWith('//')) return null;
+  try {
+    const parsed = new URL(result, SAME_ORIGIN_BASE);
+    if (parsed.origin !== SAME_ORIGIN_BASE) return null;
+  } catch {
+    return null;
+  }
+  return result;
+}
+
+/** Maps a Noevia Settings page/subroute to its strict closed-allowlist unified section, or `null` for Noevia-exclusive / Diary / unknown panes. */
+export function t3SettingsSectionForPage(page: string, subroute?: string): T3SettingsSection | null {
+  if (typeof page !== 'string') return null;
+  if (subroute !== undefined && typeof subroute !== 'string') return null;
+
+  const pageRaw = page.trim();
+  const subRaw = (subroute ?? '').trim();
+  if ((pageRaw && hasForbiddenDecodedContent(pageRaw)) || (subRaw && hasForbiddenDecodedContent(subRaw))) {
+    return null;
+  }
+
+  const pageNorm = pageRaw.toLowerCase();
+  const cleanedSub = subRaw.replace(/^#/, '').replace(/^\/+/, '').toLowerCase();
+  const hashIdx = cleanedSub.indexOf('#');
+  const head = (hashIdx >= 0 ? cleanedSub.slice(0, hashIdx) : cleanedSub).trim();
+  const frag = (hashIdx >= 0 ? cleanedSub.slice(hashIdx + 1) : '').trim();
+
+  if (cleanedSub) {
+    if (frag) {
+      if (frag === 'usage' && (head === 'engine' || head === 'accounts-ai' || pageNorm === 'engine' || pageNorm === 'providers')) {
+        return 'usage';
+      }
+      if (frag === 'models' && (head === 'engine' || head === 'accounts-ai' || pageNorm === 'engine')) {
+        return 'models';
+      }
+      if (frag === 'ai' && (head === 'engine' || head === 'accounts-ai' || pageNorm === 'engine')) {
+        return 'ai';
+      }
+      if ((frag === 'providers' || frag === 'api-providers' || frag === 'agent-providers') && (head === 'accounts-ai' || head === 'providers' || pageNorm === 'providers')) {
+        return 'providers';
+      }
+      if (frag === 'engine' && (head === 'accounts-ai' || head === 'engine' || pageNorm === 'engine')) {
+        return 'engine';
+      }
+      if (frag === 'agent' && (head === 'agents-automation' || head === 'agent' || pageNorm === 'agent')) {
+        return 'agent';
+      }
+      if ((frag === 'environments' || frag === 'workspaces') && (head === 'agents-automation' || head === 'environments' || pageNorm === 'environments')) {
+        return 'environments';
+      }
+      if (frag === 'integrations' && (head === 'agents-automation' || head === 'integrations' || pageNorm === 'integrations')) {
+        return 'integrations';
+      }
+      if (frag === 'schedules' && (head === 'agents-automation' || head === 'agent' || head === 'schedules' || pageNorm === 'agent' || pageNorm === 'environments')) {
+        return 'schedules';
+      }
+      if (frag === 'notices' && (head === 'system' || head === 'about' || head === 'notices' || pageNorm === 'about')) {
+        return 'notices';
+      }
+      return null;
+    }
+
+    if (head === 'api-providers' || head === 'agent-providers') return 'providers';
+    if (head === 'workspaces') return 'environments';
+    if (T3_SETTINGS_SECTION_SET.has(head)) return head as T3SettingsSection;
+    return null;
+  }
+
+  return T3_SETTINGS_SECTION_SET.has(pageNorm) ? (pageNorm as T3SettingsSection) : null;
+}
+
+/** Builds a strictly same-origin embed URL for the unified Settings workspace, or `null` if `basePath` or `section` is invalid. */
+export function t3SettingsFrameUrl(basePath: string, section?: T3SettingsSection | null): string | null {
+  const safeBase = safeT3BasePath(basePath);
+  if (!safeBase) return null;
+
+  let query = '?embed=noevia';
+  if (section !== undefined && section !== null) {
+    if (typeof section !== 'string' || !T3_SETTINGS_SECTION_SET.has(section)) return null;
+    query = `?embed=noevia&section=${encodeURIComponent(section)}`;
+  }
+
+  const result = `${safeBase}/settings${query}`;
+  if (!result.startsWith('/') || result.startsWith('//')) return null;
+  if (hasForbiddenDecodedContent(result)) return null;
   try {
     const parsed = new URL(result, SAME_ORIGIN_BASE);
     if (parsed.origin !== SAME_ORIGIN_BASE) return null;

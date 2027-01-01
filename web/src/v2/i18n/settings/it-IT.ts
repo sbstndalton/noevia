@@ -1021,4 +1021,13 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.tryNew.note": "Solo su questo dispositivo. Se lo disattivi, tutto torna come prima.",
   "settings.tryNew.tasks": "Le nostre attività con Novie",
   "settings.tryNew.nav": "Nuova navigazione",
+  "settings.unified.frameTitle": "Spazio impostazioni: {page}",
+  "settings.unified.fallbackBtn": "Impostazioni attuali",
+  "settings.unified.useUnifiedBtn": "Usa impostazioni unificate",
+  "settings.unified.fallbackBanner": "Impostazioni integrate di Noevia.",
+  "settings.unified.loading": "Caricamento delle impostazioni…",
+  "settings.unified.starting": "Queste impostazioni si stanno avviando. Riprova tra un momento.",
+  "settings.unified.unavailable": "Queste impostazioni non sono raggiungibili al momento.",
+  "settings.unified.authRequired": "Accedi di nuovo per aprire queste impostazioni.",
+  "settings.unified.retry": "Riprova",
 };
