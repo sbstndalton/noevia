@@ -35,6 +35,9 @@ html[data-front="next"] .nxm-find-input {
   font: inherit;
 }
 html[data-front="next"] .nxm-find-input:focus-visible { box-shadow: var(--nx-focus-ring); }
+@media not (forced-colors: active) {
+  html[data-front="next"] :is(.nxm-find-input, [data-slot="tabs-trigger"], .nxm-tile):focus-visible { outline: none; box-shadow: var(--nx-focus-ring); }
+}
 html[data-front="next"] .nxm-find-input:placeholder-shown { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html[data-front="next"] .nxm-find-input::placeholder { overflow: hidden; color: var(--nx-placeholder); opacity: 1; text-overflow: ellipsis; white-space: nowrap; }
 html[data-front="next"] .nxm-row-wrap {
@@ -69,6 +72,9 @@ html[data-front="next"] [data-next-page="made"] [data-next-made-nothing] {
   font-size: 1rem;
   text-shadow: var(--nx-text-glow);
 }
+html[data-front="next"][data-theme="light"] [data-next-page="made"] [data-next-made-nothing] {
+  text-shadow: none;
+}
 /* Everything she gave him: concept's drawn-sheet tiles, two by two on a phone. Size, date and download live inside the opened file. */
 html[data-front="next"] .nxm-made {
   display: grid;
@@ -96,7 +102,8 @@ html[data-front="next"] .nxm-tile {
   text-align: start;
   cursor: pointer;
 }
-html[data-front="next"] .nxm-tile[aria-disabled="true"] { cursor: default; opacity: 0.65; }
+html[data-front="next"] .nxm-tile[aria-disabled="true"] { cursor: default; opacity: 1; }
+html[data-front="next"] .nxm-tile[aria-disabled="true"] > .nxm-art { opacity: 0.65; }
 html[data-front="next"] .nxm-tile > b {
   display: block;
   margin-top: 7px;
@@ -147,6 +154,9 @@ html[data-front="next"] .nxm-ground [data-column="page"] h1 {
   color: var(--text);
   text-shadow: var(--nx-text-glow);
 }
+html[data-front="next"][data-theme="light"] .nxm-ground [data-column="page"] h1 {
+  text-shadow: none;
+}
 @media (max-height: 620px) {
   html[data-front="next"] .nxm-ground [data-column="page"] h1 { font-size: 1.625rem; }
 }
@@ -164,6 +174,13 @@ html[data-front="next"] .nxm-ground :is([data-projects-new], [data-spaces-new], 
   color: var(--text);
   font-size: 0.9375rem;
   font-weight: 500;
+}
+html[data-front="next"] .nxm-ground :is([data-projects-new], [data-spaces-new], [data-assistants-new]):is(:disabled, [aria-disabled="true"]) {
+  opacity: 1;
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  cursor: default;
 }
 html[data-front="next"] .nxm-ground [data-column="page"] [data-slot="tabs-list"] {
   display: flex;
@@ -197,6 +214,25 @@ html[data-front="next"] .nxm-ground [data-column="page"] :is(.pcard, [data-slot=
   border-radius: var(--nx-radius-card);
   background: var(--nx-card);
   box-shadow: var(--nx-edge), var(--nx-drop);
+}
+@media (forced-colors: active) {
+  html[data-front="next"] :is(.nxm-find-input, .nxm-art, .nxm-ground [data-column="page"] [data-slot="tabs-list"], .nxm-ground [data-column="page"] [data-slot="tabs-trigger"][aria-selected="true"]) {
+    background-color: Canvas;
+    background-image: none;
+    box-shadow: none;
+  }
+  html[data-front="next"] .nxm-ground :is([data-projects-new], [data-spaces-new], [data-assistants-new]) {
+    background-color: ButtonFace;
+    background-image: none;
+    box-shadow: none;
+    color: ButtonText;
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+  html[data-front="next"] .nxm-ground :is([data-projects-new], [data-spaces-new], [data-assistants-new]):is(:disabled, [aria-disabled="true"]) {
+    color: GrayText;
+    outline-color: GrayText;
+  }
 }
 /* On narrow phones with large letters, long German titles and buttons wrap inside the column instead of overflowing sideways. */
 @media (max-width: 480px) {
