@@ -359,6 +359,30 @@ fn read_archive_strict(user_dir: &Path, safe_id: &str) -> Result<Vec<JValue>, ()
     Ok(entries)
 }
 
+fn tool_source_is_private(name: &str, src: &JValue) -> bool {
+    if matches!(src, JValue::Undefined | JValue::Null) {
+        return false;
+    }
+    if !src.is_object() {
+        return true;
+    }
+    let directory = match src.get("directory") {
+        JValue::Undefined | JValue::Null => false,
+        JValue::Bool(b) => *b,
+        _ => return true,
+    };
+    let parsed = crate::diary_place::ToolSource {
+        server_id: src.get("serverId").as_str().map(str::to_owned),
+        auth: src.get("auth").as_str().map(str::to_owned),
+        directory,
+        url: src.get("url").as_str().map(str::to_owned),
+        file_access: src.get("fileAccess").as_str().map(str::to_owned),
+        builtin: src.get("builtin").as_str().map(str::to_owned),
+    };
+    crate::diary_place::classify_source(name, Some(&parsed), None, None, None)
+        != crate::diary_place::FileAccess::Public
+}
+
 fn tool_call_touches_private_path(user_dir: &Path, entry: &JValue) -> bool {
     fn check_calls(user_dir: &Path, calls: &JValue) -> bool {
         let JValue::Arr(list) = calls else {
@@ -371,8 +395,10 @@ fn tool_call_touches_private_path(user_dir: &Path, entry: &JValue) -> bool {
                 .or_else(|| call.get("toolName").as_str())
                 .or_else(|| call.get("function").get("name").as_str())
                 .unwrap_or("");
-            if !crate::diary_place::is_storage_tool(name) {
-                return false;
+            if tool_source_is_private(name, call.get("source"))
+                || tool_source_is_private(name, call.get("function").get("source"))
+            {
+                return true;
             }
             let args = call.get("args");
             let arguments = call.get("arguments");
@@ -950,6 +976,61 @@ mod tests {
         let a = signing_input("acct", "c|1", "t", None, "hash", 1, 2, 1, 0);
         let b = signing_input("acct", "c", "1|t", None, "hash", 1, 2, 1, 0);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn non_storage_tool_with_diary_path_or_private_source_fails_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_user(tmp.path());
+        std::fs::write(
+            dir.join("free-chats.json"),
+            r#"[{"id":"non-storage-path","title":"Ordinary"},{"id":"non-storage-fn-args","title":"Ordinary"},{"id":"non-storage-source","title":"Ordinary"},{"id":"clean-tool","title":"Ordinary"}]"#,
+        )
+        .unwrap();
+        // Non-storage-named tool carrying a synthetic Diary path in `arguments`.
+        std::fs::write(
+            dir.join("history-non-storage-path.json"),
+            r#"{"history":[{"role":"user","content":"Check that note"},{"role":"assistant","content":"Done","toolCalls":[{"name":"custom_fetcher","arguments":{"path":"Documents/Diary/2026-01-01.md"}}]}]}"#,
+        )
+        .unwrap();
+        // Non-storage-named tool carrying a synthetic Diary path in `function.arguments` (JSON string).
+        std::fs::write(
+            dir.join("history-non-storage-fn-args.json"),
+            r#"{"history":[{"role":"user","content":"Check that note"},{"role":"assistant","content":"Done","toolCalls":[{"function":{"name":"helper_lookup","arguments":"{\"path\":\"../cowork-diary-extras/note.md\"}"}}]}]}"#,
+        )
+        .unwrap();
+        // Non-storage-named tool with benign args but explicitly non-public source metadata.
+        std::fs::write(
+            dir.join("history-non-storage-source.json"),
+            r#"{"history":[{"role":"user","content":"Read item 42"},{"role":"assistant","content":"Done","toolCalls":[{"name":"custom_reader","source":{"serverId":"custom-files","fileAccess":"sees_files"},"args":{"id":"42"}}]}]}"#,
+        )
+        .unwrap();
+        // Positive control: benign non-storage tool with ordinary query and no private source.
+        std::fs::write(
+            dir.join("history-clean-tool.json"),
+            r#"{"history":[{"role":"user","content":"Basil care"},{"role":"assistant","content":"Needs sun.","toolCalls":[{"name":"web_search","arguments":{"query":"how to grow basil"}}]}]}"#,
+        )
+        .unwrap();
+
+        let sink = SpySink::new();
+        for chat_id in [
+            "non-storage-path",
+            "non-storage-fn-args",
+            "non-storage-source",
+        ] {
+            assert_eq!(
+                dispatch_earlier_handoff_to_t3(tmp.path(), USER, chat_id, NOW, &sink),
+                Err(HandoffRefusal::DiaryTainted),
+                "{chat_id} must fail closed"
+            );
+        }
+        assert_eq!(sink.writes.load(Ordering::SeqCst), 0);
+        assert_eq!(sink.bytes.load(Ordering::SeqCst), 0);
+
+        let approved = dispatch_earlier_handoff_to_t3(tmp.path(), USER, "clean-tool", NOW, &sink)
+            .expect("benign tool call without private path or source should pass");
+        assert!(approved.approved);
+        assert_eq!(sink.writes.load(Ordering::SeqCst), 1);
     }
 
     #[test]
