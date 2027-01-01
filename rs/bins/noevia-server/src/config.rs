@@ -286,6 +286,9 @@ pub struct Config {
     /// `NOEVIA_FORK_DOOR=1` and its settings: isolated second-host door to the fork workspace
     /// (fork_door.rs). Default off.
     pub fork_door: Option<crate::fork_door::Settings>,
+    /// `NOEVIA_T3_UNIFIED_BRIDGE=1` and its settings: same-origin single-sign-in `/t3/*` bridge
+    /// (t3_bridge.rs). Default off.
+    pub t3_bridge: Option<crate::t3_bridge::Settings>,
     /// `NOEVIA_CODE_LIGHTS=1` and its loopback Code-box upstream (`code_lights.rs`). Default off.
     pub code_lights: Option<crate::code_lights::Settings>,
     /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
@@ -1453,7 +1456,26 @@ impl Config {
         let next_page =
             crate::next_page::Account::parse(get(crate::next_page::ACCOUNT_ENV).as_deref())?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
+        let fork_door_on = get(crate::fork_door::ENABLE_ENV)
+            .is_some_and(|v| v.trim() == "1");
+        let t3_bridge_on = get(crate::t3_bridge::ENABLE_ENV)
+            .is_some_and(|v| v.trim() == "1");
+        if fork_door_on && t3_bridge_on {
+            return Err(format!(
+                "{}=1 cannot be enabled alongside {}=1",
+                crate::t3_bridge::ENABLE_ENV,
+                crate::fork_door::ENABLE_ENV
+            ));
+        }
         let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
+        let t3_bridge = crate::t3_bridge::Settings::read(&get)?;
+        if fork_door.is_some() && t3_bridge.is_some() {
+            return Err(format!(
+                "{}=1 cannot be enabled alongside {}=1",
+                crate::t3_bridge::ENABLE_ENV,
+                crate::fork_door::ENABLE_ENV
+            ));
+        }
         let code_lights = crate::code_lights::Settings::read(&get, fork_door.as_ref())?;
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
@@ -1525,6 +1547,7 @@ impl Config {
             next_page,
             novie_door,
             fork_door,
+            t3_bridge,
             code_lights,
             mail_connect,
             live_status,

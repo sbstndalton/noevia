@@ -289,6 +289,7 @@ pub mod code_lights;
 pub mod constitution_routes;
 pub mod egress;
 pub mod fork_door;
+pub mod t3_bridge;
 pub mod hermes_diary_bridge;
 pub mod mail_connect;
 pub mod node_presence;
@@ -927,6 +928,8 @@ pub struct App {
     pub hermes_diary_bridge: Arc<hermes_diary_bridge::BridgeState>,
     /// Dedicated second-host door state (fork_door.rs); `None` when `NOEVIA_FORK_DOOR` is off.
     pub fork_door: Option<Arc<fork_door::State>>,
+    /// Same-origin `/t3/*` unified bridge state (t3_bridge.rs); `None` when `NOEVIA_T3_UNIFIED_BRIDGE` is off.
+    pub t3_bridge: Option<Arc<t3_bridge::State>>,
     /// Structural outbound egress taint source (egress.rs).
     pub egress_source: Arc<egress::TaintSource>,
     /// The validated identity for Rust-owned routes.
@@ -1279,6 +1282,10 @@ impl App {
                 .fork_door
                 .is_some()
                 .then(|| Arc::new(fork_door::State::new())),
+            t3_bridge: config
+                .t3_bridge
+                .is_some()
+                .then(|| Arc::new(t3_bridge::State::new())),
             egress_source,
             config,
         });
@@ -1942,6 +1949,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     }
     if fork_door::is_main_host_door_route(&app, &req) {
         return fork_door::serve_main_host_endpoint(&app, req).await;
+    }
+    if t3_bridge::owns_status(req.uri().path(), identity::whatwg_pathname_of(req.uri()).as_deref()) {
+        return t3_bridge::serve_status(&app, req).await;
+    }
+    if t3_bridge::owns_bridge(req.uri().path(), identity::whatwg_pathname_of(req.uri()).as_deref()) {
+        return t3_bridge::serve_bridge(&app, req).await;
     }
     if code_lights::owns(req.uri().path())
         || identity::whatwg_pathname_of(req.uri())
