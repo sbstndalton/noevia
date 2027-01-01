@@ -1105,10 +1105,11 @@ function cliInput(login, d) {
     else if (ch >= ' ') { login.line += ch; cliEmit(login, { t: 'out', d: ch }); }
   }
 }
-/** QA_QUOTA=1|failed: GET /api/admin/quota-hub with made-up numbers, or a hub that cannot be read. Without it the server has no hub (404). */
+/** QA_QUOTA=1|failed|off: GET /api/admin/quota-hub with made-up numbers, a hub that cannot be read, or 404. Unset returns an unconfigured 200 payload matching real server shape. */
 function quotaHub(json) {
   if (process.env.QA_QUOTA === 'failed') return json({ available: false, error: 'unreachable', checked_at: Date.now() });
-  if (process.env.QA_QUOTA !== '1') return json({ error: 'The quota hub is not configured' }, 404);
+  if (process.env.QA_QUOTA === 'off') return json({ error: 'The quota hub is not configured' }, 404);
+  if (process.env.QA_QUOTA !== '1') return json({ available: false, checked_at: Date.now(), providers: [] });
   const inHours = (h) => new Date(Date.now() + h * 3600e3).toISOString();
   const meter = (window_minutes, used_pct, resets_at, scope = null) => ({ window_minutes, scope, state: used_pct === null ? 'UNKNOWN' : 'OK', reason: 'ok', used_pct, resets_at, age_s: 240 });
   return json({ available: true, checked_at: Date.now(), at: new Date().toISOString(), mode: 'enforce', thresholds: { soft: 0.78, stop: 0.97 }, local_slot: { idle: true }, providers: [
@@ -1367,8 +1368,16 @@ document.getElementById('t3-back').addEventListener('click', function () {
 </script></body></html>`);
   }
   if (!p.startsWith('/api/') && !p.startsWith('/hermes/')) {
-    // A3: the build the server would serve now. QA_VERSION=<id> reports it, so a page built with another STAMP_VERSION sees itself as stale and reloads once.
-    if (p === '/version.json') { if (!process.env.QA_VERSION) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify({ version: process.env.QA_VERSION })); }
+    // A3: the build the server would serve now. QA_VERSION=<id> reports it (QA_VERSION=off returns 404); otherwise serve dist/version.json if present or a synthetic default.
+    if (p === '/version.json') {
+      if (process.env.QA_VERSION === 'off') { res.writeHead(404); return res.end(); }
+      const headers = { 'content-type': 'application/json', 'cache-control': 'no-store' };
+      if (process.env.QA_VERSION) { res.writeHead(200, headers); return res.end(JSON.stringify({ version: process.env.QA_VERSION })); }
+      const vFile = path.join(DIST, 'version.json');
+      if (vFile.startsWith(DIST) && fs.existsSync(vFile) && !fs.statSync(vFile).isDirectory()) { res.writeHead(200, headers); return fs.createReadStream(vFile).pipe(res); }
+      res.writeHead(200, headers);
+      return res.end(JSON.stringify({ version: 'qa-stub' }));
+    }
     // Like the real server, an address that is not a file (an old link such as /c/<chat> or /device) answers with the page.
     let file = path.join(DIST, (p === '/' || p === '/index.html') ? (process.env.QA_ROOT_NEXT === '1' ? 'ui-next.html' : 'ui-v2.html') : p === '/next' && process.env.QA_NEXT === '1' ? 'ui-next.html' : p);
     if (!path.extname(p) && (!fs.existsSync(file) || fs.statSync(file).isDirectory())) file = path.join(DIST, process.env.QA_ROOT_NEXT === '1' ? 'ui-next.html' : 'ui-v2.html');
@@ -1499,7 +1508,7 @@ document.getElementById('t3-back').addEventListener('click', function () {
     if (process.env.QA_FAIL_DEVICES === '1') return json({ error: 'boom' }, 500);
     return json({ ok: true, approved: !!b.approve, clientName: 'QA Noevia for Mac' });
   }
-  if (p === '/api/auth/devices' && req.method === 'GET') return process.env.QA_NATIVE === '1' ? json({ devices: state.nativeDevices }) : json({ error: 'Not found.' }, 404);
+  if (p === '/api/auth/devices' && req.method === 'GET') return process.env.QA_NATIVE === 'off' ? json({ error: 'Not found.' }, 404) : json({ devices: process.env.QA_NATIVE === '1' ? state.nativeDevices : [] });
   { const m = /^\/api\/auth\/devices\/([^/]+)$/.exec(p); if (m && req.method === 'DELETE') { if (process.env.QA_FAIL_DEVICES === '1') return json({ error: 'boom' }, 500); state.nativeDevices = state.nativeDevices.filter((x) => x.id !== m[1]); return json({ ok: true }); } }
   if (p === '/api/profile/features') { USER.diaryEnabled = !!b.diaryEnabled; return json({ diaryEnabled: USER.diaryEnabled }); }
   // noevia-rs lib.rs `hidden_project_path` (sbstndalton/noevia#2446, noevia-rs#896): no /api/projects/<id> route may name an assistant's backing project.
@@ -2759,14 +2768,21 @@ document.getElementById('t3-back').addEventListener('click', function () {
       counts: { activeItems: 2, shortTermMemories: 0, longTermMemories: 5, verifiedMethods: 5, toolsBuilt: 7, diaryLaneEnabled: false, diaryProfileEntries: 0 },
       recentActions: [{ tsUtcMs: now - 120000, kind: 'wake_skipped', reasonCode: 'user_recent_activity', ok: true }, { tsUtcMs: now - 60000, kind: 'rest_consolidated', reasonCode: 'short_to_long_promoted', ok: true }, { tsUtcMs: now - 30000, kind: 'error', reasonCode: 'llm_call_failed', ok: false }] });
   }
-  // QA_QUEUE: how many turns wait for the model right now (see streamReply). Unset: the route does not exist (404).
-  if (p === '/api/inference/queue' && req.method === 'GET' && process.env.QA_QUEUE) return json({ waiting: Date.now() < queueDemo.until ? 2 : 0, running: 1, swapping: false, etaS: null, updatedAt: Date.now() });
-  // QA_LIBRARY=on|stale|archive-down|empty|fail serves GET /api/model-library (administrators; a member gets 403): the model library tree, synthetic names only. Unset: the route does not
-  // exist (404), as on a server that has not got it yet. archive-down: the archive root is unreachable (ok false, its models absent); fail: 500; empty: nothing in the library.
-  if (p === '/api/model-library' && req.method === 'GET' && process.env.QA_LIBRARY) {
+  // QA_QUEUE: how many turns wait for the model right now (see streamReply). QA_QUEUE=off returns 404; unset returns the real server's 8-field zero queue payload.
+  if (p === '/api/inference/queue' && req.method === 'GET' && process.env.QA_QUEUE !== 'off') {
+    const waiting = process.env.QA_QUEUE && Date.now() < queueDemo.until ? 2 : 0;
+    const running = process.env.QA_QUEUE ? 1 : 0;
+    return json({ waiting, userWaiting: waiting, running, swapping: false, etaS: null, ownerHold: false, ownerHoldRemainingS: 0, updatedAt: Date.now() });
+  }
+  // QA_LIBRARY=on|stale|archive-down|empty|fail|off serves GET /api/model-library (administrators; a member gets 403): the model library tree, synthetic names only.
+  // QA_LIBRARY=off returns 404; unset returns a schema-accurate empty library so default QA runs do not trigger false 404s.
+  if (p === '/api/model-library' && req.method === 'GET' && process.env.QA_LIBRARY !== 'off') {
     if (USER.role !== 'admin') return json({ error: 'forbidden' }, 403);
-    const mode = process.env.QA_LIBRARY;
+    const mode = process.env.QA_LIBRARY || 'unset';
     if (mode === 'fail') return json({ error: 'boom' }, 500);
+    if (mode === 'unset') {
+      return json({ generatedAt: Date.now(), stale: false, sources: [{ id: 'local', ok: true, error: null, models: 0 }, { id: 'archive', ok: true, error: null, models: 0 }], types: [] });
+    }
     const GB = 1073741824;
     const m = (name, folder, state, extra = {}) => ({ name, path: `${folder ? folder + '/' : ''}${name}`, folder, sizeBytes: Math.round((extra.gb ?? 4.2) * GB), quant: extra.quant === undefined ? 'Q4_K_M' : extra.quant,
       location: extra.location || 'local', state, held: !!extra.held, onArchive: !!extra.onArchive, iniSection: state === 'loaded' ? name : null, files: 1, modifiedAt: Date.now() - 86400000 });
@@ -2790,6 +2806,15 @@ document.getElementById('t3-back').addEventListener('click', function () {
     ];
     const count = (loc) => types.reduce((n, t) => n + t.specialties.reduce((k, x) => k + x.models.filter((y) => y.location === loc).length, 0), 0);
     return json({ generatedAt: Date.now(), stale: mode === 'stale', sources: [{ id: 'local', ok: true, error: null, models: count('local') }, { id: 'archive', ok: !down, error: down ? 'unreachable' : null, models: down ? null : count('archive') }], types });
+  }
+  // Helper models manifest (admin only; matches rs/bins/noevia-server/src/model_helpers_routes.rs). Synthetic entries only.
+  if (p === '/api/models/helpers' && req.method === 'GET' && process.env.QA_MODELS_HELPERS !== 'off') {
+    if (USER.role !== 'admin') return json({ error: 'Administrator required for model helpers' }, 403);
+    return json({ helpers: [
+      { name: 'QA Listener', roles: ['voiceIn'], state: 'waiting', where: 'processor', usedBy: ['chat', 'novie'] },
+      { name: 'QA Speaker', roles: ['voiceOut'], state: 'waiting', where: 'processor', usedBy: ['novie'] },
+      { name: 'QA Router', roles: ['router'], state: 'ready', where: 'processor', usedBy: ['chat', 'novie'] },
+    ] });
   }
   // Engine > Live device readings (synthetic; GET /api/engine/devices, the Backend plan's #8). "This server" carries measured readings, its built-in graphics share the RAM,
   // a second graphics card reports only a temperature, and the machines that run the engine have no reader yet (source "none"). A member gets the reduced device fields.
@@ -3405,8 +3430,8 @@ document.getElementById('t3-back').addEventListener('click', function () {
     return json({ entries: a83.tree[sub] || [] });
   }
   if (p === '/api/integrations/storage') return json(state.storage);
-  // UI PR4 harness registry and Always / Ask / Never profile (QA_HARNESSES=1; plan 2026-12-03-9slot-autorouter §3.1 and §3.3).
-  if (HARNESSES_ON && p === '/api/code/harnesses' && req.method === 'GET') return json({ harnesses: signIns ? signIns.harnesses || [] : QA_HARNESSES });
+  // UI PR4 harness registry and Always / Ask / Never profile (QA_HARNESSES=1|off; plan 2026-12-03-9slot-autorouter §3.1 and §3.3).
+  if (process.env.QA_HARNESSES !== 'off' && p === '/api/code/harnesses' && req.method === 'GET') return json({ harnesses: HARNESSES_ON ? (signIns ? signIns.harnesses || [] : QA_HARNESSES) : (signIns ? signIns.harnesses || [] : []) });
   if (HARNESSES_ON && p === '/api/code/policy') {
     // As the server answers with nothing saved (#4089): reading in the project is allowed, everything else asks.
     state.policy = state.policy || Object.fromEntries(POLICY_CATS.map((c) => [c, c === 'read_workspace' ? 'always' : 'ask']));
@@ -4268,6 +4293,24 @@ document.getElementById('t3-back').addEventListener('click', function () {
         { id: 12, at: t0 + 90000, runId: run, actor: 'agent', action: 'run.end', target: null, outcome: 'done', detailCode: null },
       ];
       return json({ entries: rows.reverse() });
+    }
+    if (p === '/api/agents/browser/sessions' && req.method === 'GET') {
+      return json({ enabled: false, sessions: [] });
+    }
+    if (p === '/api/agents/briefing/schedule' && (req.method === 'GET' || req.method === 'PUT')) {
+      state.briefingSchedule = state.briefingSchedule || { enabled: true, hour: 8, minute: 0, days: [0, 1, 2, 3, 4, 5, 6], timezone: 'UTC' };
+      if (typeof state.briefingScheduleSaved !== 'boolean') state.briefingScheduleSaved = false;
+      if (req.method === 'PUT') {
+        if (!b || typeof b !== 'object' || Array.isArray(b)) return json({ error: 'bad body', code: 'bad_body' }, 400);
+        if (typeof b.enabled === 'boolean') state.briefingSchedule.enabled = b.enabled;
+        if (Number.isInteger(b.hour) && b.hour >= 0 && b.hour <= 23) state.briefingSchedule.hour = b.hour;
+        if (Number.isInteger(b.minute) && b.minute >= 0 && b.minute <= 59) state.briefingSchedule.minute = b.minute;
+        if (Array.isArray(b.days) && b.days.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)) state.briefingSchedule.days = b.days;
+        if (b.timezoneExplicit === true && typeof b.timezone === 'string' && b.timezone.trim()) state.briefingSchedule.timezone = b.timezone.trim();
+        state.briefingScheduleSaved = true;
+        return json({ schedule: state.briefingSchedule });
+      }
+      return json({ schedule: state.briefingSchedule, saved: state.briefingScheduleSaved });
     }
     // Approvals and everything else do not exist in S1: 404 like any unknown path.
     return json({ error: 'not found' }, 404);
