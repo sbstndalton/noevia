@@ -137,7 +137,7 @@ fn two_layer_model_separates_app_layer_from_model_harness_and_rejects_boundary_v
             sealed_diary_only: false,
         })
         .map_err(|e| e.to_string())?;
-    let harnss_approved = approved_set(&[harnss_id.clone()]);
+    let harnss_approved = approved_set(std::slice::from_ref(&harnss_id));
     let harnss_req = base_swap_request(
         HarnessSection::Code,
         ModelHarnessId::NoeviaNative,
@@ -530,7 +530,7 @@ fn chat_section_hard_refuses_tool_bearing_harness_swap() -> Result<(), String> {
             sealed_diary_only: false,
         })
         .map_err(|e| e.to_string())?;
-    let tools_only_approved = approved_set(&[tools_only_id.clone()]);
+    let tools_only_approved = approved_set(std::slice::from_ref(&tools_only_id));
     let tools_only_req = base_swap_request(
         HarnessSection::Chat,
         ModelHarnessId::NoeviaNative,
