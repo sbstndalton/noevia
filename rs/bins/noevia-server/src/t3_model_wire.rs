@@ -429,26 +429,26 @@ async fn account_is_live(app: &Arc<App>, account_id: &str) -> Result<bool, ()> {
     .map_err(|_| ())?
 }
 
-async fn read_bounded_body(body: Body) -> Result<Bytes, Response<Body>> {
+async fn read_bounded_body(body: Body) -> Result<Bytes, Box<Response<Body>>> {
     let limited = Limited::new(body, MAX_REQUEST_BODY_BYTES);
     match tokio::time::timeout(BODY_READ_TIMEOUT, limited.collect()).await {
-        Err(_) => Err(gateway::error(
+        Err(_) => Err(Box::new(gateway::error(
             StatusCode::REQUEST_TIMEOUT,
             "invalid_request_error",
             "request_timeout",
             "Timed out reading request body.",
-        )),
+        ))),
         Ok(Ok(collected)) => Ok(collected.to_bytes()),
         Ok(Err(err)) => {
             if err.downcast_ref::<LengthLimitError>().is_some() {
-                Err(gateway::too_large())
+                Err(Box::new(gateway::too_large()))
             } else {
-                Err(gateway::error(
+                Err(Box::new(gateway::error(
                     StatusCode::BAD_REQUEST,
                     "invalid_request_error",
                     "invalid_body",
                     "Could not read request body.",
-                ))
+                )))
             }
         }
     }
@@ -524,7 +524,7 @@ pub async fn handle_request(
                 }
                 let body = match read_bounded_body(req.into_body()).await {
                     Ok(b) => b,
-                    Err(resp) => return resp,
+                    Err(resp) => return *resp,
                 };
                 let Some(roles) = gateway::roles_of_account(&app, &account).await else {
                     return gateway::unavailable();
@@ -642,10 +642,10 @@ pub fn start_with_settings(app: &Arc<App>, settings: Settings) -> Result<Listene
             let conn_app = Arc::clone(&app_clone);
             let conn_account = account_id.clone();
             let conn_stop = shutdown_rx.clone();
-            let _ = egress::spawn_in_context(async move {
+            drop(egress::spawn_in_context(async move {
                 serve_unix_connection(stream, conn_app, conn_account, conn_stop).await;
                 drop(permit);
-            });
+            }));
         }
     });
     Ok(ListenerHandle {
