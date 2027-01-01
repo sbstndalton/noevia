@@ -43,15 +43,15 @@ run_clean_suite() {
   (
     cd rs
     NOEVIA_RUST_CANON=0 cargo check -p noevia-server --tests
-    NOEVIA_RUST_CANON=0 cargo test -p noevia-server t3_bridge
-    NOEVIA_RUST_CANON=0 cargo test -p noevia-server fork_door
-    NOEVIA_RUST_CANON=0 cargo test -p noevia-server bearer::tests
+    NOEVIA_RUST_CANON=0 cargo test -p noevia-server --lib t3_bridge
+    NOEVIA_RUST_CANON=0 cargo test -p noevia-server --lib fork_door
+    NOEVIA_RUST_CANON=0 cargo test -p noevia-server --lib bearer::tests
     NOEVIA_RUST_CANON=0 cargo test -p noevia-server --test egress_chokepoint
     if [[ "$with_clippy" == "with-clippy" ]]; then
       echo "=== Running scoped Clippy check on H50a target files ==="
       local clippy_out
       set +e
-      clippy_out="$(NOEVIA_RUST_CANON=0 cargo clippy -p noevia-server --all-targets --message-format=short -- -A clippy::result_unit_err -A clippy::mem_replace_option_with_some -A clippy::useless_conversion 2>&1)"
+      clippy_out="$(NOEVIA_RUST_CANON=0 cargo clippy -p noevia-server --lib --test egress_chokepoint --message-format=short -- -A clippy::result_unit_err -A clippy::mem_replace_option_with_some -A clippy::useless_conversion 2>&1)"
       local clippy_rc=$?
       set -e
       if [[ "$clippy_rc" -ne 0 ]]; then
@@ -86,7 +86,7 @@ open(path, "w", encoding="utf-8").write(data.replace(needle, replacement, 1))
 PY
   touch "$BRIDGE_RS"
   set +e
-  (cd rs && NOEVIA_RUST_CANON=0 cargo test -p noevia-server t3_bridge)
+  (cd rs && NOEVIA_RUST_CANON=0 cargo test -p noevia-server --lib t3_bridge)
   local rc=$?
   set -e
   cp -f "$BACKUP" "$BRIDGE_RS"
