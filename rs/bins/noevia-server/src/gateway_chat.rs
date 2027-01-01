@@ -139,7 +139,17 @@ pub fn plan(
     catalog: &crate::gateway::Catalog,
     raw: &[u8],
 ) -> Result<Plan, Box<Response<Body>>> {
-    if raw.len() > MAX_BODY {
+    plan_with_max_body(roles, catalog, raw, MAX_BODY)
+}
+
+/// Checks `raw` against an explicit `max_body` cap and builds what goes to the gate.
+pub(crate) fn plan_with_max_body(
+    roles: &JValue,
+    catalog: &crate::gateway::Catalog,
+    raw: &[u8],
+    max_body: usize,
+) -> Result<Plan, Box<Response<Body>>> {
+    if raw.len() > max_body {
         return Err(Box::new(error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "invalid_request_error",
@@ -607,8 +617,37 @@ pub async fn chat(
     diary_tainted: bool,
     raw: &Bytes,
 ) -> Response<Body> {
+    chat_with_max_body(
+        app,
+        account,
+        roles,
+        catalog,
+        swap,
+        allow_above_high,
+        lane,
+        diary_tainted,
+        MAX_BODY,
+        raw,
+    )
+    .await
+}
+
+/// Internal chat entry point allowing the Unix-domain T3 model wire to specify its 16 MiB cap.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn chat_with_max_body(
+    app: &Arc<App>,
+    account: &str,
+    roles: &JValue,
+    catalog: &crate::gateway::Catalog,
+    swap: bool,
+    allow_above_high: bool,
+    lane: crate::inference_queue::Lane,
+    diary_tainted: bool,
+    max_body: usize,
+    raw: &Bytes,
+) -> Response<Body> {
     let started = Instant::now();
-    let mut plan = match plan(roles, catalog, raw) {
+    let mut plan = match plan_with_max_body(roles, catalog, raw, max_body) {
         Ok(p) => p,
         Err(refusal) => return *refusal,
     };

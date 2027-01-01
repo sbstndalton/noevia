@@ -163,6 +163,8 @@ pub struct Settings {
     pub frame_origin: Option<String>,
     pub frame_host: Option<String>,
     frame_default_port: Option<u16>,
+    /// Optional Unix-domain socket Home model wire (`NOEVIA_T3_MODEL_WIRE_UNIX`, off by default).
+    pub model_wire: Option<crate::t3_model_wire::Settings>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,14 +301,26 @@ fn path_targets_forbidden_area(raw: &str) -> bool {
 /// - Rejects symlinks at the socket leaf and symlinks resolving into forbidden areas
 #[cfg(unix)]
 pub fn parse_unix_upstream_path(raw: &str) -> Result<PathBuf, String> {
+    validate_unix_socket_path(UPSTREAM_UNIX_ENV, raw)
+}
+
+/// Strictly validates a Unix-domain socket path under the given config label:
+/// - Absolute path starting with `/`
+/// - Length `2..=104` bytes (fits inside `sun_path` with NUL terminator)
+/// - No NUL, control, whitespace, `%` percent-encoding, `\`, `?`, or `#`
+/// - No empty (`//` or trailing `/`), `.`, or `..` segments
+/// - No Diary, Novie, or OpenCloud-Drive needles in raw, lowercased, or canonicalized parent paths
+/// - Rejects symlinks at the socket leaf and symlinks resolving into forbidden areas
+#[cfg(unix)]
+pub(crate) fn validate_unix_socket_path(label: &str, raw: &str) -> Result<PathBuf, String> {
     if !raw.starts_with('/') {
         return Err(format!(
-            "{UPSTREAM_UNIX_ENV}: must be an absolute path starting with /"
+            "{label}: must be an absolute path starting with /"
         ));
     }
     if !(2..=MAX_UNIX_SOCKET_PATH_LEN).contains(&raw.len()) {
         return Err(format!(
-            "{UPSTREAM_UNIX_ENV}: path length must be 2..={MAX_UNIX_SOCKET_PATH_LEN} bytes"
+            "{label}: path length must be 2..={MAX_UNIX_SOCKET_PATH_LEN} bytes"
         ));
     }
     if raw
@@ -314,9 +328,7 @@ pub fn parse_unix_upstream_path(raw: &str) -> Result<PathBuf, String> {
         .any(|b| b < 0x20 || b == 0x7f || b == b'\\' || b == b'%' || b == b'?' || b == b'#')
         || raw.chars().any(char::is_whitespace)
     {
-        return Err(format!(
-            "{UPSTREAM_UNIX_ENV}: contains forbidden characters"
-        ));
+        return Err(format!("{label}: contains forbidden characters"));
     }
     if raw
         .split('/')
@@ -324,7 +336,7 @@ pub fn parse_unix_upstream_path(raw: &str) -> Result<PathBuf, String> {
         .any(|seg| seg.is_empty() || seg == "." || seg == "..")
     {
         return Err(format!(
-            "{UPSTREAM_UNIX_ENV}: must not contain empty, '.', or '..' path segments"
+            "{label}: must not contain empty, '.', or '..' path segments"
         ));
     }
     let path = PathBuf::from(raw);
@@ -333,19 +345,15 @@ pub fn parse_unix_upstream_path(raw: &str) -> Result<PathBuf, String> {
         .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
     {
         return Err(format!(
-            "{UPSTREAM_UNIX_ENV}: must not contain '.' or '..' path components"
+            "{label}: must not contain '.' or '..' path components"
         ));
     }
     if path_targets_forbidden_area(raw) {
-        return Err(format!(
-            "{UPSTREAM_UNIX_ENV}: path targets a forbidden area"
-        ));
+        return Err(format!("{label}: path targets a forbidden area"));
     }
     if let Ok(meta) = std::fs::symlink_metadata(&path) {
         if meta.file_type().is_symlink() {
-            return Err(format!(
-                "{UPSTREAM_UNIX_ENV}: symlink socket paths are forbidden"
-            ));
+            return Err(format!("{label}: symlink socket paths are forbidden"));
         }
     }
     let mut ancestor = path.parent();
@@ -354,15 +362,11 @@ pub fn parse_unix_upstream_path(raw: &str) -> Result<PathBuf, String> {
             match std::fs::canonicalize(dir) {
                 Ok(canon) => {
                     if path_targets_forbidden_area(&canon.to_string_lossy()) {
-                        return Err(format!(
-                            "{UPSTREAM_UNIX_ENV}: parent resolves into a forbidden area"
-                        ));
+                        return Err(format!("{label}: parent resolves into a forbidden area"));
                     }
                 }
                 Err(_) if meta.file_type().is_symlink() => {
-                    return Err(format!(
-                        "{UPSTREAM_UNIX_ENV}: dangling symlink in parent path"
-                    ));
+                    return Err(format!("{label}: dangling symlink in parent path"));
                 }
                 Err(_) => {}
             }
@@ -532,7 +536,10 @@ impl Settings {
     pub fn read(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Self>, String> {
         let val = |k: &str| get(k).map(|s| s.trim().to_owned()).unwrap_or_default();
         match val(ENABLE_ENV).as_str() {
-            "" | "0" => return Ok(None),
+            "" | "0" => {
+                crate::t3_model_wire::Settings::read(get, false, &[], None)?;
+                return Ok(None);
+            }
             "1" => {}
             _ => return Err(format!("{ENABLE_ENV}: must be 0, 1, or unset")),
         }
@@ -575,6 +582,15 @@ impl Settings {
                 Some((origin, host, port)) => (Some(origin), Some(host), Some(port)),
                 None => (None, None, None),
             };
+        #[cfg(unix)]
+        let upstream_unix = match &upstream_target {
+            UpstreamTarget::Unix(p) => Some(p.as_path()),
+            UpstreamTarget::Tcp(_) => None,
+        };
+        #[cfg(not(unix))]
+        let upstream_unix: Option<&Path> = None;
+        let model_wire =
+            crate::t3_model_wire::Settings::read(get, true, &allowed_accounts, upstream_unix)?;
         Ok(Some(Self {
             upstream_origin,
             upstream_target,
@@ -587,6 +603,7 @@ impl Settings {
             frame_origin,
             frame_host,
             frame_default_port,
+            model_wire,
         }))
     }
 }
