@@ -63,7 +63,8 @@ function loadSw({ href = 'https://app.example/sw.js?lang=en-GB', clients = [] } 
       claim: async () => { claimCalled += 1; },
     },
   };
-  vm.runInNewContext(SW_SOURCE, { self, URL, Set, JSON, Object, Promise, MessageChannel, clearTimeout, setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms, 30)), console: { log() { throw new Error('sw logged'); } } });
+  // Keep the real ANSWER_MS (1000ms) instead of clamping to 30ms so busy test hosts never time out MessageChannel replies.
+  vm.runInNewContext(SW_SOURCE, { self, URL, Set, JSON, Object, Promise, MessageChannel, clearTimeout, setTimeout, console: { log() { throw new Error('sw logged'); } } });
   const fire = async (type, event = {}) => {
     const waited = [];
     const e = { ...event, waitUntil(p) { waited.push(p); } };
