@@ -336,10 +336,9 @@ fn emit_non_ascii_span<F: FnMut(&[u8])>(
     if has_sigma {
         lower_buf.clear();
         has_conn = false;
-        let mut sigma_count = 0usize;
         // Context-sensitive Greek final sigma requires full-string lowercasing.
         let lowered_full = trimmed.to_lowercase();
-        for ch in lowered_full.chars() {
+        for (sigma_count, ch) in lowered_full.chars().enumerate() {
             if sigma_count >= MAX_TOKEN_CHARS {
                 *had_long_span = true;
                 break;
@@ -348,7 +347,6 @@ fn emit_non_ascii_span<F: FnMut(&[u8])>(
                 has_conn = true;
             }
             lower_buf.push(ch);
-            sigma_count += 1;
         }
     } else if truncated {
         *had_long_span = true;
