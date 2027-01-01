@@ -611,7 +611,7 @@ async function runPlanetMotion(browser) {
     await page.goto(`${base}/next#/agents/our-tasks`);
     await page.locator('[data-menu-button]').waitFor({ timeout: 20000 });
     await unlockWithPasskey(ctx, page, base, false);
-    await page.locator('[data-task-group="ready"]').waitFor({ timeout: 15000 });
+    await page.locator('[data-task-group="done"]').waitFor({ timeout: 15000 });
     await page.waitForTimeout(1000);
     await page.locator('[data-menu-button]').click();
     const getPageOpacity = () => page.evaluate(() => {
