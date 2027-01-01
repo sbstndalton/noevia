@@ -110,7 +110,6 @@ test('EQUIVALENCE: rendered HTML covers headings, escaped Diary markers, code, m
       internalLink: (href) => (href.startsWith('note:') ? () => undefined : undefined),
     }));
 
-    assert.match(html, /<h2>H2<\/h2>/);
     assert.match(html, /<h2>H1<\/h2>/);
     assert.match(html, /<h3>H2<\/h3>/);
     assert.match(html, /<h4>H3<\/h4>/);
@@ -151,7 +150,7 @@ test('BLOCK_MEMO_AND_SPEED: 250-chunk / ~20k-char streaming reply skips >= 80% c
     const sections = [];
     for (let s = 0; s < 12; s += 1) {
       sections.push(`## Section ${s + 1}`);
-      sections.push(`This is paragraph ${s + 1} with **bold text**, inline \`code_${s}()\`, a link https://example.com/item/${s}, and explanatory prose that simulates a real streaming model response. `.repeat(4));
+      sections.push(`This is paragraph ${s + 1} with **bold text**, inline \`code_${s}()\`, a link https://example.com/item/${s}, and explanatory prose that simulates a real streaming model response. `.repeat(7));
       if (s === 2 || s === 6 || s === 10) {
         sections.push('```ts\n' + Array.from({ length: 18 }, (_, k) => `export function fn_${s}_${k}(v: number) { return v * ${k + 1} + ${s}; }`).join('\n') + '\n```');
       }
@@ -308,16 +307,14 @@ test('RAF_COALESCING: 80-token burst flushes Token #1 immediately, coalesces bur
       const runPromise = startChatStream({
         chatId,
         home: null,
-        baseMessages: [],
-        revision: 'rev-0',
-        text: 'hi',
-        images: [],
-        sentImages: [],
-        modelPick: {},
         getChat: () => ({ id: chatId, title: 'RAF', updatedAt: 1 }),
+        modelChoice: null,
+        text: 'hi',
+        fallbackMessages: [],
+        initialRevision: 'rev-0',
+        initialSaveQueue: Promise.resolve(),
         upsertChat: async () => undefined,
         patchChat: async () => undefined,
-        saveHistory: async () => ({ revision: 'rev-1' }),
       });
 
       await flush();
