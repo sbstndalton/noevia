@@ -7,7 +7,7 @@ export const T3_STATUS_ENDPOINT = '/api/t3/status';
 export const BACK_TO_TASK_MESSAGE_TYPE = 'noevia:back-to-task';
 export const MAX_LINK_ID_LENGTH = 128;
 
-export type T3Mode = 'code' | 'chat' | 'settings';
+export type T3Mode = 'code' | 'chat' | 'settings' | 'tasks';
 
 export const T3_SETTINGS_SECTIONS = [
   'providers',
@@ -111,7 +111,7 @@ export function parseT3StatusForMode(
 
   let modes: string[];
   if (record.modes === undefined) {
-    // Preserve Step 1B default for Code; Chat stays OFF unless explicitly advertised.
+    // Preserve Step 1B default for Code; Chat/Settings/Tasks stay OFF unless explicitly advertised.
     modes = ['code'];
   } else if (Array.isArray(record.modes)) {
     modes = record.modes.filter((m): m is string => typeof m === 'string');
@@ -285,6 +285,43 @@ export function t3SettingsFrameUrl(basePath: string, section?: T3SettingsSection
   }
 
   const result = `${safeBase}/settings${query}`;
+  if (!result.startsWith('/') || result.startsWith('//')) return null;
+  if (hasForbiddenDecodedContent(result)) return null;
+  try {
+    const parsed = new URL(result, SAME_ORIGIN_BASE);
+    if (parsed.origin !== SAME_ORIGIN_BASE) return null;
+  } catch {
+    return null;
+  }
+  return result;
+}
+
+export type T3TasksTab = 'tasks' | 'routines';
+
+/** Builds a strictly same-origin embed URL for the unified Tasks workspace, or `null` if `basePath`, `taskId`, or `tab` is invalid. */
+export function t3TasksFrameUrl(
+  basePath: string,
+  opts?: { taskId?: string; tab?: T3TasksTab },
+): string | null {
+  const safeBase = safeT3BasePath(basePath);
+  if (!safeBase) return null;
+
+  const params: string[] = ['embed=noevia'];
+
+  const rawTask = opts?.taskId;
+  if (rawTask !== undefined && rawTask !== null && rawTask !== '') {
+    const safeTask = safeLinkId(rawTask);
+    if (!safeTask || hasForbiddenDecodedContent(rawTask)) return null;
+    params.push(`task=${encodeURIComponent(safeTask)}`);
+  }
+
+  const rawTab = opts?.tab;
+  if (rawTab !== undefined && rawTab !== null) {
+    if (rawTab !== 'tasks' && rawTab !== 'routines') return null;
+    params.push(`tab=${encodeURIComponent(rawTab)}`);
+  }
+
+  const result = `${safeBase}/tasks?${params.join('&')}`;
   if (!result.startsWith('/') || result.startsWith('//')) return null;
   if (hasForbiddenDecodedContent(result)) return null;
   try {
