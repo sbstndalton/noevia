@@ -73,8 +73,23 @@ fn bad(code: &str, message: &str) -> Response<Body> {
     )
 }
 
+/// Normalizes exact `noevia/<role>` slugs (sent by the T3 adapter) to their bare role id.
+/// Every other string is returned unchanged so unknown, traversal, or prefixed `local:`/`provider:` ids remain rejected.
+fn canonical_role_id(id: &str) -> &str {
+    match id {
+        "noevia/auto" => "auto",
+        "noevia/fast" => "fast",
+        "noevia/smart" => "smart",
+        "noevia/code" => "code",
+        "noevia/creative" => "creative",
+        "noevia/vision" => "vision",
+        _ => id,
+    }
+}
+
 /// The model a role (or `auto`) stands for now, from the account's roles; `None` when it names none.
 pub fn resolve(roles: &JValue, id: &str) -> Option<String> {
+    let id = canonical_role_id(id);
     let of = |role: &str| {
         roles
             .get(role)
@@ -1185,6 +1200,186 @@ mod tests {
 
     fn body(v: Value) -> Vec<u8> {
         serde_json::to_vec(&v).unwrap()
+    }
+
+    #[test]
+    fn noevia_role_slugs_resolve_identically_to_bare_roles() {
+        let full_roles = JValue::Obj(vec![
+            ("fast".into(), JValue::from("qa-fast-real")),
+            ("smart".into(), JValue::from("qa-smart-real")),
+            ("code".into(), JValue::from("qa-code-real")),
+            ("creative".into(), JValue::from("qa-creative-real")),
+            ("vision".into(), JValue::from("qa-vision-real")),
+        ]);
+        for role in ["auto", "fast", "smart", "code", "creative", "vision"] {
+            let slug = format!("noevia/{role}");
+            let bare = resolve(&full_roles, role);
+            assert!(bare.is_some(), "expected bare role {role} to resolve");
+            assert_eq!(
+                resolve(&full_roles, &slug),
+                bare,
+                "expected {slug} to match {role}"
+            );
+        }
+        // `auto` fallback order and empty-roles behavior match bare `auto`.
+        let fallback_roles = JValue::Obj(vec![("fast".into(), JValue::from("qa-fast-real"))]);
+        assert_eq!(
+            resolve(&fallback_roles, "noevia/auto").as_deref(),
+            Some("qa-fast-real")
+        );
+        assert_eq!(resolve(&JValue::Obj(vec![]), "noevia/auto"), None);
+    }
+
+    #[test]
+    fn unknown_or_malformed_noevia_slugs_are_rejected() {
+        let full_roles = JValue::Obj(vec![
+            ("fast".into(), JValue::from("qa-fast-real")),
+            ("smart".into(), JValue::from("qa-smart-real")),
+            ("code".into(), JValue::from("qa-code-real")),
+            ("creative".into(), JValue::from("qa-creative-real")),
+            ("vision".into(), JValue::from("qa-vision-real")),
+        ]);
+        for bad in [
+            "noevia/unknown",
+            "noevia/diary",
+            "noevia/",
+            "noevia/AUTO",
+            "noevia/../fast",
+            "noevia/local:qwen",
+            "noevia/provider:qa-row/qa-model",
+            " noevia/auto",
+            "noevia/auto ",
+            "NOEVIA/auto",
+            "noevia/auto/extra",
+        ] {
+            assert_eq!(resolve(&full_roles, bad), None, "expected None for {bad:?}");
+        }
+    }
+
+    #[test]
+    fn plan_accepts_noevia_role_slugs_and_rejects_unknown_noevia_slugs() {
+        let full_roles = JValue::Obj(vec![
+            ("fast".into(), JValue::from("qa-fast-real")),
+            ("smart".into(), JValue::from("qa-smart-real")),
+            ("code".into(), JValue::from("qa-code-real")),
+            ("creative".into(), JValue::from("qa-creative-real")),
+            ("vision".into(), JValue::from("qa-vision-real")),
+        ]);
+        let catalog = Catalog {
+            served: vec!["qwen".to_owned()],
+            ..Default::default()
+        };
+        let p_auto = plan(
+            &full_roles,
+            &catalog,
+            &body(json!({
+                "model": "noevia/auto",
+                "messages": [{"role": "user", "content": "hi"}],
+                "chat_template_kwargs": {"reasoning_effort": "low"}
+            })),
+        )
+        .unwrap();
+        assert_eq!(p_auto.requested, "noevia/auto");
+        assert_eq!(p_auto.resolved_model, "qa-smart-real");
+        assert!(p_auto.pinned.is_none());
+        assert_eq!(p_auto.requested_effort.as_deref(), Some("low"));
+        let sent_auto: Value = serde_json::from_slice(&p_auto.body).unwrap();
+        assert_eq!(sent_auto["model"], "qa-smart-real");
+        let mut reply = json!({"model": "qa-smart-real", "choices": []});
+        scrub(&mut reply, &p_auto.requested);
+        assert_eq!(reply["model"], "noevia/auto");
+
+        // `noevia/vision` preserves inline image routing and non-pinned behavior.
+        let p_vision = plan(
+            &full_roles,
+            &catalog,
+            &body(json!({
+                "model": "noevia/vision",
+                "messages": [{"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+                ]}]
+            })),
+        )
+        .unwrap();
+        assert_eq!(p_vision.requested, "noevia/vision");
+        assert_eq!(p_vision.resolved_model, "qa-vision-real");
+        assert!(p_vision.pinned.is_none());
+        let sent_vision: Value = serde_json::from_slice(&p_vision.body).unwrap();
+        assert_eq!(sent_vision["model"], "qa-vision-real");
+
+        // Non-inline image URL is still refused for `noevia/vision`.
+        assert_eq!(
+            plan(
+                &full_roles,
+                &catalog,
+                &body(json!({
+                    "model": "noevia/vision",
+                    "messages": [{"role": "user", "content": [
+                        {"type": "image_url", "image_url": {"url": "https://qa.example/x.png"}}
+                    ]}]
+                })),
+            )
+            .unwrap_err()
+            .status()
+            .as_u16(),
+            400
+        );
+
+        // Unknown/malformed `noevia/*` slugs fail closed with 404 model_not_found.
+        let m = json!([{"role": "user", "content": "hi"}]);
+        for bad in [
+            "noevia/unknown",
+            "noevia/diary",
+            "noevia/",
+            "noevia/AUTO",
+            "noevia/../fast",
+            "noevia/local:qwen",
+        ] {
+            let err = plan(
+                &full_roles,
+                &catalog,
+                &body(json!({"model": bad, "messages": m})),
+            )
+            .unwrap_err();
+            assert_eq!(err.status().as_u16(), 404, "{bad}");
+        }
+
+        // Provider-backed role via `noevia/auto` / `noevia/smart` is still blocked before outbound.
+        let provider_roles = JValue::Obj(vec![("smart".into(), JValue::from("provider:qa-row/m"))]);
+        let local_catalog = Catalog::default();
+        for slug in ["noevia/auto", "noevia/smart"] {
+            assert_eq!(
+                plan(
+                    &provider_roles,
+                    &local_catalog,
+                    &body(json!({"model": slug, "messages": m})),
+                )
+                .unwrap_err()
+                .status()
+                .as_u16(),
+                404,
+                "{slug}"
+            );
+        }
+        let full_catalog = Catalog {
+            providers: vec![("qa-row".into(), "m".into())],
+            providers_allowed: true,
+            ..Default::default()
+        };
+        for slug in ["noevia/auto", "noevia/smart"] {
+            assert_eq!(
+                plan(
+                    &provider_roles,
+                    &full_catalog,
+                    &body(json!({"model": slug, "messages": m})),
+                )
+                .unwrap_err()
+                .status()
+                .as_u16(),
+                501,
+                "{slug}"
+            );
+        }
     }
 
     #[test]
