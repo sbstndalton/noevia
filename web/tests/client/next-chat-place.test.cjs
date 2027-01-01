@@ -277,3 +277,91 @@ test('measure() ignores text and solid nodes inside 1x1 overflow-hidden/clip anc
     }
   });
 });
+
+test('pb241: v2-dots LOOK() skips 1x1 overflow:hidden/clip nodes and v2-large-text isolates novie with pinned message IDs', async () => {
+  // 1) DOM check: classic closed .nt-row (1x1 overflow:hidden clip-path:inset(50%)) timestamp is ignored, while an opened .nt-row timestamp is excluded.
+  await withDom(server, { role: 'admin', hash: '#/agents' }, async (d) => {
+    const { measure, Words } = await d.ssr('/src/v2/lib/dots/words.ts');
+    const mkRect = (left, top, right, bottom) => ({
+      left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON() {},
+    });
+    const setRect = (el, r) => {
+      el.getBoundingClientRect = () => r;
+      el.getClientRects = () => [r];
+    };
+    const textRects = new WeakMap();
+    const origCreateRange = document.createRange.bind(document);
+    document.createRange = () => {
+      let node = null;
+      return {
+        selectNodeContents(n) { node = n; },
+        getClientRects() { const r = textRects.get(node); return r ? [r] : []; },
+      };
+    };
+    try {
+      const page = document.createElement('div');
+      const scroll = document.createElement('div');
+      const col = document.createElement('div');
+      const msgClosed = document.createElement('div');
+      const msgOpen = document.createElement('div');
+      setRect(page, mkRect(0, 0, 393, 852));
+      setRect(scroll, mkRect(0, 54, 393, 852));
+      setRect(col, mkRect(0, 54, 393, 852));
+      setRect(msgClosed, mkRect(0, 80, 393, 140));
+      setRect(msgOpen, mkRect(0, 180, 393, 280));
+
+      const closedRow = document.createElement('div');
+      closedRow.className = 'nt-row';
+      closedRow.style.overflow = 'hidden';
+      closedRow.style.clipPath = 'inset(50%)';
+      setRect(closedRow, mkRect(16, 128, 17, 129));
+      const closedTime = document.createElement('time');
+      setRect(closedTime, mkRect(16, 128, 64, 148));
+      const closedText = document.createTextNode('06:24');
+      textRects.set(closedText, mkRect(16, 128, 64, 148));
+      closedTime.appendChild(closedText);
+      closedRow.appendChild(closedTime);
+
+      const openRow = document.createElement('div');
+      openRow.className = 'nt-row';
+      setRect(openRow, mkRect(16, 220, 120, 264));
+      const openTime = document.createElement('time');
+      setRect(openTime, mkRect(16, 232, 64, 252));
+      const openText = document.createTextNode('07:53');
+      textRects.set(openText, mkRect(16, 232, 64, 252));
+      openTime.appendChild(openText);
+      openRow.appendChild(openTime);
+
+      msgClosed.appendChild(closedRow);
+      msgOpen.appendChild(openRow);
+      col.appendChild(msgClosed);
+      col.appendChild(msgOpen);
+      scroll.appendChild(col);
+      page.appendChild(scroll);
+      document.body.appendChild(page);
+
+      const w = new Words(() => 0);
+      assert.equal(measure(w, page, scroll, 0, 0), true);
+      w.look();
+      assert.equal(w.behind(30, 138), false, 'closed 1x1 overflow:hidden .nt-row timestamp must be ignored');
+      assert.equal(w.behind(30, 242), true, 'opened visible .nt-row timestamp must remain excluded');
+    } finally {
+      document.createRange = origCreateRange;
+    }
+  });
+
+  // 2) QA contract check: v2-dots LOOK() aligns with words.ts hidden-ancestor predicate and keeps >32 threshold.
+  const dotsQa = read('qa/v2-dots.cjs');
+  assert.match(dotsQa, /r\.width <= 1 && r\.height <= 1 && \/\^\(hidden\|clip\)\$\/\.test\(getComputedStyle\(x\)\.overflow\)/);
+  assert.match(dotsQa, /e\.closest\('\.sr-only, \.nt-foot-run'\) \|\| hidden\(e\) \|\| !ground\(e\)/);
+  assert.match(dotsQa, /if \(most > 32\) out\.strong\.push/);
+
+  // 3) QA contract check: v2-large-text isolates novie in OVER and pins targetId before tap/hover and evaluate.
+  const largeQa = read('qa/v2-large-text.cjs');
+  const pagesLine = largeQa.match(/^const PAGES = .*$/m)?.[0] ?? '';
+  const overLine = largeQa.match(/^const OVER = .*$/m)?.[0] ?? '';
+  assert.doesNotMatch(pagesLine, /\['novie', '#\/agents'\]/, 'novie must not share a stub server with files/card/list in PAGES');
+  assert.match(overLine, /\['novie', '#\/agents'\]/, 'novie must run in OVER with its own stub server');
+  assert.match(largeQa, /const targetId = await .*\.getAttribute\('data-novie-message'\)/);
+  assert.match(largeQa, /const target = p\.locator\(`\[data-novie-message="\$\{targetId\}"\]`\)/);
+});

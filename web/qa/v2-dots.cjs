@@ -58,9 +58,11 @@ const LOOK = () => {
   const at = c.getBoundingClientRect(), dpr = c.width / at.width, W = c.width, d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height).data;
   for (let i = 0; i < d.length; i += 4) { const a = d[i + 3]; if (!a) continue; out.inside += 1; if (a > 90) out.bright += 1; if (a > 130 && d[i] - d[i + 2] > 60 && d[i + 1] - d[i + 2] > 30) out.yellow += 1; }
   const ground = (e) => { for (let x = e; x && x !== nt; x = x.parentElement) { const s = getComputedStyle(x); if (!/rgba\(.*, 0\)|transparent/.test(s.backgroundColor)) return false; } return true; };
+  // Match words.ts and v2-next.cjs: visually hidden 1x1 overflow:hidden/clip nodes (e.g. closed .nt-row) paint nothing on screen.
+  const hidden = (el) => { for (let x = el; x && x !== nt; x = x.parentElement) { if (x.classList?.contains('sr-only')) return true; const r = x.getBoundingClientRect(); if (r.width <= 1 && r.height <= 1 && /^(hidden|clip)$/.test(getComputedStyle(x).overflow)) return true; } return false; };
   const walk = document.createTreeWalker(nt, NodeFilter.SHOW_TEXT), range = document.createRange(), foot = nt.querySelector('.nt-foot-run').getBoundingClientRect(), view = scroll.getBoundingClientRect();
   while (walk.nextNode()) {
-    const n = walk.currentNode, e = n.parentElement; if (!n.nodeValue.trim() || e.closest('.sr-only, .nt-foot-run') || !ground(e)) continue;
+    const n = walk.currentNode, e = n.parentElement; if (!n.nodeValue.trim() || e.closest('.sr-only, .nt-foot-run') || hidden(e) || !ground(e)) continue;
     const scrolls = scroll.contains(e); range.selectNodeContents(n);
     for (const w of range.getClientRects()) {
       const top = scrolls ? Math.max(w.top, view.top) : w.top, bottom = scrolls ? Math.min(w.bottom, foot.top) : w.bottom; if (w.width < 2 || bottom - top < 3) continue; out.lines += 1;
