@@ -16,59 +16,59 @@ test.before(async () => { server = await startServer(); });
 test.after(async () => { await server.close(); });
 
 test('DOM_REMOUNTS: streaming code block (20 lines), GFM table (15 rows), and blockquote (8 lines) keep exact DOM identity (0 remounts)', async () => {
-  await withDom(async ({ act, mount }) => {
-    const React = require('react');
-    const { MarkdownPreview } = await server.ssrLoadModule('/src/shared/markdown-preview.tsx');
+  await withDom(server, { handler: () => undefined }, async (d) => {
+    const { React, ssr, mount, q } = d;
+    const { MarkdownPreview } = await ssr('/src/shared/markdown-preview.tsx');
 
     const codeLines = ['```ts', ...Array.from({ length: 20 }, (_, i) => `const x${i} = ${i};`)];
     const tableLines = ['| Col A | Col B | Col C |', '| --- | --- | --- |', ...Array.from({ length: 15 }, (_, i) => `| r${i}a | r${i}b | r${i}c |`)];
     const quoteLines = Array.from({ length: 8 }, (_, i) => `> Quoted line ${i + 1}`);
 
-    const view = mount(React.createElement(MarkdownPreview, { text: codeLines[0], autolink: true }));
-    const pre0 = view.root.querySelector('pre');
+    await mount(React.createElement(MarkdownPreview, { text: codeLines[0], autolink: true }));
+    const pre0 = q('pre');
     assert.ok(pre0, 'initial <pre> exists');
     let codeRemounts = 0;
     let text = codeLines[0];
     for (let i = 1; i < codeLines.length; i += 1) {
       text += '\n' + codeLines[i];
-      await act(() => { view.rerender(React.createElement(MarkdownPreview, { text, autolink: true })); });
-      if (view.root.querySelector('pre') !== pre0) codeRemounts += 1;
+      await mount(React.createElement(MarkdownPreview, { text, autolink: true }));
+      if (q('pre') !== pre0) codeRemounts += 1;
     }
     assert.equal(codeRemounts, 0, `expected 0 <CodeBlock> remounts across 20 streamed lines, got ${codeRemounts}`);
 
     text += '\n```\n\n' + tableLines[0] + '\n' + tableLines[1];
-    await act(() => { view.rerender(React.createElement(MarkdownPreview, { text, autolink: true })); });
-    const table0 = view.root.querySelector('.md-table-wrap');
+    await mount(React.createElement(MarkdownPreview, { text, autolink: true }));
+    const table0 = q('.md-table-wrap');
     assert.ok(table0, 'initial .md-table-wrap exists');
     let tableRemounts = 0;
     for (let i = 2; i < tableLines.length; i += 1) {
       text += '\n' + tableLines[i];
-      await act(() => { view.rerender(React.createElement(MarkdownPreview, { text, autolink: true })); });
-      if (view.root.querySelector('.md-table-wrap') !== table0) tableRemounts += 1;
+      await mount(React.createElement(MarkdownPreview, { text, autolink: true }));
+      if (q('.md-table-wrap') !== table0) tableRemounts += 1;
     }
     assert.equal(tableRemounts, 0, `expected 0 <ScrollTable> remounts across 15 streamed rows, got ${tableRemounts}`);
 
     text += '\n\n' + quoteLines[0];
-    await act(() => { view.rerender(React.createElement(MarkdownPreview, { text, autolink: true })); });
-    const quote0 = view.root.querySelector('blockquote');
+    await mount(React.createElement(MarkdownPreview, { text, autolink: true }));
+    const quote0 = q('blockquote');
     assert.ok(quote0, 'initial <blockquote> exists');
     let quoteRemounts = 0;
     for (let i = 1; i < quoteLines.length; i += 1) {
       text += '\n' + quoteLines[i];
-      await act(() => { view.rerender(React.createElement(MarkdownPreview, { text, autolink: true })); });
-      if (view.root.querySelector('blockquote') !== quote0) quoteRemounts += 1;
+      await mount(React.createElement(MarkdownPreview, { text, autolink: true }));
+      if (q('blockquote') !== quote0) quoteRemounts += 1;
     }
     assert.equal(quoteRemounts, 0, `expected 0 <blockquote> remounts across 8 streamed lines, got ${quoteRemounts}`);
     console.log('DOM_REMOUNTS: code=0/20 table=0/15 blockquote=0/8 total=0 (was 43)');
-    view.unmount();
+    await mount(null);
   });
 });
 
 test('EQUIVALENCE: rendered HTML covers headings, escaped Diary markers, code, math, tables with <br>, lists, autolink, wikiLink, internalLink, comments', async () => {
-  await withDom(async () => {
-    const React = require('react');
+  await withDom(server, { handler: () => undefined }, async (d) => {
+    const { React, ssr } = d;
     const { renderToStaticMarkup } = require('react-dom/server');
-    const { MarkdownPreview } = await server.ssrLoadModule('/src/shared/markdown-preview.tsx');
+    const { MarkdownPreview } = await ssr('/src/shared/markdown-preview.tsx');
 
     const sample = [
       '# H1',
@@ -138,14 +138,14 @@ test('EQUIVALENCE: rendered HTML covers headings, escaped Diary markers, code, m
 });
 
 test('BLOCK_MEMO_AND_SPEED: 250-chunk / ~20k-char streaming reply skips >= 80% completed-block re-renders and beats full-reparse baseline', async () => {
-  await withDom(async ({ act, mount }) => {
-    const React = require('react');
+  await withDom(server, { handler: () => undefined }, async (d) => {
+    const { React, ssr, mount, w } = d;
     const {
       MarkdownPreview,
       splitMarkdownBlocks,
       resetMarkdownBlockRenderCount,
       getMarkdownBlockRenderCount,
-    } = await server.ssrLoadModule('/src/shared/markdown-preview.tsx');
+    } = await ssr('/src/shared/markdown-preview.tsx');
 
     // Build a realistic ~20k-char reply: paragraphs + 3 code blocks + 2 GFM tables + nested lists.
     const sections = [];
@@ -180,28 +180,30 @@ test('BLOCK_MEMO_AND_SPEED: 250-chunk / ~20k-char streaming reply skips >= 80% c
     let actualBlockRenders = 0;
     for (let rep = 0; rep < 3; rep += 1) {
       resetMarkdownBlockRenderCount();
-      const view = mount(React.createElement(MarkdownPreview, { text: chunks[0], autolink: true }));
+      await mount(React.createElement(MarkdownPreview, { text: chunks[0], autolink: true }));
       const t0 = performance.now();
       for (let i = 1; i < chunks.length; i += 1) {
-        await act(() => { view.rerender(React.createElement(MarkdownPreview, { text: chunks[i], autolink: true })); });
+        await mount(React.createElement(MarkdownPreview, { text: chunks[i], autolink: true }));
       }
       const t1 = performance.now();
       actualBlockRenders = getMarkdownBlockRenderCount();
       memoTimes.push(t1 - t0);
-      view.unmount();
+      assert.ok(w.document.getElementById('root').textContent.length > 1000, 'rendered root has content');
+      await mount(null);
     }
 
     // Measure full-reparse baseline (remount each chunk via changing key, forcing every block to re-render)
     const baseTimes = [];
     for (let rep = 0; rep < 3; rep += 1) {
-      const view = mount(React.createElement(MarkdownPreview, { key: `b-${rep}-0`, text: chunks[0], autolink: true }));
+      await mount(React.createElement(MarkdownPreview, { key: `b-${rep}-0`, text: chunks[0], autolink: true }));
       const t0 = performance.now();
       for (let i = 1; i < chunks.length; i += 1) {
-        await act(() => { view.rerender(React.createElement(MarkdownPreview, { key: `b-${rep}-${i}`, text: chunks[i], autolink: true })); });
+        await mount(React.createElement(MarkdownPreview, { key: `b-${rep}-${i}`, text: chunks[i], autolink: true }));
       }
       const t1 = performance.now();
       baseTimes.push(t1 - t0);
-      view.unmount();
+      assert.ok(w.document.getElementById('root').textContent.length > 1000, 'baseline root has content');
+      await mount(null);
     }
 
     const skipPct = ((naiveBlockRenders - actualBlockRenders) / naiveBlockRenders) * 100;
@@ -222,9 +224,9 @@ test('BLOCK_MEMO_AND_SPEED: 250-chunk / ~20k-char streaming reply skips >= 80% c
 });
 
 test('MATHSPAN_CACHE: repeated/remounted MathSpan renders synchronously with 0 extra katex.renderToString calls', async () => {
-  await withDom(async ({ act, mount }) => {
-    const React = require('react');
-    const katex = (await server.ssrLoadModule('katex')).default;
+  await withDom(server, { handler: () => undefined }, async (d) => {
+    const { React, ssr, act, mount, q } = d;
+    const katex = (await ssr('katex')).default;
     const origRender = katex.renderToString;
     let calls = 0;
     katex.renderToString = function wrapped(...args) {
@@ -232,18 +234,18 @@ test('MATHSPAN_CACHE: repeated/remounted MathSpan renders synchronously with 0 e
       return origRender.apply(this, args);
     };
     try {
-      const { MathSpan } = await server.ssrLoadModule('/src/shared/MathSpan.tsx');
-      const v1 = mount(React.createElement(MathSpan, { tex: 'x^2 + y^2 = z^2', display: true }));
+      const { MathSpan } = await ssr('/src/shared/MathSpan.tsx');
+      await mount(React.createElement(MathSpan, { tex: 'x^2 + y^2 = z^2', display: true }));
       await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
-      assert.equal(v1.root.querySelector('[data-math="rendered"]') !== null, true, 'first mount renders KaTeX');
+      assert.equal(q('[data-math="rendered"]') !== null, true, 'first mount renders KaTeX');
       assert.equal(calls, 1, `expected 1 renderToString call on first render, got ${calls}`);
-      v1.unmount();
+      await mount(null);
 
       // Remount the exact same formula: must render synchronously on first paint with 0 extra renderToString calls.
-      const v2 = mount(React.createElement(MathSpan, { tex: 'x^2 + y^2 = z^2', display: true }));
-      assert.equal(v2.root.querySelector('[data-math="rendered"]') !== null, true, 'remount renders synchronously from cache');
+      await mount(React.createElement(MathSpan, { tex: 'x^2 + y^2 = z^2', display: true }));
+      assert.equal(q('[data-math="rendered"]') !== null, true, 'remount renders synchronously from cache');
       assert.equal(calls, 1, `expected 0 extra renderToString calls on cached remount, got ${calls}`);
-      v2.unmount();
+      await mount(null);
     } finally {
       katex.renderToString = origRender;
     }
@@ -251,13 +253,15 @@ test('MATHSPAN_CACHE: repeated/remounted MathSpan renders synchronously with 0 e
 });
 
 test('RAF_COALESCING: 80-token burst flushes Token #1 immediately, coalesces burst to <= 2 notifications, and done flushes all text', async () => {
-  await withDom(async ({ flush }) => {
+  await withDom(server, { handler: () => undefined }, async (d) => {
+    const { ssr } = d;
+    const flush = () => new Promise((r) => setImmediate(r));
     const {
       startChatStream,
       subscribeChatStream,
       getChatStreamSnapshot,
       resetChatStreams,
-    } = await server.ssrLoadModule('/src/v2/data/chat-streams.ts');
+    } = await ssr('/src/v2/data/chat-streams.ts');
 
     const prevFetch = global.fetch;
     const prevRaf = global.requestAnimationFrame;
