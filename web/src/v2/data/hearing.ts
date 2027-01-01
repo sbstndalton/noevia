@@ -34,7 +34,20 @@ export class NoEar extends Error {
 
 /** Under a third of a second nobody has said anything. */
 const SHORTEST_BYTES = Math.round(RATE * 0.3) * 2;
+/** Peak amplitude below 32 LSB (-60 dBFS) is treated as digital silence (muted mic); quiet whispers stay above it. */
+const SILENCE_PEAK = 32;
 const OFF: HearState = { at: 'off', seconds: 0, why: null };
+
+function isDigitalSilence(bytes: Uint8Array): boolean {
+  const count = bytes.length >> 1;
+  if (count === 0) return true;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = 0; i < count; i += 1) {
+    const sample = view.getInt16(i * 2, true);
+    if ((sample < 0 ? -sample : sample) >= SILENCE_PEAK) return false;
+  }
+  return true;
+}
 
 /** What the listening service calls her: it knows the word, not the name. Whole words only, and only this one. */
 export const herName = (text: string): string => text.replace(/[\p{L}\p{N}_]+/gu, (word) => (word === 'Novi' ? 'Novie' : word));
@@ -110,7 +123,7 @@ export class Hearing {
       let sound: Uint8Array<ArrayBuffer>;
       try { sound = plainSound(await pieces, ear.rate); } finally { mic?.abort(); }
       if (turn !== this.turn) return;
-      heard = sound.length < SHORTEST_BYTES ? { why: 'nothing' } : await this.write(sound, away.signal);
+      heard = sound.length < SHORTEST_BYTES || isDigitalSilence(sound) ? { why: 'nothing' } : await this.write(sound, away.signal);
     } catch { heard = { why: 'broken' }; }
     if (turn !== this.turn) return;
     this.away = null;
@@ -177,13 +190,15 @@ async function openMicrophone(ended: () => void, gone: AbortSignal): Promise<Ear
   };
   const wanted = () => { if (gone.aborted) throw new NoEar('not_ready'); };
   try {
+    // Construct and wake AudioContext synchronously inside the press gesture before awaiting getUserMedia (iOS Safari activation).
+    const audio = ctx = new AudioContext();
+    void audio.resume().catch(() => {});
     try {
       // As long as he likes: it is he who is asked. A yes that comes after he has gone is shut below, before anything else happens.
       stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     } catch (e) { throw new NoEar(WHY[(e as { name?: string } | null)?.name ?? ''] ?? 'cannot'); }
     wanted();
     for (const track of stream.getTracks()) track.onended = () => taken();
-    const audio = ctx = new AudioContext();
     await step(audio.audioWorklet.addModule(WORKLET));
     wanted();
     await step(audio.resume());
@@ -201,9 +216,13 @@ async function openMicrophone(ended: () => void, gone: AbortSignal): Promise<Ear
       rate: audio.sampleRate,
       stop: async () => {
         audio.onstatechange = null;
-        const over = new Promise<void>((done) => { all = done; setTimeout(done, LAST_PIECE_MS); });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const over = new Promise<void>((done) => {
+          const finish = () => { if (timer !== undefined) { clearTimeout(timer); timer = undefined; } done(); };
+          all = finish;
+          timer = setTimeout(finish, LAST_PIECE_MS);
+        });
         last.port.postMessage('stop');
-        letGo();
         await over;
         close();
         return pieces;
