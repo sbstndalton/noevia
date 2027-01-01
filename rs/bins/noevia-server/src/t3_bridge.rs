@@ -447,8 +447,10 @@ impl Settings {
                 crate::fork_door::ENABLE_ENV
             ));
         }
+        let raw_origin = get(UPSTREAM_ORIGIN_ENV).unwrap_or_default();
+        let raw_unix = get(UPSTREAM_UNIX_ENV).unwrap_or_default();
         let (upstream_origin, upstream_target, upstream_host) =
-            parse_upstream_target(&val(UPSTREAM_ORIGIN_ENV), &val(UPSTREAM_UNIX_ENV))?;
+            parse_upstream_target(&raw_origin, &raw_unix)?;
         let signing_key = read_signing_key_file(&val(SIGNING_KEY_FILE_ENV))?;
         let aud = {
             let a = val(AUD_ENV);
