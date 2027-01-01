@@ -63,17 +63,30 @@ const PRIVATE_SEARCH_TOOLS: &[&str] = &[
     "offline_docs",
 ];
 
-/// Public web tools stripped whenever a turn is privacy-locked / local-only.
+/// Public web tools stripped whenever a turn is privacy-locked / local-only
+/// or routed to a small model with private-search-first enforced.
 const PUBLIC_WEB_TOOL_TOKENS: &[&str] = &[
     "web_search",
+    "websearch",
     "web_fetch",
+    "webfetch",
     "brave_search",
     "google_search",
     "bing_search",
     "ddg_search",
+    "duckduckgo",
+    "searxng",
+    "tavily",
+    "exa_search",
+    "perplexity",
+    "internet_search",
     "browser_open",
+    "open_url",
+    "web_browse",
     "http_fetch",
     "curl_fetch",
+    "url_fetch",
+    "fetch_url",
 ];
 
 fn default_hard_stop_pct() -> f64 {
@@ -435,7 +448,7 @@ fn eval_provider_quota(
 ) -> QuotaEvaluation {
     let mut worst: Option<QuotaEvaluation> = None;
     for usage in usages {
-        if usage.provider != provider {
+        if !usage.provider.eq_ignore_ascii_case(provider) {
             continue;
         }
         let cur = eval_single_window(usage, now_epoch_s, keep_reserve_pct);
@@ -603,9 +616,10 @@ fn select_tools_with_threshold(
     }
 
     // Rank remaining tools deterministically by task relevance, then lexicographical name.
+    // Whenever private-search-first is enforced, strip all public web/egress tools before scoring.
     let mut others: Vec<(u8, String)> = deduped
         .into_iter()
-        .filter(|t| !is_private_search_tool(t))
+        .filter(|t| !is_private_search_tool(t) && !is_public_web_tool(t))
         .map(|t| (tool_relevance_for_task(&t, task_kind), t))
         .collect();
     others.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -674,9 +688,9 @@ pub fn route_deterministic_with_config(
     };
 
     let mut cloud_hard_stopped_count: usize = 0;
-    let mut breakdown: Vec<CandidateScore> = Vec::with_capacity(candidates.len());
+    let mut indexed: Vec<(usize, CandidateScore)> = Vec::with_capacity(candidates.len());
 
-    for model in candidates {
+    for (idx, model) in candidates.iter().enumerate() {
         let strength = model
             .strengths
             .get(&req.task_kind)
@@ -686,68 +700,77 @@ pub fn route_deterministic_with_config(
             .clamp(0.0, 1.0);
 
         if privacy_local_only && !model.is_local {
-            breakdown.push(CandidateScore {
-                model_id: model.model_id.clone(),
-                provider: model.provider.clone(),
-                is_local: false,
-                eligible: false,
-                rejected_reason: Some("privacy_local_only".to_owned()),
-                pacing_status: PacingStatus::UnknownQuota,
-                strength_score: round6(strength),
-                remaining_pct: 0.0,
-                headroom_factor: 0.0,
-                burn_pct_per_hour: 0.0,
-                ideal_pace_pct_per_hour: 0.0,
-                pace_ratio: 0.0,
-                pacing_factor: 0.0,
-                projected_used_at_reset_pct: 0.0,
-                total_score: 0.0,
-            });
+            indexed.push((
+                idx,
+                CandidateScore {
+                    model_id: model.model_id.clone(),
+                    provider: model.provider.clone(),
+                    is_local: false,
+                    eligible: false,
+                    rejected_reason: Some("privacy_local_only".to_owned()),
+                    pacing_status: PacingStatus::UnknownQuota,
+                    strength_score: round6(strength),
+                    remaining_pct: 0.0,
+                    headroom_factor: 0.0,
+                    burn_pct_per_hour: 0.0,
+                    ideal_pace_pct_per_hour: 0.0,
+                    pace_ratio: 0.0,
+                    pacing_factor: 0.0,
+                    projected_used_at_reset_pct: 0.0,
+                    total_score: 0.0,
+                },
+            ));
             continue;
         }
 
         if model.is_local {
             let total_score = round6(w_strength * strength + w_headroom + w_pacing);
-            breakdown.push(CandidateScore {
-                model_id: model.model_id.clone(),
-                provider: model.provider.clone(),
-                is_local: true,
-                eligible: true,
-                rejected_reason: None,
-                pacing_status: PacingStatus::LocalUnlimited,
-                strength_score: round6(strength),
-                remaining_pct: 100.0,
-                headroom_factor: 1.0,
-                burn_pct_per_hour: 0.0,
-                ideal_pace_pct_per_hour: 0.0,
-                pace_ratio: 0.0,
-                pacing_factor: 1.0,
-                projected_used_at_reset_pct: 0.0,
-                total_score,
-            });
+            indexed.push((
+                idx,
+                CandidateScore {
+                    model_id: model.model_id.clone(),
+                    provider: model.provider.clone(),
+                    is_local: true,
+                    eligible: true,
+                    rejected_reason: None,
+                    pacing_status: PacingStatus::LocalUnlimited,
+                    strength_score: round6(strength),
+                    remaining_pct: 100.0,
+                    headroom_factor: 1.0,
+                    burn_pct_per_hour: 0.0,
+                    ideal_pace_pct_per_hour: 0.0,
+                    pace_ratio: 0.0,
+                    pacing_factor: 1.0,
+                    projected_used_at_reset_pct: 0.0,
+                    total_score,
+                },
+            ));
             continue;
         }
 
         let quota = eval_provider_quota(&model.provider, usages, req.now_epoch_s, cfg.keep_reserve_pct);
         if quota.hard_stopped {
             cloud_hard_stopped_count = cloud_hard_stopped_count.saturating_add(1);
-            breakdown.push(CandidateScore {
-                model_id: model.model_id.clone(),
-                provider: model.provider.clone(),
-                is_local: false,
-                eligible: false,
-                rejected_reason: Some("quota_hard_stop".to_owned()),
-                pacing_status: PacingStatus::HardStopped,
-                strength_score: round6(strength),
-                remaining_pct: quota.remaining_pct,
-                headroom_factor: 0.0,
-                burn_pct_per_hour: quota.burn_pct_per_hour,
-                ideal_pace_pct_per_hour: 0.0,
-                pace_ratio: 0.0,
-                pacing_factor: 0.0,
-                projected_used_at_reset_pct: quota.projected_used_at_reset_pct,
-                total_score: 0.0,
-            });
+            indexed.push((
+                idx,
+                CandidateScore {
+                    model_id: model.model_id.clone(),
+                    provider: model.provider.clone(),
+                    is_local: false,
+                    eligible: false,
+                    rejected_reason: Some("quota_hard_stop".to_owned()),
+                    pacing_status: PacingStatus::HardStopped,
+                    strength_score: round6(strength),
+                    remaining_pct: quota.remaining_pct,
+                    headroom_factor: 0.0,
+                    burn_pct_per_hour: quota.burn_pct_per_hour,
+                    ideal_pace_pct_per_hour: 0.0,
+                    pace_ratio: 0.0,
+                    pacing_factor: 0.0,
+                    projected_used_at_reset_pct: quota.projected_used_at_reset_pct,
+                    total_score: 0.0,
+                },
+            ));
             continue;
         }
 
@@ -756,35 +779,47 @@ pub fn route_deterministic_with_config(
                 + w_headroom * quota.headroom_factor
                 + w_pacing * quota.pacing_factor,
         );
-        breakdown.push(CandidateScore {
-            model_id: model.model_id.clone(),
-            provider: model.provider.clone(),
-            is_local: false,
-            eligible: true,
-            rejected_reason: None,
-            pacing_status: quota.pacing_status,
-            strength_score: round6(strength),
-            remaining_pct: quota.remaining_pct,
-            headroom_factor: quota.headroom_factor,
-            burn_pct_per_hour: quota.burn_pct_per_hour,
-            ideal_pace_pct_per_hour: quota.ideal_pace_pct_per_hour,
-            pace_ratio: quota.pace_ratio,
-            pacing_factor: quota.pacing_factor,
-            projected_used_at_reset_pct: quota.projected_used_at_reset_pct,
-            total_score,
-        });
+        indexed.push((
+            idx,
+            CandidateScore {
+                model_id: model.model_id.clone(),
+                provider: model.provider.clone(),
+                is_local: false,
+                eligible: true,
+                rejected_reason: None,
+                pacing_status: quota.pacing_status,
+                strength_score: round6(strength),
+                remaining_pct: quota.remaining_pct,
+                headroom_factor: quota.headroom_factor,
+                burn_pct_per_hour: quota.burn_pct_per_hour,
+                ideal_pace_pct_per_hour: quota.ideal_pace_pct_per_hour,
+                pace_ratio: quota.pace_ratio,
+                pacing_factor: quota.pacing_factor,
+                projected_used_at_reset_pct: quota.projected_used_at_reset_pct,
+                total_score,
+            },
+        ));
     }
 
-    // Deterministic order: eligible first, highest total_score, lexicographical model_id tie-break.
-    breakdown.sort_by(|a, b| {
-        b.eligible
-            .cmp(&a.eligible)
-            .then_with(|| b.total_score.total_cmp(&a.total_score))
-            .then_with(|| a.model_id.cmp(&b.model_id))
+    // Deterministic order: eligible first, highest total_score, lexicographical model_id tie-break,
+    // then original candidate index so duplicate model_ids resolve deterministically.
+    indexed.sort_by(|a, b| {
+        b.1.eligible
+            .cmp(&a.1.eligible)
+            .then_with(|| b.1.total_score.total_cmp(&a.1.total_score))
+            .then_with(|| a.1.model_id.cmp(&b.1.model_id))
+            .then_with(|| a.0.cmp(&b.0))
     });
 
-    let eligible_count = breakdown.iter().filter(|c| c.eligible).count();
-    let Some(winner_score) = breakdown.first().filter(|c| c.eligible) else {
+    let eligible_count = indexed.iter().filter(|(_, c)| c.eligible).count();
+    let winner_idx = indexed
+        .first()
+        .filter(|(_, c)| c.eligible)
+        .map(|(idx, _)| *idx);
+    let breakdown: Vec<CandidateScore> = indexed.into_iter().map(|(_, c)| c).collect();
+    let (Some(winner_idx), Some(winner_score)) =
+        (winner_idx, breakdown.first().filter(|c| c.eligible))
+    else {
         let (reason_code, explanation) = if privacy_local_only {
             (
                 UsageReasonCode::FailClosedNoLocalCandidate,
@@ -814,10 +849,7 @@ pub fn route_deterministic_with_config(
         };
     };
 
-    let Some(winner_model) = candidates
-        .iter()
-        .find(|m| m.model_id == winner_score.model_id)
-    else {
+    let Some(winner_model) = candidates.get(winner_idx) else {
         return RoutingDecision {
             chosen_model_id: None,
             provider: None,
@@ -1622,5 +1654,135 @@ not-json{{{
         ];
         let dec = route_deterministic(&mk_req(TaskKind::Code, now), &models, &usages);
         assert_eq!(dec.chosen_model_id.as_deref(), Some("a-model"));
+    }
+
+    #[test]
+    fn small_local_model_non_diary_quota_fallback_strips_public_web_tools() {
+        let now = 1_800_000_000;
+        let models = vec![
+            mk_model("cloud-a", "prov_a", false, 0.0, &[(TaskKind::Research, 0.98)], true, false),
+            mk_model("local-9b", "local", true, 9.0, &[(TaskKind::Research, 0.72)], true, false),
+        ];
+        let usages = vec![ProviderWindowUsage::new(
+            "prov_a",
+            "7d",
+            98.0,
+            now + 10_000,
+            now,
+            2.0,
+        )];
+        let mut req = mk_req(TaskKind::Research, now);
+        req.diary_tainted = false;
+        req.requires_privacy_local_only = false;
+        req.allow_cloud = true;
+        req.candidate_tools = vec![
+            "web_search".to_owned(),
+            "web_fetch".to_owned(),
+            "google_search".to_owned(),
+            "duckduckgo_search".to_owned(),
+            "tavily_search".to_owned(),
+            "perplexity".to_owned(),
+            "url_fetch".to_owned(),
+            "read_note".to_owned(),
+            "list_notes".to_owned(),
+            "draft_note".to_owned(),
+            "index_notes".to_owned(),
+            "doc_read".to_owned(),
+        ];
+        let dec = route_deterministic(&req, &models, &usages);
+        assert_eq!(dec.chosen_model_id.as_deref(), Some("local-9b"));
+        assert_eq!(dec.reason_code, UsageReasonCode::SelectedLocalFallbackQuota);
+        assert!(dec.search_first_enforced);
+        assert!(dec.private_search_required);
+        assert!(dec.selected_tools.len() <= DEFAULT_SMALL_MODEL_TOOL_CAP);
+        assert_eq!(dec.selected_tools.first().map(String::as_str), Some("local_search"));
+        assert!(dec.selected_tools.iter().all(|t| !is_public_web_tool(t)));
+    }
+
+    #[test]
+    fn small_local_model_direct_call_strips_public_web_tools() {
+        let model = mk_model("local-9b", "local", true, 9.0, &[(TaskKind::Code, 0.8)], true, false);
+        let tools: Vec<String> = [
+            "web_search",
+            "web_fetch",
+            "websearch",
+            "webfetch",
+            "google_search",
+            "searxng_query",
+            "exa_search",
+            "internet_search",
+            "fetch_url",
+            "open_url",
+            "web_browse",
+            "read_file",
+            "git_diff",
+            "run_test",
+            "grep_code",
+            "edit_file",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let sel = select_tools_for_small_model(&model, TaskKind::Code, &tools, 6);
+        assert!(sel.search_first_enforced);
+        assert!(sel.private_search_required);
+        assert!(sel.selected_tools.len() <= DEFAULT_SMALL_MODEL_TOOL_CAP);
+        assert_eq!(sel.selected_tools.first().map(String::as_str), Some("local_search"));
+        assert!(sel.selected_tools.iter().all(|t| !is_public_web_tool(t)));
+    }
+
+    #[test]
+    fn duplicate_model_id_binds_winning_local_profile_not_rejected_cloud() {
+        let now = 1_800_000_000;
+        let models = vec![
+            mk_model("shared-id", "prov_cloud", false, 0.0, &[(TaskKind::Code, 0.99)], true, false),
+            mk_model("shared-id", "local", true, 9.0, &[(TaskKind::Code, 0.70)], true, false),
+        ];
+        let usages = vec![ProviderWindowUsage::new(
+            "prov_cloud",
+            "7d",
+            98.5,
+            now + 10_000,
+            now,
+            1.0,
+        )];
+        let mut req = mk_req(TaskKind::Code, now);
+        req.candidate_tools = vec![
+            "web_search".to_owned(),
+            "read_file".to_owned(),
+            "edit_file".to_owned(),
+            "write_file".to_owned(),
+            "git_diff".to_owned(),
+            "grep_code".to_owned(),
+            "run_test".to_owned(),
+            "shell_exec".to_owned(),
+        ];
+        let dec = route_deterministic(&req, &models, &usages);
+        assert_eq!(dec.chosen_model_id.as_deref(), Some("shared-id"));
+        assert_eq!(dec.provider.as_deref(), Some("local"));
+        assert!(dec.is_local);
+        assert!(dec.search_first_enforced);
+        assert!(dec.private_search_required);
+        assert!(dec.selected_tools.len() <= DEFAULT_SMALL_MODEL_TOOL_CAP);
+        assert_eq!(dec.selected_tools.first().map(String::as_str), Some("local_search"));
+        assert!(dec.selected_tools.iter().all(|t| !is_public_web_tool(t)));
+    }
+
+    #[test]
+    fn provider_quota_matching_is_case_insensitive() {
+        let now = 1_800_000_000;
+        let models = vec![
+            mk_model("cloud-a", "prov_a", false, 0.0, &[(TaskKind::Code, 0.99)], true, false),
+            mk_model("cloud-b", "prov_b", false, 0.0, &[(TaskKind::Code, 0.75)], true, false),
+        ];
+        let usages = vec![
+            ProviderWindowUsage::new("Prov_A", "7d", 97.5, now + 86_400, now, 1.0),
+            ProviderWindowUsage::new("PROV_B", "7d", 20.0, now + 86_400, now, 0.5),
+        ];
+        let dec = route_deterministic(&mk_req(TaskKind::Code, now), &models, &usages);
+        assert_eq!(dec.chosen_model_id.as_deref(), Some("cloud-b"));
+        assert!(score_of(&dec, "cloud-a").is_some_and(|s| !s.eligible
+            && s.rejected_reason.as_deref() == Some("quota_hard_stop")
+            && s.pacing_status == PacingStatus::HardStopped));
     }
 }
