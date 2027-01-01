@@ -940,6 +940,42 @@ pub fn classify_frame_host(app: &App, req: &Request<Body>) -> Option<FrameHostRo
     }
 }
 
+/// Appends `frame-src 'self' <frame_origin>` to the `/next` HTML CSP when Option C
+/// (`NOEVIA_T3_FRAME_ORIGIN`) is configured so Chromium/WebKit allow embedding the dedicated
+/// T3 origin inside `/next` without loosening `default-src 'self'`, `connect-src 'self'`,
+/// or classic `/`.
+pub fn allow_frame_src_on_html(app: &App, res: &mut Response<Body>) {
+    let Some(frame_origin) = app
+        .config
+        .t3_bridge
+        .as_ref()
+        .and_then(|s| s.frame_origin.as_deref())
+    else {
+        return;
+    };
+    let is_html = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
+    if !is_html {
+        return;
+    }
+    let existing = res
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or(reply::CSP);
+    if existing.contains("frame-src") {
+        return;
+    }
+    let trimmed = existing.trim_end().trim_end_matches(';').trim_end();
+    let updated = format!("{trimmed}; frame-src 'self' {frame_origin}");
+    if let Ok(hv) = HeaderValue::from_str(&updated) {
+        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, hv);
+    }
+}
+
 /// Resolves the active user id for a unique valid `__Host-noevia_t3_frame` cookie.
 /// Returns `Err(())` if the registry lock is poisoned (callers must fail closed).
 pub fn resolve_frame_cookie_user(app: &App, headers: &HeaderMap) -> Result<Option<String>, ()> {
@@ -5447,5 +5483,77 @@ mod tests {
         assert_eq!(hit_count.load(Ordering::SeqCst), 0, "upstream touched for tainted frame session");
 
         srv.abort();
+    }
+
+    #[test]
+    fn option_c_allow_frame_src_on_html_adds_exact_frame_origin_only_when_enabled() {
+        let fx_opt_c = build_fixture_with_extra(
+            true,
+            Some("http://127.0.0.1:1"),
+            None,
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+                (FRAME_ORIGIN_ENV, "https://next.example.test"),
+            ],
+        );
+
+        // HTML response gets exact frame-src 'self' <frame_origin> while keeping default-src/connect-src/frame-ancestors intact.
+        let mut html_res = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(header::CONTENT_SECURITY_POLICY, reply::CSP)
+            .body(Body::empty())
+            .unwrap();
+        allow_frame_src_on_html(&fx_opt_c.app, &mut html_res);
+        let csp = html_res
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            csp.ends_with("; frame-src 'self' https://next.example.test"),
+            "unexpected /next CSP: {csp}"
+        );
+        assert!(csp.contains("default-src 'self'"));
+        assert!(csp.contains("connect-src 'self'"));
+        assert!(csp.contains("frame-ancestors 'none'"));
+
+        // Non-HTML response stays byte-for-byte unchanged.
+        let mut js_res = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/javascript")
+            .header(header::CONTENT_SECURITY_POLICY, reply::CSP)
+            .body(Body::empty())
+            .unwrap();
+        allow_frame_src_on_html(&fx_opt_c.app, &mut js_res);
+        assert_eq!(
+            js_res
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(reply::CSP)
+        );
+
+        // When NOEVIA_T3_FRAME_ORIGIN is unset, HTML CSP stays byte-for-byte unchanged.
+        let fx_same = build_fixture_with_extra(
+            true,
+            Some("http://127.0.0.1:1"),
+            None,
+            &[(ALLOWED_ACCOUNTS_ENV, OWNER_ID)],
+        );
+        let mut html_same = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(header::CONTENT_SECURITY_POLICY, reply::CSP)
+            .body(Body::empty())
+            .unwrap();
+        allow_frame_src_on_html(&fx_same.app, &mut html_same);
+        assert_eq!(
+            html_same
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some(reply::CSP)
+        );
     }
 }

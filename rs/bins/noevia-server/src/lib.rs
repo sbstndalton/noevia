@@ -2886,6 +2886,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             let statics = app.statics.clone();
             let (method, headers) = (req.method().clone(), req.headers().clone());
             let creds = novie_tab::creds(&method, &headers);
+            let is_next_page_html = path == next_page::FILE_PATH;
             // File reads and first-time compression are blocking work.
             let mut res =
                 tokio::task::spawn_blocking(move || statics.serve(&method, &headers, &path))
@@ -2895,6 +2896,9 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                     });
             novie_tab::page_may_hear(&app, &creds, &mut res).await;
             fork_door::allow_form_action_on_html(&app, &mut res);
+            if is_next_page_html {
+                t3_bridge::allow_frame_src_on_html(&app, &mut res);
+            }
             res
         }
         // The refusal table (residual_fallback.rs TABLE): a method a route row leaves out, which Node
