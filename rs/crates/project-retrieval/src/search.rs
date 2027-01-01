@@ -801,7 +801,9 @@ pub fn image_hits(
         .into_iter()
         .filter_map(|(file, meta)| media_row(file, meta))
         .collect();
-    let mut stmt = conn.prepare(&image_hits_sql(slot)).map_err(|_| Fault::Query)?;
+    let mut stmt = conn
+        .prepare(&image_hits_sql(slot))
+        .map_err(|_| Fault::Query)?;
     let limit = i64::try_from(settings.top_k).unwrap_or(0);
     let images = stmt
         .query_map(
@@ -1171,17 +1173,21 @@ mod tests {
             join_sql(&slot)
         );
         let new_text_sql = text_hits_sql(&slot, "c.version", "c.kind", VersionCut::AfterLimit);
-        let run_text = |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, Option<String>, u64)> {
-            let mut stmt = conn.prepare(sql).expect("prepare");
-            stmt.query_map(rusqlite::params![q, floor, limit], |r| {
-                let s: f64 = r.get(3)?;
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
-            })
-            .expect("query")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("collect")
-        };
-        assert_eq!(run_text(&old_text_sql, 0.3, 10), run_text(&new_text_sql, 0.3, 10));
+        let run_text =
+            |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, Option<String>, u64)> {
+                let mut stmt = conn.prepare(sql).expect("prepare");
+                stmt.query_map(rusqlite::params![q, floor, limit], |r| {
+                    let s: f64 = r.get(3)?;
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
+                })
+                .expect("query")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("collect")
+            };
+        assert_eq!(
+            run_text(&old_text_sql, 0.3, 10),
+            run_text(&new_text_sql, 0.3, 10)
+        );
 
         // Populate edge cases: NULL score, negative score, ties, stale version, image row.
         insert_row(1, "a.md", "text", "v1", Some(0.5)); // score 0.5
@@ -1213,16 +1219,17 @@ mod tests {
             join_sql(&slot)
         );
         let new_insql = text_hits_sql(&slot, "c.version", "c.kind", VersionCut::InSql);
-        let run_insql = |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, Option<String>, u64)> {
-            let mut stmt = conn.prepare(sql).expect("prepare");
-            stmt.query_map(rusqlite::params![q, floor, limit, versions_json], |r| {
-                let s: f64 = r.get(3)?;
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
-            })
-            .expect("query")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("collect")
-        };
+        let run_insql =
+            |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, Option<String>, u64)> {
+                let mut stmt = conn.prepare(sql).expect("prepare");
+                stmt.query_map(rusqlite::params![q, floor, limit, versions_json], |r| {
+                    let s: f64 = r.get(3)?;
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
+                })
+                .expect("query")
+                .collect::<Result<Vec<_>, _>>()
+                .expect("collect")
+            };
         for floor in [-0.5, 0.3, 0.5] {
             for limit in [1, 2, 10] {
                 assert_eq!(
