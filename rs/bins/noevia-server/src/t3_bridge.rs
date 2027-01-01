@@ -27,13 +27,15 @@ use crate::fork_door::{
 use crate::{code_routes, egress, identity, owner_loop, reply, App};
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use bytes::Bytes;
 use ed25519_dalek::{Signer, SigningKey};
 use http_body_util::{BodyExt, Limited};
+use serde::Deserialize;
 use serde_json::json;
 use server_auth::{Credential, Creds, Refusal};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::net::SocketAddr;
@@ -56,15 +58,29 @@ pub const AUD_ENV: &str = "NOEVIA_T3_AUD";
 pub const ASSETS_DIR_ENV: &str = "NOEVIA_T3_ASSETS_DIR";
 pub const ALLOWED_ACCOUNTS_ENV: &str = "NOEVIA_T3_UNIFIED_BRIDGE_ALLOWED_ACCOUNTS";
 pub const MODES_ENV: &str = "NOEVIA_T3_UNIFIED_BRIDGE_MODES";
+pub const FRAME_ORIGIN_ENV: &str = "NOEVIA_T3_FRAME_ORIGIN";
 
 const ALLOWED_MODES: &[&str] = &["code", "chat", "settings", "tasks"];
 
 pub const DEFAULT_AUD: &str = "noevia-unified-t3-v1";
 pub const STATUS_PATH: &str = "/api/t3/status";
+pub const HANDOVER_PATH: &str = "/api/t3/handover";
+pub const FRAME_HANDOVER_PATH: &str = "/t3/_handover";
+pub const FRAME_COOKIE: &str = "__Host-noevia_t3_frame";
 pub const BASE_PATH: &str = "/t3";
 pub const PREFIX: &str = "/t3/";
 pub const WS_PATH: &str = "/t3/ws";
 pub const ASSERTION_HEADER: &str = "x-noevia-door-assertion";
+
+const FRAME_HANDOVER_HEADER: &str = "x-noevia-handover";
+const HANDOVER_TICKET_TTL_MS: i64 = 20_000;
+const HANDOVER_TICKET_TTL_S: i64 = 20;
+const MAX_PENDING_HANDOVER_TICKETS: usize = 256;
+const MAX_FRAME_SESSIONS: usize = 256;
+const MAX_HANDOVER_MINT_BODY: usize = 2048;
+const MAX_HANDOVER_EXCHANGE_BODY: usize = 512;
+const MAX_TARGET_PATH_LEN: usize = 1024;
+const FRAME_HANDOVER_SCRIPT: &str = "(function(){var t=location.hash.slice(1);try{history.replaceState(null,'','/t3/_handover');}catch(e){}if(!t){document.body.textContent='Sign in to Noevia to continue.';return;}fetch('/t3/_handover',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-noevia-handover':'1'},body:JSON.stringify({ticket:t})}).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){if(d&&typeof d.redirectTo==='string'&&d.redirectTo.startsWith('/t3/')&&!d.redirectTo.startsWith('/t3/_handover')){location.replace(d.redirectTo);}else{throw 0;}}).catch(function(){document.body.textContent='Sign in to Noevia to continue.';});})();";
 
 const HEALTH_PROBE_PATH: &str = "/api/health";
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -144,6 +160,85 @@ pub struct Settings {
     pub assets_dir: Option<PathBuf>,
     pub allowed_accounts: Vec<String>,
     pub modes: Vec<String>,
+    pub frame_origin: Option<String>,
+    pub frame_host: Option<String>,
+    frame_default_port: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameHostRoute {
+    Bridge,
+    NotFound,
+}
+
+fn strip_port_str(host_port: &str) -> &str {
+    if let Some(rest) = host_port.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return host_port.get(..=end + 1).unwrap_or(host_port);
+        }
+    }
+    host_port.rsplit_once(':').map_or(host_port, |(h, _)| h)
+}
+
+fn parse_origin_strict(raw: &str, allow_loopback_http: bool, label: &str) -> Result<(String, String, u16), String> {
+    if raw.is_empty() {
+        return Err(format!("{label}: must not be empty"));
+    }
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) || raw.chars().any(char::is_whitespace) {
+        return Err(format!("{label}: must not contain whitespace or control characters"));
+    }
+    let lower = raw.to_ascii_lowercase();
+    let (scheme, default_port, rest) = if let Some(r) = lower.strip_prefix("https://") {
+        ("https", 443u16, r)
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        if !allow_loopback_http {
+            return Err(format!("{label}: must use https://"));
+        }
+        ("http", 80u16, r)
+    } else {
+        return Err(format!("{label}: must start with https:// (or loopback http:// for tests)"));
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', '\\', '*']) {
+        return Err(format!("{label}: must be exact scheme://host[:port] with no path/query/hash/userinfo"));
+    }
+    let Some(host) = crate::fork_door::normalize_host(rest, Some(default_port)) else {
+        return Err(format!("{label}: invalid host or port"));
+    };
+    let host_only = strip_port_str(&host);
+    if scheme == "http" && !matches!(host_only, "127.0.0.1" | "localhost") {
+        return Err(format!("{label}: http:// is only allowed for loopback 127.0.0.1 or localhost"));
+    }
+    if scheme == "https" && host_only.is_empty() {
+        return Err(format!("{label}: invalid host"));
+    }
+    Ok((format!("{scheme}://{host}"), host, default_port))
+}
+
+/// Parse and validate `NOEVIA_T3_FRAME_ORIGIN` against `PUBLIC_ORIGIN`.
+/// Rejects path/query/hash/userinfo/whitespace/control chars, non-loopback `http://`,
+/// and any origin sharing the same host as `PUBLIC_ORIGIN`.
+pub fn parse_frame_origin(
+    raw_frame: &str,
+    raw_public: &str,
+) -> Result<Option<(String, String, u16)>, String> {
+    if raw_frame.is_empty() {
+        return Ok(None);
+    }
+    let (frame_origin, frame_host, default_port) =
+        parse_origin_strict(raw_frame, true, FRAME_ORIGIN_ENV)?;
+    let pub_trimmed = raw_public.trim();
+    if !pub_trimmed.is_empty() {
+        let (pub_origin, pub_host, _) =
+            parse_origin_strict(pub_trimmed, true, "PUBLIC_ORIGIN")?;
+        if frame_origin == pub_origin
+            || strip_port_str(&frame_host) == strip_port_str(&pub_host)
+        {
+            return Err(format!(
+                "{FRAME_ORIGIN_ENV}: must not share host with PUBLIC_ORIGIN"
+            ));
+        }
+    }
+    Ok(Some((frame_origin, frame_host, default_port)))
 }
 
 impl std::fmt::Debug for Settings {
@@ -473,6 +568,13 @@ impl Settings {
         let allowed_accounts = parse_allowed_accounts(&val(ALLOWED_ACCOUNTS_ENV))?;
         let raw_modes = get(MODES_ENV).unwrap_or_default();
         let modes = parse_modes(&raw_modes)?;
+        let raw_frame = get(FRAME_ORIGIN_ENV).unwrap_or_default();
+        let raw_public = get("PUBLIC_ORIGIN").unwrap_or_default();
+        let (frame_origin, frame_host, frame_default_port) =
+            match parse_frame_origin(&raw_frame, &raw_public)? {
+                Some((origin, host, port)) => (Some(origin), Some(host), Some(port)),
+                None => (None, None, None),
+            };
         Ok(Some(Self {
             upstream_origin,
             upstream_target,
@@ -482,6 +584,9 @@ impl Settings {
             assets_dir,
             allowed_accounts,
             modes,
+            frame_origin,
+            frame_host,
+            frame_default_port,
         }))
     }
 }
@@ -507,10 +612,28 @@ struct ActiveWsEntry {
     handle: AbortHandle,
 }
 
+#[derive(Clone)]
+struct HandoverTicket {
+    user_id: String,
+    session_id_hash: String,
+    credential_epoch: Option<i64>,
+    target_path: String,
+    expires_at_ms: i64,
+}
+
+struct FrameSession {
+    user_id: String,
+    session_id_hash: String,
+    credential_epoch: Option<i64>,
+    expires_at_ms: i64,
+}
+
 struct WsRegistry {
     next_id: u64,
     by_session: HashMap<String, HashMap<u64, ActiveWsEntry>>,
     revoked_sessions: HashMap<String, i64>,
+    handover_tickets: HashMap<[u8; 32], HandoverTicket>,
+    frame_sessions: HashMap<[u8; 32], FrameSession>,
 }
 
 impl WsRegistry {
@@ -519,11 +642,21 @@ impl WsRegistry {
             next_id: 1,
             by_session: HashMap::new(),
             revoked_sessions: HashMap::new(),
+            handover_tickets: HashMap::new(),
+            frame_sessions: HashMap::new(),
         }
     }
 
     fn prune_revoked(&mut self, now_ms: i64) {
         self.revoked_sessions.retain(|_, exp| *exp > now_ms);
+    }
+
+    fn prune_handover_tickets(&mut self, now_ms: i64) {
+        self.handover_tickets.retain(|_, t| t.expires_at_ms > now_ms);
+    }
+
+    fn prune_frame_sessions(&mut self, now_ms: i64) {
+        self.frame_sessions.retain(|_, s| s.expires_at_ms > now_ms);
     }
 
     fn is_revoked(&mut self, session_id: &str, now_ms: i64) -> bool {
@@ -639,6 +772,10 @@ impl State {
                 }
                 reg.revoked_sessions
                     .insert(session_id.to_owned(), now_ms.saturating_add(REVOKED_TTL_MS));
+                reg.handover_tickets
+                    .retain(|_, t| t.session_id_hash != session_id);
+                reg.frame_sessions
+                    .retain(|_, s| s.session_id_hash != session_id);
                 reg.by_session
                     .remove(session_id)
                     .map(|m| m.into_values().map(|e| e.handle).collect())
@@ -662,20 +799,39 @@ impl State {
     }
 
     pub fn active_sessions(&self) -> Vec<ActiveWsSession> {
+        let now_ms = identity::now_ms();
         self.ws_registry
             .lock()
-            .map(|reg| {
-                reg.by_session
-                    .iter()
-                    .filter_map(|(sid, entries)| {
-                        let first = entries.values().next()?;
-                        Some(ActiveWsSession {
+            .map(|mut reg| {
+                reg.prune_handover_tickets(now_ms);
+                reg.prune_frame_sessions(now_ms);
+                let mut seen: HashMap<String, ActiveWsSession> = HashMap::new();
+                for (sid, entries) in &reg.by_session {
+                    if let Some(first) = entries.values().next() {
+                        seen.entry(sid.clone()).or_insert_with(|| ActiveWsSession {
                             session_id_hash: sid.clone(),
                             user_id: first.user_id.clone(),
                             credential_epoch: first.credential_epoch,
-                        })
-                    })
-                    .collect()
+                        });
+                    }
+                }
+                for fs in reg.frame_sessions.values() {
+                    seen.entry(fs.session_id_hash.clone())
+                        .or_insert_with(|| ActiveWsSession {
+                            session_id_hash: fs.session_id_hash.clone(),
+                            user_id: fs.user_id.clone(),
+                            credential_epoch: fs.credential_epoch,
+                        });
+                }
+                for ht in reg.handover_tickets.values() {
+                    seen.entry(ht.session_id_hash.clone())
+                        .or_insert_with(|| ActiveWsSession {
+                            session_id_hash: ht.session_id_hash.clone(),
+                            user_id: ht.user_id.clone(),
+                            credential_epoch: ht.credential_epoch,
+                        });
+                }
+                seen.into_values().collect()
             })
             .unwrap_or_default()
     }
@@ -685,9 +841,135 @@ pub fn owns_status(raw_path: &str, norm_path: Option<&str>) -> bool {
     raw_path == STATUS_PATH || norm_path == Some(STATUS_PATH)
 }
 
+pub fn owns_handover(raw_path: &str, norm_path: Option<&str>) -> bool {
+    raw_path == HANDOVER_PATH || norm_path == Some(HANDOVER_PATH)
+}
+
 pub fn owns_bridge(raw_path: &str, norm_path: Option<&str>) -> bool {
     let matches_prefix = |p: &str| p == BASE_PATH || p.starts_with(PREFIX);
     matches_prefix(raw_path) || norm_path.is_some_and(matches_prefix)
+}
+
+fn single_cookie_value(headers: &HeaderMap, name: &str) -> Result<Option<String>, ()> {
+    let mut found: Option<String> = None;
+    for raw in headers.get_all(header::COOKIE) {
+        let s = raw.to_str().map_err(|_| ())?;
+        for part in s.split(';') {
+            let Some((k, v)) = part.trim().split_once('=') else {
+                continue;
+            };
+            if k.trim() == name {
+                if found.is_some() {
+                    return Err(());
+                }
+                found = Some(v.trim().to_owned());
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Host-scoped classifier for Option C (`NOEVIA_T3_FRAME_ORIGIN`).
+/// Returns `None` when `frame_host` is unconfigured or the request targets another host.
+/// Returns `Some(FrameHostRoute::NotFound)` fail-closed on conflicting/duplicate/malformed `Host`
+/// headers or any non-`/t3/*` path on `frame_host`.
+pub fn classify_frame_host(app: &App, req: &Request<Body>) -> Option<FrameHostRoute> {
+    let settings = app.config.t3_bridge.as_ref()?;
+    let frame_host = settings.frame_host.as_deref()?;
+    let default_port = settings.frame_default_port;
+
+    let mut hosts = req.headers().get_all(header::HOST).iter();
+    let host_norm = match (hosts.next(), hosts.next()) {
+        (Some(first), None) => {
+            let Ok(raw) = first.to_str() else {
+                return Some(FrameHostRoute::NotFound);
+            };
+            let Some(norm) = crate::fork_door::normalize_host(raw, default_port) else {
+                return Some(FrameHostRoute::NotFound);
+            };
+            norm
+        }
+        (Some(_), Some(_)) => return Some(FrameHostRoute::NotFound),
+        (None, _) => {
+            if let Some(auth) = req.uri().authority() {
+                let Some(norm) = crate::fork_door::normalize_host(auth.as_str(), default_port) else {
+                    return Some(FrameHostRoute::NotFound);
+                };
+                norm
+            } else {
+                return None;
+            }
+        }
+    };
+    if let Some(auth) = req.uri().authority() {
+        if crate::fork_door::normalize_host(auth.as_str(), default_port).as_deref()
+            != Some(host_norm.as_str())
+        {
+            return Some(FrameHostRoute::NotFound);
+        }
+    }
+    if host_norm != frame_host {
+        for hdr in ["x-forwarded-host", "forwarded"] {
+            for val in req.headers().get_all(hdr) {
+                let Ok(s) = val.to_str() else {
+                    return Some(FrameHostRoute::NotFound);
+                };
+                if hdr == "x-forwarded-host" {
+                    for part in s.split(',') {
+                        if crate::fork_door::normalize_host(part, default_port).as_deref()
+                            == Some(frame_host)
+                        {
+                            return Some(FrameHostRoute::NotFound);
+                        }
+                    }
+                } else if s.to_ascii_lowercase().contains(frame_host) {
+                    return Some(FrameHostRoute::NotFound);
+                }
+            }
+        }
+        return None;
+    }
+    let raw = req.uri().path();
+    let whatwg = identity::whatwg_pathname_of(req.uri());
+    let path_ok = whatwg.as_deref() == Some(raw)
+        && (raw == BASE_PATH || raw.starts_with(PREFIX))
+        && !raw.contains("..")
+        && !raw.contains("//")
+        && !raw.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\');
+    if path_ok {
+        Some(FrameHostRoute::Bridge)
+    } else {
+        Some(FrameHostRoute::NotFound)
+    }
+}
+
+/// Resolves the active user id for a unique valid `__Host-noevia_t3_frame` cookie.
+/// Returns `Err(())` if the registry lock is poisoned (callers must fail closed).
+pub fn resolve_frame_cookie_user(app: &App, headers: &HeaderMap) -> Result<Option<String>, ()> {
+    let Some(state) = app.t3_bridge.as_ref() else {
+        return Ok(None);
+    };
+    let Ok(Some(token)) = single_cookie_value(headers, FRAME_COOKIE) else {
+        return Ok(None);
+    };
+    if decode_canonical_b64url_32(&token).is_none() {
+        return Ok(None);
+    }
+    let token_hash = sha256_bytes(&token);
+    let now_ms = identity::now_ms();
+    let mut reg = state.ws_registry.lock().map_err(|_| ())?;
+    reg.prune_revoked(now_ms);
+    let Some(session) = reg.frame_sessions.get(&token_hash) else {
+        return Ok(None);
+    };
+    if session.expires_at_ms <= now_ms || reg.revoked_sessions.contains_key(&session.session_id_hash) {
+        return Ok(None);
+    }
+    Ok(Some(session.user_id.clone()))
+}
+
+pub fn frame_not_found_response() -> Response<Body> {
+    not_found_response()
 }
 
 fn error_json(status: StatusCode, error: &str, code: &str) -> Response<Body> {
@@ -740,10 +1022,7 @@ fn not_found_response() -> Response<Body> {
 }
 
 fn account_allowed(id: &server_auth::Identity, allowed_accounts: &[String]) -> bool {
-    if id.user.role == server_auth::Role::Admin {
-        return true;
-    }
-    allowed_accounts.iter().any(|a| a == &id.user.id)
+    !allowed_accounts.is_empty() && allowed_accounts.iter().any(|a| a == &id.user.id)
 }
 
 fn require_person_session(
@@ -756,7 +1035,7 @@ fn require_person_session(
     if !account_allowed(id, allowed_accounts) {
         return Err(Box::new(error_json(
             StatusCode::FORBIDDEN,
-            "This requires an administrator or allowlisted account.",
+            "This requires an allowlisted account.",
             "forbidden",
         )));
     }
@@ -786,7 +1065,7 @@ fn query_session_liveness(
     let found = store
         .read(|r| {
             r.row(
-                "SELECT s.expires_at, s.last_seen_at, u.id, u.role, u.disabled_at, u.credential_epoch \
+                "SELECT s.expires_at, s.last_seen_at, u.id, u.disabled_at, u.credential_epoch \
                  FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=?1",
                 [session_id_hash],
                 |row| {
@@ -796,13 +1075,12 @@ fn query_session_liveness(
                         row.get::<_, SqlValue>(2)?,
                         row.get::<_, SqlValue>(3)?,
                         row.get::<_, SqlValue>(4)?,
-                        row.get::<_, SqlValue>(5)?,
                     ))
                 },
             )
         })
         .map_err(|_| ())?;
-    let Some((expires_at, last_seen_at, uid, role, disabled_at, epoch)) = found else {
+    let Some((expires_at, last_seen_at, uid, disabled_at, epoch)) = found else {
         return Ok(None);
     };
     let epoch_val = match epoch {
@@ -813,10 +1091,10 @@ fn query_session_liveness(
         Some(e) if e > now => e as i64,
         _ => return Ok(None),
     };
-    let role_ok = js::text(&role).is_some_and(|r| r == "admin")
-        || allowed_accounts.iter().any(|a| a == expected_user_id);
+    let allow_ok =
+        !allowed_accounts.is_empty() && allowed_accounts.iter().any(|a| a == expected_user_id);
     let live = js::text(&uid).is_some_and(|u| u == expected_user_id)
-        && role_ok
+        && allow_ok
         && !js::truthy(&disabled_at)
         && js::number(&last_seen_at).is_some_and(|l| l + server_auth::identity::IDLE_MS > now)
         && epoch_val == expected_epoch;
@@ -824,7 +1102,7 @@ fn query_session_liveness(
 }
 
 /// Checks whether `session_id_hash` is still live, enabled, non-expired, non-idle,
-/// matches `credential_epoch`, and satisfies admin-or-allowlist scope (matching `fork_door`).
+/// matches `credential_epoch`, and satisfies strict allowlist scope.
 pub fn session_still_live_sync(
     app: &App,
     session_id_hash: &str,
@@ -1061,6 +1339,11 @@ pub fn is_diary_target(raw_path: &str, raw_query: Option<&str>) -> bool {
     raw_query.is_some_and(text_targets_diary)
 }
 
+/// Hard Diary wall run on a single target string (raw + up to 8-pass percent-decoded).
+pub fn contains_diary_target(raw: &str) -> bool {
+    text_targets_diary(raw)
+}
+
 /// Validates path traversal rules and strips the `/t3` prefix safely:
 /// - `/t3` -> `/`
 /// - `/t3/` -> `/`
@@ -1236,11 +1519,27 @@ fn build_upstream_request_headers(
     Ok(out)
 }
 
+fn build_frame_csp(public_origin: &str) -> String {
+    let ancestors = if public_origin.is_empty() {
+        "'none'"
+    } else {
+        public_origin
+    };
+    format!(
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; \
+media-src 'self' blob:; worker-src 'self'; frame-src 'self'; frame-ancestors {ancestors}; \
+object-src 'none'; base-uri 'self'; form-action 'self'"
+    )
+}
+
 fn sanitize_bridge_response_headers(
     h: &mut HeaderMap,
     status: StatusCode,
     upstream_path: &str,
     has_query: bool,
+    csp: &str,
+    remove_xfo: bool,
 ) -> Result<(), &'static str> {
     // Unconditionally strip every Set-Cookie so T3 can NEVER plant a second browser cookie.
     h.remove(header::SET_COOKIE);
@@ -1282,7 +1581,10 @@ fn sanitize_bridge_response_headers(
         filtered.append(name.clone(), val.clone());
     }
     *h = filtered;
-    apply_response_security_headers(h, BRIDGE_CSP, true, cache_control);
+    apply_response_security_headers(h, csp, true, cache_control);
+    if remove_xfo {
+        h.remove(header::X_FRAME_OPTIONS);
+    }
     Ok(())
 }
 
@@ -1459,15 +1761,17 @@ pub async fn serve_status(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
             );
         }
     };
-    let allowed_accounts = app
-        .config
-        .t3_bridge
-        .as_ref()
-        .map_or(&[][..], |s| s.allowed_accounts.as_slice());
-    if let Err(res) = require_person_session(&id, allowed_accounts) {
-        return *res;
-    }
     let Some(settings) = app.config.t3_bridge.as_ref() else {
+        if !code_routes::started_by_person(&id) {
+            return person_session_required_response();
+        }
+        if id.user.role != server_auth::Role::Admin {
+            return error_json(
+                StatusCode::FORBIDDEN,
+                "This requires an administrator account.",
+                "forbidden",
+            );
+        }
         let mut res = reply::json(
             StatusCode::OK,
             &json!({
@@ -1482,15 +1786,341 @@ pub async fn serve_status(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
         apply_plain_security_headers(res.headers_mut());
         return res;
     };
+    if let Err(res) = require_person_session(&id, &settings.allowed_accounts) {
+        return *res;
+    }
     let ready = probe_upstream_ready(&settings.upstream_target, &settings.upstream_host).await;
-    let mut res = reply::json(
-        StatusCode::OK,
-        &json!({
+    let payload = if let Some(origin) = settings.frame_origin.as_deref() {
+        json!({
+            "enabled": true,
+            "ready": ready,
+            "basePath": BASE_PATH,
+            "origin": origin,
+            "handoverPath": HANDOVER_PATH,
+            "authMode": "noevia-handover",
+            "modes": settings.modes
+        })
+    } else {
+        json!({
             "enabled": true,
             "ready": ready,
             "basePath": BASE_PATH,
             "authMode": "noevia-session",
             "modes": settings.modes
+        })
+    };
+    let mut res = reply::json(StatusCode::OK, &payload, true);
+    apply_plain_security_headers(res.headers_mut());
+    res
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HandoverMintRequest {
+    target_path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HandoverExchangeRequest {
+    ticket: String,
+}
+
+fn app_public_origin(app: &App) -> Option<&str> {
+    app.config
+        .auth
+        .as_ref()
+        .ok()
+        .map(|a| a.public_origin.as_str())
+        .filter(|s| !s.is_empty())
+}
+
+fn validate_handover_target_path(raw: &str) -> Result<String, Box<Response<Body>>> {
+    if contains_diary_target(raw) {
+        return Err(Box::new(diary_forbidden_response()));
+    }
+    if raw.is_empty() || raw.len() > MAX_TARGET_PATH_LEN {
+        return Err(Box::new(bad_path_response()));
+    }
+    let normalized = if raw == BASE_PATH {
+        PREFIX.to_owned()
+    } else {
+        raw.to_owned()
+    };
+    if !normalized.starts_with(PREFIX)
+        || normalized.contains('#')
+        || normalized.contains("..")
+        || normalized.contains('\\')
+        || normalized.contains("//")
+        || normalized.contains("://")
+        || normalized.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err(Box::new(bad_path_response()));
+    }
+    let path_part = normalized.split('?').next().unwrap_or(normalized.as_str());
+    if path_part == FRAME_HANDOVER_PATH
+        || path_part
+            .strip_prefix(FRAME_HANDOVER_PATH)
+            .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return Err(Box::new(bad_path_response()));
+    }
+    if path_part.split('/').any(|seg| seg == "." || seg == "..") {
+        return Err(Box::new(bad_path_response()));
+    }
+    let uri: Uri = normalized
+        .parse()
+        .map_err(|_| Box::new(bad_path_response()))?;
+    let (_, _) = strip_and_validate_t3_path(&uri)?;
+    Ok(normalized)
+}
+
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    single_header(headers, "content-type")
+        .ok()
+        .flatten()
+        .and_then(|ct| ct.split(';').next())
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("application/json"))
+}
+
+fn header_origin_equals(headers: &HeaderMap, expected: &str, required: bool) -> bool {
+    match single_header(headers, "origin") {
+        Ok(Some(v)) => !v.eq_ignore_ascii_case("null") && v.eq_ignore_ascii_case(expected),
+        Ok(None) => !required,
+        Err(()) => false,
+    }
+}
+
+fn sec_fetch_site_same_origin_or_absent(headers: &HeaderMap) -> bool {
+    matches!(
+        single_header(headers, "sec-fetch-site"),
+        Ok(None) | Ok(Some("same-origin"))
+    )
+}
+
+fn set_frame_cookie_header(res: &mut Response<Body>, value: &str, clear: bool) {
+    let raw = if clear {
+        format!("{FRAME_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0")
+    } else {
+        format!("{FRAME_COOKIE}={value}; HttpOnly; Secure; SameSite=Lax; Path=/")
+    };
+    if let Ok(mut hv) = HeaderValue::from_str(&raw) {
+        hv.set_sensitive(true);
+        res.headers_mut().append(header::SET_COOKIE, hv);
+    }
+}
+
+fn unauthorized_clear_frame_cookie() -> Response<Body> {
+    let mut res = unauthorized_response();
+    set_frame_cookie_header(&mut res, "", true);
+    res
+}
+
+fn build_frame_handover_html_response(public_origin: &str) -> Response<Body> {
+    let hash_b64 = B64_STANDARD.encode(Sha256::digest(FRAME_HANDOVER_SCRIPT.as_bytes()));
+    let ancestors = if public_origin.is_empty() {
+        "'none'"
+    } else {
+        public_origin
+    };
+    let csp = format!(
+        "default-src 'none'; script-src 'sha256-{hash_b64}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors {ancestors}"
+    );
+    let html = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>Loading</title><body><script>{FRAME_HANDOVER_SCRIPT}</script></body>"
+    );
+    let mut res = Response::new(Body::from(html));
+    *res.status_mut() = StatusCode::OK;
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    res.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res.headers_mut().insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    res.headers_mut().insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    res.headers_mut().insert(
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static(reply::PERMISSIONS_POLICY),
+    );
+    res.headers_mut().insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static(reply::HSTS),
+    );
+    if let Ok(hv) = HeaderValue::from_str(&csp) {
+        res.headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, hv);
+    }
+    res
+}
+
+/// `POST /api/t3/handover` on `PUBLIC_ORIGIN` (Option C).
+/// Mints a single-use 20s ticket for the dedicated `NOEVIA_T3_FRAME_ORIGIN`.
+pub async fn serve_handover(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
+    let (Some(settings), Some(state)) = (app.config.t3_bridge.as_ref(), app.t3_bridge.as_ref()) else {
+        return not_found_response();
+    };
+    let Some(frame_origin) = settings.frame_origin.as_deref() else {
+        return not_found_response();
+    };
+    if req.method() != Method::POST {
+        return error_json(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Method not allowed.",
+            "method_not_allowed",
+        );
+    }
+    if has_duplicate_noevia_auth_cookie(req.headers()) {
+        return unauthorized_response();
+    }
+    if !sec_fetch_site_same_origin_or_absent(req.headers()) {
+        return error_json(StatusCode::FORBIDDEN, "Origin or fetch metadata check failed.", "forbidden");
+    }
+    if let Some(pub_origin) = app_public_origin(app) {
+        if !header_origin_equals(req.headers(), pub_origin, false) {
+            return error_json(StatusCode::FORBIDDEN, "Origin or fetch metadata check failed.", "forbidden");
+        }
+    }
+    let creds = Creds::from_headers(
+        req.method().as_str(),
+        req.headers().iter().map(|(k, v)| (k.as_str(), v.as_bytes())),
+    );
+    let layer = Arc::clone(&app.identity);
+    let now_ms = identity::now_ms();
+    let auth_result = tokio::task::spawn_blocking(move || {
+        let Some(auth) = layer.authenticator() else {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        let Ok(store) = layer.store_blocking() else {
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        let Ok(Some(id)) = auth.authenticate(&store, &creds, now_ms) else {
+            return Err(StatusCode::UNAUTHORIZED);
+        };
+        let csrf_ok = auth.csrf_valid(&creds, &id);
+        Ok((id, csrf_ok))
+    })
+    .await;
+    let (id, csrf_ok) = match auth_result {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(StatusCode::UNAUTHORIZED)) => return unauthorized_response(),
+        _ => {
+            return error_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Sign-in is unavailable right now.",
+                "auth_unavailable",
+            );
+        }
+    };
+    if !csrf_ok {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "Origin or CSRF check failed.",
+            "forbidden",
+        );
+    }
+    let (user_id, session_id_hash, credential_epoch) =
+        match require_person_session(&id, &settings.allowed_accounts) {
+            Ok(triple) => triple,
+            Err(res) => return *res,
+        };
+    if state.is_session_revoked(&session_id_hash) {
+        return unauthorized_response();
+    }
+    if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &user_id).await {
+        if let Some(ctx) = egress::current_context() {
+            ctx.mark_refused();
+        }
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
+    if !is_json_content_type(req.headers()) {
+        return error_json(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "JSON body required.",
+            "unsupported_media_type",
+        );
+    }
+    let collected = match Limited::new(req.into_body(), MAX_HANDOVER_MINT_BODY).collect().await {
+        Ok(c) => c.to_bytes(),
+        Err(_) => {
+            return error_json(StatusCode::BAD_REQUEST, "Invalid handover request.", "bad_request");
+        }
+    };
+    let parsed: HandoverMintRequest = match serde_json::from_slice(&collected) {
+        Ok(p) => p,
+        Err(_) => {
+            return error_json(StatusCode::BAD_REQUEST, "Invalid handover request.", "bad_request");
+        }
+    };
+    let target_path = match validate_handover_target_path(&parsed.target_path) {
+        Ok(p) => p,
+        Err(res) => return *res,
+    };
+    if !probe_upstream_ready(&settings.upstream_target, &settings.upstream_host).await {
+        return error_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "T3 upstream unavailable.",
+            "upstream_unavailable",
+        );
+    }
+    let ticket = random_token();
+    let ticket_hash = sha256_bytes(ticket.as_str());
+    let mint_now = identity::now_ms();
+    let expires_at_ms = mint_now.saturating_add(HANDOVER_TICKET_TTL_MS);
+    {
+        let Ok(mut reg) = state.ws_registry.lock() else {
+            return error_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Handover unavailable.",
+                "unavailable",
+            );
+        };
+        if reg.is_revoked(&session_id_hash, mint_now) {
+            return unauthorized_response();
+        }
+        reg.prune_handover_tickets(mint_now);
+        if reg.handover_tickets.len() >= MAX_PENDING_HANDOVER_TICKETS {
+            return error_json(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many pending handover requests.",
+                "rate_limited",
+            );
+        }
+        reg.handover_tickets.insert(
+            ticket_hash,
+            HandoverTicket {
+                user_id,
+                session_id_hash,
+                credential_epoch,
+                target_path,
+                expires_at_ms,
+            },
+        );
+    }
+    let handover_url = format!("{frame_origin}{FRAME_HANDOVER_PATH}#{}", ticket.as_str());
+    let mut res = reply::json(
+        StatusCode::OK,
+        &json!({
+            "handoverUrl": handover_url,
+            "frameOrigin": frame_origin,
+            "expiresInSec": HANDOVER_TICKET_TTL_S,
+            "expiresAtMs": expires_at_ms
         }),
         true,
     );
@@ -1528,7 +2158,13 @@ enum AssetLookup {
     NotPresent,
 }
 
-fn try_serve_local_asset(root: &Path, upstream_path: &str, head_only: bool) -> AssetLookup {
+fn try_serve_local_asset(
+    root: &Path,
+    upstream_path: &str,
+    head_only: bool,
+    csp: &str,
+    remove_xfo: bool,
+) -> AssetLookup {
     let rel = upstream_path.trim_start_matches('/');
     if !rel.is_empty() {
         for seg in rel.split('/') {
@@ -1628,7 +2264,10 @@ fn try_serve_local_asset(root: &Path, upstream_path: &str, head_only: bool) -> A
     } else {
         "no-store"
     };
-    apply_response_security_headers(res.headers_mut(), BRIDGE_CSP, true, cache);
+    apply_response_security_headers(res.headers_mut(), csp, true, cache);
+    if remove_xfo {
+        res.headers_mut().remove(header::X_FRAME_OPTIONS);
+    }
     AssetLookup::Served(res)
 }
 
@@ -1664,6 +2303,9 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
     let (Some(settings), Some(state)) = (app.config.t3_bridge.as_ref(), app.t3_bridge.as_ref()) else {
         return not_found_response();
     };
+    if settings.frame_origin.is_some() {
+        return not_found_response();
+    }
     if !method_allowed(req.method()) {
         return error_json(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed.", "method_not_allowed");
     }
@@ -1745,7 +2387,7 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
             && !upstream_path.starts_with("/ws/")
         {
             let head_only = *req.method() == Method::HEAD;
-            match try_serve_local_asset(assets_dir, &upstream_path, head_only) {
+            match try_serve_local_asset(assets_dir, &upstream_path, head_only, BRIDGE_CSP, false) {
                 AssetLookup::Served(res) => return res,
                 AssetLookup::Refused(res) => return res,
                 AssetLookup::NotPresent => {}
@@ -1760,8 +2402,283 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
         upstream_query.as_deref(),
         &user_id,
         &session_id_hash,
+        BRIDGE_CSP,
+        false,
     )
     .await
+}
+
+/// Host-scoped entry point for Option C (`Host == frame_host`).
+pub async fn serve_frame_host(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
+    let (Some(settings), Some(state)) = (app.config.t3_bridge.as_ref(), app.t3_bridge.as_ref()) else {
+        return not_found_response();
+    };
+    let Some(frame_origin) = settings.frame_origin.as_deref() else {
+        return not_found_response();
+    };
+    let public_origin = app_public_origin(app).unwrap_or("");
+    let raw_path = req.uri().path();
+    let raw_query = req.uri().query();
+    if is_diary_target(raw_path, raw_query) || headers_target_diary(req.headers()) {
+        return diary_forbidden_response();
+    }
+    if raw_path == FRAME_HANDOVER_PATH {
+        return match *req.method() {
+            Method::GET => build_frame_handover_html_response(public_origin),
+            Method::POST => serve_frame_handover_exchange(app, settings, state, frame_origin, req).await,
+            _ => error_json(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "Method not allowed.",
+                "method_not_allowed",
+            ),
+        };
+    }
+    if raw_path
+        .strip_prefix(FRAME_HANDOVER_PATH)
+        .is_some_and(|rest| rest.starts_with('/'))
+    {
+        return not_found_response();
+    }
+    if !method_allowed(req.method()) {
+        return error_json(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Method not allowed.",
+            "method_not_allowed",
+        );
+    }
+    let (upstream_path, upstream_query) = match strip_and_validate_t3_path(req.uri()) {
+        Ok(pair) => pair,
+        Err(res) => return *res,
+    };
+    let is_ws = raw_path == WS_PATH || wants_upgrade(req.headers());
+    if is_ws && raw_path != WS_PATH {
+        return not_found_response();
+    }
+    if is_ws && !header_origin_equals(req.headers(), frame_origin, true) {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "Cross-origin WebSocket refused.",
+            "bad_origin",
+        );
+    }
+    let token = match single_cookie_value(req.headers(), FRAME_COOKIE) {
+        Ok(Some(t)) if decode_canonical_b64url_32(&t).is_some() => t,
+        _ => return unauthorized_clear_frame_cookie(),
+    };
+    let token_hash = sha256_bytes(&token);
+    let now_ms = identity::now_ms();
+    let (user_id, session_id_hash, credential_epoch) = {
+        let Ok(mut reg) = state.ws_registry.lock() else {
+            return unauthorized_clear_frame_cookie();
+        };
+        reg.prune_revoked(now_ms);
+        let Some(fs) = reg.frame_sessions.get(&token_hash) else {
+            return unauthorized_clear_frame_cookie();
+        };
+        if fs.expires_at_ms <= now_ms || reg.revoked_sessions.contains_key(&fs.session_id_hash) {
+            reg.frame_sessions.remove(&token_hash);
+            return unauthorized_clear_frame_cookie();
+        }
+        (
+            fs.user_id.clone(),
+            fs.session_id_hash.clone(),
+            fs.credential_epoch,
+        )
+    };
+    let liveness = {
+        let (a, s, u, aa) = (
+            Arc::clone(app),
+            session_id_hash.clone(),
+            user_id.clone(),
+            settings.allowed_accounts.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            query_session_liveness(&a, &s, &u, credential_epoch, &aa)
+        })
+        .await
+    };
+    if !matches!(liveness, Ok(Ok(Some(_)))) {
+        if let Ok(mut reg) = state.ws_registry.lock() {
+            reg.frame_sessions.remove(&token_hash);
+        }
+        return unauthorized_clear_frame_cookie();
+    }
+    if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &user_id).await {
+        if let Some(ctx) = egress::current_context() {
+            ctx.mark_refused();
+        }
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
+    if is_ws {
+        return serve_ws(
+            app,
+            settings,
+            state,
+            req,
+            &upstream_path,
+            upstream_query.as_deref(),
+            &user_id,
+            &session_id_hash,
+            credential_epoch,
+        )
+        .await;
+    }
+    let csp = build_frame_csp(public_origin);
+    if let Some(assets_dir) = settings.assets_dir.as_ref() {
+        if matches!(*req.method(), Method::GET | Method::HEAD)
+            && !upstream_path.starts_with("/api/")
+            && upstream_path != "/ws"
+            && !upstream_path.starts_with("/ws/")
+        {
+            let head_only = *req.method() == Method::HEAD;
+            match try_serve_local_asset(assets_dir, &upstream_path, head_only, &csp, true) {
+                AssetLookup::Served(res) => return res,
+                AssetLookup::Refused(res) => return res,
+                AssetLookup::NotPresent => {}
+            }
+        }
+    }
+    serve_http_proxy(
+        settings,
+        state,
+        req,
+        &upstream_path,
+        upstream_query.as_deref(),
+        &user_id,
+        &session_id_hash,
+        &csp,
+        true,
+    )
+    .await
+}
+
+async fn serve_frame_handover_exchange(
+    app: &Arc<App>,
+    settings: &Settings,
+    state: &Arc<State>,
+    frame_origin: &str,
+    req: Request<Body>,
+) -> Response<Body> {
+    if !header_origin_equals(req.headers(), frame_origin, true)
+        || !sec_fetch_site_same_origin_or_absent(req.headers())
+        || !matches!(single_header(req.headers(), FRAME_HANDOVER_HEADER), Ok(Some("1")))
+    {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "Origin or handover header check failed.",
+            "forbidden",
+        );
+    }
+    if !is_json_content_type(req.headers()) {
+        return error_json(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "JSON body required.",
+            "unsupported_media_type",
+        );
+    }
+    let collected = match Limited::new(req.into_body(), MAX_HANDOVER_EXCHANGE_BODY)
+        .collect()
+        .await
+    {
+        Ok(c) => c.to_bytes(),
+        Err(_) => {
+            return error_json(StatusCode::BAD_REQUEST, "Invalid handover request.", "bad_request");
+        }
+    };
+    let parsed: HandoverExchangeRequest = match serde_json::from_slice(&collected) {
+        Ok(p) => p,
+        Err(_) => {
+            return error_json(StatusCode::BAD_REQUEST, "Invalid handover request.", "bad_request");
+        }
+    };
+    if decode_canonical_b64url_32(&parsed.ticket).is_none() {
+        return unauthorized_response();
+    }
+    let ticket_hash = sha256_bytes(&parsed.ticket);
+    let now_ms = identity::now_ms();
+    let ticket = {
+        let Ok(mut reg) = state.ws_registry.lock() else {
+            return unauthorized_response();
+        };
+        reg.prune_revoked(now_ms);
+        let Some(t) = reg.handover_tickets.remove(&ticket_hash) else {
+            return unauthorized_response();
+        };
+        if now_ms > t.expires_at_ms || reg.revoked_sessions.contains_key(&t.session_id_hash) {
+            return unauthorized_response();
+        }
+        t
+    };
+    let liveness = {
+        let (a, s, u, aa) = (
+            Arc::clone(app),
+            ticket.session_id_hash.clone(),
+            ticket.user_id.clone(),
+            settings.allowed_accounts.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            query_session_liveness(&a, &s, &u, ticket.credential_epoch, &aa)
+        })
+        .await
+    };
+    let parent_exp_ms = match liveness {
+        Ok(Ok(Some(exp))) if exp > now_ms => exp,
+        _ => return unauthorized_response(),
+    };
+    if let Some(ctx) = egress::current_context() {
+        ctx.set_tenant(&ticket.user_id);
+        ctx.set_credential_scope(egress::CredentialScope::BrowserSession);
+    }
+    if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &ticket.user_id).await {
+        if let Some(ctx) = egress::current_context() {
+            ctx.mark_refused();
+        }
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
+    let frame_token = random_token();
+    let frame_hash = sha256_bytes(frame_token.as_str());
+    let insert_now = identity::now_ms();
+    let inserted = {
+        let Ok(mut reg) = state.ws_registry.lock() else {
+            return unauthorized_response();
+        };
+        if reg.is_revoked(&ticket.session_id_hash, insert_now) || parent_exp_ms <= insert_now {
+            false
+        } else {
+            reg.prune_frame_sessions(insert_now);
+            if reg.frame_sessions.len() >= MAX_FRAME_SESSIONS {
+                if let Some(old_k) = reg
+                    .frame_sessions
+                    .iter()
+                    .min_by_key(|(_, s)| s.expires_at_ms)
+                    .map(|(k, _)| *k)
+                {
+                    reg.frame_sessions.remove(&old_k);
+                }
+            }
+            reg.frame_sessions.insert(
+                frame_hash,
+                FrameSession {
+                    user_id: ticket.user_id,
+                    session_id_hash: ticket.session_id_hash,
+                    credential_epoch: ticket.credential_epoch,
+                    expires_at_ms: parent_exp_ms,
+                },
+            );
+            true
+        }
+    };
+    if !inserted {
+        return unauthorized_response();
+    }
+    let mut res = reply::json(
+        StatusCode::OK,
+        &json!({ "ok": true, "redirectTo": ticket.target_path }),
+        true,
+    );
+    apply_plain_security_headers(res.headers_mut());
+    set_frame_cookie_header(&mut res, frame_token.as_str(), false);
+    res
 }
 
 fn origin_form_uri(path: &str, query: Option<&str>) -> Option<Uri> {
@@ -1772,6 +2689,7 @@ fn origin_form_uri(path: &str, query: Option<&str>) -> Option<Uri> {
     combined.parse::<Uri>().ok()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn serve_http_proxy(
     settings: &Settings,
     state: &Arc<State>,
@@ -1780,6 +2698,8 @@ async fn serve_http_proxy(
     upstream_query: Option<&str>,
     user_id: &str,
     session_id_hash: &str,
+    csp: &str,
+    remove_xfo: bool,
 ) -> Response<Body> {
     let Ok(slot) = Arc::clone(&state.http_slots).try_acquire_owned() else {
         return error_json(StatusCode::TOO_MANY_REQUESTS, "Too many connections.", "too_many");
@@ -1831,7 +2751,7 @@ async fn serve_http_proxy(
     if rparts.status == StatusCode::SWITCHING_PROTOCOLS {
         return error_json(StatusCode::BAD_GATEWAY, "Unsafe response refused.", "bad_upstream");
     }
-    if sanitize_bridge_response_headers(&mut rparts.headers, rparts.status, upstream_path, has_query).is_err() {
+    if sanitize_bridge_response_headers(&mut rparts.headers, rparts.status, upstream_path, has_query, csp, remove_xfo).is_err() {
         return error_json(StatusCode::BAD_GATEWAY, "Unsafe response refused.", "bad_upstream");
     }
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(16);
@@ -2435,7 +3355,12 @@ mod tests {
                     .await;
             }
         });
-        let on = build_fixture(true, Some(&format!("http://{addr}")), None);
+        let on = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[(ALLOWED_ACCOUNTS_ENV, OWNER_ID)],
+        );
         let (st, _, body) = send_oneshot(
             &on.app,
             Request::builder()
@@ -2471,7 +3396,12 @@ mod tests {
             let reply = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: t3_session=evil; Path=/\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
             let _ = sock.write_all(reply).await;
         });
-        let fx = build_fixture(true, Some(&format!("http://{addr}")), None);
+        let fx = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[(ALLOWED_ACCOUNTS_ENV, OWNER_ID)],
+        );
         let (st, hdrs, body) = send_oneshot(
             &fx.app,
             Request::builder()
@@ -2524,7 +3454,12 @@ mod tests {
                 let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
             }
         });
-        let fx = build_fixture(true, Some(&format!("http://{addr}")), None);
+        let fx = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[(ALLOWED_ACCOUNTS_ENV, OWNER_ID)],
+        );
         for diary_uri in [
             "/t3/diary",
             "/t3/api/diary/entries",
@@ -2678,7 +3613,12 @@ mod tests {
             }
         });
 
-        let fx = build_fixture(true, Some(&format!("http://{up_addr}")), None);
+        let fx = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{up_addr}")),
+            None,
+            &[(ALLOWED_ACCOUNTS_ENV, OWNER_ID)],
+        );
         let front_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let front_addr = front_listener.local_addr().unwrap();
         let app_c = Arc::clone(&fx.app);
@@ -2745,19 +3685,19 @@ mod tests {
         std::os::unix::fs::symlink(&secret, root.path().join("escape.txt")).unwrap();
 
         assert!(matches!(
-            try_serve_local_asset(root.path(), "/index.html", false),
+            try_serve_local_asset(root.path(), "/index.html", false, BRIDGE_CSP, false),
             AssetLookup::Served(res) if res.status() == StatusCode::OK
         ));
         assert!(matches!(
-            try_serve_local_asset(root.path(), "/.env", false),
+            try_serve_local_asset(root.path(), "/.env", false, BRIDGE_CSP, false),
             AssetLookup::Refused(res) if res.status() == StatusCode::NOT_FOUND
         ));
         assert!(matches!(
-            try_serve_local_asset(root.path(), "/escape.txt", false),
+            try_serve_local_asset(root.path(), "/escape.txt", false, BRIDGE_CSP, false),
             AssetLookup::Refused(res) if res.status() == StatusCode::NOT_FOUND
         ));
         assert!(matches!(
-            try_serve_local_asset(root.path(), "/alias.js", false),
+            try_serve_local_asset(root.path(), "/alias.js", false, BRIDGE_CSP, false),
             AssetLookup::Refused(res) if res.status() == StatusCode::FORBIDDEN
         ));
     }
@@ -2930,12 +3870,17 @@ mod tests {
         let fx = build_fixture(true, Some("http://127.0.0.1:3773"), None);
         let sid_hash = digest(OWNER_SESSION);
 
+        let allowed_owner = vec![OWNER_ID.to_owned()];
         assert_eq!(
-            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(0), &[]),
+            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(0), &allowed_owner),
             Ok(true)
         );
         assert_eq!(
-            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(99), &[]),
+            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(0), &[]),
+            Ok(false)
+        );
+        assert_eq!(
+            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(99), &allowed_owner),
             Ok(false)
         );
 
@@ -2943,6 +3888,7 @@ mod tests {
         let app_c = Arc::clone(&fx.app);
         let sid_c = sid_hash.clone();
         let state_c = Arc::clone(fx.app.t3_bridge.as_ref().unwrap());
+        let allowed_c = allowed_owner.clone();
         let guard_task = tokio::spawn(async move {
             run_ws_liveness_guard(
                 state_c,
@@ -2951,9 +3897,9 @@ mod tests {
                 Duration::from_millis(500),
                 None,
                 move || {
-                    let (a, s) = (Arc::clone(&app_c), sid_c.clone());
+                    let (a, s, aa) = (Arc::clone(&app_c), sid_c.clone(), allowed_c.clone());
                     tokio::task::spawn_blocking(move || {
-                        session_still_live_sync(&a, &s, OWNER_ID, Some(0), &[]).unwrap_or(false)
+                        session_still_live_sync(&a, &s, OWNER_ID, Some(0), &aa).unwrap_or(false)
                     })
                 },
             )
@@ -2971,7 +3917,7 @@ mod tests {
         let reason = timeout(Duration::from_secs(2), guard_task).await.unwrap().unwrap();
         assert_eq!(reason, "closed_recheck");
         assert_eq!(
-            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(0), &[]),
+            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(0), &allowed_owner),
             Ok(false)
         );
 
@@ -3033,7 +3979,13 @@ mod tests {
             }
         });
 
-        let fx = build_fixture(true, Some(&format!("http://{up_addr}")), None);
+        let allowed_both = format!("{OWNER_ID},{ADMIN2_ID}");
+        let fx = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{up_addr}")),
+            None,
+            &[(ALLOWED_ACCOUNTS_ENV, &allowed_both)],
+        );
         {
             let db = Connection::open(db_path(&fx._dir.path().join("data"))).unwrap();
             let now = identity::now_ms();
@@ -3235,7 +4187,7 @@ mod tests {
                 true,
                 Some(&format!("http://{addr}")),
                 None,
-                &[(MODES_ENV, raw_modes)],
+                &[(MODES_ENV, raw_modes), (ALLOWED_ACCOUNTS_ENV, OWNER_ID)],
             );
             let (st, _, body) = send_oneshot(
                 &fx.app,
@@ -3532,7 +4484,12 @@ mod tests {
         });
 
         let sock_str = sock_path.to_string_lossy().into_owned();
-        let fx = build_fixture_with_extra(true, None, None, &[(UPSTREAM_UNIX_ENV, &sock_str)]);
+        let fx = build_fixture_with_extra(
+            true,
+            None,
+            None,
+            &[(UPSTREAM_UNIX_ENV, &sock_str), (ALLOWED_ACCOUNTS_ENV, OWNER_ID)],
+        );
 
         // 1. Fail-closed checks BEFORE touching the Unix socket.
         let (st, _, _) = send_oneshot(
@@ -3750,6 +4707,748 @@ mod tests {
         assert_eq!(closed, 0, "unix ws stream was not cut on revocation");
 
         front_task.abort();
+        srv.abort();
+    }
+
+    // -------------------------------------------------------------------------
+    // H51a: Admin allowlist bypass fix + Option C cross-origin frame handover
+    // -------------------------------------------------------------------------
+
+    #[test]
+    fn frame_origin_validation_accepts_valid_and_rejects_bad_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = write_key_file(dir.path());
+        let mk_env = |frame: Option<&str>, public: &str| -> HashMap<&'static str, String> {
+            let mut env = HashMap::from([
+                (ENABLE_ENV, "1".into()),
+                (UPSTREAM_ORIGIN_ENV, "http://127.0.0.1:3773".into()),
+                (SIGNING_KEY_FILE_ENV, key_file.clone()),
+                ("PUBLIC_ORIGIN", public.to_owned()),
+            ]);
+            if let Some(f) = frame {
+                env.insert(FRAME_ORIGIN_ENV, f.to_owned());
+            }
+            env
+        };
+
+        // Unset / empty -> backward-compatible None.
+        let unset = Settings::read(&|k| mk_env(None, "https://noevia.example.test").get(k).cloned())
+            .unwrap()
+            .unwrap();
+        assert_eq!(unset.frame_origin, None);
+        assert_eq!(unset.frame_host, None);
+        let empty = Settings::read(&|k| mk_env(Some(""), "https://noevia.example.test").get(k).cloned())
+            .unwrap()
+            .unwrap();
+        assert_eq!(empty.frame_origin, None);
+
+        // Valid https origin (canonical lowercase + strip default :443).
+        let valid_https = Settings::read(&|k| {
+            mk_env(Some("HTTPS://NEXT.EXAMPLE.TEST:443"), "https://noevia.example.test")
+                .get(k)
+                .cloned()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(valid_https.frame_origin.as_deref(), Some("https://next.example.test"));
+        assert_eq!(valid_https.frame_host.as_deref(), Some("next.example.test"));
+
+        // Valid https origin with non-default port.
+        let valid_port = Settings::read(&|k| {
+            mk_env(Some("https://next.example.test:8443"), "https://noevia.example.test")
+                .get(k)
+                .cloned()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(valid_port.frame_origin.as_deref(), Some("https://next.example.test:8443"));
+        assert_eq!(valid_port.frame_host.as_deref(), Some("next.example.test:8443"));
+
+        // Valid loopback http for tests.
+        for ok_loop in ["http://127.0.0.1:4444", "http://localhost:4444", "http://127.0.0.1"] {
+            let parsed = Settings::read(&|k| {
+                mk_env(Some(ok_loop), "https://noevia.example.test")
+                    .get(k)
+                    .cloned()
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(parsed.frame_origin.as_deref(), Some(ok_loop));
+        }
+
+        // Reject same host as PUBLIC_ORIGIN, path, query, hash, userinfo, whitespace, control chars, non-loopback http.
+        for bad in [
+            "https://noevia.example.test",
+            "https://noevia.example.test:8443",
+            "https://NOEVIA.EXAMPLE.TEST",
+            "https://next.example.test/",
+            "https://next.example.test/t3",
+            "https://next.example.test?x=1",
+            "https://next.example.test#frag",
+            "https://user@next.example.test",
+            "https://user:pass@next.example.test",
+            "https://next.example.test ",
+            " https://next.example.test",
+            "   ",
+            "https://next.example.test\n",
+            "https://next.example.test\r",
+            "https://next.example.test\0",
+            "https://next.example.test:0",
+            "https://next.example.test\\foo",
+            "http://next.example.test",
+            "http://192.168.1.5:4444", // host-hygiene: allow private-ipv4 -- negative test verifying non-loopback LAN IP rejection
+            "ftp://next.example.test",
+            "ws://next.example.test",
+        ] {
+            let env = mk_env(Some(bad), "https://noevia.example.test");
+            assert!(
+                Settings::read(&|k| env.get(k).cloned()).is_err(),
+                "expected rejection for frame_origin={bad:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn admin_without_allowlist_entry_refused_everywhere() {
+        const OTHER_ID: &str = "00000000-0000-4000-8000-000000000099";
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hit_c = Arc::clone(&hit_count);
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hit_c.fetch_add(1, Ordering::SeqCst);
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
+            }
+        });
+
+        let sid_hash = digest(OWNER_SESSION);
+
+        // Case A: EMPTY allowlist (legacy mode, NOEVIA_T3_FRAME_ORIGIN unset).
+        let fx_empty_legacy = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[],
+        );
+        assert_eq!(
+            session_still_live_sync(&fx_empty_legacy.app, &sid_hash, OWNER_ID, Some(0), &[]),
+            Ok(false)
+        );
+        for uri in [STATUS_PATH, "/t3/api/ping"] {
+            let (st, _, body) = send_oneshot(
+                &fx_empty_legacy.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(uri)
+                    .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "empty legacy uri={uri} body={body}");
+        }
+
+        // Case B: EMPTY allowlist (Option C mode, NOEVIA_T3_FRAME_ORIGIN set).
+        let fx_empty_optc = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[(FRAME_ORIGIN_ENV, FRAME_ORIGIN)],
+        );
+        let (st, _, body) = send_oneshot(
+            &fx_empty_optc.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "empty optc status body={body}");
+        let (st, _, body) = send_oneshot(
+            &fx_empty_optc.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(HANDOVER_PATH)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx_empty_optc.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(
+                    header::COOKIE,
+                    format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"),
+                )
+                .body(Body::from(r#"{"targetPath":"/t3/"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "empty optc handover body={body}");
+
+        // Case C: Non-empty allowlist containing OTHER_ID only (admin OWNER_ID not listed).
+        let fx_other_only = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OTHER_ID),
+                (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+            ],
+        );
+        assert_eq!(
+            session_still_live_sync(
+                &fx_other_only.app,
+                &sid_hash,
+                OWNER_ID,
+                Some(0),
+                &[OTHER_ID.to_owned()]
+            ),
+            Ok(false)
+        );
+        let (st, _, body) = send_oneshot(
+            &fx_other_only.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "other-only status body={body}");
+        let (st, _, body) = send_oneshot(
+            &fx_other_only.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(HANDOVER_PATH)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx_other_only.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(
+                    header::COOKIE,
+                    format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"),
+                )
+                .body(Body::from(r#"{"targetPath":"/t3/"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "other-only handover body={body}");
+
+        // Legacy mode with non-empty allowlist excluding admin also refuses /t3/*.
+        let fx_other_legacy = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[(ALLOWED_ACCOUNTS_ENV, OTHER_ID)],
+        );
+        let (st, _, body) = send_oneshot(
+            &fx_other_legacy.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/ping")
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "other-only legacy /t3/* body={body}");
+
+        assert_eq!(hit_count.load(Ordering::SeqCst), 0, "upstream touched for refused admin");
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn option_c_status_handover_host_isolation_and_logout_revocation() {
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+        const FRAME_HOST: &str = "next.example.test";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hit_c = Arc::clone(&hit_count);
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let Ok(n) = sock.read(&mut buf).await else { continue };
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if text.starts_with("GET /api/health HTTP/1.1\r\n") {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await;
+                    continue;
+                }
+                hit_c.fetch_add(1, Ordering::SeqCst);
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: t3_evil=1; Path=/\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"pong\":true}")
+                    .await;
+            }
+        });
+
+        let fx = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+                (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+            ],
+        );
+
+        // 1. GET /api/t3/status on PUBLIC_ORIGIN returns Option C shape.
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::HOST, "noevia.example.test")
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "status body={body}");
+        assert_eq!(hdrs.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()), Some("no-store"));
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["enabled"], true);
+        assert_eq!(v["ready"], true);
+        assert_eq!(v["basePath"], "/t3");
+        assert_eq!(v["origin"], FRAME_ORIGIN);
+        assert_eq!(v["handoverPath"], HANDOVER_PATH);
+        assert_eq!(v["authMode"], "noevia-handover");
+        assert_eq!(v["modes"], json!(["code"]));
+
+        // 2. /t3/* on PUBLIC_ORIGIN returns 404 when NOEVIA_T3_FRAME_ORIGIN is set.
+        for main_t3 in ["/t3", "/t3/", "/t3/api/ping"] {
+            let (st, _, _) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(main_t3)
+                    .header(header::HOST, "noevia.example.test")
+                    .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "PUBLIC_ORIGIN must 404 {main_t3}");
+        }
+
+        // 3. Host isolation: every non-/t3/* path on frame_host returns 404.
+        for bad_path in ["/", "/next", "/api/diary/list", "/api/auth/session", "/api/t3/status", "/api/t3/handover", "/t3/../api/diary/list"] {
+            let (st, _, _) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(bad_path)
+                    .header(header::HOST, FRAME_HOST)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "frame_host must 404 {bad_path}");
+        }
+
+        // Duplicate conflicting Host headers fail closed 404.
+        let mut dup_req = Request::builder()
+            .method(Method::GET)
+            .uri("/t3/api/ping")
+            .body(Body::empty())
+            .unwrap();
+        dup_req.headers_mut().append(header::HOST, HeaderValue::from_static("noevia.example.test"));
+        dup_req.headers_mut().append(header::HOST, HeaderValue::from_static(FRAME_HOST));
+        let (st, _, _) = send_oneshot(&fx.app, dup_req).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "duplicate Host headers must 404");
+
+        // 4. POST /api/t3/handover validation: CSRF, Diary targetPath, /t3/_handover targetPath.
+        let (st, _, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(HANDOVER_PATH)
+                .header(header::HOST, "noevia.example.test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"))
+                .body(Body::from(r#"{"targetPath":"/t3/"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "missing X-CSRF-Token must 403");
+
+        for diary_target in ["/t3/diary", "/t3/%64iary", "/t3/api/search?q=journal"] {
+            let (st, _, body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(HANDOVER_PATH)
+                    .header(header::HOST, "noevia.example.test")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ORIGIN, fx.origin.as_str())
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-csrf-token", OWNER_CSRF)
+                    .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"))
+                    .body(Body::from(json!({ "targetPath": diary_target }).to_string()))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "target={diary_target} body={body}");
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"], "diary_forbidden");
+        }
+
+        for bad_target in ["/t3/_handover", "/t3/_handover/", "/t3/_handover/x", "/api/ready", "/t3/../etc", "/t3/foo#hash", "/t3/a\\b", "/t3//x", "https://evil.test/t3/"] {
+            let (st, _, body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(HANDOVER_PATH)
+                    .header(header::HOST, "noevia.example.test")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ORIGIN, fx.origin.as_str())
+                    .header("sec-fetch-site", "same-origin")
+                    .header("x-csrf-token", OWNER_CSRF)
+                    .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"))
+                    .body(Body::from(json!({ "targetPath": bad_target }).to_string()))
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "target={bad_target} body={body}");
+        }
+
+        // 5. Happy path mint -> GET /t3/_handover (verify exact SHA-256 CSP hash) -> POST /t3/_handover.
+        let (st, mint_hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(HANDOVER_PATH)
+                .header(header::HOST, "noevia.example.test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"))
+                .body(Body::from(r#"{"targetPath":"/t3/projects/p1?tab=code"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "mint body={body}");
+        assert_eq!(mint_hdrs.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()), Some("no-store"));
+        assert_eq!(mint_hdrs.get(header::REFERRER_POLICY).and_then(|v| v.to_str().ok()), Some("no-referrer"));
+        assert_eq!(mint_hdrs.get(header::X_CONTENT_TYPE_OPTIONS).and_then(|v| v.to_str().ok()), Some("nosniff"));
+        let mint: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(mint["frameOrigin"], FRAME_ORIGIN);
+        assert_eq!(mint["expiresInSec"], 20);
+        let handover_url = mint["handoverUrl"].as_str().unwrap();
+        let ticket = handover_url
+            .strip_prefix(&format!("{FRAME_ORIGIN}{FRAME_HANDOVER_PATH}#"))
+            .expect("handoverUrl format");
+        assert!(decode_canonical_b64url_32(ticket).is_some());
+
+        // GET /t3/_handover HTML + CSP SHA-256 verification.
+        let (st, html_hdrs, html_body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(FRAME_HANDOVER_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let csp = html_hdrs.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
+        assert!(!csp.contains("'unsafe-inline'"), "handover CSP must not allow unsafe-inline: {csp}");
+        assert!(csp.contains(&format!("frame-ancestors {}", fx.origin)), "bad frame-ancestors: {csp}");
+        assert!(html_hdrs.get(header::X_FRAME_OPTIONS).is_none(), "X-Frame-Options must be absent on cross-origin frame page");
+        let script_start = html_body.find("<script>").unwrap() + "<script>".len();
+        let script_end = html_body.find("</script>").unwrap();
+        let script_bytes = &html_body.as_bytes()[script_start..script_end];
+        let expected_hash = B64_STANDARD.encode(Sha256::digest(script_bytes));
+        assert!(csp.contains(&format!("'sha256-{expected_hash}'")), "CSP hash mismatch: {csp}");
+
+        // Wrong Origin on POST /t3/_handover refused 403 without consuming ticket.
+        let (st, _, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(FRAME_HANDOVER_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ORIGIN, "https://evil.example.test")
+                .header("sec-fetch-site", "same-origin")
+                .header(FRAME_HANDOVER_HEADER, "1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "ticket": ticket }).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Valid POST /t3/_handover exchanges ticket and sets __Host-noevia_t3_frame (no Domain=).
+        let (st, ex_hdrs, ex_body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(FRAME_HANDOVER_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ORIGIN, FRAME_ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(FRAME_HANDOVER_HEADER, "1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "ticket": ticket }).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "exchange body={ex_body}");
+        let ex_v: serde_json::Value = serde_json::from_str(&ex_body).unwrap();
+        assert_eq!(ex_v["ok"], true);
+        assert_eq!(ex_v["redirectTo"], "/t3/projects/p1?tab=code");
+        let set_cookie = ex_hdrs.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        assert!(set_cookie.starts_with(&format!("{FRAME_COOKIE}=")));
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("Secure"));
+        assert!(set_cookie.contains("SameSite=Lax"));
+        assert!(set_cookie.contains("Path=/"));
+        assert!(!set_cookie.to_ascii_lowercase().contains("domain="));
+        let frame_cookie_val = set_cookie
+            .strip_prefix(&format!("{FRAME_COOKIE}="))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+
+        // Single-use replay MUST return 401.
+        let (st, _, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(FRAME_HANDOVER_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ORIGIN, FRAME_ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(FRAME_HANDOVER_HEADER, "1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "ticket": ticket }).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "ticket replay must 401");
+
+        // 6. GET /t3/api/ping on frame_host with __Host-noevia_t3_frame succeeds, strips upstream Set-Cookie, sets frame-ancestors <PUBLIC_ORIGIN>.
+        let (st, ping_hdrs, ping_body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/ping")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, format!("{FRAME_COOKIE}={frame_cookie_val}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "ping body={ping_body}");
+        assert_eq!(ping_body, "{\"pong\":true}");
+        assert!(ping_hdrs.get(header::SET_COOKIE).is_none());
+        let ping_csp = ping_hdrs.get(header::CONTENT_SECURITY_POLICY).unwrap().to_str().unwrap();
+        assert!(ping_csp.contains(&format!("frame-ancestors {}", fx.origin)), "ping csp={ping_csp}");
+        assert!(ping_csp.contains("connect-src 'self'"), "ping csp={ping_csp}");
+        assert!(ping_hdrs.get(header::X_FRAME_OPTIONS).is_none());
+        assert_eq!(hit_count.load(Ordering::SeqCst), 1);
+
+        // 7. Parent logout immediately invalidates __Host-noevia_t3_frame -> 401 + clear cookie.
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/logout")
+                .header(header::HOST, "noevia.example.test")
+                .header(header::ORIGIN, fx.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "logout body={body}");
+
+        let (st, after_hdrs, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/ping")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, format!("{FRAME_COOKIE}={frame_cookie_val}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "frame cookie must 401 after parent logout");
+        let cleared = after_hdrs.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        assert!(cleared.contains(&format!("{FRAME_COOKIE}=;")) && cleared.contains("Max-Age=0"));
+        assert_eq!(hit_count.load(Ordering::SeqCst), 1, "upstream touched after logout");
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn option_c_ticket_cap_429_and_diary_taint_gate_403() {
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+        const FRAME_HOST: &str = "next.example.test";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hit_c = Arc::clone(&hit_count);
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let Ok(n) = sock.read(&mut buf).await else { continue };
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if text.starts_with("GET /api/health HTTP/1.1\r\n") {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await;
+                    continue;
+                }
+                hit_c.fetch_add(1, Ordering::SeqCst);
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        let fx = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+                (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+            ],
+        );
+
+        // Mint one real ticket and exchange it for a valid frame session cookie.
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(HANDOVER_PATH)
+                .header(header::HOST, "noevia.example.test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"))
+                .body(Body::from(r#"{"targetPath":"/t3"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "mint body={body}");
+        let ticket = serde_json::from_str::<serde_json::Value>(&body).unwrap()["handoverUrl"]
+            .as_str()
+            .unwrap()
+            .strip_prefix(&format!("{FRAME_ORIGIN}{FRAME_HANDOVER_PATH}#"))
+            .unwrap()
+            .to_owned();
+        let (st, ex_hdrs, ex_body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(FRAME_HANDOVER_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ORIGIN, FRAME_ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(FRAME_HANDOVER_HEADER, "1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "ticket": ticket }).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "exchange body={ex_body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&ex_body).unwrap()["redirectTo"], "/t3/");
+        let frame_cookie_val = ex_hdrs
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .strip_prefix(&format!("{FRAME_COOKIE}="))
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+
+        // Fill pending ticket map to MAX_PENDING_HANDOVER_TICKETS and verify 429 rate_limited.
+        {
+            let state = fx.app.t3_bridge.as_ref().unwrap();
+            let mut reg = state.ws_registry.lock().unwrap();
+            let future = identity::now_ms() + 20_000;
+            for i in 0..MAX_PENDING_HANDOVER_TICKETS {
+                let mut key = [0u8; 32];
+                key[..8].copy_from_slice(&(i as u64).to_le_bytes());
+                reg.handover_tickets.insert(
+                    key,
+                    HandoverTicket {
+                        user_id: OWNER_ID.to_owned(),
+                        session_id_hash: digest(OWNER_SESSION),
+                        credential_epoch: Some(0),
+                        target_path: "/t3/".to_owned(),
+                        expires_at_ms: future,
+                    },
+                );
+            }
+        }
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(HANDOVER_PATH)
+                .header(header::HOST, "noevia.example.test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"))
+                .body(Body::from(r#"{"targetPath":"/t3/"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::TOO_MANY_REQUESTS, "cap body={body}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["code"], "rate_limited");
+
+        // Mark OWNER_ID Diary-tainted -> frame_host /t3/* refuses 403 before touching upstream.
+        let now = identity::now_ms();
+        fx.app.hermes_diary_bridge.test_set_tenant_taint_times_for_verification(
+            &fx._dir.path().join("data"),
+            OWNER_ID,
+            now,
+            now + 86_400_000,
+        );
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/ping")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, format!("{FRAME_COOKIE}={frame_cookie_val}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "tainted frame_host body={body}");
+        assert_eq!(hit_count.load(Ordering::SeqCst), 0, "upstream touched for tainted frame session");
+
         srv.abort();
     }
 }
