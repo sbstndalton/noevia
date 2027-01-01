@@ -1,6 +1,7 @@
 // Desktop v66 rail and collapsible place list. The phone keeps its full-screen sheet.
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Search, Settings, X } from 'lucide-react';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../../components/ui/tooltip';
 import type { Nav, NavPlace } from '../../shell/nav-list';
 import { useTaskRuns } from '../tasks/task-runs';
 import { safeLocal } from '../../../shared/safe-storage';
@@ -207,32 +208,52 @@ export function NextSideBar({
   const searchPlaceholder = place === 'diary' ? t('next.side.findDay') : t('next.side.searchIn', { place: heading });
   const brandTitle = heading;
   const foldLabel = slim ? t('agents.tree.expand') : t('agents.tree.collapse');
+  const hideLockedStop = locked && (inside || place === 'novie' || place === 'tasks' || place === 'diary');
 
-  const fold = <button type="button" className={slim ? 'nx-side-fold-btn vrail-expand' : 'nx-side-fold-btn'}
-    data-side-fold="" aria-expanded={!slim} aria-label={foldLabel} title={foldLabel} onClick={toggleSlim}>
-    {slim ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}
-  </button>;
+  const fold = (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button type="button" className={slim ? 'nx-side-fold-btn vrail-expand' : 'nx-side-fold-btn'}
+          data-side-fold="" aria-expanded={!slim} aria-label={foldLabel} title={foldLabel} onClick={toggleSlim}>
+          {slim ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right" sideOffset={10} className="nx-vrail-tooltip">
+        {foldLabel}
+      </TooltipContent>
+    </Tooltip>
+  );
   const railButton = (item: NavPlace) => {
     const { id, lit } = item;
     const label = id === 'back' ? t('common.back') : id === 'agent' ? (hers ? t('next.bar.thread') : surfaceLabel(t, 'agents'))
       : id === 'made' ? t('next.bar.made') : id === 'screen' ? t('next.bar.screen')
       : placeHeading(id === 'classic' ? 'chat' : id as SidePlace, t, hers);
-    return <button key={id} type="button" className={id === 'back' ? 'vrail-btn is-back' : 'vrail-btn'}
-      data-next-place={id} aria-current={lit ? 'page' : undefined} onClick={() => onPick?.(item)}>
-      <span className="vin">
-        <span className={id === 'back' ? 'v-disc' : 'v-ico'} aria-hidden="true">
-          {id === 'novie' ? <NextLogo size={24} /> : id === 'settings' ? <Settings size={19} /> : <NextIcon name={PLACE_ICON[id] ?? 'chat'} />}
-        </span>
-        <span className="v-lbl">{label}</span>
-        {id === 'screen' && hers && !locked && <span className="nx-side-live-dot" aria-hidden="true" />}
-        {id === 'tasks' && needs > 0 && <em data-side-wait="tasks">{formatCount(needs)}</em>}
-        {id === 'code' && codeCountVal !== null && <em data-side-wait="code">{formatCount(codeCountVal)}</em>}
-        {id === 'code' && codeIsUnknown && <em data-side-wait="code" data-unknown="true">?</em>}
-      </span>
-    </button>;
+    return (
+      <Tooltip key={id}>
+        <TooltipTrigger asChild>
+          <button type="button" className={id === 'back' ? 'vrail-btn is-back' : 'vrail-btn'}
+            data-next-place={id} aria-label={label} title={label} aria-current={lit ? 'page' : undefined} onClick={() => onPick?.(item)}>
+            <span className="vin">
+              <span className={id === 'back' ? 'v-disc' : 'v-ico'} aria-hidden="true">
+                {id === 'novie' ? <NextLogo size={24} /> : id === 'settings' ? <Settings size={19} /> : <NextIcon name={PLACE_ICON[id] ?? 'chat'} />}
+              </span>
+              <span className="v-lbl">{label}</span>
+              {id === 'screen' && hers && !locked && <span className="nx-side-live-dot" aria-hidden="true" />}
+              {id === 'tasks' && needs > 0 && <em data-side-wait="tasks">{formatCount(needs)}</em>}
+              {id === 'code' && codeCountVal !== null && <em data-side-wait="code">{formatCount(codeCountVal)}</em>}
+              {id === 'code' && codeIsUnknown && <em data-side-wait="code" data-unknown="true">?</em>}
+            </span>
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="right" sideOffset={10} className="nx-vrail-tooltip">
+          {label}
+        </TooltipContent>
+      </Tooltip>
+    );
   };
 
   return (
+    <TooltipProvider delayDuration={180} skipDelayDuration={120}>
     <div
       ref={shellRef}
       className={slim && !phone ? 'nx-side-shell nx-side-is-slim rail-slim' : 'nx-side-shell'}
@@ -291,10 +312,12 @@ export function NextSideBar({
             {place === 'settings' && <SettingsSideBody query={query} onBack={handleBack} onGo={onGo} />}
             {place === 'search' && <div data-side-body="search" />}
 
-            {/* Quiet Stop line at the end of the list, rendered only while something really runs. AgentStopSection stops both her answer and tasks, asks first, and reports failures. */}
-            <div className="nx-side-stop-line">
-              <AgentStopSection collapsed={false} />
-            </div>
+            {/* Quiet Stop line at the end of the list, rendered only while something really runs and not in Novie's or Diary's locked sidebar wall. AgentStopSection stops both her answer and tasks, asks first, and reports failures. */}
+            {!hideLockedStop && (
+              <div className="nx-side-stop-line">
+                <AgentStopSection collapsed={false} />
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -359,5 +382,6 @@ export function NextSideBar({
         />
       )}
     </div>
+    </TooltipProvider>
   );
 }

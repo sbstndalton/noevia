@@ -17,6 +17,7 @@ import { useHash, useHashParts, useSurface } from '../shell/routes';
 import { workspaceFromHash } from '../data/workspaces';
 import { cn } from '../lib/utils';
 import { NextSideBar } from './side/NextSideBar';
+import { NovieContextMeter } from './chat/NovieContextMeter';
 import { type HerLinesProps } from './HerMenu';
 import { herState } from './her-state';
 import { ChatHeaderContext } from './rooms/ChatSky';
@@ -187,9 +188,10 @@ export function NextName({ title, heading = true }: { title: ReactNode; heading?
   const isTasks = surface === 'agents' && parts[0] === TASKS_SUB;
   const isMade = !app && surface === 'agents' && parts[0] === MORE_SUB && parts[1] === 'made';
   const isChat = !app && surface === 'chat';
+  const isNovieThread = !app && surface === 'agents' && parts.length === 0;
   const hers = isTasks || isMade;
   // Inside a task or a thread the way back says where he is.
   if (title === '') return <div className="nx-name" />;
   return <div className="nx-name">{/* Inside a task the task's own name is the heading; Made has its own visible h1. */}
-    {isTasks && !parts[1] ? <h1 className="sr-only">{title}</h1> : null}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{isChat && chatHeader?.node ? <div className="nx-chat-sub" data-next-chat-sub="">{chatHeader.node}</div> : says && <p data-next-her={says.id}>{says.text}</p>}</div>;
+    {isTasks && !parts[1] ? <h1 className="sr-only">{title}</h1> : null}<div className="nx-word" role={heading && !hers ? 'heading' : undefined} aria-level={heading && !hers ? 1 : undefined}>{hers ? 'Novie' : title}</div>{isChat && chatHeader?.node ? <div className="nx-chat-sub" data-next-chat-sub="">{chatHeader.node}</div> : says && <p data-next-her={says.id}>{says.text}</p>}{isNovieThread && <NovieContextMeter />}</div>;
 }

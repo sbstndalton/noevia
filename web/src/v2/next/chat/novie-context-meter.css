@@ -1,0 +1,59 @@
+/* UI-B11: Calm, compact real-data-only context & split-brain pill on /next Novie Main Thread header.
+ * Semantic tokens only, zero literal colors, zero Paper-light text-shadow/glow, zero horizontal overflow. */
+.nv-ctx-meter {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  max-width: 100%;
+  min-width: 0;
+  margin-block-start: 2px;
+  padding: 2px var(--sp-2);
+  border-radius: var(--nx-radius-chip);
+  border: 1px solid var(--nx-line);
+  background: var(--nx-on-pane);
+  color: var(--text);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  text-shadow: none;
+}
+
+.nv-ctx-mode,
+.nv-ctx-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.nv-ctx-mode > i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+}
+
+.nv-ctx-slot > b {
+  font-weight: 600;
+}
+
+html[data-front="next"][data-theme="light"] .nv-ctx-meter {
+  background: var(--nx-on-pane);
+  color: var(--text);
+  text-shadow: none;
+}
+
+@media (forced-colors: active) {
+  .nv-ctx-meter {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .nv-ctx-mode > i {
+    background: CanvasText;
+  }
+}

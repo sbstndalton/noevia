@@ -1075,7 +1075,7 @@ html[data-front="next"][data-motion="reduce"] :is(.nx-side-place-btn, .nx-side-f
   [data-next-side] .nx-side-place-name { font-size: 1rem; padding-inline-start: 8px; }
   [data-next-side] :is(.nx-side-fold-btn, .nx-ch-add-btn) { min-width: 44px; min-height: 44px; }
   [data-next-side] .nx-side-shell .nx-line { min-height: 44px; }
-  .vrail { width: var(--nx-vrail-w); flex: none; display: flex; flex-direction: column; align-items: center; padding: 10px 6px 12px; gap: 4px; background: color-mix(in srgb, var(--bg) 32%, transparent); border-right: 1px solid var(--nx-line); position: relative; overflow-y: auto; scrollbar-width: none; }
+  .vrail { width: var(--nx-vrail-w); flex: none; display: flex; flex-direction: column; align-items: center; padding: 10px 6px 12px; gap: 4px; background: color-mix(in srgb, var(--bg) 32%, transparent); border-right: 1px solid var(--nx-line); position: relative; overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
   .rail-slim .vrail { border-right: 0; }
   .vrail-main, .vrail-foot { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 4px; }
   .vrail-foot { margin-top: auto; gap: 6px; padding-top: 8px; }
@@ -1102,4 +1102,32 @@ html[data-front="next"][data-motion="reduce"] :is(.nx-side-place-btn, .nx-side-f
 @keyframes nx-vmin { from { opacity: 0; transform: scale(.86); filter: var(--nx-rail-blur); } }
 @media (forced-colors: active) {
   .vrail-btn[aria-current], .vrail-btn:focus-visible { outline: 2px solid Highlight; }
+}
+
+/* Styled tooltip for slim vertical rail icons & collapse/expand toggle (UI-B18). */
+.nx-vrail-tooltip {
+  max-width: min(15rem, calc(100vw - 96px));
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--nx-radius-seg);
+  border: 1px solid var(--nx-line);
+  background: var(--elevated);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+  pointer-events: none;
+}
+html[data-front="next"][data-theme="light"] .nx-vrail-tooltip {
+  background: var(--elevated);
+  color: var(--text);
+}
+@media (forced-colors: active) {
+  .nx-vrail-tooltip {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
 }
