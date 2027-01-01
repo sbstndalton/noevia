@@ -42,6 +42,15 @@ pub const MAX_LINE_BYTES: usize = 16 * 1024;
 /// Maximum length of a local path argument in bytes.
 pub const MAX_PATH_BYTES: usize = 4096;
 
+/// Maximum number of iterative percent-decoding passes before failing closed.
+const MAX_PERCENT_DECODE_PASSES: usize = 8;
+
+/// Maximum number of symlink hops followed while resolving dangling symlinks.
+const MAX_SYMLINK_HOPS: usize = 16;
+
+/// Maximum number of audio transcript segments processed by [`reconcile_audio_and_captions`].
+pub const MAX_AUDIO_SEGMENTS: usize = 10_000;
+
 /// Structural invariant: specialized watchers report solely to Novie.
 pub const REPORT_RECIPIENT_NOVIE_ONLY: &str = "novie_only";
 
@@ -223,34 +232,26 @@ pub struct WatchRoutingDecision {
     pub reason: &'static str,
 }
 
-/// Detect a URL/URI scheme prefix (e.g. `http://`, `https://`, `s3://`, `file://`, `data:`).
+/// Detect a URL/URI or single-colon `ffmpeg` pseudo-protocol scheme prefix
+/// (e.g. `http://`, `https://`, `s3://`, `file://`, `file:`, `concat:`, `subfile:`,
+/// `pipe:`, `crypto:`, `cache:`, `fd:`, `tee:`, `data:`, `magnet:`).
 fn detect_remote_scheme(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.starts_with("//") || trimmed.starts_with("\\\\") {
         return Some("network-path".to_owned());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    for prefix in [
-        "http://",
-        "https://",
-        "ftp://",
-        "ftps://",
-        "s3://",
-        "gs://",
-        "az://",
-        "ssh://",
-        "scp://",
-        "sftp://",
-        "file://",
-        "rtsp://",
-        "rtmp://",
-        "ws://",
-        "wss://",
-        "data:",
-        "magnet:",
-    ] {
-        if lower.starts_with(prefix) {
-            return Some(prefix.trim_end_matches('/').trim_end_matches(':').to_owned());
+    // Check any leading RFC/ffmpeg scheme prefix `[A-Za-z][A-Za-z0-9+.-]*:` before the
+    // first path separator (`/` or `\`).
+    if let Some((before, _after)) = trimmed.split_once(':') {
+        if !before.contains('/') && !before.contains('\\') {
+            let mut chars = before.chars();
+            if let Some(first) = chars.next() {
+                if first.is_ascii_alphabetic()
+                    && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+                {
+                    return Some(before.to_ascii_lowercase());
+                }
+            }
         }
     }
     // General RFC-style scheme check: <alpha><alnum|+.- >* "://"
@@ -267,9 +268,157 @@ fn detect_remote_scheme(raw: &str) -> Option<String> {
     None
 }
 
+/// Decode a single ASCII hexadecimal nibble.
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => byte.checked_sub(b'0'),
+        b'a'..=b'f' => byte.checked_sub(b'a').and_then(|v| v.checked_add(10)),
+        b'A'..=b'F' => byte.checked_sub(b'A').and_then(|v| v.checked_add(10)),
+        _ => None,
+    }
+}
+
+/// Strictly percent-decode one pass. Fails closed on truncated/malformed `%` escapes
+/// or invalid UTF-8 output. Returns `(decoded_string, changed)`.
+fn percent_decode_once_strict(input: &str) -> Result<(String, bool), VideoSplitError> {
+    let bytes = input.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i: usize = 0;
+    let mut changed = false;
+
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            let (Some(&h1), Some(&h2)) = (
+                bytes.get(i.saturating_add(1)),
+                bytes.get(i.saturating_add(2)),
+            ) else {
+                return Err(VideoSplitError::InvalidPath {
+                    reason: "malformed percent-encoding in path".to_owned(),
+                });
+            };
+            let (Some(hi), Some(lo)) = (decode_hex_nibble(h1), decode_hex_nibble(h2)) else {
+                return Err(VideoSplitError::InvalidPath {
+                    reason: "malformed percent-encoding in path".to_owned(),
+                });
+            };
+            out.push((hi << 4) | lo);
+            i = i.saturating_add(3);
+            changed = true;
+        } else {
+            out.push(b);
+            i = i.saturating_add(1);
+        }
+    }
+
+    if !changed {
+        return Ok((input.to_owned(), false));
+    }
+    let decoded = String::from_utf8(out).map_err(|_| VideoSplitError::InvalidPath {
+        reason: "percent-decoded path is not valid UTF-8".to_owned(),
+    })?;
+    Ok((decoded, true))
+}
+
+/// Iteratively percent-decode up to [`MAX_PERCENT_DECODE_PASSES`] passes, returning every
+/// intermediate decoded form (excluding the initial `input` itself). Fails closed on
+/// malformed `%`, invalid UTF-8, or if pass 9 would still decode / contain `%`.
+fn collect_percent_decoded_forms(input: &str) -> Result<Vec<String>, VideoSplitError> {
+    let mut forms: Vec<String> = Vec::new();
+    let mut current = input.to_owned();
+    for _pass in 0..MAX_PERCENT_DECODE_PASSES {
+        let (next, changed) = percent_decode_once_strict(&current)?;
+        if !changed {
+            return Ok(forms);
+        }
+        forms.push(next.clone());
+        current = next;
+    }
+    let (_after_cap, still_changed) = percent_decode_once_strict(&current)?;
+    if still_changed || current.contains('%') {
+        return Err(VideoSplitError::InvalidPath {
+            reason: "path exceeded maximum percent-decoding passes".to_owned(),
+        });
+    }
+    Ok(forms)
+}
+
+/// Return true for Unicode format, zero-width, bidi, and default-ignorable characters
+/// that must be stripped before security path checks.
+fn is_ignorable_or_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFB}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// Return true for common Unicode combining diacritical marks stripped during folding.
+fn is_combining_mark(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE20}'..='\u{FE2F}'
+    )
+}
+
+/// Normalize Unicode path text for security comparisons: strip control/format/ignorable
+/// and combining chars, fold fullwidth ASCII and common punctuation lookalikes, fold
+/// Turkish dotted/dotless I to `i`, lowercase non-ASCII via `.to_lowercase()`, normalize
+/// whitespace to ASCII space, and normalize backslashes to `/`.
+fn normalize_unicode_for_path_check(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if ch.is_control() || is_ignorable_or_format_char(ch) || is_combining_mark(ch) {
+            continue;
+        }
+        let folded = if ('\u{FF01}'..='\u{FF5E}').contains(&ch) {
+            char::from_u32(u32::from(ch).saturating_sub(0xFEE0)).unwrap_or(ch)
+        } else {
+            match ch {
+                '\u{0130}' | '\u{0131}' => 'i',
+                '\u{017F}' => 's',
+                '\u{212A}' => 'k',
+                '\u{3000}' => ' ',
+                '\u{2044}' | '\u{2215}' | '\u{29F8}' | '\\' => '/',
+                '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+                '\u{2024}' | '\u{3002}' => '.',
+                '\u{FE55}' | '\u{A789}' => ':',
+                other if other.is_whitespace() => ' ',
+                other => other,
+            }
+        };
+        if folded == '\\' {
+            out.push('/');
+        } else {
+            for lower in folded.to_lowercase() {
+                if !is_combining_mark(lower) {
+                    out.push(lower);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Check whether a normalized path string touches a blocked Diary or Novie-private location.
 fn is_blocked_private_path(path: &str) -> bool {
-    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    let normalized = normalize_unicode_for_path_check(path);
     let segments: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
 
     for seg in &segments {
@@ -290,8 +439,51 @@ fn is_blocked_private_path(path: &str) -> bool {
     false
 }
 
-/// Validate that `raw` is a safe, local-only file path with no remote scheme, traversal,
-/// control characters, option-injection prefix, or Diary/Novie-private segment.
+/// Apply all lexical path safety checks to a decoded or Unicode-normalized candidate view.
+fn check_path_view(view: &str) -> Result<(), VideoSplitError> {
+    if view.is_empty() {
+        return Err(VideoSplitError::InvalidPath {
+            reason: "path is empty".to_owned(),
+        });
+    }
+    if view
+        .chars()
+        .any(|c| c == '\0' || c == '\r' || c == '\n' || c.is_control())
+    {
+        return Err(VideoSplitError::InvalidPath {
+            reason: "path contains control characters or null byte".to_owned(),
+        });
+    }
+    if let Some(scheme) = detect_remote_scheme(view) {
+        return Err(VideoSplitError::RemoteEgressBlocked { scheme });
+    }
+    if view.starts_with('-') {
+        return Err(VideoSplitError::InvalidPath {
+            reason: "path must not start with '-'".to_owned(),
+        });
+    }
+    if view.contains(':') {
+        return Err(VideoSplitError::InvalidPath {
+            reason: "path must not contain ':'".to_owned(),
+        });
+    }
+    for segment in view.split(['/', '\\']) {
+        if segment == ".." {
+            return Err(VideoSplitError::InvalidPath {
+                reason: "path traversal ('..') is forbidden".to_owned(),
+            });
+        }
+    }
+    if is_blocked_private_path(view) {
+        return Err(VideoSplitError::BlockedPrivatePath);
+    }
+    Ok(())
+}
+
+/// Validate that `raw` is a safe, local-only file path with no remote scheme or
+/// single-colon `ffmpeg` pseudo-protocol, no traversal (literal, percent-encoded, or
+/// Unicode-obfuscated), no control characters, no option-injection prefix, and no
+/// Diary/Novie-private segment.
 pub fn validate_local_path(raw: &str) -> Result<String, VideoSplitError> {
     if raw.len() > MAX_PATH_BYTES {
         return Err(VideoSplitError::InvalidPath {
@@ -330,24 +522,176 @@ pub fn validate_local_path(raw: &str) -> Result<String, VideoSplitError> {
     if is_blocked_private_path(trimmed) {
         return Err(VideoSplitError::BlockedPrivatePath);
     }
+
+    // Check Unicode-normalized form of the trimmed input whenever folding alters it
+    // beyond plain ASCII case (catches fullwidth, ZWSP/format chars, Turkish İ, etc.).
+    let norm_trimmed = normalize_unicode_for_path_check(trimmed);
+    if norm_trimmed != trimmed && !norm_trimmed.eq_ignore_ascii_case(trimmed) {
+        check_path_view(&norm_trimmed)?;
+    }
+
+    // Bounded 8-pass strict UTF-8 percent-decoding; check every intermediate form and its
+    // Unicode-normalized representation. Fails closed on malformed `%`, invalid UTF-8, or
+    // pass 9 still needing decoding.
+    let decoded_forms = collect_percent_decoded_forms(trimmed)?;
+    for decoded in &decoded_forms {
+        check_path_view(decoded)?;
+        let norm_decoded = normalize_unicode_for_path_check(decoded);
+        if norm_decoded != *decoded {
+            check_path_view(&norm_decoded)?;
+        }
+    }
+
+    // Reject any remaining ':' anywhere in local paths (after scheme checks on decoded and
+    // Unicode-normalized views so obfuscated schemes still surface RemoteEgressBlocked).
+    if trimmed.contains(':') {
+        return Err(VideoSplitError::InvalidPath {
+            reason: "path must not contain ':'".to_owned(),
+        });
+    }
+
     Ok(trimmed.to_owned())
 }
 
-/// Validate a filesystem path both lexically and (when it exists) after canonicalizing symlinks.
+/// Validate a filesystem path both lexically and after fail-closed canonicalization.
+///
+/// - On `Ok(canon)`: validates the canonical path against [`validate_local_path`].
+/// - On `ErrorKind::NotFound`: walks up to the nearest existing ancestor (following and
+///   validating any dangling symlinks up to [`MAX_SYMLINK_HOPS`]), canonicalizes the
+///   ancestor, and validates both the canonical ancestor and the joined full path.
+/// - On any other error (`ELOOP`, `PermissionDenied`, etc.): fails closed (`Err`).
 pub fn validate_canonical_local_path(path: &Path) -> Result<PathBuf, VideoSplitError> {
     let raw = path.to_str().ok_or_else(|| VideoSplitError::InvalidPath {
         reason: "path is not valid UTF-8".to_owned(),
     })?;
-    let validated = validate_local_path(raw)?;
-    let candidate = PathBuf::from(&validated);
-    if let Ok(canon) = std::fs::canonicalize(&candidate) {
-        let canon_str = canon.to_str().ok_or_else(|| VideoSplitError::InvalidPath {
-            reason: "canonical path is not valid UTF-8".to_owned(),
-        })?;
-        validate_local_path(canon_str)?;
-        return Ok(canon);
+    let initial = validate_local_path(raw)?;
+    let mut current = PathBuf::from(&initial);
+
+    for _hop in 0..MAX_SYMLINK_HOPS {
+        match std::fs::canonicalize(&current) {
+            Ok(canon) => {
+                let canon_str = canon.to_str().ok_or_else(|| VideoSplitError::InvalidPath {
+                    reason: "canonical path is not valid UTF-8".to_owned(),
+                })?;
+                let validated = validate_local_path(canon_str)?;
+                return Ok(PathBuf::from(validated));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let mut probe = current.as_path();
+                let mut tail: Vec<std::ffi::OsString> = Vec::new();
+                let mut redirected: Option<PathBuf> = None;
+
+                let canon_ancestor = loop {
+                    match std::fs::symlink_metadata(probe) {
+                        Ok(meta) if meta.file_type().is_symlink() => {
+                            let target = std::fs::read_link(probe).map_err(|e| {
+                                VideoSplitError::InvalidPath {
+                                    reason: format!("failed to read symlink target: {e}"),
+                                }
+                            })?;
+                            let target_str =
+                                target.to_str().ok_or_else(|| VideoSplitError::InvalidPath {
+                                    reason: "symlink target is not valid UTF-8".to_owned(),
+                                })?;
+                            validate_local_path(target_str)?;
+                            let mut next = if target.is_absolute() {
+                                target
+                            } else {
+                                let base = match probe.parent() {
+                                    Some(p) if !p.as_os_str().is_empty() => p,
+                                    _ => Path::new("."),
+                                };
+                                base.join(target)
+                            };
+                            for comp in tail.iter().rev() {
+                                next.push(comp);
+                            }
+                            redirected = Some(next);
+                            break None;
+                        }
+                        Ok(_) => {
+                            let canon = std::fs::canonicalize(probe).map_err(|e| {
+                                VideoSplitError::InvalidPath {
+                                    reason: format!("failed to canonicalize ancestor: {e}"),
+                                }
+                            })?;
+                            break Some(canon);
+                        }
+                        Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound => {
+                            if let Some(file_name) = probe.file_name() {
+                                tail.push(file_name.to_os_string());
+                                match probe.parent() {
+                                    Some(parent) => probe = parent,
+                                    None => {
+                                        return Err(VideoSplitError::InvalidPath {
+                                            reason: "no existing ancestor directory found"
+                                                .to_owned(),
+                                        });
+                                    }
+                                }
+                            } else if probe.as_os_str().is_empty() {
+                                let canon =
+                                    std::fs::canonicalize(Path::new(".")).map_err(|e| {
+                                        VideoSplitError::InvalidPath {
+                                            reason: format!(
+                                                "failed to canonicalize working directory: {e}"
+                                            ),
+                                        }
+                                    })?;
+                                break Some(canon);
+                            } else {
+                                return Err(VideoSplitError::InvalidPath {
+                                    reason: "no existing ancestor directory found".to_owned(),
+                                });
+                            }
+                        }
+                        Err(meta_err) => {
+                            return Err(VideoSplitError::InvalidPath {
+                                reason: format!("cannot inspect path ancestor: {meta_err}"),
+                            });
+                        }
+                    }
+                };
+
+                if let Some(next_path) = redirected {
+                    let next_str =
+                        next_path.to_str().ok_or_else(|| VideoSplitError::InvalidPath {
+                            reason: "resolved symlink path is not valid UTF-8".to_owned(),
+                        })?;
+                    let validated_next = validate_local_path(next_str)?;
+                    current = PathBuf::from(validated_next);
+                    continue;
+                }
+
+                let Some(mut joined) = canon_ancestor else {
+                    return Err(VideoSplitError::InvalidPath {
+                        reason: "no existing ancestor directory found".to_owned(),
+                    });
+                };
+                let ancestor_str = joined.to_str().ok_or_else(|| VideoSplitError::InvalidPath {
+                    reason: "canonical ancestor path is not valid UTF-8".to_owned(),
+                })?;
+                validate_local_path(ancestor_str)?;
+                for comp in tail.iter().rev() {
+                    joined.push(comp);
+                }
+                let joined_str = joined.to_str().ok_or_else(|| VideoSplitError::InvalidPath {
+                    reason: "canonicalized path is not valid UTF-8".to_owned(),
+                })?;
+                let validated_joined = validate_local_path(joined_str)?;
+                return Ok(PathBuf::from(validated_joined));
+            }
+            Err(err) => {
+                return Err(VideoSplitError::InvalidPath {
+                    reason: format!("failed to canonicalize path: {err}"),
+                });
+            }
+        }
     }
-    Ok(candidate)
+
+    Err(VideoSplitError::InvalidPath {
+        reason: "symlink resolution limit exceeded".to_owned(),
+    })
 }
 
 /// Strip simple inline VTT/HTML tags (e.g. `<v Speaker>`, `<b>`, `<00:00:01.000>`) without panicking.
@@ -602,8 +946,31 @@ pub fn build_split_plan(
     if !config.enabled {
         return Err(VideoSplitError::FeatureDisabled);
     }
-    let source = validate_local_path(input_path)?;
-    let out_dir = validate_local_path(work_dir)?;
+    if work_dir.contains('%') {
+        return Err(VideoSplitError::InvalidPath {
+            reason: "work_dir must not contain '%'".to_owned(),
+        });
+    }
+    let source_buf = validate_canonical_local_path(Path::new(input_path))?;
+    let out_dir_buf = validate_canonical_local_path(Path::new(work_dir))?;
+    let _ = validate_canonical_local_path(&out_dir_buf.join("frames"))?;
+    let source = source_buf
+        .to_str()
+        .ok_or_else(|| VideoSplitError::InvalidPath {
+            reason: "canonical input path is not valid UTF-8".to_owned(),
+        })?
+        .to_owned();
+    let out_dir = out_dir_buf
+        .to_str()
+        .ok_or_else(|| VideoSplitError::InvalidPath {
+            reason: "canonical work_dir is not valid UTF-8".to_owned(),
+        })?
+        .to_owned();
+    if out_dir.contains('%') {
+        return Err(VideoSplitError::InvalidPath {
+            reason: "work_dir must not contain '%'".to_owned(),
+        });
+    }
 
     if frame_cap == 0 || frame_cap > MAX_VIDEO_FRAMES {
         return Err(VideoSplitError::InvalidFrameCap {
@@ -722,12 +1089,21 @@ pub fn reconcile_audio_and_captions(
     audio_segments: &[TranscriptSegment],
     caption_cues: &[CaptionCue],
 ) -> ReconciliationReport {
+    let audio_capped = audio_segments.len() > MAX_AUDIO_SEGMENTS;
+    let captions_capped = caption_cues.len() > MAX_CAPTION_CUES;
+    let bounded_audio = audio_segments
+        .get(..MAX_AUDIO_SEGMENTS)
+        .unwrap_or(audio_segments);
+    let bounded_captions = caption_cues
+        .get(..MAX_CAPTION_CUES)
+        .unwrap_or(caption_cues);
+
     let mut matched_count: usize = 0;
     let mut discrepancies: Vec<StreamDiscrepancy> = Vec::new();
     let mut video_lookup_windows: Vec<VideoLookupWindow> = Vec::new();
-    let mut matched_caption_flags: Vec<bool> = vec![false; caption_cues.len()];
+    let mut matched_caption_flags: Vec<bool> = vec![false; bounded_captions.len()];
 
-    for seg in audio_segments {
+    for seg in bounded_audio {
         let norm_audio = normalize_for_compare(&seg.text);
         if norm_audio.is_empty() {
             continue;
@@ -737,7 +1113,7 @@ pub fn reconcile_audio_and_captions(
         let mut window_start = seg.start_ms;
         let mut window_end = seg.end_ms;
 
-        for (idx, cue) in caption_cues.iter().enumerate() {
+        for (idx, cue) in bounded_captions.iter().enumerate() {
             if ranges_overlap(seg.start_ms, seg.end_ms, cue.start_ms, cue.end_ms) {
                 overlapping_texts.push(cue.text.as_str());
                 if cue.start_ms < window_start {
@@ -792,7 +1168,7 @@ pub fn reconcile_audio_and_captions(
     }
 
     // Check for captions that claim text where the primary audio stream had no overlapping speech.
-    for (idx, cue) in caption_cues.iter().enumerate() {
+    for (idx, cue) in bounded_captions.iter().enumerate() {
         let already_matched = matched_caption_flags.get(idx).copied().unwrap_or(false);
         if already_matched {
             continue;
@@ -818,7 +1194,7 @@ pub fn reconcile_audio_and_captions(
         });
     }
 
-    let summary_note = if discrepancies.is_empty() {
+    let mut summary_note = if discrepancies.is_empty() {
         "Audio matches captions with no discrepancies.".to_owned()
     } else {
         format!(
@@ -829,12 +1205,15 @@ pub fn reconcile_audio_and_captions(
             if video_lookup_windows.len() == 1 { "" } else { "s" },
         )
     };
+    if audio_capped || captions_capped {
+        summary_note.push_str(" (input capped at maximum segment/cue limit)");
+    }
 
     ReconciliationReport {
         read_order: CanonicalReadOrder::AudioFirstThenCaptionsThenVideo,
         authority: Authority::AudioOverridesCaption,
-        audio_segment_count: audio_segments.len(),
-        caption_cue_count: caption_cues.len(),
+        audio_segment_count: bounded_audio.len(),
+        caption_cue_count: bounded_captions.len(),
         matched_count,
         discrepancies,
         video_lookup_windows,
@@ -987,6 +1366,256 @@ mod tests {
         );
         let safe = Path::new("/tmp/public_clip.mp4");
         assert!(validate_canonical_local_path(safe).is_ok());
+    }
+
+    #[test]
+    fn blocks_single_colon_ffmpeg_pseudo_protocols() {
+        for spec in [
+            "file:diaryro/clip.mp4",
+            "file:noevia-diary/clip.mp4",
+            "file:/tmp/x.mp4",
+            "concat:/tmp/a.mp4|/tmp/b.mp4",
+            "subfile:,,start,0,end,10,,:/tmp/a.mp4",
+            "pipe:0",
+            "crypto:/tmp/a.mp4",
+            "cache:/tmp/a.mp4",
+            "fd:3",
+            "tee:/tmp/a.mp4",
+            "magnet:?xt=urn:btih:abc",
+        ] {
+            let err = validate_local_path(spec);
+            assert!(
+                matches!(err, Err(VideoSplitError::RemoteEgressBlocked { .. })),
+                "expected RemoteEgressBlocked for {spec}, got {err:?}"
+            );
+        }
+        assert!(matches!(
+            validate_local_path("/tmp/weird:colon.mp4"),
+            Err(VideoSplitError::InvalidPath { .. })
+        ));
+    }
+
+    #[test]
+    fn blocks_percent_encoded_and_unicode_obfuscated_paths() {
+        for path in [
+            "/var/lib/%6eoevia-diary/clip.mp4",
+            "/var/lib/noevia%2ddiary/clip.mp4",
+            "/var/lib/diary%72o/clip.mp4",
+            "/home/%6eovie/clip.mp4",
+            "/srv/OpenCloud%2dDrive/clip.mp4",
+            "/var/lib/%256eoevia-diary/clip.mp4",
+            "/var/lib/\u{FF24}iary/clip.mp4",
+            "/var/lib/\u{FF4E}oevia\u{FF0D}diary/clip.mp4",
+            "/var/lib/D\u{0130}ARY/clip.mp4",
+            "/var/lib/d\u{200B}iary/clip.mp4",
+            "/var/lib/noevia\u{2010}diary/clip.mp4",
+        ] {
+            assert_eq!(
+                validate_local_path(path),
+                Err(VideoSplitError::BlockedPrivatePath),
+                "expected BlockedPrivatePath for {path:?}"
+            );
+        }
+
+        for scheme_path in [
+            "file%3adiaryro/clip.mp4",
+            "%63oncat:/tmp/a.mp4",
+            "\u{FF46}ile:diaryro/clip.mp4",
+            "\u{200B}file:diaryro/clip.mp4",
+        ] {
+            let err = validate_local_path(scheme_path);
+            assert!(
+                matches!(err, Err(VideoSplitError::RemoteEgressBlocked { .. })),
+                "expected RemoteEgressBlocked for {scheme_path:?}, got {err:?}"
+            );
+        }
+
+        // 9-times percent-encoded 'n' (exceeds MAX_PERCENT_DECODE_PASSES = 8).
+        let mut nine_encoded = "n".to_owned();
+        for _ in 0..9 {
+            nine_encoded = nine_encoded.replace('%', "%25");
+            if !nine_encoded.contains('%') {
+                nine_encoded = "%6e".to_owned();
+            }
+        }
+        let deep_path = format!("/tmp/{nine_encoded}.mp4");
+
+        for invalid in [
+            "/tmp/%2e%2e/secret.mp4",
+            "/tmp/\u{FF0E}\u{FF0E}/secret.mp4",
+            "/tmp/\u{200B}../secret.mp4",
+            "/tmp/bad%ZZ.mp4",
+            "/tmp/bad%2",
+            "/tmp/bad%ff.mp4",
+            deep_path.as_str(),
+        ] {
+            let err = validate_local_path(invalid);
+            assert!(
+                matches!(err, Err(VideoSplitError::InvalidPath { .. })),
+                "expected InvalidPath for {invalid:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_percent_in_work_dir() {
+        assert!(matches!(
+            build_split_plan(&enabled_cfg(), "/tmp/clip.mp4", "/tmp/work%03d", 4),
+            Err(VideoSplitError::InvalidPath { .. })
+        ));
+        assert!(matches!(
+            build_split_plan(&enabled_cfg(), "/tmp/clip.mp4", "/tmp/work%20dir", 4),
+            Err(VideoSplitError::InvalidPath { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    struct TempDirGuard(PathBuf);
+
+    #[cfg(unix)]
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_escape_to_blocked_path_is_rejected() {
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "h32b_symlink_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let _guard = TempDirGuard(root.clone());
+        let blocked_dir = root.join("noevia-diary");
+        let safe_dir = root.join("safe_work");
+        assert!(std::fs::create_dir_all(&blocked_dir).is_ok());
+        assert!(std::fs::create_dir_all(&safe_dir).is_ok());
+        let secret_file = blocked_dir.join("clip.mp4");
+        assert!(std::fs::write(&secret_file, b"stub").is_ok());
+        let safe_file = safe_dir.join("ok.mp4");
+        assert!(std::fs::write(&safe_file, b"stub").is_ok());
+
+        // A: Direct symlink pointing into blocked directory.
+        let direct_link = root.join("innocent.mp4");
+        assert!(symlink(&secret_file, &direct_link).is_ok());
+        assert_eq!(
+            validate_canonical_local_path(&direct_link),
+            Err(VideoSplitError::BlockedPrivatePath)
+        );
+        let (direct_opt, safe_work_opt) = (direct_link.to_str(), safe_dir.to_str());
+        assert!(direct_opt.is_some() && safe_work_opt.is_some(), "temp path must be UTF-8");
+        let (Some(direct_str), Some(safe_work_str)) = (direct_opt, safe_work_opt) else {
+            return;
+        };
+        assert_eq!(
+            build_split_plan(&enabled_cfg(), direct_str, safe_work_str, 4),
+            Err(VideoSplitError::BlockedPrivatePath)
+        );
+
+        // B: Non-existent child beneath a symlinked blocked directory.
+        let dir_link = root.join("work_alias");
+        assert!(symlink(&blocked_dir, &dir_link).is_ok());
+        let nested_child = dir_link.join("new_sub/out.wav");
+        assert_eq!(
+            validate_canonical_local_path(&nested_child),
+            Err(VideoSplitError::BlockedPrivatePath)
+        );
+        let (safe_in_opt, nested_opt) = (safe_file.to_str(), nested_child.to_str());
+        assert!(safe_in_opt.is_some() && nested_opt.is_some(), "temp path must be UTF-8");
+        let (Some(safe_in_str), Some(nested_str)) = (safe_in_opt, nested_opt) else {
+            return;
+        };
+        assert_eq!(
+            build_split_plan(&enabled_cfg(), safe_in_str, nested_str, 4),
+            Err(VideoSplitError::BlockedPrivatePath)
+        );
+
+        // C: Dangling symlink pointing to non-existent file inside blocked directory.
+        let dangling_link = root.join("dangling.mp4");
+        assert!(symlink(blocked_dir.join("missing.mp4"), &dangling_link).is_ok());
+        assert_eq!(
+            validate_canonical_local_path(&dangling_link),
+            Err(VideoSplitError::BlockedPrivatePath)
+        );
+        let dangling_opt = dangling_link.to_str();
+        assert!(dangling_opt.is_some(), "temp path must be UTF-8");
+        let Some(dangling_str) = dangling_opt else {
+            return;
+        };
+        assert_eq!(
+            build_split_plan(&enabled_cfg(), dangling_str, safe_work_str, 4),
+            Err(VideoSplitError::BlockedPrivatePath)
+        );
+
+        // D: Circular symlink (ELOOP) must fail closed.
+        let loop_a = root.join("loop_a.mp4");
+        let loop_b = root.join("loop_b.mp4");
+        assert!(symlink(&loop_b, &loop_a).is_ok());
+        assert!(symlink(&loop_a, &loop_b).is_ok());
+        assert!(matches!(
+            validate_canonical_local_path(&loop_a),
+            Err(VideoSplitError::InvalidPath { .. })
+        ));
+
+        // E: Safe symlink resolves to canonical absolute path for ffmpeg -i.
+        let safe_link = root.join("safe_alias.mp4");
+        assert!(symlink(&safe_file, &safe_link).is_ok());
+        let safe_link_opt = safe_link.to_str();
+        assert!(safe_link_opt.is_some(), "temp path must be UTF-8");
+        let Some(safe_link_str) = safe_link_opt else {
+            return;
+        };
+        let plan = build_split_plan(&enabled_cfg(), safe_link_str, safe_work_str, 4);
+        assert!(plan.is_ok(), "unexpected error: {:?}", plan.err());
+        let Ok(plan) = plan else {
+            return;
+        };
+        let Ok(expected_canon) = std::fs::canonicalize(&safe_file) else {
+            return;
+        };
+        assert_eq!(Path::new(&plan.source_path), expected_canon.as_path());
+        assert!(plan.audio_stream.args.contains(&plan.source_path));
+
+        // F: Symlinked work_dir whose canonical target contains '%' must be rejected.
+        let pct_dir = root.join("pct_%20_dir");
+        assert!(std::fs::create_dir_all(&pct_dir).is_ok());
+        let pct_link = root.join("clean_work_alias");
+        assert!(symlink(&pct_dir, &pct_link).is_ok());
+        let pct_link_opt = pct_link.to_str();
+        assert!(pct_link_opt.is_some(), "temp path must be UTF-8");
+        let Some(pct_link_str) = pct_link_opt else {
+            return;
+        };
+        assert!(matches!(
+            build_split_plan(&enabled_cfg(), safe_in_str, pct_link_str, 4),
+            Err(VideoSplitError::InvalidPath { .. })
+        ));
+    }
+
+    #[test]
+    fn reconcile_caps_excess_audio_segments() {
+        let audio: Vec<TranscriptSegment> = (0..MAX_AUDIO_SEGMENTS + 5)
+            .map(|i| {
+                let start = u64::try_from(i).unwrap_or(0).saturating_mul(10);
+                TranscriptSegment {
+                    start_ms: start,
+                    end_ms: start.saturating_add(5),
+                    text: String::new(),
+                }
+            })
+            .collect();
+        let report = reconcile_audio_and_captions(&audio, &[]);
+        assert_eq!(report.audio_segment_count, MAX_AUDIO_SEGMENTS);
+        assert!(report.summary_note.contains("capped"));
     }
 
     #[test]

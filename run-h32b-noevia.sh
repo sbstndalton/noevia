@@ -24,6 +24,7 @@ fi
 TARGET_FILES=(
   "rs/crates/autorouter/src/video_split.rs"
   "rs/crates/autorouter/src/lib.rs"
+  "run-h32b-noevia.sh"
 )
 
 echo "=== SHA-256 of modified files ==="
@@ -96,6 +97,8 @@ plant_and_verify_red \
 
 echo "=== Final clean re-run after restoring byte-identical SHA-256 ==="
 FINAL_SHA="$(sha256sum "$VIDEO_RS" | awk '{print $1}')"
+echo "ORIG_SHA=$ORIG_SHA"
+echo "FINAL_SHA=$FINAL_SHA"
 if [[ "$FINAL_SHA" != "$ORIG_SHA" ]]; then
   echo "FAIL: Final SHA-256 mismatch ($FINAL_SHA != $ORIG_SHA)" >&2
   exit 1
