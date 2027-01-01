@@ -104,15 +104,24 @@ async function unlockWithPasskey(ctx, page, base, expectNovieTab = true) {
     },
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(800);
+  const target = expectNovieTab
+    ? '[data-novie-unlock], [data-novie-tab="open"]'
+    : '[data-novie-unlock], [data-novie-tab="open"], [data-next-tasks], [data-task-group]';
+  await page.locator(target).first().waitFor({ timeout: 20000 }).catch(() => {});
   const lock = page.locator('[data-novie-unlock]');
-  if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
-    await lock.last().click({ timeout: 5000 }).catch(() => {});
+  if (await lock.count()) {
+    const btn = lock.last();
+    await btn.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+    for (let i = 0; i < 20 && !(await btn.isEnabled().catch(() => false)); i += 1) {
+      await page.waitForTimeout(100);
+    }
+    await btn.click({ timeout: 5000 }).catch(() => {});
   }
   if (expectNovieTab) {
     await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 });
   } else {
     await page.locator('[data-novie-unlock]').waitFor({ state: 'detached', timeout: 15000 });
+    await page.locator('[data-next-checking]').waitFor({ state: 'detached', timeout: 15000 });
   }
   await page.waitForTimeout(500);
 }
@@ -601,6 +610,7 @@ async function runPlanetMotion(browser) {
     await page.goto(`${base}/next#/agents/our-tasks`);
     await page.locator('[data-menu-button]').waitFor({ timeout: 20000 });
     await unlockWithPasskey(ctx, page, base, false);
+    await page.locator('[data-task-group="ready"]').waitFor({ timeout: 15000 });
     await page.waitForTimeout(1000);
     await page.locator('[data-menu-button]').click();
     const getPageOpacity = () => page.evaluate(() => {

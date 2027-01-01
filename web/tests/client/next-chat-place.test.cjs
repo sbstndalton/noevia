@@ -173,3 +173,24 @@ test('planet mode keeps two waiting yellow lights apart when words push both to 
   const dist = Math.hypot(list[0].spot[0] - list[1].spot[0], list[0].spot[1] - list[1].spot[1]);
   assert.ok(dist >= EDGE - 1, `expected waiting lights >= ${EDGE}px apart on planet, got ${dist}px (${JSON.stringify(list.map((k) => k.spot))})`);
 });
+
+test('planet mode moves a waiting yellow light off a word box when beside() still lands behind text', async () => {
+  const { arrange, EDGE } = await server.ssrLoadModule('/src/v2/lib/dots/lights.ts');
+  const makeLight = (id, place) => ({
+    id, place, state: 'needs', crew: [place + 1], merged: true, loud: false, aside: false, behind: false, slot: -1, spot: [0, 0], hidden: false,
+  });
+  const list = [makeLight('t1', 0), makeLight('t2', 1)];
+  // Simulate a word/bubble pushing lights to x=60, with the first row (y < 100) still occluded by left-edge text.
+  const fakeWords = { beside: () => 60, behind: (_x, y) => y < 100 };
+  arrange(list, { stage: { x: 0, y: 54, w: 320, h: 250 }, W: 320, H: 640, R: 86, cx: 160, cy: 159, cover: 300, sky: 0, words: fakeWords, planet: true });
+  for (const k of list) assert.equal(fakeWords.behind(k.spot[0], k.spot[1]), false, `light ${k.id} landed behind text at ${JSON.stringify(k.spot)}`);
+  const dist = Math.hypot(list[0].spot[0] - list[1].spot[0], list[0].spot[1] - list[1].spot[1]);
+  assert.ok(dist >= Math.max(EDGE, 44) - 1, `expected waiting lights >= 44px apart, got ${dist}px (${JSON.stringify(list.map((k) => k.spot))})`);
+});
+
+test('words.ts ignores text inside 1x1 overflow-hidden clipped action rows', () => {
+  const wordsSrc = read('src/v2/lib/dots/words.ts');
+  assert.match(wordsSrc, /r\.width <= 1 && r\.height <= 1/);
+  assert.match(wordsSrc, /hidden\|clip/);
+  assert.match(wordsSrc, /isHidden\(by\)/);
+});

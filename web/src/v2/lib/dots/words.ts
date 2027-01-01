@@ -95,10 +95,22 @@ export class Words {
 const SOLID = '[data-novie-ask], [data-sky-solid], [data-sky-glass], .msg-u, .nt-told, .nt-new-key > *, .nt-made > li, .nt-thing-card, .nt-picture, .nt-queue li, .nt-below button';
 function boxesIn(root: Element, x: number, y: number, seen: (top: number, bottom: number) => boolean): Box[] {
   const out: Box[] = [], add = (r: DOMRect) => { if (r.width > 2 && r.height > 2 && seen(r.top, r.bottom)) out.push([Math.round(r.left - x), Math.round(r.top - y), Math.round(r.right - x), Math.round(r.bottom - y)]); };
+  const hiddenCache = new Map<Element, boolean>();
+  const isHidden = (el: Element): boolean => {
+    const cached = hiddenCache.get(el);
+    if (cached !== undefined) return cached;
+    if (el.classList?.contains('sr-only') || (el === root && el.closest?.('.sr-only'))) { hiddenCache.set(el, true); return true; }
+    const r = el.getBoundingClientRect();
+    if (r.width <= 1 && r.height <= 1 && typeof getComputedStyle === 'function' && /^(hidden|clip)$/.test(getComputedStyle(el).overflow)) { hiddenCache.set(el, true); return true; }
+    const parent = el !== root ? el.parentElement : null;
+    const res = parent ? isHidden(parent) : false;
+    hiddenCache.set(el, res);
+    return res;
+  };
   const range = document.createRange(), walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  while (walk.nextNode()) { const by = walk.currentNode.parentElement; if (!walk.currentNode.nodeValue?.trim() || !by || by.closest('.sr-only') || by.getBoundingClientRect().width <= 1) continue; range.selectNodeContents(walk.currentNode); for (const r of range.getClientRects()) add(r); }
-  for (const e of root.querySelectorAll(`svg, img, ${SOLID}`)) add(e.getBoundingClientRect());
-  if (root.matches(SOLID)) add(root.getBoundingClientRect());
+  while (walk.nextNode()) { const by = walk.currentNode.parentElement; if (!walk.currentNode.nodeValue?.trim() || !by || isHidden(by) || by.getBoundingClientRect().width <= 1) continue; range.selectNodeContents(walk.currentNode); for (const r of range.getClientRects()) add(r); }
+  for (const e of root.querySelectorAll(`svg, img, ${SOLID}`)) if (!isHidden(e)) add(e.getBoundingClientRect());
+  if (root.matches(SOLID) && !isHidden(root)) add(root.getBoundingClientRect());
   return out;
 }
 /** Measures her page into `words`; x and y are the corner of the canvas. Of a long talk only what is near is looked at. When `talk` is nested inside `page` (or `root` differs from `page`), siblings of each ancestor along that chain count as still words without freezing the scrolled talk itself. */
