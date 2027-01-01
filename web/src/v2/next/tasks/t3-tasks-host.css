@@ -1,0 +1,236 @@
+/* Unified Tasks same-origin host: semantic tokens only, zero literal colors,
+ * zero IACVT composed box-shadows, zero Paper-light glow, >= 44px touch targets,
+ * crisp 2px CanvasText forced-colors focus rings, zero horizontal overflow at 320px/393px/1440px. */
+.nx-t3-tasks-host {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  padding-block: var(--bar-top, 0px) var(--bar-bottom, 0px);
+  background: var(--bg);
+}
+
+.nx-t3-tasks-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-2);
+  width: 100%;
+  min-width: 0;
+  padding: 0 var(--sp-3);
+  border-top: 1px solid var(--nx-line);
+  border-bottom: 1px solid var(--nx-line);
+  background: var(--nx-top);
+}
+
+.nx-t3-tasks-label {
+  min-width: 0;
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.nx-t3-tasks-sp {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.nx-t3-tasks-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: max(44px, var(--tap, 44px));
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nx-t3-tasks-act:hover {
+    background: var(--nx-on);
+    color: var(--text);
+  }
+}
+
+.nx-t3-tasks-act:focus-visible,
+.nx-t3-tasks-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  color: var(--text);
+}
+
+.nx-t3-tasks-frame {
+  flex: 1 1 0;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  background: var(--bg);
+}
+
+.nx-t3-tasks-fallback {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.nx-t3-tasks-banner {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-3);
+  width: 100%;
+  min-width: 0;
+  margin-top: var(--bar-top, 0px);
+  padding: var(--sp-1) var(--sp-3);
+  border-bottom: 1px solid var(--nx-line);
+  background: var(--nx-card);
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+.nx-t3-tasks-banner-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.nx-t3-tasks-state-wrap {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  width: 100%;
+  max-width: 640px;
+  min-width: 0;
+  margin-inline: auto;
+  padding: calc(var(--bar-top, 0px) + var(--sp-4)) var(--sp-3) calc(var(--bar-bottom, 0px) + var(--sp-4));
+}
+
+.nx-t3-tasks-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--sp-4);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  color: var(--text);
+}
+
+.nx-t3-tasks-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+
+.nx-t3-tasks-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.nx-t3-tasks-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.nx-t3-tasks-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.nx-t3-tasks-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: max(44px, var(--tap, 44px));
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nx-t3-tasks-btn:hover {
+    background: var(--nx-on2);
+  }
+}
+
+@media (max-width: 420px) {
+  .nx-t3-tasks-bar,
+  .nx-t3-tasks-banner {
+    padding-inline: var(--sp-2);
+  }
+  .nx-t3-tasks-act,
+  .nx-t3-tasks-btn {
+    white-space: normal;
+    text-align: center;
+  }
+}
+
+@media (forced-colors: active) {
+  .nx-t3-tasks-host,
+  .nx-t3-tasks-card,
+  .nx-t3-tasks-banner {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .nx-t3-tasks-bar {
+    background: Canvas;
+    color: CanvasText;
+    border-top-color: CanvasText;
+    border-bottom-color: CanvasText;
+  }
+  .nx-t3-tasks-btn {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .nx-t3-tasks-act:focus-visible,
+  .nx-t3-tasks-btn:focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
+  }
+}

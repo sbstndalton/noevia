@@ -186,6 +186,10 @@ export const SETTINGS_LEGACY_REDIRECTS: Readonly<Record<string, SettingsLegacyRe
     ['tokens', { group: 'accounts-ai' as SettingsGroupId, section: 'service-tokens', page: 'Service tokens' as SettingsPageName, adminOnly: true }],
     ['api-providers', { group: 'accounts-ai' as SettingsGroupId, section: 'api-providers', page: 'Providers' as SettingsPageName, adminOnly: false }],
     ['agent-providers', { group: 'accounts-ai' as SettingsGroupId, section: 'agent-providers', page: 'Providers' as SettingsPageName, adminOnly: false }],
+    ['models', { group: 'accounts-ai' as SettingsGroupId, section: 'engine', page: 'Engine' as SettingsPageName, adminOnly: false }],
+    ['ai', { group: 'accounts-ai' as SettingsGroupId, section: 'engine', page: 'Engine' as SettingsPageName, adminOnly: false }],
+    ['schedules', { group: 'agents-automation' as SettingsGroupId, section: 'agent', page: 'Agent' as SettingsPageName, adminOnly: true }],
+    ['notices', { group: 'system' as SettingsGroupId, section: 'about', page: 'About' as SettingsPageName, adminOnly: false }],
   ]),
 );
 
@@ -264,6 +268,14 @@ const GROUP_LANDING: Record<SettingsGroupId, readonly SettingsPageName[]> = {
 /** Addresses that name a section inside a page rather than a page. */
 const PAGE_SECTIONS: Record<string, SettingsPageName> = { 'api-providers': 'Providers', 'agent-providers': 'Providers', workspaces: 'Environments' };
 
+/** Friendly sub-route aliases (`#/settings/models`, `#/settings/ai`, `#/settings/schedules`, `#/settings/notices`) mapped to real Settings pages/fragments. */
+const PAGE_ALIASES: Readonly<Record<string, { page: SettingsPageName; sectionId: string | null; fallback?: SettingsPageName }>> = {
+  models: { page: 'Engine', sectionId: 'models' },
+  ai: { page: 'Engine', sectionId: 'ai' },
+  schedules: { page: 'Agent', sectionId: null, fallback: 'Environments' },
+  notices: { page: 'About', sectionId: null },
+};
+
 export interface ResolvedSettingsPage {
   page: SettingsPageName;
   /** Section inside the page to scroll to, or null. */
@@ -302,6 +314,11 @@ export function resolveSettingsPage(slug: string, isAdmin: boolean, fragment = '
     return to(hit.page, inner && inner.page === hit.page ? inner.sectionId : hit.sectionId);
   }
   if (GROUP_IDS.has(raw)) return to(landing(raw as SettingsGroupId), null);
+  const alias = PAGE_ALIASES[raw];
+  if (alias) {
+    const target = allowed(alias.page) ? alias.page : alias.fallback && allowed(alias.fallback) ? alias.fallback : DEFAULT_SETTINGS_PAGE;
+    return to(target, target === alias.page ? alias.sectionId : null);
+  }
   // A page this person may not open lands where its group does; anything unknown opens the default page.
   const legacy = SETTINGS_LEGACY_REDIRECTS[raw];
   if (!legacy) return { page: DEFAULT_SETTINGS_PAGE, sectionId: null, canonical: '#/settings' };

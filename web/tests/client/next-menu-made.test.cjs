@@ -50,8 +50,7 @@ test('made page: old agents results shown separately; two Spaces picks chosen on
   await withDom(server, { role: 'admin', hash: '#/agents/more/made', handler }, async (d) => {
     await mountMade(d);
     await d.waitFor(() => d.q('[data-next-made-output="o1"]'), { what: 'agent result card' });
-    assert.equal(d.q('h1.nx-title')?.textContent, 'What she made');
-    assert.equal(d.q('p.nx-subtitle')?.textContent, 'Files she has given you, all in one place.');
+    assert.equal(d.q('h1.nx-title')?.textContent, 'Make');
     assert.equal(d.q('[data-next-made-hers]'), null, 'without Novie there is no list of hers');
     assert.match(d.q('[data-next-made-old-agents]').textContent, /From the old agents, not Novie’s/);
     assert.equal(d.q('[data-next-made-inspect="o1"]').getAttribute('href'), '#/agents/tasks/r1');

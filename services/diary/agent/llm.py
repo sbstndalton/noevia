@@ -713,19 +713,20 @@ class LLMClient:
         """The retry backoff: one seam per client, so a test records only this client's waits (#3150)."""
         time.sleep(seconds)
 
-    def chat_stream(self, messages, emit, temperature=0.7, alive=None, max_tokens=None, flowing=False):
+    def chat_stream(self, messages, emit, temperature=0.7, alive=None, max_tokens=None, flowing=False, fresh=None):
         """Stream real provider output once; retain log markers only for capture. `alive`, when given,
         is called on every line the provider sends (#1505: the exchange deadline counts it as progress).
         `max_tokens` caps the answer (#127); an answer cut off there ends with SHORTENED_NOTE. `flowing`: every
-        word is sent as it comes; only what may be the start of a log marker waits."""
+        word is sent as it comes; only what may be the start of a log marker waits. `fresh`: asked after each wait for the engine, the messages
+        anew if what they were made of has changed, else None."""
         try:
-            return self._chat_stream(messages, emit, temperature, alive, max_tokens, flowing)
+            return self._chat_stream(messages, emit, temperature, alive, max_tokens, flowing, fresh)
         except Exception:
             self.invalidate_resolution()  # the served list may have changed; look again next time
             raise
 
-    def _chat_stream(self, messages, emit, temperature, alive=None, max_tokens=None, flowing=False):
-        content, reasoning, finish = self._stream_before_answer(messages, temperature, max_tokens, alive, emit, flowing)
+    def _chat_stream(self, messages, emit, temperature, alive=None, max_tokens=None, flowing=False, fresh=None):
+        content, reasoning, finish = self._stream_before_answer(messages, temperature, max_tokens, alive, emit, flowing, fresh)
         content = strip_reasoning(content)  # #1505: the final answer never carries inline reasoning
         visible, _ = self.strip_log_marker(content)
         truncated = finish == "length"
@@ -736,17 +737,20 @@ class LLMClient:
         emit({"type": "answer", "text": with_shortened_note(visible) if truncated else visible})
         return ChatReply(content, reasoning, truncated)
 
-    def _stream_before_answer(self, messages, temperature, max_tokens, alive, emit, flowing=False):
+    def _stream_before_answer(self, messages, temperature, max_tokens, alive, emit, flowing=False, fresh=None):
         """#2940: the streamed exchange, retried like chat(alive=...) while the model server has not
         answered yet: a refused or timed-out connection or a 5xx (a model still loading after a restart).
         Nothing reached `emit` before such a failure, so a retry never repeats an event. A 4xx, a failure
         after the answer began, or a call the exchange deadline gave up is not retried; when every
         attempt fails the last failure is raised unchanged."""
-        since, hiccups, told = time.monotonic(), 0, False
+        since, hiccups, told, waited = time.monotonic(), 0, False, False
         while flowing:  # the talk: ends with the answer or an error
             taken = threading.Timer(TAKEN_AFTER_S, _quietly, (emit, THINKING_STATUS))
             taken.daemon = True
             try:
+                if fresh is not None and waited:
+                    messages = fresh() or messages  # minutes may have passed: nothing he has deleted goes to the model
+                waited = True
                 if told:
                     taken.start()
                 return self._stream_completion(messages, None, temperature, max_tokens, None, alive, emit, flowing)

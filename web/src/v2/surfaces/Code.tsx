@@ -71,6 +71,7 @@ export function CodeSurface() {
     return (
       <SurfaceLayout bare calm title={t('shell.nav.code')}>
         <div className="code-listing" data-code-page="list">
+          <h1 className="sr-only">{t('shell.nav.code')}</h1>
           <div className="code-home"><CodeList surface="code" member={!canAct} />{!canAct && <p className="code-list-note">{t('projects.code.onlyAdminActs')}</p>}</div>
           {canAct && <button type="button" data-code-new="" className="code-new" aria-label={t('projects.code.newTask')} onClick={() => goPath('code', 'new')}><SquarePen strokeWidth={1.75} aria-hidden /></button>}
         </div>
@@ -82,6 +83,7 @@ export function CodeSurface() {
     const waiting = !loaded || !!known || (!!projectId && checked !== projectId);
     return (
       <SurfaceLayout calm title={t('shell.nav.code')}>
+        <h1 className="sr-only">{t('shell.nav.code')}</h1>
         <div className="code-note" role={waiting ? undefined : 'status'}>
           {waiting ? <p>{t('common.loading')}</p> : <>
             <p>{t(projectId ? 'projects.code.nothingHere' : 'projects.code.noProjects')}</p>
@@ -105,7 +107,7 @@ export function CodeSurface() {
   }
   return (
     <SurfaceLayout bare runs calm ownHeading title={title} actions={stop}>
-      <CodePage key={`${project.id}/${taskId}`} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
+      <CodePage key={`${project.id}/${taskId}`} title={title} head={wide ? <header className="code-title"><h1 dir="auto">{title}</h1>{stop}</header> : null}
         project={project} projects={open} code={code} canAct={canAct} taskId={taskId} found={found} task={task} onProject={(id) => { setLastProject(id); goPath('code', 'new'); }} onStarted={(id) => { setLastProject(project.id); goPath('code', project.id, id); }} />
       <AlertDialog open={!!stopping} onOpenChange={(o) => { if (!o) setStopping(null); }}>
         <AlertDialogContent>
@@ -160,8 +162,8 @@ function readsIn(el: HTMLElement): boolean {
   const at = document.activeElement; const marked = document.getSelection();
   return (!!at && at !== el && el.contains(at)) || (!!marked && !marked.isCollapsed && !!marked.anchorNode && el.contains(marked.anchorNode));
 }
-function CodePage({ head, project, projects, code, canAct, taskId, found, task, onProject, onStarted }: {
-  head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void; onStarted: (taskId: string) => void;
+function CodePage({ title, head, project, projects, code, canAct, taskId, found, task, onProject, onStarted }: {
+  title: string; head: React.ReactNode; project: Project; projects: Project[]; code: CodeProject; canAct: boolean; taskId: string; found?: CodeTask | UnreadableTask; task?: CodeTask; onProject: (id: string) => void; onStarted: (taskId: string) => void;
 }) {
   const t = useT();
   const { state, missing, error } = code;
@@ -271,7 +273,7 @@ function CodePage({ head, project, projects, code, canAct, taskId, found, task, 
   return (
     <div ref={page} className="code-page" data-code-page={taskId ? 'task' : 'new'} data-asks={approval ? '' : undefined} data-code-split={split ? '' : undefined} data-code-wide={head ? '' : undefined}>
       <div className="code-side">
-        {head}
+        {head ?? <h1 className="sr-only" dir="auto">{title}</h1>}
         <JustBefore look={look} what={[task, read]} />
         <div ref={scroller} tabIndex={-1} className="code-scroll run-scroll" onScroll={scrolled}
           onPointerDownCapture={(e) => { touch(); if (e.pointerType === 'mouse') held.current = true; }}

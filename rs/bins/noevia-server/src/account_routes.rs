@@ -171,6 +171,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let mut viewer_may_see_next_page = false;
     // Who may connect Gmail: the same account when NOEVIA_MAIL_SOCKET is set.
     let mut viewer_may_connect_mail = false;
+    // Who may read title-free Code-box lights when NOEVIA_CODE_LIGHTS is enabled.
+    let mut viewer_may_read_code_lights = false;
     if framing || features {
         let layer = Arc::clone(&app.identity);
         let creds = crate::identity::creds_of(&parts);
@@ -201,6 +203,10 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                     && identity.account_role == server_auth::Role::Admin
                     && (app.config.mail_connect.as_ref())
                         .is_some_and(|s| s.is_for(&identity.user.id));
+                viewer_may_read_code_lights = viewer_may_open_workspaces
+                    && identity.account_role == server_auth::Role::Admin
+                    && (app.config.code_lights.as_ref())
+                        .is_some_and(|s| s.permits_account(&identity.user.id));
                 viewer_id = Some(identity.user.id.clone());
                 if features
                     && path != "/api/features"
@@ -272,8 +278,29 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     } else {
         None
     };
+    let ending_session_hash =
+        if app.notices.is_some() && path == crate::novie_tab::SIGN_OUT && parts.method == "POST" {
+            let old_names = app
+                .identity
+                .authenticator()
+                .is_none_or(|a| a.config().old_cookie_names);
+            crate::notices::session_of(&request.creds, old_names)
+        } else {
+            None
+        };
+    let notices_check_dead = app.notices.is_some()
+        && ((parts.method == "PUT"
+            && path.starts_with("/api/admin/users/")
+            && path.ends_with("/disabled"))
+            || (parts.method == "POST" && path == "/api/auth/recovery/complete")
+            || (parts.method == "DELETE" && path.starts_with("/api/auth/sessions/")));
     let fork_door_sid = if path == crate::fork_door::SIGN_OUT_PATH && parts.method == "POST" {
         crate::fork_door::before_sign_out(app, &request.creds).await
+    } else {
+        None
+    };
+    let t3_bridge_sid = if path == crate::fork_door::SIGN_OUT_PATH && parts.method == "POST" {
+        crate::t3_bridge::before_sign_out(app, &request.creds).await
     } else {
         None
     };
@@ -282,6 +309,17 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX)
     {
         crate::fork_door::before_sessions_ended(app).await
+    } else {
+        None
+    };
+    let t3_bridge_ending = if (parts.method == "DELETE"
+        && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX))
+        || (parts.method == "PUT"
+            && path.starts_with("/api/admin/users/")
+            && path.ends_with("/disabled"))
+        || (parts.method == "POST" && path == "/api/auth/recovery/complete")
+    {
+        crate::t3_bridge::before_sessions_ended(app)
     } else {
         None
     };
@@ -327,6 +365,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     }
     if let Some(before) = fork_door_ending {
         crate::fork_door::after_sessions_ended(app, before).await;
+    }
+    if let Some(before) = t3_bridge_ending {
+        crate::t3_bridge::after_sessions_ended(app, before).await;
     }
     match outcome {
         Outcome::Reply(r) => {
@@ -399,6 +440,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 app.config.fork_door.as_ref(),
                 &request.method,
                 &request.path,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_read_code_lights,
+                &request.method,
+                &request.path,
+                crate::code_lights::FLAG,
                 r,
             );
             let r = crate::chat_model::with_flag_named(
@@ -500,13 +548,34 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 "cliSignIn",
                 r,
             );
+            let r = crate::chat_model::with_flag_named(
+                app.notices.is_some() && viewer_talks_to_novie,
+                &request.method,
+                &request.path,
+                crate::notices::FLAG,
+                r,
+            );
             let signed_out = r.status == 200;
             let mut res = account_response(r);
             if let Some(pass) = novie_pass.filter(|_| signed_out) {
                 crate::novie_tab::after_sign_out(app, pass, &mut res);
             }
+            if signed_out {
+                if request.path == crate::novie_tab::SIGN_OUT && request.method == "POST" {
+                    if let Some(hash) = ending_session_hash {
+                        crate::notices::on_session_ended_async(app, hash).await;
+                    }
+                } else if notices_check_dead {
+                    // Sessions ended from another device, account disabled, or password recovered:
+                    // sweep removes every subscription whose session/user is no longer live.
+                    crate::notices::sweep_dead_async(app, crate::identity::now_ms()).await;
+                }
+            }
             if let Some(sid) = fork_door_sid.filter(|_| signed_out) {
                 crate::fork_door::after_sign_out(app, sid);
+            }
+            if let Some(sid) = t3_bridge_sid.filter(|_| signed_out) {
+                crate::t3_bridge::after_sign_out(app, &sid);
             }
             if let Some(session_hash) = mail_session.filter(|_| signed_out) {
                 crate::mail_connect::after_sign_out(app, &session_hash);

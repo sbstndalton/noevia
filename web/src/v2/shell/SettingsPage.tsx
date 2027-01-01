@@ -20,7 +20,7 @@ import type { useTheme } from './theme';
 import { Later, lazyNamed } from './lazy';
 import { SurfaceLayout } from './SurfaceLayout';
 import { SettingsDialog } from './SettingsDialog';
-import { modelsPhoneHash, useHashFragment, useSubroute } from './routes';
+import { modelsPhoneHash, useHash, useHashFragment, useSubroute } from './routes';
 import { closeSettingsPage, selectSettingsPage, settingsSlug } from './settings-nav';
 import { useIsMobile } from '../lib/use-mobile';
 import { isNext } from '../front';
@@ -53,6 +53,7 @@ import { useSession } from '../data/session';
 import { surfaceVisible } from '../lib/unfinished-model';
 import { useNavFacts } from './nav-facts';
 import { useFeature } from '../data/features';
+import { usePhoneNoticeOffered } from './PhoneNoticeSection';
 import { switchName, useServerSwitches } from '../data/server-switches';
 import { isFeaturePlace, switchSection, switchesFor } from '../lib/feature-places';
 import { useUnfinishedSetting } from '../lib/unfinished';
@@ -86,11 +87,16 @@ import { Search } from 'lucide-react';
 import { Input } from '../components/ui/input';
 import { LAYOUT_OPTIONS, useLayoutMode } from '../lib/layout-mode';
 import '../i18n/common';
+import '../i18n/next';
 import '../i18n/shell';
 import '../i18n/settings';
+import { activeRouteForSwitch, isCutoverAtRoot, isTasksEnabledOnToday, recordFrontChoice, todayFrontUrl } from '../lib/front-switch';
+import { t3SettingsSectionForPage, type T3SettingsSection } from '../next/menu/code/t3-bridge';
+import { getSettingsBackHash, matchesQuery } from '../next/side/model';
 import { useT, type V2Key } from '../i18n';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
 import { scrollPaneTo } from '../lib/scroll-pane';
+import { T3SettingsHost } from './T3SettingsHost';
 
 /** Only an administrator is offered these (the panes also render nothing for anyone else). */
 const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;
@@ -360,8 +366,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const activeMods = modsState ?? fallbackMods;
   const slug = useSubroute();
   const fragment = useHashFragment();
+  const sessionUser = useSession().user;
+  const userId = sessionUser.id;
   // Members, Service tokens, Backups, Web address and Agent are for administrators only.
-  const isAdmin = useSession().user.role === 'admin';
+  const isAdmin = sessionUser.role === 'admin';
+  const currentHash = useHash();
   // The server's switches, read once here and shown on the pages they belong to.
   const switches = useServerSwitches(isAdmin);
   const [unfinishedOn] = useUnfinishedSetting();
@@ -378,12 +387,30 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const [targetSection, setTargetSection] = useState<string | null>(() => arrival);
   const [targetNonce, setTargetNonce] = useState(0);
   const [pendingScroll, setPendingScroll] = useState<string | null>(() => arrival);
+  const rawSubroute = fragment ? `${slug}#${fragment}` : slug;
+  const [aliasOverride, setAliasOverride] = useState<{ key: string; page: string; section: T3SettingsSection } | null>(null);
 
   const triggerSection = (section: string | null) => {
     setTargetSection(section);
     setPendingScroll(section);
     if (section) setTargetNonce((n) => n + 1);
   };
+
+  // Preserve harness alias intent (e.g. #/settings/notices -> #/settings/about, #/settings/schedules -> #/settings/agent)
+  // across the canonical hash rewrite without affecting direct visits to Noevia-exclusive #/settings/about.
+  useEffect(() => {
+    const cleanSlug = slug.trim().toLowerCase();
+    const currentKey = rawSubroute.trim().toLowerCase();
+    if (cleanSlug === 'notices' || cleanSlug === 'schedules') {
+      const targetKey = isMobile && resolved.groupId
+        ? `${resolved.groupId}${resolved.sectionId ? `#${resolved.sectionId}` : ''}`.toLowerCase()
+        : (view.canonical ? view.canonical.replace(/^#\/settings\//i, '') : cleanSlug).toLowerCase();
+      const targetPage = isMobile && !resolved.groupId ? '' : (isMobile ? '' : view.page);
+      setAliasOverride({ key: targetKey, page: targetPage, section: cleanSlug });
+      return;
+    }
+    setAliasOverride((prev) => (prev && prev.key === currentKey ? prev : null));
+  }, [slug, rawSubroute, isMobile, resolved.groupId, resolved.sectionId, view.canonical, view.page]);
 
   // Redirect legacy `#/settings/<old-slug>` hashes in place to their consolidated group while preserving the target section,
   // and react to `#/settings/<group>#<section>` fragment changes.
@@ -428,6 +455,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   const groupLabel = (id: SettingsGroupId) => t(GROUP_META[id].title);
   const openGroup = (id: SettingsGroupId, section: string | null = null) => {
+    setAliasOverride(null);
     // A hit on one of the page's own switches counts as the page.
     const own = id === 'appearance' ? phonePages.find((p) => settingsSlug(p) === section || (isFeaturePlace(p) && switchSection(p) === section)) : undefined;
     if (id === 'appearance' && !own) askGroup();
@@ -435,6 +463,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     selectSettingsPage(own ?? id);
   };
   const openPage = (page: SettingsPageName, section: string | null = null) => {
+    setAliasOverride(null);
     if (page === 'Appearance') askGroup();
     triggerSection(section);
     selectSettingsPage(page);
@@ -500,17 +529,27 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const groupHit = (group: SettingsGroupId, section: string | null) =>
     hitSection(SETTINGS_CONSOLIDATED_GROUPS.find((g) => g.id === group)?.sections.find((s) => s.slug === section)?.page) ?? section;
   // The words of the interface language: "Animation", "Schrift", "Ecken" lead where "animation", "font" and "corners" do.
+  const phoneNoticeOffered = usePhoneNoticeOffered();
   const localWords: Record<AppearanceGroup, string> = { themes: t('settings.words.themes'), colors: t('settings.words.colors'), fonts: t('settings.words.fonts'), shape: t('settings.words.shape'), transparency: t('settings.words.transparency') };
+  const generalLocalWords = phoneNoticeOffered ? `${t('settings.words.motion')} ${t('settings.words.phoneNotice')}` : t('settings.words.motion');
   const keywords = withLocalWords(isAdmin
     ? adminKeywords((page) => [...switchWords(page), ...(page === 'Layout' && unfinishedOn ? [t('settings.unfinished.title'), t('settingsPage.advanced')] : [])])
-    : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: t('settings.words.motion'), Mail: t('settings.words.mail') });
+    : SETTINGS_KEYWORDS, { Appearance: Object.values(localWords).join(' '), General: generalLocalWords, Mail: t('settings.words.mail') });
   queryNow.current = { q: query, words: localWords };
   const matches = searchConsolidatedSettings(isAdmin, query, groupLabel, pageLabel, keywords, mail.on ? ['Mail'] : []);
   const sidebarPages = SETTINGS_GROUPS.flatMap((g) => g.pages).filter(canSeePage);
   const pageMatches = searchSettingsPages(sidebarPages, query, pageLabel, keywords);
   const searching = Boolean(query.trim());
   const values = useSettingsValues(themeState, !isMobile || onList, view.page);
-  const noMatch = Boolean(query.trim()) && (isMobile ? matches.length : pageMatches.length) === 0;
+  const todayHit = nextFace && isMobile && onList && searching && matchesQuery(t('next.menu.today'), query, t.locale);
+  const noMatch = Boolean(query.trim()) && (isMobile ? matches.length === 0 && !todayHit : pageMatches.length === 0);
+  const fromRootCutover = nextFace && isCutoverAtRoot();
+  const todayHref = nextFace
+    ? todayFrontUrl(activeRouteForSwitch(currentHash, getSettingsBackHash()), {
+        cutoverAtRoot: fromRootCutover,
+        tasksEnabledOnToday: isTasksEnabledOnToday(userId),
+      })
+    : '/';
   // Two pages answer to "sign out": Enter opens the one that signs you out of Noevia, not of an AI account.
   const bestPage = (found: typeof pageMatches, typed: string) => (found.find((m) => m.byName) ?? (/^(sign|log) ?out$/i.test(typed.trim()) ? found.find((m) => m.page === 'Account') : undefined) ?? found[0])?.page;
 
@@ -715,6 +754,18 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   );
 
   const pageTitle = noMail ? groupLabel('accounts-ai') : !isMobile ? pageLabel(view.page) : alone ? pageLabel(alone) : groupLabel(activeGroup);
+  // Mount unified Settings host ONLY on harness-backed panes inside /next (never on Noevia-exclusive/Diary panes or phone group home).
+  const settingsHostPage = isMobile && !alone ? '' : view.page;
+  const directT3Section = nextFace && !onList && !noMatch ? t3SettingsSectionForPage(settingsHostPage, rawSubroute) : null;
+  const aliasT3Section = nextFace && !onList && !noMatch && aliasOverride
+    && aliasOverride.page === settingsHostPage
+    && aliasOverride.key === rawSubroute.trim().toLowerCase()
+    ? aliasOverride.section
+    : null;
+  const t3Section = aliasT3Section ?? directT3Section;
+  const renderedPane = t3Section ? (
+    <T3SettingsHost active={nextFace && t3Section !== null} section={t3Section} pageTitle={pageTitle} fallback={pane} />
+  ) : pane;
   // Appearance has it as the last line of Colors.
   const restoreInHead = (isMobile ? alone : view.page) === 'Layout';
 
@@ -778,9 +829,11 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   const body = (
     <div className="settings" data-settings-page="">
+      {isMobile && onList && !noMatch && <h1 className="sr-only">{t('common.settings')}</h1>}
       {isMobile ? searchBar : sidebar}
       {onList && (
         <nav aria-label={t('settings.pagesNav')} className="snav snav-list">
+          {matches.length > 0 && (
           <div role="group" data-settings-group="consolidated" className="snav-group">
             {matches.flatMap((m) => {
               const { Icon, subtitle } = GROUP_META[m.groupId];
@@ -827,6 +880,25 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
               })];
             })}
           </div>
+          )}
+          {nextFace && (!searching || matchesQuery(t('next.menu.today'), query, t.locale)) && (
+            <div role="group" data-settings-group="front-way-back" className="snav-group">
+              <a
+                href={todayHref}
+                data-today-front=""
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                    recordFrontChoice(userId, 'today', { fromRootCutover });
+                  }
+                }}
+              >
+                <RotateCcw aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-fg-subtle" />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="font-medium text-fg">{t('next.menu.today')}</span>
+                </span>
+              </a>
+            </div>
+          )}
           {noMatch && pane}
         </nav>
       )}
@@ -842,7 +914,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
             {restoreInHead && !noMatch && <ResetUiButton onReset={onResetUi} />}
           </div>
           <p className="sr-only">{t('settings.pageDescription', { page: pageTitle })}</p>
-          <div className="flex flex-col gap-6 pt-5">{pane}</div>
+          <div className="flex flex-col gap-6 pt-5">{renderedPane}</div>
         </div>
       )}
     </div>

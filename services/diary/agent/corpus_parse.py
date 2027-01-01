@@ -1,6 +1,8 @@
 """Opt-in, bounded transport for the native Diary parser.
 
 The complete response is staged and checked before any caller sees days or chunks.
+Only ``shown_by`` (in chunks) and ``by == "Novie"`` cross the native wire; Rust omits
+``by`` for older labels (``"Assistant"``, ``"Claude"``), which default to ``""`` here.
 """
 from __future__ import annotations
 
@@ -65,7 +67,7 @@ def _chunks(days):
         day_iso = day.date.isoformat()
         for sub in day.subsections:
             body = '\n'.join(
-                (f'**Me:** {ex.me}\n\n**Assistant:** {ex.claude}' if ex.claude else f'**Me:** {ex.me}')
+                (f'**Me:** {ex.me}\n\n**{ex.shown_by}:** {ex.claude}' if ex.claude else f'**Me:** {ex.me}')
                 for ex in sub.exchanges
             ).strip()
             if not body:
@@ -131,9 +133,9 @@ def _frame(raw):
                 if nodes > MAX_NODES:
                     raise ValueError('nodes')
                 for e in s['exchanges']:
-                    if type(e) is not dict or set(e) != {'me', 'claude', 'xid'} or type(e['me']) is not str or type(e['claude']) is not str or (e['xid'] is not None and type(e['xid']) is not str):
+                    if type(e) is not dict or set(e) - {'by'} != {'me', 'claude', 'xid'} or e.get('by', '') not in ('', *fmt.ANSWERED_BY) or type(e['me']) is not str or type(e['claude']) is not str or (e['xid'] is not None and type(e['xid']) is not str):
                         raise ValueError('exchange')
-                    exchanges.append(fmt.Exchange(e['me'], e['claude'], e['xid']))
+                    exchanges.append(fmt.Exchange(e['me'], e['claude'], e['xid'], e.get('by', '')))
                     nodes += 1
                     if nodes > MAX_NODES:
                         raise ValueError('nodes')

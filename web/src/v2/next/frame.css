@@ -72,28 +72,39 @@ html[data-front="next"] [data-nav="next"] .run [data-sky-scroll]:not(:has([data-
 
 /* The phone's bar: its places, and one mark that slides to the one he is at. */
 html[data-front="next"] .nx-bar[data-next-bar] { display: grid; flex: none; grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); gap: 0; width: calc(100% - 20px); max-width: 700px; margin: 7px auto max(8px, env(safe-area-inset-bottom, 0px)); padding: 4px; border-radius: var(--nx-radius-pane) }
-html[data-front="next"] .nx-bar[data-next-bar="kept"] { min-height: 56px }
-.nx-bar[data-next-bar=""]::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / var(--n, 4)); border-radius: var(--nx-radius-bar-item); background: var(--nx-on2-pane); box-shadow: var(--nx-edge); transform: translateX(calc(var(--at, 0) * 100%)); transition: transform var(--nx-dur-slide) var(--nx-ease-slide), opacity var(--nx-dur-page) }
+html[data-front="next"] .nx-bar[data-next-bar="kept"] { min-height: 64px }
+.nx-bar[data-next-bar=""]::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / var(--n, 4)); border-radius: var(--nx-radius-bar-item); background: var(--nx-on2-pane); box-shadow: var(--nx-edge); transform: translateX(calc((var(--at, 0) + var(--nx-drag, 0)) * 100%)); transition: transform var(--nx-dur-slide) var(--nx-ease-slide), opacity var(--nx-dur-page) }
 .nx-bar[data-away]::before { opacity: 0 }
-/* Two bars of five equal places each. The way back stands behind a fine line; what changes turns in its place, and Tasks stays. */
-.nx-back { color: var(--text) }
-.nx-back::after { content: ""; position: absolute; top: 13px; right: 0; bottom: 13px; width: 1px; background: var(--nx-on2-pane) }
+/* Turn the five faces in place. The same center target always goes back. */
+.nx-place.nx-back { color: var(--text) }
+.nx-back .nx-icon { width: 26px; height: 26px }
 .nx-place-logo { display: block; height: 23px }
 .nx-place-logo > .nx-logo { margin-top: -2px }
-.nx-face { display: grid; justify-items: center; min-width: 0 }
+.nx-face { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; width: 100%; min-width: 0 }
 .nx-face[data-turns="out"] { position: absolute; inset: 0; place-content: center; opacity: 0; pointer-events: none }
 html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
 @media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduce"]) .nx-bar[data-hers]::before { transition-duration: var(--nx-motion-bar), var(--nx-motion-fade) }
+  html:not([data-motion="reduce"]) .nx-bar[data-hers][style*="--nx-drag"]::before { transition: none }
+  html:not([data-motion="reduce"]) [data-next-bar] .nx-place { transition: transform var(--nx-dur-turned) var(--nx-ease-slide) }
+  html:not([data-motion="reduce"]) [data-next-bar] .nx-place:active { transform: scale(.94); transition-duration: var(--nx-motion-press) }
+  html:not([data-motion="reduce"]) [data-next-place="back"] .nx-face[data-turns="in"] { animation-name: nx-center-return }
+  @keyframes nx-center-return {
+    from { opacity: 0; transform: rotate(30deg) scale(.65) }
+    72% { opacity: 1; transform: rotate(-3deg) scale(1.05) }
+    to { transform: none }
+  }
   html:not([data-motion="reduce"]) .nx-face[data-turns="in"] { animation: nx-turn-in var(--nx-dur-turn) var(--nx-ease-slide) both }
   html:not([data-motion="reduce"]) .nx-face[data-turns="out"] { animation: nx-turn-out var(--nx-dur-turned) ease-out both }
 }
-.nx-place { position: relative; display: grid; place-content: center; justify-items: center; min-width: 0; min-height: 48px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: min(0.8125rem, 15px, 3.4vw) }
-.nx-place > span:not(.sr-only, .nx-face), .nx-face > span:not(.sr-only, .nx-place-logo) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.nx-place { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); place-content: center; justify-items: center; min-width: 0; min-height: 56px; border-radius: var(--nx-radius-bar-item); color: color-mix(in oklab, var(--text) 90%, var(--text-muted)); font-size: min(0.8125rem, 15px, 3.4vw) }
+.nx-place > span:not(.sr-only, .nx-face), .nx-face > span:not(.sr-only, .nx-place-logo) { max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+@media (min-height: 481px) { .nx-face > span:not(.sr-only, .nx-place-logo) { display: grid; align-items: center; height: 2.2em; line-height: 1.1; white-space: normal; overflow-wrap: anywhere; text-wrap: balance } }
 :is(.nx-place, .nx-face) > .nx-icon { width: 22px; height: 22px }
 .nx-place[aria-current] { color: var(--text); font-weight: 600 }
-.nx-place em { position: absolute; top: 3px; left: calc(50% + 9px); min-width: 18px; padding: 0 5px; border-radius: var(--radius-full); background: var(--warning); box-shadow: 0 0 14px color-mix(in srgb, var(--warning) 55%, transparent); color: var(--bg); font-size: min(0.75rem, 14px); font-style: normal; font-weight: 600; line-height: min(1.125rem, 21px); text-align: center }
+.nx-place em { position: absolute; top: 3px; left: calc(50% + 9px); min-width: 18px; padding: 0 5px; border-radius: var(--radius-full); background: var(--warning); color: var(--bg); font-size: min(0.75rem, 14px); font-style: normal; font-weight: 600; line-height: min(1.125rem, 21px); text-align: center }
 /* A phone on its side: the words stand beside the signs. */
-@media (max-height: 480px) { .nx-bar[data-next-bar] > .nx-place { min-height: 44px } .nx-face { grid-auto-flow: column; gap: var(--sp-2); align-items: center } .nx-place em { position: static } .nx-name p { display: none } }
+@media (max-height: 480px) { .nx-bar[data-next-bar] > .nx-place { min-height: 44px } .nx-face { grid-template-columns: auto minmax(0, max-content); justify-content: center; grid-auto-flow: column; gap: var(--sp-2); align-items: center } .nx-place em { position: static } .nx-name p { display: none } }
 
 /* Her menu, in the drawer and at the side. */
 .nx-brand { display: flex; flex: none; align-items: center; gap: 10px; padding: 4px 12px 10px; font-family: var(--display-font); font-size: 1.25rem; font-weight: 600 }
@@ -161,4 +172,11 @@ html[data-front="next"][data-noevia-app-bar="strip"] .nx-tray {
 }
 html[data-front="next"][data-noevia-app-bar="strip"] .pb-safe {
   padding-bottom: 0;
+}
+
+.nx-channel-room { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.nx-channel-room > #side { display: none; }
+@media (min-width: 1120px) {
+  html[data-front="next"] #side { flex: none; width: 340px; display: flex; flex-direction: column; min-height: 0; border-inline-start: 1px solid var(--nx-line); background: color-mix(in srgb, var(--bg) 82%, transparent); }
+  html[data-front="next"] .nxc-side:has(#side) { flex: none; width: 340px; }
 }

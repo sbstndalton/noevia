@@ -1022,13 +1022,15 @@ async fn signing_out_leaving_or_nonsense_gives_it_back() {
 async fn he_is_told_when_there_is_no_hand_or_not_hers() {
     let data = tempfile::tempdir().unwrap();
     accounts(data.path());
-    let nobody = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap().port()
-    };
+    // Hold an un-listened bound socket so no concurrent test can claim this port while the
+    // kernel still refuses connects with ECONNREFUSED.
+    let nobody_sock = tokio::net::TcpSocket::new_v4().unwrap();
+    nobody_sock.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let nobody = nobody_sock.local_addr().unwrap().port();
     let front = front_with_hand(data.path(), nobody).await;
     let mut page = reach(front).await;
     assert_eq!(told(&mut page).await.unwrap()["over"], "unreachable");
+    drop(nobody_sock);
     // Another computer: the certificate the settings name is not the one it shows.
     let hand = made_up_hand(KEY).await;
     let screen = SocketAddr::from(([127, 0, 0, 1], 1));

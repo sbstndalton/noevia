@@ -1,0 +1,39 @@
+/* NV-1: Quiet, honest live status line in Novie's section.
+ * Zero animations, zero moving dots, 0 px vertical layout shift via reserved slot,
+ * >=7:1 contrast in Dark & Paper light, 0 Paper-light glow, clean in forced-colors. */
+.nv-live-line-slot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: 2.75rem;
+  animation: none;
+  transition: none;
+}
+
+.nv-live-line {
+  max-width: var(--prose-max);
+  margin: 0 auto;
+  padding: 0.25rem var(--sp-5) 0;
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  text-shadow: var(--nx-text-glow);
+  animation: none;
+  transition: none;
+}
+
+:root[data-theme="light"] .nv-live-line {
+  text-shadow: none;
+}
+
+@media (forced-colors: active) {
+  .nv-live-line {
+    color: CanvasText;
+    background: transparent;
+    text-shadow: none;
+  }
+}

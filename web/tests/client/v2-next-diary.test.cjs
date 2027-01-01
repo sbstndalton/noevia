@@ -14,7 +14,11 @@ const place = (t) => t.q('[data-diary-top]')?.getAttribute('data-diary-top');
 const press = async (t, sel) => { await t.click(await t.waitFor(() => t.q(sel), { what: sel })); };
 /** What a control is called; what only changes with the hour or the state is left out. */
 const names = (t) => new Set(t.qa('button, a[href], input, textarea').filter((e) => !e.closest('[hidden]')).map((e) => (e.getAttribute('aria-label') || e.textContent || e.getAttribute('placeholder') || '').trim()).filter(Boolean));
-const day = (p, d, xid = '22222222-2222-4222-8222-222222222222') => { p.st.days[d] = [{ xid, time: '09:00', me: `Said on ${d}.`, assistant: 'Short.' }]; };
+const day = (p, d, xid = '22222222-2222-4222-8222-222222222222') => {
+  p.st.days[d] = [{ xid, time: '09:00', me: `Said on ${d}.`, assistant: 'Short.' }];
+  const prev = p.handle, m = d.slice(0, 7);
+  p.handle = (u, method, b) => (u === '/api/diary/source' && method === 'GET' ? { status: 200, json: { source: 'synthetic', months: [{ id: m, label: m }] } } : prev(u, method, b));
+};
 
 test('today’s front has nothing of it', async () => {
   await diary(play(), async (t) => {
@@ -25,6 +29,8 @@ test('today’s front has nothing of it', async () => {
 
 test('on top: the day before and after, calendar, list, search and files', async () => {
   const p = play(), y = yest(); day(p, y);
+  // Search only covers the open month. Yesterday may belong to a different one.
+  day(p, localDay(), '33333333-3333-4333-8333-333333333333');
   await next(p, async (t) => {
     assert.equal(place(t), 'talk'); assert.equal(t.q('.dt-steps'), null); assert.equal(t.qa('h1').length, 1);
     assert.ok(t.q('.thread > [data-sky-stage]:first-child:empty'), 'room for the moon, first in what scrolls, and nothing in it');
@@ -40,7 +46,7 @@ test('on top: the day before and after, calendar, list, search and files', async
 });
 
 test('files, and from there back into the day, the calendar and the search', async () => {
-  const p = play(); day(p, yest());
+  const p = play(); day(p, localDay());
   await next(p, async (t) => {
     await press(t, '[data-diary-files]'); await t.waitFor(() => place(t) === 'files'); assert.equal(t.w.location.hash, '#/diary/files');
     assert.equal(t.q('[data-diary-top] h1').textContent, 'Diary files');

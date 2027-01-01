@@ -9,6 +9,7 @@ import { useNovieHome } from '../../shell/novie-home';
 import { novieTabOf } from '../../data/novie-tab';
 import { useTasksOf } from '../../data/novie-tasks';
 import { useHerAt } from '../../data/novie-mood';
+import { Cover } from '../Cover';
 import { NextChannelsPage } from './channels';
 import { NextCodePage } from './code';
 import { NextEarlierPage } from './earlier';
@@ -77,7 +78,7 @@ function Page({ page, rest }: { page: MenuPage; rest: readonly string[] }) {
   const t = useT();
   if (page === 'code') return <NextCodePage />;
   if (page === 'made') return <NextMadePage />;
-  if (page === 'channels') return <NextChannelsPage rest={rest} />;
+  if (page === 'channels') return <Cover title={t('next.menu.channels')}><NextChannelsPage rest={rest} /></Cover>;
   if (page === 'earlier') return <NextEarlierPage />;
   const name = t(PAGE_NAME[page]);
   if (page === 'opens') return <SurfaceLayout bare runs title={name}><OpensHer /></SurfaceLayout>;

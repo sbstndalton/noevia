@@ -629,4 +629,6 @@ export const NB_NO_CHAT: Record<ChatKey, string> = {
   "chat.model.gone": "{name} er ikke tilgjengelig her lenger. Velg en annen modell.",
   "chat.model.accountsOff": "Kontoene dine kan ikke svare i chatter akkurat nå: det er slått av på denne serveren, eller den gir ikke svar om det.",
   "chat.model.accountsNoChoice": "På denne serveren kan en chat ikke velge sin egen modell, så kontoene dine kan bare svare i et prosjekt.",
+  "chat.model.saveSettingFailed": "Kunne ikke lagre modellinnstillingen.",
+  "chat.model.saveEffortFailed": "Kunne ikke lagre tenkeinnsatsen.",
 };

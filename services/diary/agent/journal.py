@@ -79,6 +79,7 @@ def ensure_schema_file(db_path) -> None:
 class Journal:
     def __init__(self, db_path: Path):
         self._lock = threading.RLock()
+        self.marks = 0  # how often this process has marked a document as changed; a mark that stands already says nothing
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         # index.db is shared with the Retriever's connection. Its writes are
@@ -161,6 +162,7 @@ class Journal:
     def mark_dirty(self, document: str) -> None:
         with self._conn:
             self._conn.execute("INSERT OR IGNORE INTO dirty_documents(document) VALUES (?)", (document,))
+        self.marks += 1
 
     @synchronized
     def dirty_documents(self) -> list:

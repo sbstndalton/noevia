@@ -37,3 +37,83 @@
 :is(.phone-page, [data-shell]):has(.top .dt-day) { --topbar-h: max(48px, 1.275rem + min(1.0625rem, 6vw) + 10.6px) }
 :root[data-density="compact"] :is(.phone-page, [data-shell]):has(.top .dt-day) { --topbar-h: max(42px, 1.275rem + min(1.0625rem, 6vw) + 4.6px) }
 .top .dt-day small { font-size: min(.8125rem, 4.6vw) }
+
+/* Next front end (html[data-front="next"]): burgundy/true-black/Paper tinted glass look, zero harsh outlines, zero glow in Paper light, >= 7:1 text contrast. */
+html[data-front="next"] .dt-hello h2 {
+  font-family: var(--nx-font-display);
+  font-weight: 600;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] :is(.dt-hello p, .dt-quiet, .dt-note, .dt-summary > div, .dt-aside > p) {
+  color: var(--nx-placeholder);
+}
+html[data-front="next"] :is(.dt-midnight, .dt-under, .dt-summary > small, .dt-fold, .dt-who, .dt-day small) {
+  color: var(--nx-group-meta);
+}
+html[data-front="next"] .dt-midnight::before,
+html[data-front="next"] .dt-midnight::after {
+  background: var(--nx-line);
+}
+html[data-front="next"] .dt-aside {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] .dt-fold {
+  min-height: var(--tap);
+  min-width: var(--tap);
+}
+html[data-front="next"] .dt-fold svg {
+  transition: transform var(--nx-dur-turn) var(--nx-ease-in);
+}
+html[data-front="next"] [data-diary-talk] [data-turn-edit] {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-talk] .msg-u {
+  border: 0;
+  border-radius: var(--nx-radius-bubble);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-talk] .msg-a {
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-diary-talk] .dt-go-on {
+  min-height: max(48px, var(--tap));
+  border: 0;
+  border-radius: var(--nx-radius-pane);
+  background: var(--nx-pane);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+/* Paper light: strictly zero glow. */
+html[data-front="next"][data-theme="light"] [data-diary-talk] :is(.dt-hello h2, .msg-a) {
+  text-shadow: none;
+}
+/* Forced colors: clear system borders. */
+@media (forced-colors: active) {
+  html[data-front="next"] :is(.dt-aside, [data-diary-talk] [data-turn-edit], [data-diary-talk] .dt-go-on) {
+    background-color: Canvas;
+    background-image: none;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  html[data-front="next"] [data-diary-talk] .msg-u {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+}
+/* Reduced motion: disable fold icon travel. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] .dt-fold svg { transition: none; }
+}
+html[data-front="next"][data-motion="reduce"] .dt-fold svg { transition: none; }

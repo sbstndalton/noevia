@@ -93,6 +93,10 @@ core division of labour and should stay that way:
 <!-- xid:UUID -->
 ```
 
+The label says who answered: `**Assistant:**` is the home model, `**Claude:**` stands
+in old days, `**Novie:**` is Novie. Code writes it, and an edit keeps it. A line of the
+person's own that begins like a label is escaped (`\*\*Novie:**`).
+
 Default layout is `daily`: `Entries/YYYY/<MonthName>/<MonthName> D, YYYY.md`.
 Legacy monthly layout is `{year}-{month02}.md`. Writes go journal →
 `apply_pending()` → `_guarded_write()` with an ETag create/modify loop (5 attempts).

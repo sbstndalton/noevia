@@ -312,6 +312,11 @@ pub fn post(env: &Env<'_>, raw_id: &str, body: &[u8], over: bool) -> Reply {
     if bytes.len() > DOCUMENT_UPLOAD_CAP {
         return Reply::error(413, "File exceeds the 25 MB limit.");
     }
+    // Enforce upload-sniff 262-byte header-magic parity on legacy /upload (without organized:true).
+    let head = bytes.get(..upload_sniff::SNIFF_BYTES).unwrap_or(&bytes);
+    if let Err(f) = uploads::validate(&raw_name, bytes.len() as u64, head) {
+        return fail_reply(f);
+    }
     legacy(env, &dir, &id, &parsed, &raw_name, &bytes)
 }
 
@@ -1906,6 +1911,31 @@ mod tests {
             Reply::error(400, "invalid JSON")
         );
         assert_eq!(post(&env, "proj-a", b"null", false), Reply::internal());
+    }
+
+    #[test]
+    fn legacy_upload_refuses_spoofed_archive_and_executable_magic() {
+        let rig = Rig::new(r#"{"id":"proj-a","name":"A","chats":[],"instructionSkills":{}}"#);
+        let plain = |name: &str, bytes: &[u8]| {
+            format!(r#"{{"name":"{name}","dataBase64":"{}"}}"#, b64(bytes))
+        };
+        let mut tar = vec![0u8; 300];
+        tar[257..262].copy_from_slice(b"ustar");
+        for sample in [
+            b"PK\x03\x04\x14\x00\x00\x00".as_slice(),
+            b"Rar!\x1a\x07\x01\x00".as_slice(),
+            b"7z\xbc\xaf\x27\x1c\x00\x04".as_slice(),
+            b"\x1f\x8b\x08\x00\x00\x00".as_slice(),
+            b"BZh91AY&SY".as_slice(),
+            b"\xfd7zXZ\x00\x00\x04".as_slice(),
+            b"\x28\xb5\x2f\xfd\x04\x58".as_slice(),
+            b"\x7fELF\x02\x01\x01\x00".as_slice(),
+            tar.as_slice(),
+        ] {
+            let (status, body) = rig.post(false, &plain("spoofed.txt", sample));
+            assert_eq!(status, 400, "expected 400 for {sample:?}, got {body:?}");
+        }
+        assert!(rig.files().is_empty());
     }
 
     include!("upload/parity_tests.rs");

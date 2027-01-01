@@ -345,7 +345,7 @@ pub struct Front {
 
 pub const DDL: &str = "CREATE TABLE IF NOT EXISTS mcp_oauth_clients(server_id TEXT PRIMARY KEY, data_enc TEXT NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS mcp_oauth_tokens(user_id TEXT NOT NULL, server_id TEXT NOT NULL, data_enc TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, server_id));
-    CREATE TABLE IF NOT EXISTS directory_mcp_servers(id TEXT PRIMARY KEY, registry_name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, url TEXT NOT NULL, added_by TEXT, added_at INTEGER NOT NULL, headers_enc TEXT, oauth INTEGER NOT NULL DEFAULT 0, personal INTEGER NOT NULL DEFAULT 0, declared_json TEXT NOT NULL DEFAULT '[]');
+    CREATE TABLE IF NOT EXISTS directory_mcp_servers(id TEXT PRIMARY KEY, registry_name TEXT NOT NULL UNIQUE, title TEXT NOT NULL, url TEXT NOT NULL, added_by TEXT, added_at INTEGER NOT NULL, headers_enc TEXT, oauth INTEGER NOT NULL DEFAULT 0, personal INTEGER NOT NULL DEFAULT 0, declared_json TEXT NOT NULL DEFAULT '[]', file_access TEXT NOT NULL DEFAULT 'sees_files');
     CREATE TABLE IF NOT EXISTS directory_mcp_user_keys(user_id TEXT NOT NULL, server_id TEXT NOT NULL, headers_enc TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, server_id));
     CREATE TABLE IF NOT EXISTS tool_policies(user_id TEXT NOT NULL, tool TEXT NOT NULL, mode TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(user_id, tool));";
 
@@ -856,6 +856,7 @@ pub fn write_snapshot(front: &Front, dir: &std::path::Path, body: serde_json::Va
                 title: None,
                 added_by: None,
                 token_env: None,
+                file_access: None,
             },
             error: s["error"].as_str().map(str::to_owned),
             discovered_at: 1,
@@ -876,6 +877,7 @@ pub fn write_snapshot(front: &Front, dir: &std::path::Path, body: serde_json::Va
                         title: None,
                         added_by: None,
                         token_env: None,
+                        file_access: None,
                     },
                     error: None,
                     discovered_at: 1,
@@ -893,6 +895,7 @@ pub fn write_snapshot(front: &Front, dir: &std::path::Path, body: serde_json::Va
                     title: None,
                     added_by: None,
                     token_env: None,
+                    file_access: None,
                 },
                 error: None,
                 discovered_at: 1,

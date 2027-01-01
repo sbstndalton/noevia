@@ -99,6 +99,12 @@
   "surfaces/NovieThings.tsx": {
    "place": "Menu > Her place"
   },
+  "surfaces/NovieNotes.tsx": {
+   "place": "Menu > Her notes"
+  },
+  "surfaces/NovieNotesMap.tsx": {
+   "place": "Menu > Her notes"
+  },
   "shell/WorkspaceBar.tsx": {
    "place": "Menu > Her place"
   },
@@ -282,6 +288,15 @@
   "components/ModelPicker.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },
+  "components/ScreenModelSelector.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/model-selector/ProviderModelPicker.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/model-selector/TraitsPicker.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
   "components/ModelSources.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },
@@ -438,6 +453,9 @@
   "shell/MorePanes.tsx": {
    "place": "Menu > Settings > Chat and assistant"
   },
+  "shell/PhoneNoticeSection.tsx": {
+   "place": "Menu > Settings > Chat and assistant"
+  },
   "shell/AppearancePage.tsx": {
    "place": "Menu > Settings > Appearance"
   },
@@ -570,7 +588,16 @@
   "surfaces/OurTasks.tsx": {
    "place": "Tasks"
   },
+  "next/tasks/TaskList.tsx": {
+   "place": "Tasks and Main thread > Channel filter, groups, task and answer"
+  },
+  "next/tasks/RunPage.tsx": {
+   "place": "Tasks > Run > Steps, answer, Watch in Code, result and reply"
+  },
   "next/tasks/NextTasks.tsx": {
+   "place": "Tasks"
+  },
+  "next/tasks/T3TasksHost.tsx": {
    "place": "Tasks"
   },
   "next/tasks/Schedules.tsx": {
@@ -611,6 +638,18 @@
   },
   "next/menu/code/index.tsx": {
    "place": "Code"
+  },
+  "next/menu/code/T3CodeHost.tsx": {
+   "place": "Code"
+  },
+  "next/rooms/T3ChatHost.tsx": {
+   "place": "Everyday bar > Chat"
+  },
+  "next/rooms/ChatSky.tsx": {
+   "place": "Everyday bar > Chat"
+  },
+  "shell/T3SettingsHost.tsx": {
+   "place": "Settings"
   },
   "next/code/lights-ui.tsx": {
    "place": "Menu > Search"
@@ -1876,6 +1915,42 @@
   "next/side/NextSideBar.tsx#NextSideBar#data-next-place": {
    "place": "Side bar (computer)",
    "name": "Switch place (Diary, Chat, Novie, Tasks, Code)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-side-logo": {
+   "place": "Side bar (computer)",
+   "name": "Noevia logo link back to Novie"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#agents.tree.expand": {
+   "place": "Side bar (computer)",
+   "name": "Collapse or expand sidebar icon rail"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-side-fold": {
+   "place": "Side bar (computer)",
+   "name": "Collapse or expand sidebar icon rail"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#shell.nav.main": {
+   "place": "Side bar (computer)",
+   "name": "Open current mode chooser"
+  },
+  "next/side/SidePlaces.tsx#NovieSideBody#next.bar.thread": {
+   "place": "Side bar > Novie",
+   "name": "Main thread"
+  },
+  "next/side/SidePlaces.tsx#NovieSideBody#next.bar.tasks": {
+   "place": "Side bar > Novie",
+   "name": "Tasks"
+  },
+  "next/side/SidePlaces.tsx#TasksSideBody#next.bar.thread": {
+   "place": "Side bar > Novie > Tasks",
+   "name": "Back to main thread"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-side-resizer": {
+   "place": "Side bar (computer)",
+   "name": "Resize sidebar width (216–360 px)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#shell.mode.novie": {
+   "place": "Side bar (computer)",
+   "name": "Switch to Novie mode"
   },
   "next/side/NextSideBar.tsx#NextSideBar#next.side.searchAll": {
    "place": "Side bar > Foot",

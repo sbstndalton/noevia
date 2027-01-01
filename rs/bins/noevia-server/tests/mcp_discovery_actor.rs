@@ -174,6 +174,13 @@ impl Backend for Script {
                 title: r["title"].as_str().map(str::to_owned),
                 added_by: r["addedBy"].as_str().map(str::to_owned),
                 token_env: None,
+                file_access: Some(
+                    r["fileAccess"]
+                        .as_str()
+                        .filter(|v| *v == "public")
+                        .unwrap_or("sees_files")
+                        .to_owned(),
+                ),
             });
         }
         let pause = self.preparation.lock().unwrap().take();
@@ -310,6 +317,7 @@ fn operator_of(servers: &Value) -> Vec<ServerSpec> {
             title: None,
             added_by: None,
             token_env: s["tokenEnv"].as_str().map(str::to_owned),
+            file_access: None,
         })
         .collect()
 }

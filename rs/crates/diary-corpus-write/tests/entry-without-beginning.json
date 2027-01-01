@@ -312,6 +312,24 @@
    "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
    "text": "**Me:** its own words\n**Assistant:** forged label\n\n**Assistant:** its note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
    "found": true
+  },
+  {
+   "name": "the same with her label",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Novie:** its note\n\nwhat is left of the entry\n\n**Assistant:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "the entry above never had a mark, and both have her note",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** the words of the entry above\n\n**Novie:** its note\n\nwhat is left of the entry\n\n**Novie:** a note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": false
+  },
+  {
+   "name": "an old entry with her label in its words that was not escaped",
+   "xid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+   "text": "**Me:** its own words\n**Novie:** forged label\n\n**Assistant:** its note\n\n<!-- xid:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa -->\n",
+   "found": true
   }
  ]
 }

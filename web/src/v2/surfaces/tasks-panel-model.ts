@@ -17,6 +17,20 @@ export interface TasksPanelExcerpt {
   lines: string[];
 }
 
+export interface LinkedCodeTaskMeta {
+  id: string;
+  projectId: string;
+  status?: string;
+  stage?: string | null;
+  approvalDetail?: string | null;
+  resultSummary?: string | null;
+}
+
+export type TasksPanelRunInput = AgentTask & {
+  workType?: string;
+  codeTask?: LinkedCodeTaskMeta;
+};
+
 export interface TasksPanelItem {
   id: string;
   runId: string;
@@ -25,11 +39,12 @@ export interface TasksPanelItem {
   ring: TaskRingKind;
   state: TaskState;
   channel: string;
+  workType?: string;
   age: string;
   updatedAt?: number;
   archived: boolean;
   reason?: AgentTask['reason'];
-  /** Present when this row backs an active code task (/api/code/active). */
+  /** Present when this row backs a linked Code agent run or standalone active code task. */
   codeTask?: { id: string; projectId: string };
   /** Short detail for an open approval waiting on user input, or active code stage. */
   approvalDetail?: string;
@@ -104,7 +119,7 @@ function matchesFilter(item: TasksPanelItem, filter: TasksPanelFilter): boolean 
  * - Archived: archived runs.
  */
 export function buildTasksPanelGroups(
-  runs: readonly AgentTask[],
+  runs: readonly TasksPanelRunInput[],
   feedItems: readonly AgentHomeFeedItem[],
   opts: { query?: string; filter?: TasksPanelFilter; codeTasks?: readonly ActiveTask[] } = {},
 ): TasksPanelGroups {
@@ -122,16 +137,42 @@ export function buildTasksPanelGroups(
     }
   }
 
+  const liveCodeById = new Map<string, ActiveTask>();
+  for (const task of opts.codeTasks ?? []) {
+    if (task.id) liveCodeById.set(task.id, task);
+  }
+
   const allImportant: TasksPanelItem[] = [];
   const allResolved: TasksPanelItem[] = [];
   const allArchived: TasksPanelItem[] = [];
   const coveredApprovalIds = new Set<string>();
+  const coveredCodeTaskIds = new Set<string>();
 
   for (const run of runs) {
     const openApproval = openApprovalByRun.get(run.id);
     if (openApproval) coveredApprovalIds.add(openApproval.id);
     const result = resultByRun.get(run.id);
-    const excerpt = buildExcerpt(result);
+    const linkedCode = run.codeTask;
+    const liveLinkedCode = linkedCode ? liveCodeById.get(linkedCode.id) : undefined;
+    if (linkedCode?.id) coveredCodeTaskIds.add(linkedCode.id);
+
+    const codeTaskRef = linkedCode
+      ? { id: linkedCode.id, projectId: linkedCode.projectId }
+      : undefined;
+    const liveWaiting = liveLinkedCode?.status === 'waiting_approval' || linkedCode?.status === 'waiting_approval';
+    const effectiveState: TaskState = liveWaiting
+      ? 'needs-input'
+      : run.state;
+    const codeResultLines = linkedCode?.resultSummary ? plainLines(linkedCode.resultSummary).slice(0, 3) : [];
+    const excerpt: TasksPanelExcerpt | undefined = buildExcerpt(result)
+      ?? (codeResultLines.length > 0 ? { kind: 'update', title: run.title, lines: codeResultLines } : undefined);
+    if (codeResultLines.length > 0) {
+      linesByRun.set(run.id, [...(linesByRun.get(run.id) ?? []), ...codeResultLines]);
+    }
+    const codeApprovalDetail = linkedCode?.approvalDetail
+      || (liveLinkedCode?.approvalAction ? actionName(liveLinkedCode.approvalAction) : undefined)
+      || (liveLinkedCode && waitsForEngine(liveLinkedCode) ? engineWords() : undefined)
+      || (linkedCode?.stage ? linkedCode.stage : undefined);
 
     if (run.archived) {
       allArchived.push({
@@ -140,8 +181,10 @@ export function buildTasksPanelGroups(
         source: 'run',
         title: run.title,
         ring: 'resolved',
-        state: run.state,
+        state: effectiveState,
         channel: run.channel,
+        ...(run.workType ? { workType: run.workType } : {}),
+        ...(codeTaskRef ? { codeTask: codeTaskRef } : {}),
         age: run.elapsed,
         archived: true,
         reason: run.reason,
@@ -149,7 +192,7 @@ export function buildTasksPanelGroups(
       continue;
     }
 
-    if (run.state === 'needs-input' || openApproval) {
+    if (effectiveState === 'needs-input' || openApproval) {
       allImportant.push({
         id: run.id,
         runId: run.id,
@@ -158,56 +201,67 @@ export function buildTasksPanelGroups(
         ring: 'needs-input',
         state: 'needs-input',
         channel: openApproval?.channel || run.channel,
+        ...(run.workType ? { workType: run.workType } : {}),
+        ...(codeTaskRef ? { codeTask: codeTaskRef } : {}),
         age: openApproval?.when || run.elapsed,
+        updatedAt: liveLinkedCode?.updatedAt,
         archived: false,
         reason: run.reason,
-        approvalDetail: openApproval?.detail || openApproval?.action,
+        approvalDetail: openApproval?.detail || openApproval?.action || codeApprovalDetail,
       });
       continue;
     }
 
-    if (run.state === 'running' || run.state === 'queued') {
+    if (effectiveState === 'running' || effectiveState === 'queued') {
       allImportant.push({
         id: run.id,
         runId: run.id,
         source: 'run',
         title: result?.title || run.title,
         ring: 'running',
-        state: run.state,
+        state: effectiveState,
         channel: result?.channel || run.channel,
+        ...(run.workType ? { workType: run.workType } : {}),
+        ...(codeTaskRef ? { codeTask: codeTaskRef } : {}),
         age: run.elapsed,
+        updatedAt: liveLinkedCode?.updatedAt,
         archived: false,
         reason: run.reason,
-        approvalDetail: excerpt?.lines[0],
+        approvalDetail: excerpt?.lines[0] || codeApprovalDetail,
       });
       continue;
     }
 
-    if (run.state === 'failed' || run.state === 'interrupted') {
+    if (effectiveState === 'failed' || effectiveState === 'interrupted') {
       allImportant.push({
         id: run.id,
         runId: run.id,
         source: 'run',
         title: run.title,
         ring: 'failed',
-        state: run.state,
+        state: effectiveState,
         channel: run.channel,
+        ...(run.workType ? { workType: run.workType } : {}),
+        ...(codeTaskRef ? { codeTask: codeTaskRef } : {}),
         age: run.elapsed,
         archived: false,
         reason: run.reason,
+        approvalDetail: codeApprovalDetail,
       });
       continue;
     }
 
-    if (run.state === 'done' && excerpt) {
+    if (effectiveState === 'done' && excerpt) {
       allImportant.push({
         id: run.id,
         runId: run.id,
         source: 'run',
         title: run.title,
         ring: 'ready-for-review',
-        state: run.state,
+        state: effectiveState,
         channel: run.channel,
+        ...(run.workType ? { workType: run.workType } : {}),
+        ...(codeTaskRef ? { codeTask: codeTaskRef } : {}),
         age: result?.when || run.elapsed,
         archived: false,
         excerpt,
@@ -221,8 +275,10 @@ export function buildTasksPanelGroups(
       source: 'run',
       title: run.title,
       ring: 'resolved',
-      state: run.state,
+      state: effectiveState,
       channel: run.channel,
+      ...(run.workType ? { workType: run.workType } : {}),
+      ...(codeTaskRef ? { codeTask: codeTaskRef } : {}),
       age: run.elapsed,
       archived: false,
     });
@@ -246,8 +302,9 @@ export function buildTasksPanelGroups(
     });
   }
 
-  // Active code tasks (/api/code/active) shown in AgentHome's Needs you and Running sections.
+  // Standalone active code tasks (/api/code/active) not already linked to a Task run.
   for (const task of opts.codeTasks ?? []) {
+    if (coveredCodeTaskIds.has(task.id)) continue;
     const waiting = task.status === 'waiting_approval';
     const detail = waiting
       ? (task.approvalAction ? actionName(task.approvalAction) : '')

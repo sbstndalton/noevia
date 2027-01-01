@@ -3542,7 +3542,7 @@ html[data-front="next"][data-transparency="tinted"]:root:root:root:root :is(.top
   --success: inherit;
 }
 /* State light: worked out on the layer itself (written on the root it would keep the root's yellow, and "ready" would look like "needs you"), and under the words, never over them. */
-html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box, .nx-wash, .nx-alive-wash) { isolation: isolate; }
+html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box, .nx-wash) { isolation: isolate; }
 html[data-front="next"] :is(.nx-card-needs, .nx-card-ready, .nx-box)::before,
 html[data-front="next"] .nx-wash::after {
   --nx-state-colour: var(--warning);
@@ -3550,6 +3550,7 @@ html[data-front="next"] .nx-wash::after {
   z-index: -1;
 }
 /* Alive wash pool (next/alive/alive.css): paint behind text; z-index lives in tokens.css to obey lint-v2.cjs. */
+html[data-front="next"] .nx-alive-wash { isolation: isolate; }
 html[data-front="next"] .nx-alive-wash::after { z-index: -1; }
 /* Written out: a ::before inside :is() is no selector, and the whole rule would be dropped. */
 html[data-front="next"] .nx-card-ready::before, html[data-front="next"] .nx-wash-ready::after { --nx-state-colour: var(--success); }
@@ -3672,7 +3673,7 @@ html[data-front="next"] .nx-tray { position: fixed; z-index: var(--z-overlay); i
     z-index: calc(var(--z-overlay) + 1);
   }
   html[data-front="next"] [data-slot="dialog-content"][data-settings-modal] {
-    inset: 0 0 0 246px !important;
+    inset: 0 0 0 calc(var(--nx-side-active-w, 252px) + 10px) !important;
     --tw-translate-x: 0px !important;
     --tw-translate-y: 0px !important;
     translate: 0 0 !important;
@@ -3794,4 +3795,13 @@ html[data-front="next"][data-transparency="tinted"]:root:root {
 }
 html[data-front="next"][data-transparency="tinted"][data-theme="light"]:root:root {
   --tint-blur-top: 13px;
+}
+
+html[data-front="next"] {
+  --nx-rail-blur: blur(2px);
+  --nx-motion-bar: 380ms;
+  --nx-motion-fade: 180ms;
+  --nx-motion-press: 70ms;
+  --nx-motion-reveal: 420ms;
+  --nx-motion-stagger: 35ms;
 }

@@ -14,6 +14,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -27,6 +28,8 @@ pub const SILENCE: Duration = Duration::from_secs(45);
 pub const SHORT: Duration = Duration::from_secs(30);
 /// The longest line: 512 KiB of her text with every byte escaped.
 const LONGEST_LINE: usize = 4 * 1024 * 1024;
+/// Headroom above 4 MiB solely for `do: "notes"` (JSON envelope + metadata around a 4 MiB `notes` payload).
+const LONGEST_NOTES_LINE: usize = LONGEST_LINE + 64 * 1024;
 /// The most one short answer may hold (a page of history ends at 4 MiB of text by itself).
 const LONGEST_ANSWER: usize = 32 * 1024 * 1024;
 /// How much of a file goes in one line.
@@ -101,6 +104,12 @@ impl Time {
         chrono::DateTime::parse_from_rfc3339(&self.0)
             .map(|t| t.timestamp() - now_ms.div_euclid(1000))
             .unwrap_or(0)
+    }
+
+    pub fn timestamp_ms(&self) -> Option<i64> {
+        chrono::DateTime::parse_from_rfc3339(&self.0)
+            .ok()
+            .map(|t| t.timestamp_millis())
     }
 }
 
@@ -339,6 +348,192 @@ where
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
+/// A short line of foreign words: at most `MOST` characters, none invisible, no newlines.
+pub const MAX_NOTES: usize = 2000;
+pub const MAX_NOTE_LINKS: usize = 100;
+pub const MAX_NOTE_NAMES: usize = 100;
+pub const MAX_NOTE_NAME_CHARS: usize = 120;
+pub const MAX_NOTE_TEXT_BYTES: usize = 64 * 1024;
+pub const MAX_LAID: usize = 5;
+
+/// Parsed entries from a `notes` response; damaged entries are dropped and counted rather than emptying the list.
+#[derive(Default)]
+pub struct NotesBatch {
+    pub items: Vec<NoteSummary>,
+    pub dropped: u64,
+}
+
+/// Deserializes the `notes` array, leaving out damaged entries and counting them in `dropped`.
+fn note_summaries<'de, D>(d: D) -> Result<NotesBatch, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Value::Array(raw) = Value::deserialize(d)? else {
+        return Err(serde::de::Error::custom("notes must be an array"));
+    };
+    let mut items = Vec::with_capacity(raw.len().min(MAX_NOTES));
+    let mut dropped = 0u64;
+    for entry in raw {
+        if items.len() >= MAX_NOTES {
+            dropped = dropped.saturating_add(1);
+            continue;
+        }
+        match serde_json::from_value::<NoteSummary>(entry) {
+            Ok(summary) => items.push(summary),
+            Err(_) => dropped = dropped.saturating_add(1),
+        }
+    }
+    Ok(NotesBatch { items, dropped })
+}
+
+/// Deserializes the closed `names` map on `note`: exact link text (1..=120 chars, no control/invisible) to valid `Id`, capped at 100.
+fn note_names<'de, D>(d: D) -> Result<BTreeMap<String, Id>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Ok(Value::Object(raw)) = Value::deserialize(d) else {
+        return Ok(BTreeMap::new());
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in raw {
+        if out.len() >= MAX_NOTE_NAMES {
+            break;
+        }
+        let len = k.chars().count();
+        if len == 0
+            || len > MAX_NOTE_NAME_CHARS
+            || k.chars().any(|c| c.is_control() || is_invisible(c))
+        {
+            continue;
+        }
+        if let Ok(id) = serde_json::from_value::<Id>(v) {
+            out.insert(k, id);
+        }
+    }
+    Ok(out)
+}
+
+/// Deduplicates `ids` while preserving order and enforcing `max`.
+pub fn clean_ids(ids: Vec<Id>, max: usize) -> Vec<Id> {
+    let mut out = Vec::with_capacity(ids.len().min(max));
+    for id in ids {
+        if out.len() >= max {
+            break;
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+/// Truncates `s` to at most `max_bytes` on a UTF-8 character boundary.
+pub fn truncate_utf8(mut s: String, max_bytes: usize) -> (String, bool) {
+    if s.len() <= max_bytes {
+        return (s, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    (s, true)
+}
+
+/// Deserializes a closed note kind; any unknown or malformed value becomes `None` (`null`).
+fn note_kind<'de, D>(d: D) -> Result<Option<NoteKind>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+/// Deserializes a list of ids, keeping only valid ones, deduplicated and capped at `MAX_NOTE_LINKS`.
+fn note_links<'de, D>(d: D) -> Result<Vec<Id>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Value::Array(items) = Value::deserialize(d)? else {
+        return Ok(Vec::new());
+    };
+    let parsed = items
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Id>(v).ok())
+        .collect();
+    Ok(clean_ids(parsed, MAX_NOTE_LINKS))
+}
+
+/// Deserializes `laid` ids: 1..=5 valid unique ids.
+fn laid_ids<'de, D>(d: D) -> Result<Vec<Id>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let items: Vec<Id> = Vec::deserialize(d)?;
+    let cleaned = clean_ids(items, MAX_LAID);
+    if cleaned.is_empty() {
+        return Err(serde::de::Error::custom("empty laid"));
+    }
+    Ok(cleaned)
+}
+
+/// Closed list of shared notebook note kinds. Unknown kinds become `null`.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteKind {
+    Project,
+    Person,
+    Decision,
+    Preference,
+    System,
+    Concept,
+    Source,
+    Question,
+    Idea,
+    Thing,
+    Lesson,
+}
+
+/// Why a notebook list is empty instead of showing notes.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteReason {
+    NoNotebook,
+    Unreadable,
+}
+
+/// One entry in the shared notebook list. Does not implement `Debug` so note titles/lines never hit logs.
+#[derive(Serialize, Deserialize)]
+pub struct NoteSummary {
+    pub id: Id,
+    pub title: Words<120>,
+    #[serde(default, deserialize_with = "note_kind")]
+    pub kind: Option<NoteKind>,
+    #[serde(default, deserialize_with = "if_good")]
+    pub line: Option<Words<160>>,
+    pub changed: Time,
+    #[serde(default, deserialize_with = "note_links")]
+    pub links: Vec<Id>,
+    #[serde(default, deserialize_with = "if_good")]
+    pub replaced_by: Option<Id>,
+}
+
+impl NoteSummary {
+    /// Normalises optional text and caps/deduplicates links before emitting to the page.
+    pub fn clean(mut self) -> Self {
+        self.line = self.line.filter(|w| !w.0.trim().is_empty());
+        self.links = clean_ids(self.links, MAX_NOTE_LINKS);
+        self
+    }
+}
+
+/// Shared notes laid beside his newest message in `status`. Does not implement `Debug`.
+#[derive(Serialize, Deserialize)]
+pub struct LaidStatus {
+    #[serde(deserialize_with = "laid_ids")]
+    pub ids: Vec<Id>,
+    pub at: Time,
+}
+
 /// Only a strict integer JSON number in `0..=100`; floats, strings, booleans, negatives, and larger values are absent.
 fn if_memory_percent<'de, D>(d: D) -> Result<Option<u8>, D::Error>
 where
@@ -362,7 +557,6 @@ impl ScreenCard {
         self.shown
     }
 }
-
 /// The newest message she began herself, so one that answers nothing he wrote. Its words are in the history only.
 #[derive(Serialize, Deserialize)]
 pub struct Began {
@@ -431,6 +625,13 @@ pub struct HasPassword {
         skip_serializing_if = "Option::is_none"
     )]
     seen_names: Option<bool>,
+    /// How often the password has opened her, ever. Missing when the door can't tell: that is not 0.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    opened: Option<u64>,
 }
 
 /// One open session of hers, as the door says it. `name` and `from` are foreign words.
@@ -445,6 +646,42 @@ pub struct Session {
     name: Option<Words<60>>,
     from: Option<Words<60>>,
     /// A device that has never opened her before, and he hasn't said that he knows it.
+    new: bool,
+}
+
+/// How an opening with the password ended.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Locked,
+    Closed,
+    ClosedByPassword,
+    Time,
+    NotMe,
+    Password,
+    /// Also every way this version does not know.
+    #[serde(other)]
+    Over,
+}
+
+/// What he has said about it.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaidOfIt {
+    Me,
+    NotMe,
+}
+
+/// One opening with the password, kept past its end. `name` and `from` are foreign words.
+#[derive(Serialize, Deserialize)]
+pub struct Opening {
+    session: Id,
+    opened: Time,
+    ended: Option<Time>,
+    how: Option<How>,
+    said: Option<SaidOfIt>,
+    name: Option<Words<60>>,
+    from: Option<Words<60>>,
     new: bool,
 }
 
@@ -905,8 +1142,14 @@ pub enum Event {
         set: bool,
     },
     /// Everything that is open, the newest first.
+    /// The openings are not there with an older door. One that can't be read makes the whole answer unreadable: it could be
+    /// the one he has to see.
     Sessions {
         list: Vec<Session>,
+        #[serde(default)]
+        openings: Option<Vec<Opening>>,
+        #[serde(default)]
+        openings_dropped: Option<u32>,
     },
     Locked,
     Accepted {
@@ -1040,6 +1283,9 @@ pub enum Event {
         /// She began it herself. No other message has the field.
         #[serde(default, deserialize_with = "if_good")]
         began: Option<bool>,
+        /// Shared notes laid beside his message. Only for `who: him`.
+        #[serde(default, deserialize_with = "if_good")]
+        laid: Option<Vec<Id>>,
         /// The number he sent it with.
         #[serde(default, deserialize_with = "if_good")]
         message_id: Option<Id>,
@@ -1081,6 +1327,26 @@ pub enum Event {
     },
     Page {
         older: Option<Id>,
+    },
+    Notes {
+        #[serde(default, deserialize_with = "if_good")]
+        mark: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        same: Option<bool>,
+        #[serde(default, deserialize_with = "note_summaries")]
+        notes: NotesBatch,
+        #[serde(default)]
+        left_out: u64,
+        #[serde(default)]
+        reason: Option<NoteReason>,
+    },
+    Note {
+        note: Id,
+        title: Words<120>,
+        text: String,
+        cut: bool,
+        #[serde(default, deserialize_with = "note_names")]
+        names: BTreeMap<String, Id>,
     },
     /// His talks on this page, the newest first; `now` is the open one.
     Chats {
@@ -1155,6 +1421,9 @@ pub enum Event {
         /// `choose`). Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         chat_check: Option<bool>,
+        /// Shared notes laid beside his newest message. Missing: older door or unknown; null: none.
+        #[serde(default, deserialize_with = "if_said")]
+        laid: Option<Option<Box<LaidStatus>>>,
         /// Revisions of active things in this chat. Not there with an older door.
         #[serde(default, deserialize_with = "if_good")]
         things: Option<ThingRevs>,
@@ -1227,6 +1496,21 @@ pub enum Event {
     },
     KeyNoted {
         ask: Id,
+    },
+    /// Notice signal: she began a message herself (`{"do":"news"}`). Never sent to a browser directly.
+    News {
+        #[serde(default, deserialize_with = "if_good")]
+        mark: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        at: Option<Time>,
+        /// Bare numbers that only rise, each left out while it is 0: how often a new device has opened her with the password (FORMAT 18),
+        /// how often the password was changed or removed, and how often too many wrong ones have shut it. No door says the last two yet.
+        #[serde(default, deserialize_with = "if_good")]
+        signins: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        changed: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        shut: Option<u32>,
     },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
     Seen {
@@ -1339,6 +1623,8 @@ impl Event {
             | Event::File { .. }
             | Event::Piece { .. }
             | Event::Page { .. }
+            | Event::Notes { .. }
+            | Event::Note { .. }
             | Event::Chats { .. }
             | Event::Chat { .. }
             | Event::Choices { .. }
@@ -1348,6 +1634,7 @@ impl Event {
             | Event::Entry { .. }
             | Event::MadeAll { .. }
             | Event::State { .. }
+            | Event::News { .. }
             | Event::Seen { .. }
             | Event::KeyAsked { .. }
             | Event::KeyState { .. }
@@ -1436,6 +1723,7 @@ impl Refusal {
 pub struct Ask {
     pub id: String,
     line: Zeroizing<Vec<u8>>,
+    max_line: usize,
 }
 
 impl Ask {
@@ -1453,20 +1741,29 @@ impl Ask {
         }
         let mut line = Zeroizing::new(Value::Object(body).to_string().into_bytes());
         line.push(b'\n');
-        Ask { id, line }
+        let max_line = if what == "notes" {
+            LONGEST_NOTES_LINE
+        } else {
+            LONGEST_LINE
+        };
+        Ask { id, line, max_line }
     }
 
     /// The same with his password in it. It is written into the line here and stands in no [`Value`] on the way; the
     /// line has its room from the start, so it never moves and leaves nothing behind.
     pub fn with_password(what: &'static str, fields: Value, password: &str) -> Option<Self> {
-        let Ask { id, line } = Ask::new(what, fields);
+        let Ask { id, line, max_line } = Ask::new(what, fields);
         let start = line.strip_suffix(b"}\n")?;
         let mut whole = Zeroizing::new(Vec::with_capacity(line.len() + 32 + password.len() * 6));
         whole.extend_from_slice(start);
         whole.extend_from_slice(b",\"password\":");
         serde_json::to_writer(&mut *whole, password).ok()?;
         whole.extend_from_slice(b"}\n");
-        Some(Ask { id, line: whole })
+        Some(Ask {
+            id,
+            line: whole,
+            max_line,
+        })
     }
 
     #[cfg(test)]
@@ -1607,10 +1904,10 @@ pub async fn open_to_say_more(
     let (Some(mut say), Some(hear)) = (ssh.stdin.take(), ssh.stdout.take()) else {
         return Err(Refusal::Lost);
     };
-    let Ask { id, line } = ask;
+    let Ask { id, line, max_line } = ask;
     // An `ssh` that is already gone shows as an answer that never begins.
     let _ = timeout(SHORT, say.write_all(&line)).await;
-    let lines = Lines::new(BufReader::new(hear), id);
+    let lines = Lines::with_limit(BufReader::new(hear), id, max_line);
     Ok((Answer { _ssh: ssh, lines }, say))
 }
 
@@ -1680,6 +1977,77 @@ pub async fn once_within(
     timeout(wait, all).await.unwrap_or(Err(Refusal::Lost))
 }
 
+/// Answer to `{"do":"news"}`: the current mark and time when she began a message herself.
+#[derive(Clone)]
+pub struct News {
+    pub mark: Option<Id>,
+    pub at: Option<Time>,
+    /// In the order of `notices::ALARMS`. `None`: the door doesn't say, which is not 0.
+    pub counts: [Option<u32>; 3],
+}
+
+impl News {
+    pub fn of(event: Event) -> Option<News> {
+        let Event::News {
+            mark,
+            at,
+            signins,
+            changed,
+            shut,
+        } = event
+        else {
+            return None;
+        };
+        Some(News {
+            mark,
+            at,
+            counts: [signins, changed, shut],
+        })
+    }
+}
+
+/// Ask her door for `news`. Without `after`, the door answers at once with the present state; with
+/// `after`, it may hold the line open up to 50 s before returning the same or a newer mark.
+/// A door that does not know `news` yet yields a [`Refusal`] and is harmless.
+pub async fn news(
+    settings: &Settings,
+    after: Option<&Id>,
+    wait: Duration,
+) -> Result<News, Refusal> {
+    let fields = match after {
+        Some(m) => json!({"after": m}),
+        None => json!({}),
+    };
+    let all = async {
+        let mut answer = open(settings, Ask::new("news", fields)).await?;
+        let mut got: Option<News> = None;
+        loop {
+            match answer.next(wait).await? {
+                event @ Event::News { .. } if got.is_none() => got = News::of(event),
+                Event::End => return got.ok_or(Refusal::Odd),
+                Event::Error {
+                    code,
+                    retry_after,
+                    run,
+                    left,
+                    why,
+                } => {
+                    return Err(Refusal::Door {
+                        code: code.because(why),
+                        retry_after,
+                        run,
+                        left,
+                    });
+                }
+                _ => return Err(Refusal::Odd),
+            }
+        }
+    };
+    timeout(wait.saturating_add(SHORT), all)
+        .await
+        .unwrap_or(Err(Refusal::Lost))
+}
+
 #[derive(Deserialize)]
 struct Head {
     v: u64,
@@ -1719,17 +2087,23 @@ pub struct Lines<R> {
     n: u64,
     over: bool,
     read: usize,
+    max_line: usize,
     line: Vec<u8>,
 }
 
 impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
     pub fn new(from: R, id: String) -> Self {
+        Lines::with_limit(from, id, LONGEST_LINE)
+    }
+
+    pub fn with_limit(from: R, id: String, max_line: usize) -> Self {
         Lines {
             from,
             id,
             n: 0,
             over: false,
             read: 0,
+            max_line,
             line: Vec::new(),
         }
     }
@@ -1782,7 +2156,12 @@ impl<R: tokio::io::AsyncBufRead + Unpin> Lines<R> {
                 .extend_from_slice(piece.get(..taken).unwrap_or_default());
             self.from.consume(taken);
             self.read += taken;
-            if self.line.len() > LONGEST_LINE {
+            let content_len = if end.is_some() {
+                self.line.len().saturating_sub(1)
+            } else {
+                self.line.len()
+            };
+            if content_len > self.max_line {
                 return Err(Refusal::Odd);
             }
             if end.is_some() {

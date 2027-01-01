@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { readFrontmatter } from './diary-markdown';
 import { useT } from './i18n';
@@ -48,10 +48,10 @@ function CodeBlock({ code, lang, tools }: { code: string; lang: string; tools?: 
  *  the reason it exists. So a remote source instead opens as a real link, in a new tab, only on
  *  request; anything this renderer has no sanitiser for falls back to plain text, exactly like the
  *  link branch above it. */
-function MarkdownImage({ alt, src }: { alt: string; src: string }) {
+function MarkdownImage({ alt, src, inlineImages = true }: { alt: string; src: string; inlineImages?: boolean }) {
   const t = useT();
   const kind = classifyImageSrc(src);
-  if (kind === 'unsafe') return <span>{alt || src} ({src})</span>;
+  if (kind === 'unsafe' || (kind === 'inline' && !inlineImages)) return <span>{alt || src} ({src})</span>;
   if (kind === 'inline') return <img className="md-image" src={src} alt={alt} loading="lazy" />;
   const host = imageHost(src);
   const label = alt || t('diary.markdown.image.alt');
@@ -210,116 +210,53 @@ function ScrollTable({ children }: { children: ReactNode }) {
     aria-label={more ? t('diary.markdown.tableScroll') : undefined} data-more={more || undefined}>{children}</div></div>;
 }
 
-export function MarkdownPreview({ text, internalLink, wikiLink, properties = false, autolink = false, codeTools }: {
-  text: string;
-  /** What a surface offers for a whole block of code, beside Copy (Novie's page: a walled preview). The code itself stays plain text here. */
-  codeTools?: (code: string, lang: string) => ReactNode;
-  /** #1474: chat replies link a bare http(s) URL; the Diary renders its text exactly as before. */
-  autolink?: boolean;
-  internalLink?: (href: string) => (() => void) | undefined;
-  /** Obsidian-style `[[links]]`. Parsed only where a surface knows how to open one, so text
-   *  that merely contains double brackets keeps rendering exactly as it did. */
-  wikiLink?: (link: { target: string; heading: string | null; alias: string | null }) => (() => void) | undefined;
-  /** Show a leading YAML block as properties instead of as body text. Off by default: a chat
-   *  message that opens with three dashes is not a note with properties. */
-  properties?: boolean;
-}) {
-  const t = useT();
-  // React escapes all source text. Raw HTML is deliberately never interpreted.
-  // Order matters in this alternation: ** before *, so bold is not consumed by
-  // the italic branch. The link branch allows one level of nested parentheses
-  // so that URLs like .../Foo_(bar) survive — [^)\s]+ stopped at the first
-  // ")" and truncated the href mid-URL.
-  // The inline tokens, as one capture group so split() keeps each match. A bare URL is one more
-  // alternative, added only where autolinking is on (chat replies).
-  const INLINE_TOKENS = wikiLink
-    ? /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[\[[^\[\]\n]*\]\]|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g
-    : /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
-  const splitter = autolink ? new RegExp(INLINE_TOKENS.source.replace(/\)$/, () => `|${BARE_URL})`), 'g') : INLINE_TOKENS;
-  // Code inside bold: the model writes **`name()`**. Only the backticks are read there; everything else in bold stays the text it is.
-  const bold = (body: string, inCell: boolean) => body.split(/(`[^`]+`)/).map((part, i) =>
-    (i % 2 ? <code key={i}>{part.slice(1, -1)}</code> : <Fragment key={i}>{inCellBreaks(part, i, inCell)}</Fragment>));
-  const inline = (line: string, inCell = false) =>
-    line.split(splitter).map((part, i) => {
-      // Unmatched plain-text segments occupy even indices (splitter has one capture group);
-      // they must never enter markdown token branches (e.g. plain `[INFO]` or `![tag]` text, #4046).
-      if (i % 2 === 0) return inCellBreaks(part, i, inCell);
-      // Escapes the Diary sidecar writes inside saved prose so it cannot become entry structure
-      // (#803): `\*\*` and `<\!--` show as the literal characters. Plain text only, never HTML (#835).
-      // The sidecar also escapes a role label's `**` on the first line, so `\*\*Assistant:**` can follow
-      // the real `**Me:** ` label; the label's closing `**` is literal text too and must not pair.
-      if (part.length > 2 && part.startsWith('$$') && part.endsWith('$$')) return <MathSpan key={i} tex={part.slice(2, -2)} display />;
-      if (part.length > 4 && part.startsWith('\\(') && part.endsWith('\\)')) return <MathSpan key={i} tex={part.slice(2, -2)} />;
-      if (part.length > 2 && part.startsWith('$') && part.endsWith('$')) return <MathSpan key={i} tex={part.slice(1, -1)} />;
-      if (part.startsWith('\\*\\*')) return '**' + part.slice(4);
-      if (part === '<\\!--') return '<!--';
-      if (part.startsWith('**')) return <strong key={i}>{bold(unescapeOpener(part.slice(2, -2)), inCell)}</strong>;
-      // Checked before the plain-link branch below: `![alt](src)` contains `[alt](src)` as a
-      // substring, so without its own branch the leading "!" leaked as stray text while the rest
-      // was treated as a link (#390).
-      if (part.startsWith('![')) {
-        const split = part.indexOf('](');
-        if (split !== -1 && part.endsWith(')')) {
-          return <MarkdownImage key={i} alt={part.slice(2, split)} src={part.slice(split + 2, -1)} />;
-        }
-      }
-      if (wikiLink && part.startsWith('[[') && part.endsWith(']]')) {
-        const body = part.slice(2, -2);
-        const bar = body.indexOf('|');
-        const raw = bar === -1 ? body : body.slice(0, bar);
-        const alias = bar === -1 ? null : body.slice(bar + 1).trim();
-        const hash = raw.indexOf('#');
-        const target = (hash === -1 ? raw : raw.slice(0, hash)).trim();
-        const heading = hash === -1 ? null : raw.slice(hash + 1).trim() || null;
-        const label = alias || (heading && !target ? heading : target) || part;
-        const open = wikiLink({ target, heading, alias });
-        return open
-          ? <button key={i} className="diary-markdown-link" onClick={open}>{label}</button>
-          : <span key={i} className="diary-markdown-link-missing" title={t('diary.markdown.noFileOfThatName')}>{label}</span>;
-      }
-      if (part.startsWith('`')) return <code key={i}>{part.slice(1, -1)}</code>;
-      if (part.startsWith('[')) {
-        const split = part.indexOf('](');
-        if (split !== -1 && part.endsWith(')')) {
-          const label = part.slice(1, split);
-          const href = part.slice(split + 2, -1);
-          if (!SAFE_LINK.test(href)) {
-            const open=internalLink?.(href);
-            return open ? <button key={i} className="diary-markdown-link" onClick={open}>{label}</button> : <span key={i}>{label} ({href})</span>;
-          }
-          return <a key={i} href={href} target="_blank" rel="noopener noreferrer nofollow">{inCellBreaks(label, i, inCell)}</a>;
-        }
-      }
-      if (autolink && /^https?:\/\//i.test(part)) {
-        const { url, tail } = splitUrlTail(part);
-        return <Fragment key={i}><a href={url} target="_blank" rel="noopener noreferrer nofollow">{url}</a>{tail}</Fragment>;
-      }
-      if (part.startsWith('*') && part.length > 2) return <em key={i}>{inCellBreaks(unescapeOpener(part.slice(1, -1)), i, inCell)}</em>;
-      return inCellBreaks(part, i, inCell);
-    });
-  // #1598: in a table cell `inline` runs with the cell flag, so a `<br>` in plain text, bold, italic or a link label
-  // becomes a line break after tokenising. Code spans are not split.
-  const cell = (text: string) => inline(text, true);
+// Hoisted inline tokenizers for all 8 (hasWiki, strikethrough, autolink) combinations:
+// zero `new RegExp()` allocations per render.
+const BASE_TOKENS_PLAIN = /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude|Novie):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
+const BASE_TOKENS_WIKI = /(\$\$[^$\n]+\$\$|\\\([^\n]{1,500}?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$(?!\d)|\\\*\\\*(?:(?:Me|Assistant|Claude|Novie):\*\*)?|<\\!--|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[\[[^\[\]\n]*\]\]|!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+\)|\[[^\]]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
 
-  // The note's properties, shown as what they are. The body is rendered from after the block,
-  // so nothing is rewritten and nothing is shown twice.
-  const front = properties ? readFrontmatter(text) : null;
-  const source = front ? text.slice(front.bodyStart) : text;
-  const lines = source.replace(/<!--[^]*?-->/g, '').split('\n');
-  const out: ReactNode[] = [];
-  if (front && (front.fields.length || front.unparsed.length)) {
-    out.push(<dl className="markdown-properties" key="properties" aria-label={t('diary.markdown.properties')}>
-      {front.fields.map((field, i) => <Fragment key={`${field.key}-${i}`}>
-        <dt>{field.key}</dt>
-        <dd>{field.values.length ? field.values.join(', ') : <span className="markdown-property-empty">{t('diary.markdown.empty')}</span>}</dd>
-      </Fragment>)}
-      {/* Lines this reader does not understand are shown as written rather than dropped: the
-          file says something, and hiding it would be the one unforgivable thing here. */}
-      {front.unparsed.map((line, i) => <Fragment key={`raw-${i}`}><dt/><dd><code>{line}</code></dd></Fragment>)}
-    </dl>);
-  }
+function buildInlineSplitter(hasWiki: boolean, strikethrough: boolean, autolink: boolean): RegExp {
+  let source = (hasWiki ? BASE_TOKENS_WIKI : BASE_TOKENS_PLAIN).source;
+  if (strikethrough) source = source.replace(/\)$/, () => '|~~[^~\\n]+~~)');
+  if (autolink) source = source.replace(/\)$/, () => `|${BARE_URL})`);
+  return new RegExp(source, 'g');
+}
+
+const INLINE_SPLITTERS: readonly RegExp[] = [
+  buildInlineSplitter(false, false, false),
+  buildInlineSplitter(false, false, true),
+  buildInlineSplitter(false, true, false),
+  buildInlineSplitter(false, true, true),
+  buildInlineSplitter(true, false, false),
+  buildInlineSplitter(true, false, true),
+  buildInlineSplitter(true, true, false),
+  buildInlineSplitter(true, true, true),
+];
+
+function getInlineSplitter(hasWiki: boolean, strikethrough: boolean, autolink: boolean): RegExp {
+  return INLINE_SPLITTERS[(hasWiki ? 4 : 0) | (strikethrough ? 2 : 0) | (autolink ? 1 : 0)];
+}
+
+export type MarkdownBlockDescriptor =
+  | { kind: 'code'; start: number; lang: string; code: string; raw: string }
+  | { kind: 'math'; start: number; tex: string; raw: string }
+  | { kind: 'table'; start: number; headLine: string; rowLines: string[]; raw: string }
+  | { kind: 'heading'; start: number; level: 1 | 2 | 3 | 4 | 5 | 6; text: string; raw: string }
+  | { kind: 'list'; start: number; lines: string[]; raw: string }
+  | { kind: 'blockquote'; start: number; lines: string[]; raw: string }
+  | { kind: 'hr'; start: number; raw: string }
+  | { kind: 'escaped-heading'; start: number; text: string; raw: string }
+  | { kind: 'paragraph'; start: number; text: string; raw: string }
+  | { kind: 'space'; start: number; raw: string };
+
+/** Split comment-stripped Markdown source into stable top-level blocks keyed by their `start` line index. */
+export function splitMarkdownBlocks(source: string): MarkdownBlockDescriptor[] {
+  const cleaned = source.includes('<!--') ? source.replace(/<!--[^]*?-->/g, '') : source;
+  const lines = cleaned.split('\n');
+  const blocks: MarkdownBlockDescriptor[] = [];
 
   for (let i = 0; i < lines.length; i += 1) {
+    const start = i;
     const line = lines[i];
 
     // Fenced code, collected to the closing fence (or the end, so a block
@@ -329,7 +266,8 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
       const body: string[] = [];
       i += 1;
       while (i < lines.length && !lines[i].startsWith('```')) { body.push(lines[i]); i += 1; }
-      out.push(<CodeBlock key={i} code={body.join('\n')} lang={lang} tools={codeTools?.(body.join('\n'), lang)} />);
+      const code = body.join('\n');
+      blocks.push({ kind: 'code', start, lang, code, raw: `${lang}\n${code}` });
       continue;
     }
 
@@ -339,93 +277,295 @@ export function MarkdownPreview({ text, internalLink, wikiLink, properties = fal
       const closer = mathOpen[1] === '$$' ? '$$' : '\\]';
       let j = i + 1;
       const body: string[] = [];
-      // A block ends at its closer; a blank line or a fence first means it was never closed, so
-      // the opener stays ordinary text and nothing after it is swallowed.
       while (j < lines.length && lines[j].trim() !== closer && lines[j].trim() !== '' && !lines[j].startsWith('```')) { body.push(lines[j]); j += 1; }
-      if (j < lines.length && lines[j].trim() === closer) { out.push(<MathSpan key={i} tex={body.join('\n')} display />); i = j; continue; }
+      if (j < lines.length && lines[j].trim() === closer) {
+        const tex = body.join('\n');
+        blocks.push({ kind: 'math', start, tex, raw: tex });
+        i = j;
+        continue;
+      }
     }
 
-    // A GFM table: a pipe row followed by a divider row. Anything less is just
-    // a line that happens to contain a pipe.
+    // A GFM table: a pipe row followed by a divider row.
     if (line.includes('|') && i + 1 < lines.length && TABLE_DIVIDER.test(lines[i + 1]) && lines[i + 1].includes('-')) {
-      const head = splitRow(line);
+      const headLine = line;
       i += 2;
-      const rows: string[][] = [];
-      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { rows.push(splitRow(lines[i])); i += 1; }
+      const rowLines: string[] = [];
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { rowLines.push(lines[i]); i += 1; }
       i -= 1;
-      out.push(
-        <ScrollTable key={`t${i}`}>
-          <table className="md-table">
-            <thead><tr>{head.map((c, n) => <th key={n}>{cell(c)}</th>)}</tr></thead>
-            <tbody>{rows.map((r, n) => (
-              <tr key={n}>{head.map((_, c) => <td key={c}>{cell(r[c] ?? '')}</td>)}</tr>
-            ))}</tbody>
-          </table>
-        </ScrollTable>,
-      );
+      blocks.push({ kind: 'table', start, headLine, rowLines, raw: rowLines.length ? `${headLine}\n${rowLines.join('\n')}` : headLine });
       continue;
     }
 
-    // Six CommonMark levels map to five real heading tags (h1 is reserved for the page's own
-    // title, never a chat reply) plus a modifier class for the deepest one, so every level stays
-    // visually distinct instead of two levels colliding on one tag and the deepest two not
-    // rendering as headings at all (#388). Longest prefix checked first since e.g. `/^### /`
-    // would also be true of a `#### ` line's first four characters.
-    if (/^###### /.test(line)) { out.push(<h6 className="md-h6-2" key={i}>{inline(line.slice(7))}</h6>); continue; }
-    if (/^##### /.test(line)) { out.push(<h6 key={i}>{inline(line.slice(6))}</h6>); continue; }
-    if (/^#### /.test(line)) { out.push(<h5 key={i}>{inline(line.slice(5))}</h5>); continue; }
-    if (/^### /.test(line)) { out.push(<h4 key={i}>{inline(line.slice(4))}</h4>); continue; }
-    if (/^## /.test(line)) { out.push(<h3 key={i}>{inline(line.slice(3))}</h3>); continue; }
-    if (/^# /.test(line)) { out.push(<h2 key={i}>{inline(line.slice(2))}</h2>); continue; }
-    // #431: bulleted, ordered and task lists render as real, nested <ul>/<ol>/<li> — collect the
-    // whole contiguous run of list-item lines (any indent, any of the three kinds) up front, the
-    // same way the fenced-code and blockquote branches collect their own runs, then hand it to
-    // `buildList` once so nesting comes from the run as a whole rather than from one line alone.
-    const firstListLine = parseListLine(line);
-    if (firstListLine) {
-      const items: ListLine[] = [firstListLine];
+    if (/^###### /.test(line)) { const text = line.slice(7); blocks.push({ kind: 'heading', start, level: 6, text, raw: `6\n${text}` }); continue; }
+    if (/^##### /.test(line)) { const text = line.slice(6); blocks.push({ kind: 'heading', start, level: 5, text, raw: `5\n${text}` }); continue; }
+    if (/^#### /.test(line)) { const text = line.slice(5); blocks.push({ kind: 'heading', start, level: 4, text, raw: `4\n${text}` }); continue; }
+    if (/^### /.test(line)) { const text = line.slice(4); blocks.push({ kind: 'heading', start, level: 3, text, raw: `3\n${text}` }); continue; }
+    if (/^## /.test(line)) { const text = line.slice(3); blocks.push({ kind: 'heading', start, level: 2, text, raw: `2\n${text}` }); continue; }
+    if (/^# /.test(line)) { const text = line.slice(2); blocks.push({ kind: 'heading', start, level: 1, text, raw: `1\n${text}` }); continue; }
+
+    // #431: contiguous run of bulleted, ordered, or task list-item lines.
+    if (parseListLine(line)) {
+      const listLines: string[] = [line];
       let j = i + 1;
       for (; j < lines.length; j += 1) {
-        const next = parseListLine(lines[j]);
-        if (!next) break;
-        items.push(next);
+        if (!parseListLine(lines[j])) break;
+        listLines.push(lines[j]);
       }
-      // A run can contain more than one list: a marker-type change at the top indent (bullet then
-      // ordered, or back again) ends the current list rather than mixing markers inside one, the
-      // same rule CommonMark uses — so keep calling `buildList` for whatever indent/marker run is
-      // left until the whole collected run of lines is accounted for.
-      let pos = 0;
-      while (pos < items.length) {
-        const [node, next] = buildList(items, pos, items[pos].indent, inline);
-        out.push(<Fragment key={i + pos}>{node}</Fragment>);
-        pos = next;
-      }
+      blocks.push({ kind: 'list', start, lines: listLines, raw: listLines.join('\n') });
       i = j - 1;
       continue;
     }
-    // Consecutive `>`-prefixed lines are one quoted passage, not one box per line (#389): collect
-    // the whole run before emitting a single <blockquote>, the same way the fenced-code branch
-    // above collects to its closing fence. A bare ">" (no trailing text) is a blank line inside
-    // the quote, kept as its own line break rather than ending the block early.
+
+    // Consecutive `>`-prefixed lines are one quoted passage (#389).
     if (/^> /.test(line) || line === '>') {
       const quoted: string[] = [line === '>' ? '' : line.slice(2)];
       while (i + 1 < lines.length && (/^> /.test(lines[i + 1]) || lines[i + 1] === '>')) {
         i += 1;
         quoted.push(lines[i] === '>' ? '' : lines[i].slice(2));
       }
-      out.push(
-        <blockquote key={i}>
-          {quoted.map((q, n) => <Fragment key={n}>{n > 0 && <br />}{inline(q)}</Fragment>)}
-        </blockquote>,
-      );
+      blocks.push({ kind: 'blockquote', start, lines: quoted, raw: quoted.join('\n') });
       continue;
     }
-    if (/^(\s*[-*_]){3,}\s*$/.test(line)) { out.push(<hr key={i} />); continue; }
-    // #835: a heading the Diary sidecar escaped: `\###` is a literal marker, not a heading
-    // (escaped role labels and xid openers are handled inline).
-    if (ESCAPED_HEADING_LINE.test(line)) { out.push(<p key={i}>{inline(line.slice(1))}</p>); continue; }
-    out.push(line.trim() ? <p key={i}>{inline(line)}</p> : <div className="md-space" key={i} />);
+
+    if (/^(\s*[-*_]){3,}\s*$/.test(line)) { blocks.push({ kind: 'hr', start, raw: line }); continue; }
+    if (ESCAPED_HEADING_LINE.test(line)) { const text = line.slice(1); blocks.push({ kind: 'escaped-heading', start, text, raw: text }); continue; }
+    if (line.trim()) { blocks.push({ kind: 'paragraph', start, text: line, raw: line }); }
+    else { blocks.push({ kind: 'space', start, raw: '' }); }
   }
 
-  return <div className="markdown-preview">{out}</div>;
+  return blocks;
 }
+
+type TranslateFn = ReturnType<typeof useT>;
+
+type MarkdownBlockProps = {
+  block: MarkdownBlockDescriptor;
+  autolink: boolean;
+  strikethrough: boolean;
+  inlineImages: boolean;
+  wikiLinkPlain: boolean;
+  internalLink?: (href: string) => (() => void) | undefined;
+  wikiLink?: (link: { target: string; heading: string | null; alias: string | null }) => (() => void) | { href: string; onClick: () => void } | undefined;
+  codeTools?: (code: string, lang: string) => ReactNode;
+  t: TranslateFn;
+};
+
+let markdownBlockRenderCount = 0;
+/** Test instrumentation: reset the count of `MarkdownBlock` renders. */
+export function resetMarkdownBlockRenderCount(): void { markdownBlockRenderCount = 0; }
+/** Test instrumentation: read how many times `MarkdownBlock` has rendered. */
+export function getMarkdownBlockRenderCount(): number { return markdownBlockRenderCount; }
+
+function renderInline(
+  line: string,
+  inCell: boolean,
+  props: Omit<MarkdownBlockProps, 'block' | 'codeTools'>,
+): ReactNode {
+  const { autolink, strikethrough, inlineImages, wikiLinkPlain, internalLink, wikiLink, t } = props;
+  const splitter = getInlineSplitter(Boolean(wikiLink), strikethrough, autolink);
+  const bold = (body: string, cellMode: boolean) => body.split(/(`[^`]+`)/).map((part, i) =>
+    (i % 2 ? <code key={i}>{part.slice(1, -1)}</code> : <Fragment key={i}>{inCellBreaks(part, i, cellMode)}</Fragment>));
+  return line.split(splitter).map((part, i) => {
+    if (i % 2 === 0) return inCellBreaks(part, i, inCell);
+    if (part.length > 2 && part.startsWith('$$') && part.endsWith('$$')) return <MathSpan key={i} tex={part.slice(2, -2)} display />;
+    if (part.length > 4 && part.startsWith('\\(') && part.endsWith('\\)')) return <MathSpan key={i} tex={part.slice(2, -2)} />;
+    if (part.length > 2 && part.startsWith('$') && part.endsWith('$')) return <MathSpan key={i} tex={part.slice(1, -1)} />;
+    if (part.startsWith('\\*\\*')) return '**' + part.slice(4);
+    if (part === '<\\!--') return '<!--';
+    if (part.startsWith('**')) return <strong key={i}>{bold(unescapeOpener(part.slice(2, -2)), inCell)}</strong>;
+    if (strikethrough && part.length > 4 && part.startsWith('~~') && part.endsWith('~~')) return <del key={i}>{renderInline(part.slice(2, -2), inCell, props)}</del>;
+    if (part.startsWith('![')) {
+      const split = part.indexOf('](');
+      if (split !== -1 && part.endsWith(')')) {
+        return <MarkdownImage key={i} alt={part.slice(2, split)} src={part.slice(split + 2, -1)} inlineImages={inlineImages} />;
+      }
+    }
+    if (wikiLink && part.startsWith('[[') && part.endsWith(']]')) {
+      const body = part.slice(2, -2);
+      const bar = body.indexOf('|');
+      const raw = bar === -1 ? body : body.slice(0, bar);
+      const alias = bar === -1 ? null : body.slice(bar + 1).trim();
+      const hash = raw.indexOf('#');
+      const target = (hash === -1 ? raw : raw.slice(0, hash)).trim();
+      const heading = hash === -1 ? null : raw.slice(hash + 1).trim() || null;
+      const label = alias || (heading && !target ? heading : target) || part;
+      const open = wikiLink({ target, heading, alias });
+      if (open && typeof open === 'object' && typeof open.href === 'string' && open.href.startsWith('#/') && !/[\s\u0000-\u001f]/.test(open.href)) {
+        return (
+          <a
+            key={i}
+            href={open.href}
+            className="diary-markdown-link"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              open.onClick();
+            }}
+          >
+            {label}
+          </a>
+        );
+      }
+      return open
+        ? <button key={i} type="button" className="diary-markdown-link" onClick={typeof open === 'function' ? open : open.onClick}>{label}</button>
+        : wikiLinkPlain
+          ? <span key={i} className="md-wikilink-plain">{label}</span>
+          : <span key={i} className="diary-markdown-link-missing" title={t('diary.markdown.noFileOfThatName')}>{label}</span>;
+    }
+    if (part.startsWith('`')) return <code key={i}>{part.slice(1, -1)}</code>;
+    if (part.startsWith('[')) {
+      const split = part.indexOf('](');
+      if (split !== -1 && part.endsWith(')')) {
+        const label = part.slice(1, split);
+        const href = part.slice(split + 2, -1);
+        if (!SAFE_LINK.test(href)) {
+          const open = internalLink?.(href);
+          return open ? <button key={i} className="diary-markdown-link" onClick={open}>{label}</button> : <span key={i}>{label} ({href})</span>;
+        }
+        return <a key={i} href={href} target="_blank" rel="noopener noreferrer nofollow">{inCellBreaks(label, i, inCell)}</a>;
+      }
+    }
+    if (autolink && /^https?:\/\//i.test(part)) {
+      const { url, tail } = splitUrlTail(part);
+      return <Fragment key={i}><a href={url} target="_blank" rel="noopener noreferrer nofollow">{url}</a>{tail}</Fragment>;
+    }
+    if (part.startsWith('*') && part.length > 2) return <em key={i}>{inCellBreaks(unescapeOpener(part.slice(1, -1)), i, inCell)}</em>;
+    return inCellBreaks(part, i, inCell);
+  });
+}
+
+function sameMarkdownBlock(prev: MarkdownBlockProps, next: MarkdownBlockProps): boolean {
+  return prev.block.kind === next.block.kind
+    && prev.block.start === next.block.start
+    && prev.block.raw === next.block.raw
+    && prev.autolink === next.autolink
+    && prev.strikethrough === next.strikethrough
+    && prev.inlineImages === next.inlineImages
+    && prev.wikiLinkPlain === next.wikiLinkPlain
+    && prev.internalLink === next.internalLink
+    && prev.wikiLink === next.wikiLink
+    && prev.codeTools === next.codeTools
+    && prev.t === next.t;
+}
+
+const MarkdownBlock = memo(function MarkdownBlock(props: MarkdownBlockProps) {
+  markdownBlockRenderCount += 1;
+  const { block, codeTools } = props;
+  const inline = (line: string, inCell = false) => renderInline(line, inCell, props);
+  const cell = (text: string) => renderInline(text, true, props);
+
+  switch (block.kind) {
+    case 'code':
+      return <CodeBlock code={block.code} lang={block.lang} tools={codeTools?.(block.code, block.lang)} />;
+    case 'math':
+      return <MathSpan tex={block.tex} display />;
+    case 'table': {
+      const head = splitRow(block.headLine);
+      const rows = block.rowLines.map(splitRow);
+      return (
+        <ScrollTable>
+          <table className="md-table">
+            <thead><tr>{head.map((c, n) => <th key={n}>{cell(c)}</th>)}</tr></thead>
+            <tbody>{rows.map((r, n) => (
+              <tr key={n}>{head.map((_, c) => <td key={c}>{cell(r[c] ?? '')}</td>)}</tr>
+            ))}</tbody>
+          </table>
+        </ScrollTable>
+      );
+    }
+    case 'heading':
+      if (block.level === 6) return <h6 className="md-h6-2">{inline(block.text)}</h6>;
+      if (block.level === 5) return <h6>{inline(block.text)}</h6>;
+      if (block.level === 4) return <h5>{inline(block.text)}</h5>;
+      if (block.level === 3) return <h4>{inline(block.text)}</h4>;
+      if (block.level === 2) return <h3>{inline(block.text)}</h3>;
+      return <h2>{inline(block.text)}</h2>;
+    case 'list': {
+      const items: ListLine[] = [];
+      for (const line of block.lines) {
+        const parsed = parseListLine(line);
+        if (parsed) items.push(parsed);
+      }
+      const nodes: ReactNode[] = [];
+      let pos = 0;
+      while (pos < items.length) {
+        const [node, next] = buildList(items, pos, items[pos].indent, inline);
+        nodes.push(<Fragment key={block.start + pos}>{node}</Fragment>);
+        pos = next;
+      }
+      return <Fragment>{nodes}</Fragment>;
+    }
+    case 'blockquote':
+      return (
+        <blockquote>
+          {block.lines.map((q, n) => <Fragment key={n}>{n > 0 && <br />}{inline(q)}</Fragment>)}
+        </blockquote>
+      );
+    case 'hr':
+      return <hr />;
+    case 'escaped-heading':
+      return <p>{inline(block.text)}</p>;
+    case 'paragraph':
+      return <p>{inline(block.text)}</p>;
+    case 'space':
+      return <div className="md-space" />;
+  }
+}, sameMarkdownBlock);
+
+export const MarkdownPreview = memo(function MarkdownPreview({ text, internalLink, wikiLink, wikiLinkPlain = false, inlineImages = true, strikethrough = false, properties = false, autolink = false, codeTools }: {
+  text: string;
+  /** What a surface offers for a whole block of code, beside Copy (Novie's page: a walled preview). The code itself stays plain text here. */
+  codeTools?: (code: string, lang: string) => ReactNode;
+  /** #1474: chat replies link a bare http(s) URL; the Diary renders its text exactly as before. */
+  autolink?: boolean;
+  /** False for foreign note text: never auto-render even inline `data:` images. */
+  inlineImages?: boolean;
+  /** Opt-in `~~crossed out~~` rendering for surfaces that need it (e.g. Her notes); off by default so Chat and Diary stay unchanged. */
+  strikethrough?: boolean;
+  internalLink?: (href: string) => (() => void) | undefined;
+  /** Obsidian-style `[[links]]`. Parsed only where a surface knows how to open one, so text
+   *  that merely contains double brackets keeps rendering exactly as it did.
+   *  Return `{ href, onClick }` (with a hash `#/...` href) to emit a real inline `<a>` link that
+   *  wraps cleanly mid-line and works with screen readers, keyboard and long-press. */
+  wikiLink?: (link: { target: string; heading: string | null; alias: string | null }) => (() => void) | { href: string; onClick: () => void } | undefined;
+  /** When true, unresolved `[[links]]` render as plain text without a "no file of that name" tooltip (e.g. ambiguous titles). */
+  wikiLinkPlain?: boolean;
+  /** Show a leading YAML block as properties instead of as body text. Off by default: a chat
+   *  message that opens with three dashes is not a note with properties. */
+  properties?: boolean;
+}) {
+  const t = useT();
+  const front = properties ? readFrontmatter(text) : null;
+  const source = front ? text.slice(front.bodyStart) : text;
+  const blocks = splitMarkdownBlocks(source);
+  const out: ReactNode[] = [];
+  if (front && (front.fields.length || front.unparsed.length)) {
+    out.push(<dl className="markdown-properties" key="properties" aria-label={t('diary.markdown.properties')}>
+      {front.fields.map((field, i) => <Fragment key={`${field.key}-${i}`}>
+        <dt>{field.key}</dt>
+        <dd>{field.values.length ? field.values.join(', ') : <span className="markdown-property-empty">{t('diary.markdown.empty')}</span>}</dd>
+      </Fragment>)}
+      {front.unparsed.map((line, i) => <Fragment key={`raw-${i}`}><dt/><dd><code>{line}</code></dd></Fragment>)}
+    </dl>);
+  }
+  for (let b = 0; b < blocks.length; b += 1) {
+    const block = blocks[b];
+    const key = block.kind === 'table' ? `t${block.start}` : block.start;
+    out.push(
+      <MarkdownBlock
+        key={key}
+        block={block}
+        autolink={autolink}
+        strikethrough={strikethrough}
+        inlineImages={inlineImages}
+        wikiLinkPlain={wikiLinkPlain}
+        internalLink={internalLink}
+        wikiLink={wikiLink}
+        codeTools={codeTools}
+        t={t}
+      />,
+    );
+  }
+  return <div className="markdown-preview">{out}</div>;
+});
