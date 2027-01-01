@@ -625,6 +625,13 @@ pub struct HasPassword {
         skip_serializing_if = "Option::is_none"
     )]
     seen_names: Option<bool>,
+    /// How often the password has opened her, ever. Missing when the door can't tell: that is not 0.
+    #[serde(
+        default,
+        deserialize_with = "if_good",
+        skip_serializing_if = "Option::is_none"
+    )]
+    opened: Option<u64>,
 }
 
 /// One open session of hers, as the door says it. `name` and `from` are foreign words.
@@ -639,6 +646,42 @@ pub struct Session {
     name: Option<Words<60>>,
     from: Option<Words<60>>,
     /// A device that has never opened her before, and he hasn't said that he knows it.
+    new: bool,
+}
+
+/// How an opening with the password ended.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Locked,
+    Closed,
+    ClosedByPassword,
+    Time,
+    NotMe,
+    Password,
+    /// Also every way this version does not know.
+    #[serde(other)]
+    Over,
+}
+
+/// What he has said about it.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaidOfIt {
+    Me,
+    NotMe,
+}
+
+/// One opening with the password, kept past its end. `name` and `from` are foreign words.
+#[derive(Serialize, Deserialize)]
+pub struct Opening {
+    session: Id,
+    opened: Time,
+    ended: Option<Time>,
+    how: Option<How>,
+    said: Option<SaidOfIt>,
+    name: Option<Words<60>>,
+    from: Option<Words<60>>,
     new: bool,
 }
 
@@ -1099,8 +1142,14 @@ pub enum Event {
         set: bool,
     },
     /// Everything that is open, the newest first.
+    /// The openings are not there with an older door. One that can't be read makes the whole answer unreadable: it could be
+    /// the one he has to see.
     Sessions {
         list: Vec<Session>,
+        #[serde(default)]
+        openings: Option<Vec<Opening>>,
+        #[serde(default)]
+        openings_dropped: Option<u32>,
     },
     Locked,
     Accepted {
