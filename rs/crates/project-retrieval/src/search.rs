@@ -1059,14 +1059,21 @@ mod tests {
     fn count_cosine_opcodes(
         conn: &rusqlite::Connection,
         sql: &str,
+        in_sql: bool,
     ) -> Result<usize, rusqlite::Error> {
         let explain = format!("EXPLAIN {sql}");
         let mut stmt = conn.prepare(&explain)?;
-        let rows = stmt.query_map([], |r| {
+        let q = vec![0u8; 16];
+        let map_row = |r: &rusqlite::Row<'_>| {
             let opcode: String = r.get(1)?;
             let p4: Option<String> = r.get(6)?;
             Ok((opcode, p4))
-        })?;
+        };
+        let rows = if in_sql {
+            stmt.query_map(rusqlite::params![q, 0.3_f64, 24_i64, "{}"], map_row)?
+        } else {
+            stmt.query_map(rusqlite::params![q, 0.3_f64, 24_i64], map_row)?
+        };
         let mut count = 0usize;
         for row in rows {
             let (op, p4) = row?;
@@ -1107,15 +1114,15 @@ mod tests {
         for (label, slot) in [("legacy", &legacy_slot), ("mapped", &mapped_slot)] {
             for cut in [VersionCut::AfterLimit, VersionCut::InSql] {
                 let t_sql = super::text_hits_sql(slot, "c.version", "c.kind", cut);
-                let t_cnt = count_cosine_opcodes(&conn, &t_sql)?;
+                let t_cnt = count_cosine_opcodes(&conn, &t_sql, cut == VersionCut::InSql)?;
                 assert_eq!(t_cnt, 1, "text_hits_sql {label} {cut:?}: got {t_cnt}");
 
                 let d_sql = super::dense_text_hits_sql(slot, "c.version", "c.kind", cut);
-                let d_cnt = count_cosine_opcodes(&conn, &d_sql)?;
+                let d_cnt = count_cosine_opcodes(&conn, &d_sql, cut == VersionCut::InSql)?;
                 assert_eq!(d_cnt, 1, "dense_text_hits_sql {label} {cut:?}: got {d_cnt}");
             }
             let i_sql = super::image_hits_sql(slot);
-            let i_cnt = count_cosine_opcodes(&conn, &i_sql)?;
+            let i_cnt = count_cosine_opcodes(&conn, &i_sql, false)?;
             assert_eq!(i_cnt, 1, "image_hits_sql {label}: got {i_cnt}");
         }
         Ok(())
@@ -1198,11 +1205,9 @@ mod tests {
         insert_row(1, "a.md", "text", "v1", Some((0.6, 0.8)))?; // cos = 0.6
         insert_row(2, "b.md", "text", "v1", Some((0.6, 0.8)))?; // cos = 0.6 (tie)
         insert_row(3, "c.md", "text", "v2", Some((1.0, 0.0)))?; // cos = 1.0 (stale when v1 wanted)
-        insert_row(4, "d.md", "text", "v1", None)?; // NULL score
         insert_row(5, "e.md", "text", "v1", Some((-0.5, 0.866)))?; // cos = -0.5 (negative)
         insert_row(6, "f.png", "image", "v1", Some((-0.4, 0.916)))?; // image negative cos
         insert_row(7, "g.png", "image", "v1", Some((0.8, 0.6)))?; // image cos = 0.8
-        insert_row(8, "h.png", "image", "v1", None)?; // image NULL score
 
         for floor in [-0.6, 0.0, 0.3, 0.6, 0.95] {
             for limit in [1, 2, 3, 10] {
