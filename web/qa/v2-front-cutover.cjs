@@ -178,8 +178,7 @@ async function runEra1(browser, cfg) {
 
     // 5. Open Settings and verify 1-tap "Today's Noevia" way back (directly on phone Settings screen, sidebar on desktop).
     if (cfg.phone) {
-      await press(page, 'main [data-menu-button]:visible', true);
-      await press(page, '[data-next-line="settings"]', true);
+      await press(page, '[data-next-place="settings"]', true);
       await page.locator('[data-today-front]').waitFor({ state: 'visible', timeout: 15000 });
       await page.waitForTimeout(400);
       const box = await page.locator('[data-today-front]').boundingBox();
@@ -188,7 +187,7 @@ async function runEra1(browser, cfg) {
       await shot('3-next-settings-wayback');
       await press(page, '[data-today-front]', true);
     } else {
-      await press(page, '[data-next-line="settings"]', false);
+      await press(page, '[data-next-place="settings"]', false);
       await page.locator('[data-next-line="today"]').waitFor({ state: 'visible', timeout: 15000 });
       await page.waitForTimeout(400);
       const wayHref = await page.locator('[data-next-line="today"]').getAttribute('href');
@@ -233,11 +232,10 @@ async function runEra2Cutover(browser, cfg) {
 
     // 2. Tap 1-tap "Today's Noevia" -> routes cleanly to `/ui-v2.html#/diary`!
     if (cfg.phone) {
-      await press(page, 'main [data-menu-button]:visible', true);
-      await press(page, '[data-next-line="settings"]', true);
+      await press(page, '[data-next-place="settings"]', true);
       await press(page, '[data-today-front]', true);
     } else {
-      await press(page, '[data-next-line="settings"]', false);
+      await press(page, '[data-next-place="settings"]', false);
       await press(page, '[data-next-line="today"]', false);
     }
     await page.locator(cfg.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 20000 });
