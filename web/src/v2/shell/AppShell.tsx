@@ -16,6 +16,8 @@ import { CommandPalette } from './CommandPalette';
 import { PhoneMenu, PhoneSettingsLinks } from './PhoneMenu';
 import { PageLead, SurfaceLayout } from './SurfaceLayout';
 import { FEATURES_CHANGED } from '../../shared/features/api';
+import { isOurWorkerMessage, setPhoneNoticeLocale, setPhoneNoticePage, syncNoticeLanguage } from '../../shared/phone-notice';
+import { SurfaceOccludedContext } from './surface-occluded';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, requestTag, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
@@ -230,6 +232,25 @@ function Shell() {
   const canOpenAgent = surfaceVisible('agents', facts);
   const agentsProbed = useAgentsProbeSettled();
   useEffect(watchOpening, []);
+  const localeNow = t.locale;
+  const noticeUserId = sessionUser?.id ?? '';
+  useEffect(() => {
+    setPhoneNoticeLocale(localeNow);
+    setPhoneNoticePage(isNext());
+    void syncNoticeLanguage(localeNow);
+  }, [localeNow, noticeUserId]);
+  useEffect(() => {
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    if (!sw || typeof sw.addEventListener !== 'function') return;
+    const onMessage = (event: MessageEvent) => {
+      if (!isOurWorkerMessage(event)) return;
+      // The worker asks first: only a window that is signed in and has the app on it answers.
+      if (event.data?.type === 'noevia:can-open') event.ports[0]?.postMessage(true);
+      if (event.data?.type === 'noevia:open-novie') go('agents');
+    };
+    sw.addEventListener('message', onMessage);
+    return () => sw.removeEventListener('message', onMessage);
+  }, []);
   const novie = useNovieHome();
   const { failed: agentsFailed } = useAgentsProbeError();
   const userId = sessionUser?.id ?? '';
@@ -746,7 +767,7 @@ function Shell() {
                 <>
                   {(overlaid || surface !== 'settings') && (
                     <Later fallback={next ? null : undefined}>
-                      <div key={settled.route.pageKey} data-route-surface={settled.route.pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><HeldHash.Provider value={overlaid ? beneath : settled.pending ? settled.route.hash : null}><SurfaceView surface={settled.route.pageSurface} /></HeldHash.Provider></div>
+                      <div key={settled.route.pageKey} data-route-surface={settled.route.pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><SurfaceOccludedContext.Provider value={overlaid}><HeldHash.Provider value={overlaid ? beneath : settled.pending ? settled.route.hash : null}><SurfaceView surface={settled.route.pageSurface} /></HeldHash.Provider></SurfaceOccludedContext.Provider></div>
                     </Later>
                   )}
                   {surface === 'settings' && (

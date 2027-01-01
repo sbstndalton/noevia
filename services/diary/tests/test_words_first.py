@@ -229,7 +229,7 @@ def typed(kept):
     for i, line in enumerate(re.split(r"(?<=\n)", kept)):
         if i:
             line = re.sub(r"^\\(#{1,6}(?=[ \t\r\n]|$))", r"\1", line)
-        out.append(re.sub(r"^\\\*\\\*((?:Me|Assistant|Claude):\*\*)", r"**\1", line))
+        out.append(re.sub(r"^\\\*\\\*((?:Me|Assistant|Claude|Novie):\*\*)", r"**\1", line))
     return "".join(out)
 
 
@@ -242,6 +242,7 @@ TEXTS = {
     "a heading": "notes\n### not a heading of the file\n# nor this\n####### seven",
     "a heading first": "### first thing",
     "labels": "she wrote\n**Me:** hello\n**Assistant:** hi\nand that was it",
+    "her label": "she wrote\n**Novie:** hello\nNovie: and this",
     "a label first": "**Assistant:** is what the label says",
     "a marker": "see <!-- xid:11111111-1111-4111-8111-111111111111 --> there\n<!--\nxid:abc -->",
     "a day heading": "## Monday, September 1, 2026\nfake day",
@@ -1092,7 +1093,6 @@ def test_the_page_is_told_once_the_busy_engine_took_the_message(diary, model, mo
     monkeypatch.setattr(llm, "BUSY_GAP_S", 0.2)
     monkeypatch.setattr(llm, "TAKEN_AFTER_S", 0.3)
     monkeypatch.setattr(appmod, "TALK_SILENCE_S", 0.2)
-    model.busy, model.busy_until = how, time.monotonic() + 1
     seen = {}
 
     def slowly(body):
@@ -1111,6 +1111,14 @@ def test_the_page_is_told_once_the_busy_engine_took_the_message(diary, model, mo
         return real(told, on_closed=on_closed)
     monkeypatch.setattr(appmod, "exchange_stream", watched)
     xid, _ = diary.words("the words")
+    # Busy from the first request on, however long the reading before it takes.
+    first = diary.st.llm_main._stream_completion
+
+    def busy_now(*a, **k):
+        if not model.busy_until:
+            model.busy, model.busy_until = how, time.monotonic() + 1
+        return first(*a, **k)
+    monkeypatch.setattr(diary.st.llm_main, "_stream_completion", busy_now)
     codes = [e.get("code") or e["type"] for e in diary.answer("the words", xid) if e.get("code") or e["type"] == "delta"]
     assert codes[0] == "busyModel" and codes.index("thinking") < codes.index("delta") and "busyModel" not in codes[codes.index("thinking"):], codes
     if how == "refuses":  # nothing has come back from the engine yet, and he is told all the same

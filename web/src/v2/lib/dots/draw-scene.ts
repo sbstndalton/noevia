@@ -91,11 +91,18 @@ function smoothLine(p: readonly V2[], close: boolean): V2[] {
 
 const OUTLINE_MOVES = new Set(['sway', 'bob', 'spin']);
 
+/** Optional settings for `toPlaces`. */
+export interface ToPlacesOptions {
+  /** When true, forces strictly outline dots (solid = false, fill = 0, no interior fill dots). */
+  outlineOnly?: boolean;
+}
+
 /** Turns a 2D outline drawing into a live 1,600-dot Picture, or null if input is invalid/empty. */
-export function toPlaces(raw: unknown): Picture | null {
+export function toPlaces(raw: unknown, opts?: ToPlacesOptions): Picture | null {
   if (!isPlainObject(raw)) return null;
   const rawParts = own(raw, 'parts');
   if (!Array.isArray(rawParts)) return null;
+  const outlineOnly = opts?.outlineOnly === true;
 
   const parts: OutlinePart[] = [];
   for (const item of rawParts.slice(0, 48)) {
@@ -103,7 +110,7 @@ export function toPlaces(raw: unknown): Picture | null {
     const rawO = own(item, 'o');
     let p: V2[];
     let curve = Boolean(own(item, 'curve'));
-    let close = Boolean(own(item, 'close') || own(item, 'fill') || own(item, 'solid'));
+    let close = outlineOnly ? Boolean(own(item, 'close')) : Boolean(own(item, 'close') || own(item, 'fill') || own(item, 'solid'));
     if (Array.isArray(rawO) && rawO.length >= 3) {
       const cx = num(rawO[0], 155);
       const cy = num(rawO[1], 95);
@@ -128,8 +135,8 @@ export function toPlaces(raw: unknown): Picture | null {
       p,
       curve,
       close,
-      solid: Boolean(own(item, 'solid')),
-      fill: clamp(num(own(item, 'fill'), 1), 0, 1),
+      solid: outlineOnly ? false : Boolean(own(item, 'solid')),
+      fill: outlineOnly ? 0 : clamp(num(own(item, 'fill'), 1), 0, 1),
       a: clamp(fin(own(item, 'a')) ? Number(own(item, 'a')) : 1, 0.25, 1),
       move: typeof mv === 'string' && OUTLINE_MOVES.has(mv) ? (mv as OutlinePart['move']) : '',
       at: Array.isArray(rawAt) && rawAt.length >= 2 ? [num(rawAt[0], 155), num(rawAt[1], 95)] : null,
@@ -170,7 +177,7 @@ export function toPlaces(raw: unknown): Picture | null {
     });
     areaVal = Math.abs(areaVal) / 2;
     groups.push({ move: q.move, at: q.at ? to(q.at) : [(b[0] + b[2]) / 2, q.move === 'sway' ? b[3] : (b[1] + b[3]) / 2], ph: g * 1.7 });
-    if (q.close && areaVal > 0.004) {
+    if (!outlineOnly && q.close && areaVal > 0.004) {
       fills.push({ g, l, b, area: areaVal, k: q.fill || (q.solid ? 0.3 : 0), a: q.a });
       if (q.solid) lines = lines.map((z) => ({ ...z, p: z.p.filter((w) => !inside(l, w[0], w[1])) }));
     }
@@ -214,8 +221,8 @@ export function toPlaces(raw: unknown): Picture | null {
       }
     }
   }
-  if (!fills.some((f) => f.k)) fills.forEach((f) => { f.k = 0.18; });
-  const mass = fills.reduce((acc, f) => acc + f.area * f.k, 0);
+  if (!outlineOnly && !fills.some((f) => f.k)) fills.forEach((f) => { f.k = 0.18; });
+  const mass = outlineOnly ? 0 : fills.reduce((acc, f) => acc + f.area * f.k, 0);
   const rest = PICTURE - pl.length;
   if (mass > 0 && rest > 0) {
     for (const f of fills) {

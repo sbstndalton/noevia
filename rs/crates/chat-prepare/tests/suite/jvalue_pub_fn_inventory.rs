@@ -857,6 +857,16 @@ const INVENTORY: &[(&str, &str, EntryClass)] = &[
     ),
     (
         "chat-turn/src/native/mod.rs",
+        "observe_prefix_lineage",
+        EntryClass::PrePrLegacy,
+    ),
+    (
+        "chat-turn/src/native/mod.rs",
+        "observe_prefix_lineage_slot",
+        EntryClass::PrePrLegacy,
+    ),
+    (
+        "chat-turn/src/native/mod.rs",
         "offers_any",
         EntryClass::PrePrLegacy,
     ),
@@ -877,7 +887,12 @@ const INVENTORY: &[(&str, &str, EntryClass)] = &[
     ),
     (
         "chat-turn/src/native/stream.rs",
-        "request",
+        "request_round",
+        EntryClass::PrePrLegacy,
+    ),
+    (
+        "chat-turn/src/native/stream.rs",
+        "request_unobserved",
         EntryClass::PrePrLegacy,
     ),
     (
@@ -928,6 +943,21 @@ const INVENTORY: &[(&str, &str, EntryClass)] = &[
     (
         "chat-turn/src/native/text.rs",
         "without_system_note",
+        EntryClass::PrePrLegacy,
+    ),
+    (
+        "chat-turn/src/prefix_lineage.rs",
+        "is_diary_prepared",
+        EntryClass::PrePrLegacy,
+    ),
+    (
+        "chat-turn/src/prefix_lineage.rs",
+        "messages_contain_diary_tool",
+        EntryClass::PrePrLegacy,
+    ),
+    (
+        "chat-turn/src/prefix_lineage.rs",
+        "observe_request",
         EntryClass::PrePrLegacy,
     ),
     ("chat-turn/src/prepared.rs", "read", EntryClass::PrePrLegacy),
@@ -1100,6 +1130,11 @@ const INVENTORY: &[(&str, &str, EntryClass)] = &[
         "chat-turn/src/title.rs",
         "title_request_body",
         EntryClass::NonRequestScalarOrOutput,
+    ),
+    (
+        "chat-turn/src/web_dedup.rs",
+        "is_diary_prepared",
+        EntryClass::PrePrLegacy,
     ),
 ];
 

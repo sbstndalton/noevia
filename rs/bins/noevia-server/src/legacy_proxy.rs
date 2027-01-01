@@ -176,6 +176,252 @@ pub const TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES: &[(&str, &str)] = &[
     ("/api/novie-door", "Rust novie_door::serve, the one account's switch for Novie's door and what she did last: files in the account's folder and local SQLite; he must be able to turn it off while a lock is on"),
 ];
 
+/// Explicit per-route taint policy covering EVERY canonical route in `routes::DIARY_ROUTES`
+/// (replaces the `starts_with("/api/diary/")` wildcard in `lib.rs`).
+///
+/// DENY-BY-DEFAULT: any path not listed here (including any unregistered `/api/diary/foo`) is
+/// refused when Diary-tainted. Adding a route to `routes::DIARY_ROUTES` without explicitly
+/// classifying it here fails [`verify_diary_route_table_parity`] cleanly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiaryTaintPolicy {
+    /// Conditionally admitted past the top-level taint gate ONLY when dispatched to Rust
+    /// `Native::Diary`, where `diary_routes::diary_ctx` enforces `storage.kind == Kind::Local`
+    /// and refuses remote WebDAV/S3 backends with `403 diary_tainted_external_refused`.
+    /// Must stay in exact 1:1 parity with the `/api/diary/*` entries in
+    /// [`TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES`].
+    ConditionalLocalDiaryCtx,
+    /// Unconditionally refused with `403 diary_tainted_external_refused` at the top-level taint
+    /// gate whenever the caller is Diary-tainted.
+    DenyWhenTainted,
+}
+
+/// Canonical per-route Diary taint classification entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiaryRoutePolicy {
+    pub path: &'static str,
+    pub policy: DiaryTaintPolicy,
+    pub uses_diary_ctx: bool,
+    pub reason: &'static str,
+}
+
+/// Explicit canonical table covering every Diary route owned by `routes::Native::Diary`.
+pub const DIARY_ROUTE_TAINT_TABLE: &[DiaryRoutePolicy] = &[
+    // Conditionally allowed read-only routes (1:1 parity with TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES)
+    DiaryRoutePolicy {
+        path: "/api/diary/today",
+        policy: DiaryTaintPolicy::ConditionalLocalDiaryCtx,
+        uses_diary_ctx: true,
+        reason: "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary view",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/source",
+        policy: DiaryTaintPolicy::ConditionalLocalDiaryCtx,
+        uses_diary_ctx: true,
+        reason: "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary month list",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/files",
+        policy: DiaryTaintPolicy::ConditionalLocalDiaryCtx,
+        uses_diary_ctx: true,
+        reason: "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary file list",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/on-this-day",
+        policy: DiaryTaintPolicy::ConditionalLocalDiaryCtx,
+        uses_diary_ctx: true,
+        reason: "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary lookup",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/storage-status",
+        policy: DiaryTaintPolicy::ConditionalLocalDiaryCtx,
+        uses_diary_ctx: true,
+        reason: "Rust diary_routes::diary_ctx enforces storage.kind == Local when tainted; read-only local Diary storage status",
+    },
+    // Fail-closed Diary routes (denied at top-level taint gate when tainted)
+    DiaryRoutePolicy {
+        path: "/api/diary/file",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; full Diary file fetch is not required during tainted lock",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/workspace-trash",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; destructive/trash mutation refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/history",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; legacy history proxy refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/external-sources",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; external source enumeration refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/external-sources/import",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; external source import refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/entries/edit",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; Diary entry mutation refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/storage-import",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; remote/storage import unconditionally refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/workspace-export",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; bulk Diary workspace export refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/workspace-import",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; bulk Diary workspace import refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: false,
+        reason: "Denied at top-level taint gate; bare route has no tainted read-only handler",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary-connector",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: false,
+        reason: "Denied at top-level taint gate; external connector bridge refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/context",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: false,
+        reason: "Denied at top-level taint gate; skips diary_ctx and is not required during tainted lock",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/exchanges",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; exchange history/recovery refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/tag-suggestions",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; tag suggestion endpoint refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/profile/diary-connectors",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: false,
+        reason: "Denied at top-level taint gate; connector credential management refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/profile/diary-connectors/{*}",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: false,
+        reason: "Denied at top-level taint gate; connector credential revocation refused while tainted",
+    },
+    DiaryRoutePolicy {
+        path: "/api/diary/local-exchange",
+        policy: DiaryTaintPolicy::DenyWhenTainted,
+        uses_diary_ctx: true,
+        reason: "Denied at top-level taint gate; companion model exchange refused while tainted",
+    },
+];
+
+/// Exact canonical lookup against [`DIARY_ROUTE_TAINT_TABLE`]: returns `true` ONLY when `raw_path`
+/// is strictly canonical (`normalize_legacy_path(raw_path) == Some(raw_path)`) AND matches an
+/// explicit `ConditionalLocalDiaryCtx` entry backed by `diary_ctx` (no wildcard, no subpath match,
+/// and any unregistered `/api/diary/foo` fails closed to `false`).
+pub fn is_explicit_conditional_diary_route(raw_path: &str) -> bool {
+    let Some(norm) = normalize_legacy_path(raw_path) else {
+        return false;
+    };
+    if raw_path != norm {
+        return false;
+    }
+    DIARY_ROUTE_TAINT_TABLE.iter().any(|entry| {
+        entry.policy == DiaryTaintPolicy::ConditionalLocalDiaryCtx
+            && entry.uses_diary_ctx
+            && entry.path == norm
+    })
+}
+
+/// Verifies exact parity across `diary_routes` (typically `routes::DIARY_ROUTES`),
+/// [`DIARY_ROUTE_TAINT_TABLE`], [`TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES`], and
+/// `server_diary::Route::from_path`. Fails closed on any unregistered route (e.g. `/api/diary/foo`),
+/// duplicate, missing justification, or conditional-route mismatch.
+pub fn verify_diary_route_table_parity(diary_routes: &[&str]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for entry in DIARY_ROUTE_TAINT_TABLE {
+        if entry.reason.trim().is_empty() {
+            return Err(format!("missing taint-table reason for {}", entry.path));
+        }
+        if !seen.insert(entry.path) {
+            return Err(format!("duplicate diary taint-table entry: {}", entry.path));
+        }
+        if entry.policy == DiaryTaintPolicy::ConditionalLocalDiaryCtx {
+            if !entry.uses_diary_ctx {
+                return Err(format!(
+                    "conditional diary route {} must enforce diary_ctx",
+                    entry.path
+                ));
+            }
+            if server_diary::Route::from_path(entry.path).is_none() {
+                return Err(format!(
+                    "conditional diary route {} is not dispatched via server_diary::Route::from_path",
+                    entry.path
+                ));
+            }
+        }
+    }
+    for &route in diary_routes {
+        if !seen.contains(route) {
+            return Err(format!(
+                "unregistered diary route missing from DIARY_ROUTE_TAINT_TABLE: {route}"
+            ));
+        }
+    }
+    for entry in DIARY_ROUTE_TAINT_TABLE {
+        if !diary_routes.contains(&entry.path) {
+            return Err(format!(
+                "stale DIARY_ROUTE_TAINT_TABLE entry not present in DIARY_ROUTES: {}",
+                entry.path
+            ));
+        }
+    }
+    let table_conditional: std::collections::BTreeSet<&str> = DIARY_ROUTE_TAINT_TABLE
+        .iter()
+        .filter(|e| e.policy == DiaryTaintPolicy::ConditionalLocalDiaryCtx)
+        .map(|e| e.path)
+        .collect();
+    let legacy_conditional: std::collections::BTreeSet<&str> =
+        TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES
+            .iter()
+            .map(|(p, _)| *p)
+            .filter(|p| p.starts_with("/api/diary/"))
+            .collect();
+    if table_conditional != legacy_conditional {
+        return Err(format!(
+            "conditional diary route drift: table={table_conditional:?} vs legacy_proxy={legacy_conditional:?}"
+        ));
+    }
+    Ok(())
+}
+
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -286,7 +532,13 @@ pub fn is_canonical_tainted_path_allowed(raw_path: &str, allow_conditional_gatew
     if allow_conditional_gateway
         && TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES
             .iter()
-            .any(|(allowed, _reason)| matches_allowlist_entry(&norm, trimmed, allowed))
+            .any(|(allowed, _reason)| {
+                if allowed.starts_with("/api/diary/") {
+                    norm == *allowed && is_explicit_conditional_diary_route(&norm)
+                } else {
+                    matches_allowlist_entry(&norm, trimmed, allowed)
+                }
+            })
     {
         return true;
     }
@@ -988,6 +1240,9 @@ mod tests {
         for denied_path in [
             "/api/chat",
             "/api/chat/history",
+            "/api/diary/foo",
+            "/api/diary/today/sneaky",
+            "/api/diary/today/",
             "/api/./workspace",
             "//api/workspace",
             "/API/Workspace",
@@ -1019,6 +1274,75 @@ mod tests {
             assert!(
                 !is_canonical_tainted_path_allowed(denied_path, true),
                 "expected non-allowlisted or non-canonical path to be DENIED: {denied_path}"
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_diary_route_table_matches_routes_and_rejects_unregistered_foo() {
+        // 1. Registered `routes::DIARY_ROUTES` matches `DIARY_ROUTE_TAINT_TABLE`,
+        //    `TAINTED_CONDITIONAL_EGRESS_GATED_ROUTES`, and `server_diary::Route::from_path`.
+        assert_eq!(
+            verify_diary_route_table_parity(crate::routes::DIARY_ROUTES),
+            Ok(())
+        );
+
+        // 2. Adding an unregistered route (`/api/diary/foo`) MUST fail parity cleanly (fail closed).
+        let mut with_unknown = crate::routes::DIARY_ROUTES.to_vec();
+        with_unknown.push("/api/diary/foo");
+        let err = verify_diary_route_table_parity(&with_unknown)
+            .expect_err("unregistered /api/diary/foo must fail route-table parity");
+        assert!(
+            err.contains("/api/diary/foo"),
+            "error must name unregistered route, got: {err}"
+        );
+
+        // 3. Explicit lookup admits ONLY the 5 canonical conditional routes and rejects everything else.
+        for ok in [
+            "/api/diary/today",
+            "/api/diary/source",
+            "/api/diary/files",
+            "/api/diary/on-this-day",
+            "/api/diary/storage-status",
+        ] {
+            assert!(
+                is_explicit_conditional_diary_route(ok),
+                "expected explicit conditional Diary route to match: {ok}"
+            );
+            assert!(
+                is_canonical_tainted_path_allowed(ok, true),
+                "expected conditional Diary route allowed when allow_conditional=true: {ok}"
+            );
+            assert!(
+                !is_canonical_tainted_path_allowed(ok, false),
+                "conditional Diary route must never bypass legacy_proxy: {ok}"
+            );
+        }
+
+        for denied in [
+            "/api/diary/foo",
+            "/api/diary/today/sub",
+            "/api/diary/today/",
+            "/API/DIARY/TODAY",
+            "/api/diary/%74oday",
+            "/api/diary/../diary/today",
+            "/api/diary/storage-import",
+            "/api/diary/entries/edit",
+            "/api/diary/exchanges",
+            "/api/diary/context",
+            "/api/diary/local-exchange",
+            "/api/diary/tag-suggestions",
+            "/api/diary",
+            "/api/diary-connector",
+            "/api/profile/diary-connectors",
+        ] {
+            assert!(
+                !is_explicit_conditional_diary_route(denied),
+                "expected path to be DENIED by explicit Diary route table: {denied}"
+            );
+            assert!(
+                !is_canonical_tainted_path_allowed(denied, true),
+                "expected path to be DENIED by is_canonical_tainted_path_allowed: {denied}"
             );
         }
     }

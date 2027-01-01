@@ -89,7 +89,9 @@ pub fn validate(name: &str, len: u64, head: &[u8]) -> Result<(), Fail> {
             code: None,
         });
     }
-    match upload_sniff::validate(name, len, head) {
+    match upload_sniff::validate(name, len, head)
+        .or_else(|| upload_sniff::spoofed_header_refusal(name, head))
+    {
         None => Ok(()),
         Some(r) => Err(Fail::Refused {
             status: r.status(),

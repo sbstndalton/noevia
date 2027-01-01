@@ -307,7 +307,8 @@ async function walk(browser, size) {
       if (wants === 2 && seen?.length === 2) {
         const at2 = await page.evaluate((two) => {
           const e = [...document.querySelectorAll('main [data-sky-scroll], main .nt-scroll')].find((x) => x.getClientRects().length), c = e.getBoundingClientRect(), words = [], w = document.createTreeWalker(document.querySelector('main'), NodeFilter.SHOW_TEXT);
-          while (w.nextNode()) { if (!w.currentNode.data.trim() || w.currentNode.parentElement.closest('.sr-only')) continue; const r = document.createRange(); r.selectNodeContents(w.currentNode); words.push(...r.getClientRects()); }
+          const hidden = (el) => { for (let cur = el; cur && cur !== document.body; cur = cur.parentElement) { if (cur.classList?.contains('sr-only')) return true; const r = cur.getBoundingClientRect(); if (r.width <= 1 && r.height <= 1 && /^(hidden|clip)$/.test(getComputedStyle(cur).overflow)) return true; } return false; };
+          while (w.nextNode()) { if (!w.currentNode.data.trim() || hidden(w.currentNode.parentElement)) continue; const r = document.createRange(); r.selectNodeContents(w.currentNode); words.push(...r.getClientRects()); }
           return { apart: Math.round(Math.hypot(two[0].x - two[1].x, two[0].y - two[1].y)), col: [Math.round(c.left), Math.round(c.right)], under: two.filter((p) => words.some((b) => p.x > b.left && p.x < b.right && p.y > b.top && p.y < b.bottom)).length };
         }, seen);
         check(at2.apart >= 24 && seen.every((p) => p.x >= at2.col[0] && p.x <= at2.col[1]) && at2.under === 0, `${at}: the two lights stand apart, in the page's column and behind no word: ${id}`, { seen, ...at2 });

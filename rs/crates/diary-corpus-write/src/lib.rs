@@ -84,7 +84,7 @@ fn heading_line(body: &str) -> bool {
 }
 
 fn role_line(body: &str) -> bool {
-    ["**Me:**", "**Assistant:**", "**Claude:**"]
+    ["**Me:**", "**Assistant:**", "**Claude:**", "**Novie:**"]
         .iter()
         .any(|prefix| body.starts_with(prefix))
 }
@@ -372,7 +372,9 @@ fn exchange_bounds<'a>(text: &'a str, xid: &str) -> Option<(Vec<&'a str>, usize,
         // One exchange has one note, an empty line before its label. Two of them are two exchanges,
         // the upper one without a mark. Labels inside saved words are escaped; in an entry from
         // before that, one right under a line of words is still taken for words.
-        let label = (line.starts_with("**Assistant:**") || line.starts_with("**Claude:**"))
+        let label = ["**Assistant:**", "**Claude:**", "**Novie:**"]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
             && index
                 .checked_sub(1)
                 .and_then(|above| lines.get(above))
@@ -481,6 +483,26 @@ pub fn exchange_hash(text: Option<&str>, xid: &str) -> Option<String> {
     Some(format!("{:x}", Sha256::digest(block.as_bytes())))
 }
 
+/// The label the answer of one exchange stands under (its lines from `**Me:**` to the marker); `Assistant` where there is
+/// none yet. Python `answered_by`: an older label goes before `**Novie:**`, which an older release did not escape.
+fn answered_by(lines: &[&str]) -> &'static str {
+    let first = lines.first().and_then(|l| l.strip_prefix("**Me:**"));
+    let first = first.map(|l| l.strip_prefix([' ', '\t']).unwrap_or(l));
+    let has = |label: &str| {
+        first
+            .into_iter()
+            .chain(lines.iter().skip(1).copied())
+            .position(|l| l.starts_with(label))
+    };
+    match (has("**Assistant:**"), has("**Claude:**")) {
+        (Some(a), Some(c)) if c < a => "Claude",
+        (None, Some(_)) => "Claude",
+        (Some(_), _) => "Assistant",
+        (None, None) if has("**Novie:**").is_some() => "Novie",
+        (None, None) => "Assistant",
+    }
+}
+
 /// Rewrite exactly the first marker's bounded exchange. `None` means missing
 /// or malformed. A no-op edit still follows Python's render path.
 pub fn replace_exchange_text(
@@ -499,7 +521,10 @@ pub fn replace_exchange_text(
     result.push_str("**Me:** ");
     result.push_str(&me);
     if !claude.is_empty() {
-        result.push_str("\n\n**Assistant:** ");
+        // Who answered stays who answered: a corrected entry keeps its label.
+        result.push_str("\n\n**");
+        result.push_str(answered_by(lines.get(start..marker_idx)?));
+        result.push_str(":** ");
         result.push_str(&claude);
     }
     result.push_str("\n\n<!-- xid:");

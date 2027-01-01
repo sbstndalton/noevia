@@ -147,6 +147,7 @@ test('unknown, disabled and ambiguous picks fail closed', () => {
 const DOM_KEYS = ['window', 'document', 'HTMLElement', 'SVGElement', 'Element', 'Node', 'Event', 'MouseEvent'];
 let sharedDom = null;
 let savedDomDescriptors = null;
+let savedActEnv = undefined;
 
 function ensureDom() {
   if (sharedDom) return sharedDom;
@@ -154,6 +155,7 @@ function ensureDom() {
   savedDomDescriptors = Object.fromEntries(
     DOM_KEYS.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]),
   );
+  savedActEnv = Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
   for (const k of DOM_KEYS) {
     Object.defineProperty(globalThis, k, {
       value: sharedDom.window[k],
@@ -161,13 +163,23 @@ function ensureDom() {
       writable: true,
     });
   }
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', {
+    value: true,
+    configurable: true,
+    writable: true,
+  });
   return sharedDom;
 }
 
 test.after(async () => {
   if (!sharedDom) return;
-  // Let React 19's post-unmount MessageChannel scheduler flush before tearing down jsdom.
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  // Let any remaining React 19 scheduler/MessageChannel callbacks flush before tearing down jsdom.
+  await new Promise((resolve) => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => { ch.port1.close(); resolve(); };
+    ch.port2.postMessage(null);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
   const dom = sharedDom;
   sharedDom = null;
   for (const k of DOM_KEYS) {
@@ -177,7 +189,13 @@ test.after(async () => {
       delete globalThis[k];
     }
   }
+  if (savedActEnv) {
+    Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', savedActEnv);
+  } else {
+    delete globalThis.IS_REACT_ACT_ENVIRONMENT;
+  }
   savedDomDescriptors = null;
+  savedActEnv = undefined;
   dom.window.close();
 });
 
@@ -189,11 +207,11 @@ function render(element, inspect) {
   window.document.body.append(host);
   const root = createRoot(host);
   try {
-    flushSync(() => root.render(element));
-    inspect(host);
+    React.act(() => { flushSync(() => root.render(element)); });
+    React.act(() => { inspect(host); });
   } finally {
     try {
-      flushSync(() => root.unmount());
+      React.act(() => { flushSync(() => root.unmount()); });
     } finally {
       host.remove();
     }

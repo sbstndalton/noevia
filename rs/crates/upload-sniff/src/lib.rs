@@ -195,6 +195,97 @@ pub fn archive_magic(head: &[u8]) -> bool {
         || head.get(257..262) == Some(b"ustar".as_slice())
 }
 
+/// Whether `name` ends with a disallowed archive filename extension.
+pub fn is_archive_filename(name: &str) -> bool {
+    archive_name(name)
+}
+
+/// Whether `name` has a packaged Office/OpenDocument ZIP-container extension.
+pub fn is_packaged_document(name: &str) -> bool {
+    PACKAGED_EXTS.contains(&lower_ext(name).as_str())
+}
+
+/// Whether `head` starts with any ZIP archive signature (local, empty, or spanned).
+pub fn is_zip_magic(head: &[u8]) -> bool {
+    head.starts_with(&[0x50, 0x4b, 0x03, 0x04])
+        || head.starts_with(&[0x50, 0x4b, 0x05, 0x06])
+        || head.starts_with(&[0x50, 0x4b, 0x07, 0x08])
+}
+
+fn non_zip_archive_magic(head: &[u8]) -> bool {
+    head.starts_with(&[0x1f, 0x8b])
+        || head.starts_with(b"Rar!")
+        || head.starts_with(&[b'7', b'z', 0xbc, 0xaf])
+        || head.starts_with(b"BZh")
+        || head.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00])
+        || head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
+        || head.get(257..262) == Some(b"ustar".as_slice())
+}
+
+/// Extended 262-byte header-magic check covering ZIP (all headers), RAR, 7z, tar, gzip, bzip2,
+/// xz, and zstd.
+pub fn extended_archive_magic(head: &[u8]) -> bool {
+    let head = head.get(..SNIFF_BYTES).unwrap_or(head);
+    archive_magic(head) || is_zip_magic(head) || non_zip_archive_magic(head)
+}
+
+/// Executable header-magic check covering ELF, Mach-O (32/64 LE/BE + fat), and binary PE/MZ.
+pub fn executable_magic(head: &[u8]) -> bool {
+    let head = head.get(..SNIFF_BYTES).unwrap_or(head);
+    // ELF
+    if head.starts_with(&[0x7f, b'E', b'L', b'F']) {
+        return true;
+    }
+    // Mach-O 32/64 LE/BE and universal/fat binaries
+    if head.starts_with(&[0xfe, 0xed, 0xfa, 0xce])
+        || head.starts_with(&[0xce, 0xfa, 0xed, 0xfe])
+        || head.starts_with(&[0xfe, 0xed, 0xfa, 0xcf])
+        || head.starts_with(&[0xcf, 0xfa, 0xed, 0xfe])
+        || head.starts_with(&[0xca, 0xfe, 0xba, 0xbe])
+        || head.starts_with(&[0xca, 0xfe, 0xba, 0xbf])
+        || head.starts_with(&[0xbe, 0xba, 0xfe, 0xca])
+        || head.starts_with(&[0xbf, 0xba, 0xfe, 0xca])
+    {
+        return true;
+    }
+    // Windows PE / DOS MZ header (requiring binary DOS/PE bytes so plain ASCII prose starting
+    // with "MZ " is not false-positived).
+    if head.starts_with(b"MZ") {
+        if head.len() < 4 {
+            return true;
+        }
+        let probe = head.get(2..head.len().min(64)).unwrap_or(&[]);
+        if probe
+            .iter()
+            .any(|&b| b == 0x00 || b == 0x90 || b < 0x09 || (b > 0x0d && b < 0x20))
+        {
+            return true;
+        }
+        if head.windows(4).any(|w| w == b"PE\0\0") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks the first [`SNIFF_BYTES`] bytes and filename for spoofed archives or executables.
+/// Packaged Office/OpenDocument formats (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`,
+/// `.epub`) are exempt ONLY from ZIP headers, never from other archive or executable headers.
+pub fn spoofed_header_refusal(name: &str, head: &[u8]) -> Option<Refusal> {
+    let head = head.get(..SNIFF_BYTES).unwrap_or(head);
+    if !name.is_empty() && archive_name(name) {
+        return Some(Refusal::Archive);
+    }
+    if executable_magic(head) {
+        return Some(Refusal::Archive);
+    }
+    let packaged = !name.is_empty() && is_packaged_document(name);
+    if non_zip_archive_magic(head) || (is_zip_magic(head) && !packaged) {
+        return Some(Refusal::Archive);
+    }
+    None
+}
+
 /// `validate(name, bytes)` given the name, the upload's total length and (at least) its first
 /// [`SNIFF_BYTES`] bytes (fewer only when the upload is shorter). `None` means accepted.
 pub fn validate(name: &str, len: u64, head: &[u8]) -> Option<Refusal> {
@@ -455,5 +546,51 @@ mod tests {
             decode_text(&[0xc0, 0x80]).unwrap(),
             Some(("À€".to_owned(), Encoding::Windows1252))
         );
+    }
+
+    #[test]
+    fn spoofed_header_refusal_catches_archives_and_executables() {
+        let mut tar = vec![0u8; 300];
+        if let Some(slot) = tar.get_mut(257..262) {
+            slot.copy_from_slice(b"ustar");
+        }
+        for sample in [
+            b"PK\x03\x04\x14\x00".as_slice(),
+            b"PK\x05\x06\x00\x00".as_slice(),
+            b"PK\x07\x08\x00\x00".as_slice(),
+            b"Rar!\x1a\x07".as_slice(),
+            b"7z\xbc\xaf\x27\x1c".as_slice(),
+            b"\x1f\x8b\x08\x00".as_slice(),
+            b"BZh91AY".as_slice(),
+            b"\xfd7zXZ\x00".as_slice(),
+            b"\x28\xb5\x2f\xfd\x04".as_slice(),
+            b"\x7fELF\x02\x01".as_slice(),
+            b"\xcf\xfa\xed\xfe\x07".as_slice(),
+            b"\xca\xfe\xba\xbe\x00".as_slice(),
+            b"MZ\x90\x00\x03\x00".as_slice(),
+            tar.as_slice(),
+        ] {
+            assert_eq!(
+                spoofed_header_refusal("spoofed.png", sample),
+                Some(Refusal::Archive),
+                "expected refusal for {sample:?}"
+            );
+            assert_eq!(
+                spoofed_header_refusal("spoofed.txt", sample),
+                Some(Refusal::Archive),
+                "expected refusal for {sample:?}"
+            );
+        }
+        // Packaged DOCX accepts ZIP magic, refuses ELF magic.
+        assert_eq!(
+            spoofed_header_refusal("doc.docx", b"PK\x03\x04\x14\x00"),
+            None
+        );
+        assert_eq!(
+            spoofed_header_refusal("doc.docx", b"\x7fELF\x02\x01"),
+            Some(Refusal::Archive)
+        );
+        // Plain ASCII starting with "MZ " is not a PE binary.
+        assert_eq!(spoofed_header_refusal("notes.txt", b"MZ ticker note"), None);
     }
 }

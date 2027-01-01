@@ -25,6 +25,8 @@ import { NovieFiles, realFileDeps, withHer, type Attached, type FileDeps, type H
 import { registerNovieClearer } from './streaming-state';
 import { tellHer } from './novie-mood';
 import { isScreenCardShown, memoryPercentOf } from './novie-screen-card';
+import { clearAgentOutline, clearAllAgentOutlines, pushOutlineFromRow } from '../lib/dots/agent-outline';
+import { isDiaryLocation } from '../next/chat/task-offer';
 import { NovieKeys, thisDevice } from './novie-keys';
 import { NovieLevel } from './novie-level';
 import { NovieTalks, setActiveTalks, type StayWhy } from './novie-talks';
@@ -436,7 +438,7 @@ export class NovieTab {
       ask: (method, path, body) => this.ask(method, path, body), locked: () => this.lock(), now: deps.now, visible: deps.visible, move: (chat) => this.move(chat),
       drafts: () => new Set([...this.parked].filter(([, p]) => p.draft.trim() || p.files.length).map(([chat]) => chat)), seen: () => keptSeen(userId),
     });
-    this.password = new NoviePassword(userId, { ask: (path, body) => this.ask('POST', path, body), opened: () => this.nowOpen(), look: async () => { await this.status(); }, locked: () => this.lock(), show: () => this.keys.show(), name: thisDevice, now: deps.now, clock: () => this.clock() });
+    this.password = new NoviePassword(userId, { ask: (path, body) => this.ask('POST', path, body), opened: () => this.nowOpen(), look: async () => { if (!(await this.status()).unlocked) this.lock(); }, locked: () => this.lock(), show: () => this.keys.show(), name: thisDevice, now: deps.now, clock: () => this.clock() });
     this.things = deps === realDeps
       ? novieThingsOf(userId, () => this.lock())
       : new NovieThingsStore({ fetch: deps.fetch, later: deps.later, visible: deps.visible, now: deps.now, onLocked: () => this.lock() });
@@ -557,7 +559,7 @@ export class NovieTab {
   };
 
   /** Forgets everything and reads no further (another account, a sign-out). She goes on by herself. */
-  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.stopScreenWatch(); this.keys.close(); this.password.close(); this.level.close(); this.chats.close(); this.log.clear(); keepFiles(this.userId, this.deps.tab(), [], [...this.parked.values()].flatMap((p) => p.files.flatMap((f) => f.id ?? []))); this.parked.clear(); this.files.close(); this.written = ''; this.notesProbed = false; this.notesAsking = false; this.notesFails = 0; this.notesRetryAt = 0; this.notesTurn += 1; this.noteTurn += 1; this.laidLatest = null; this.laidAskedFor = null; this.things.clear(); this.made.clear(); this.tasks.close(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.lastOut = null; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
+  close(): void { if (!this.closed) keepDraft(this.userId, this.deps.tab(), null); this.closed = true; this.stopScreenWatch(); clearAllAgentOutlines(); this.keys.close(); this.password.close(); this.level.close(); this.chats.close(); this.log.clear(); keepFiles(this.userId, this.deps.tab(), [], [...this.parked.values()].flatMap((p) => p.files.flatMap((f) => f.id ?? []))); this.parked.clear(); this.files.close(); this.written = ''; this.notesProbed = false; this.notesAsking = false; this.notesFails = 0; this.notesRetryAt = 0; this.notesTurn += 1; this.noteTurn += 1; this.laidLatest = null; this.laidAskedFor = null; this.things.clear(); this.made.clear(); this.tasks.close(); for (const h of this.told) dropHint(this.userId, h.id); for (const t of [...this.going(), ...this.told]) t.stream?.abort(); this.waiting?.(); this.hintWait?.(); this.state = START; this.lastOut = null; this.kept = null; this.unknown = null; this.owed = []; this.now = null; this.known = []; this.deep = false; this.talks = []; this.aside = []; this.cameBack = []; this.told = []; this.had = []; this.hintWait = null; this.tell(); }
 
   private async ask<T>(method: 'GET' | 'POST', path: string, body?: unknown, keepalive = false): Promise<T> {
     if (this.closed) throw new Refused('lost');
@@ -652,6 +654,7 @@ export class NovieTab {
       const mood = status.novie ?? 'awake', wakes = validIso(status.wakes), later = mood === 'asleep' ? futureIso(wakes, this.clock()) : null, { live } = this.state;
       this.looked = this.deps.now();
       // Asleep still, with a new hour or without one. The old one stays with her answer, so that nothing below says that she is at it.
+      if (mood === 'asleep' || mood === 'away') clearAgentOutline('novie');
       this.set({ mood, awayUntil: mood === 'away' ? futureIso(wakes, this.clock()) : null, screenShown: isScreenCardShown(status.screen), memoryPercent: memoryPercentOf(status.memory_percent), ...(live ? { hourSaid: hour, live: { ...live, asleepUntil: later ?? live.asleepUntil } } : { wakes: later, hourSaid: later ? null : hour }) });
     } catch { /* nobody knows; the page asks again */ } finally { if (this.hourAsked === hour) this.hourAsked = null; }
   }
@@ -776,6 +779,20 @@ export class NovieTab {
       const waits = status.waiting?.find((w) => w.run === run), woke = same?.asleepUntil && mood !== 'asleep' ? this.clock() : same?.woke ?? null;
       const since = waits ? waits.since : status.doing?.kind === 'here' ? status.doing.since : same?.began && same.since !== null && same.since >= (woke ?? 0) ? same.since : null;
       this.set({ live: run ? { ...(same ?? newLive({ run })), began, attached: !!now?.stream, lost: false, steps: [], since, woke, asleepUntil: mood === 'asleep' ? wakes : null } : null });
+      const statusDoing = status.doing ?? null;
+      const statusOutlineActive = !!run || (mood === 'awake' && statusDoing?.kind === 'elsewhere');
+      const statusOutlineBlocked =
+        !statusOutlineActive ||
+        isDiaryLocation() ||
+        mood === 'asleep' ||
+        mood === 'away' ||
+        !!awayUntil ||
+        !!status.approval ||
+        statusDoing?.kind === 'own' ||
+        statusDoing?.kind === 'night' ||
+        !!same?.stopping;
+      if (statusOutlineBlocked) clearAgentOutline('novie');
+      else if (statusDoing) pushOutlineFromRow('novie', statusDoing, { blocked: false });
       // Her last words can take a moment to reach the history.
       const end = this.state.lines.filter((l) => l.kind !== 'said' || !l.began).at(-1), missing = followed && end?.kind === 'said' && end.who === 'him' && !end.next;
       if (missing) this.gap = true;
@@ -1036,9 +1053,10 @@ export class NovieTab {
     this.log.clear();
     this.made.clear();
     this.tasks.clear();
+    clearAllAgentOutlines();
     if (this.unknown && !this.unknown.back) this.giveBack(this.unknown, 'locked');
     if (!this.state.live?.attached) { this.known = []; this.deep = false; this.unnamed = []; }
-    this.set({ at: 'locked', doing: null, screenShown: false, memoryPercent: null, awayUntil: null, note: null, unread: [], notes: EMPTY_NOTES, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
+    this.set({ at: 'locked', doing: null, screenShown: false, memoryPercent: null, awayUntil: null, note: null, unread: [], byTap: false /* she says it only while she is open */, notes: EMPTY_NOTES, ...(this.state.live?.attached ? {} : { live: null, lines: [], older: null, begins: false }) });
   }
 
   // ── Her shared notes (memory only; cleared on lock, sign-out and account change) ─────────
@@ -1906,12 +1924,29 @@ export class NovieTab {
     const now = this.clock();
     return { began: true, woke: live.asleepUntil ? now : live.woke, since: live.began && !live.asleepUntil ? live.since ?? now : now };
   }
+  private outlineBlocked(live: Live | null = this.state.live): boolean {
+    const doing = this.state.doing;
+    return (
+      this.closed ||
+      this.state.at !== 'open' ||
+      isDiaryLocation() ||
+      this.state.mood === 'asleep' ||
+      this.state.mood === 'away' ||
+      !!this.awayUntil() ||
+      !!live?.asleepUntil ||
+      !!live?.stopping ||
+      !!live?.lost ||
+      !!this.state.card ||
+      doing?.kind === 'own' ||
+      doing?.kind === 'night'
+    );
+  }
   private hear(e: Record<string, unknown>): void {
     const live = this.state.live ?? newLive();
     if (e.event === 'text' || e.event === 'aside' || e.event === 'approval' || ((e.event === 'tool' || e.event === 'step') && e.state === 'started')) this.goesOn();
     switch (e.event) {
       case 'accepted': this.set({ mood: 'answering', live: { ...live, run: String(e.run), since: live.since ?? this.clock(), quiet: this.clock() } }); return;
-      case 'asleep': this.set({ mood: 'asleep', wakes: validIso(e.until), awayUntil: null, live: { ...live, steps: [], asleepUntil: validIso(e.until) } }); return;
+      case 'asleep': clearAgentOutline('novie'); this.set({ mood: 'asleep', wakes: validIso(e.until), awayUntil: null, live: { ...live, steps: [], asleepUntil: validIso(e.until) } }); return;
       case 'text': this.set({ mood: 'answering', live: { ...live, ...this.sign(live), text: live.text + String(e.add), quiet: this.clock(), asleepUntil: null } }); return;
       case 'aside': this.set({ mood: 'answering', live: { ...live, ...this.sign(live), aside: String(e.text), quiet: this.clock(), asleepUntil: null } }); return;
       // The older form of `step`. A tool's own name can tell what is private, so it is not shown.
@@ -1921,12 +1956,17 @@ export class NovieTab {
         if (typeof id !== 'string' || typeof kind !== 'string') return;
         const goes = state === 'started' || state === 'update', step: Step = { id, kind, since: typeof since === 'number' ? since : this.clock() }, there = live.steps.some((s) => s.id === id);
         const steps = !goes ? live.steps.filter((s) => s.id !== id) : there ? live.steps.map((s) => (s.id === id ? step : s)) : [...live.steps, step];
-        this.set({ mood: 'answering', live: { ...live, ...this.sign(live), steps, quiet: this.clock(), asleepUntil: null } });
+        const nextLive = { ...live, ...this.sign(live), steps, quiet: this.clock(), asleepUntil: null };
+        const blocked = this.outlineBlocked(live);
+        if (!goes || blocked) clearAgentOutline('novie');
+        else if (Object.prototype.hasOwnProperty.call(e, 'outline')) pushOutlineFromRow('novie', e, { blocked: false });
+        this.set({ mood: 'answering', live: nextLive });
         return;
       }
-      case 'approval': this.set({ mood: 'answering', live: { ...live, ...this.sign(live), asleepUntil: null } }); this.show(e as unknown as Card); return;
+      case 'approval': clearAgentOutline('novie'); this.set({ mood: 'answering', live: { ...live, ...this.sign(live), asleepUntil: null } }); this.show(e as unknown as Card); return;
       case 'approval_over': if (this.state.card?.request === e.request) this.decided(this.state.card!, e.result as Outcome); return; // only of the one he sees
       case 'reply': {
+        clearAgentOutline('novie');
         const line = replyOf(e, this.deps.now());
         if (this.now?.chat && line.result === 'completed') this.lastOut = { chat: this.now.chat, text: this.now.text, from: this.now.since, to: this.deps.now() + this.skew, reply: line.text };
         const mine = [...this.state.lines].reverse().find((l): l is Said => l.kind === 'said' && l.who === 'him');
@@ -1965,6 +2005,7 @@ export class NovieTab {
     return this.stopping;
   }
   private async askStop(live: Live, run: string): Promise<boolean> {
+    clearAgentOutline('novie');
     this.set({ live: { ...live, stopping: true }, note: null });
     try { await this.ask('POST', '/stop', { run }); this.stopped = run; if (!this.now?.stream) await this.refresh(false); return true; } catch (e) {
       const { code, retryAfter } = codeOf(e);
