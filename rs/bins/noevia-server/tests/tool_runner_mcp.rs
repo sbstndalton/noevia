@@ -553,8 +553,6 @@ async fn oracle_parity_against_recorded_node_mcp_calls() {
         &[("MCP_NEXTCLOUD_ORIGINS", "https://cloud.example.test")],
     )
     .await;
-    let tok = w.turn(A, CHAT).await;
-
     let cases = fixture["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 15);
     for case in cases {
@@ -585,8 +583,13 @@ async fn oracle_parity_against_recorded_node_mcp_calls() {
             );
         }
 
+        // Use a clean chat per case so a `sees_files` Nextcloud call (which intentionally
+        // marks its chat as Diary-tainted before running) does not taint later cases.
+        let chat = format!("{CHAT}-{cid}");
+        let tok = w.turn(A, &chat).await;
         let x = w.exchange();
         let mut run = w.tool(name, args, route, &x);
+        run.chat_key = Some(chat.clone());
         if cid == "not_allowed" {
             run.allowed = vec!["other".into()];
         }
@@ -597,8 +600,8 @@ async fn oracle_parity_against_recorded_node_mcp_calls() {
             Arc::new(|| false)
         };
         let fence = Some(TurnFence {
-            chat: CHAT.into(),
-            token: tok.clone(),
+            chat,
+            token: tok,
             approved_at: None,
         });
         let ended = tool_runner::run(w.call(A, run, fence, false, stopped))
@@ -2216,7 +2219,9 @@ async fn mcp_secrets_stderr_probe_child() {
     };
     assert_eq!(t2, "nc-ok");
 
-    // 3. Nextcloud disallowed origin (exercises resolve_nextcloud_headers eprintln! refusal path)
+    // 3. Nextcloud disallowed origin (exercises resolve_nextcloud_headers eprintln! refusal path).
+    // Step 2 intentionally marked `CHAT` as Diary-tainted (`nc_list` on a `sees_files` Nextcloud
+    // source), so run Step 3 on a fresh clean chat.
     save_nextcloud_storage(
         &w.app,
         A,
@@ -2224,11 +2229,19 @@ async fn mcp_secrets_stderr_probe_child() {
         "qa-nc-evil-user",
         "qa-nc-evil-secret",
     );
+    let chat3 = "c3";
+    let tok3 = w.turn(A, chat3).await;
     let x3 = w.exchange();
+    let mut run3 = w.tool("nc_list", json!({}), Some("nextcloud"), &x3);
+    run3.chat_key = Some(chat3.to_owned());
     let e3 = tool_runner::run(w.call(
         A,
-        w.tool("nc_list", json!({}), Some("nextcloud"), &x3),
-        fence(),
+        run3,
+        Some(TurnFence {
+            chat: chat3.to_owned(),
+            token: tok3,
+            approved_at: None,
+        }),
         false,
         Arc::new(|| false),
     ))
