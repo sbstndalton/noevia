@@ -232,6 +232,8 @@ test('passkey list renders novie.keys.since when at is present and novie.keys.no
         { ask: null, name: null, at: null, noted: true },
         { ask: 'k_undef', name: 'Old Key', at: undefined, noted: true },
         { ask: 'k_empty', name: 'Empty Day', at: '', noted: true },
+        { ask: 'k_invalid', name: 'Invalid Day', at: 'invalid', noted: true },
+        { ask: 'k_not_a_date', name: 'Not A Date', at: 'not-a-date', noted: true },
       ],
     },
   });
@@ -245,8 +247,13 @@ test('passkey list renders novie.keys.since when at is present and novie.keys.no
     'No day was noted',
     'No day was noted',
     'No day was noted',
+    'No day was noted',
+    'No day was noted',
   ]);
-  for (const text of metas) assert.ok(text.trim().length > 0, 'row meta is never blank');
+  for (const text of metas) {
+    assert.ok(text.trim().length > 0, 'row meta is never blank');
+    assert.ok(!/^Added on\s*$/.test(text), 'row meta never renders an incomplete "Added on " label');
+  }
 
   await d.ssr('/src/v2/i18n/novie/index.ts');
   const { SUPPORTED, lookup } = await d.ssr('/src/v2/i18n/registry.ts');
