@@ -71,11 +71,109 @@ fn hex4(s: &str) -> Option<u16> {
     u16::from_str_radix(s, 16).ok()
 }
 
+enum FastScan {
+    ZeroCopy { unsupported: bool, deep: bool },
+    NeedsRewrite,
+}
+
+/// Tight byte-level pre-scan: avoids allocating/copying `text` unless a string contains a
+/// surrogate `\uD800..=\uDFFF` escape that needs rewriting or reserved-pair inspection.
+fn prescan(text: &str) -> FastScan {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    let mut in_string = false;
+    let mut depth = 0usize;
+    let mut deep = false;
+    let mut unsupported = false;
+    while let Some(&b) = bytes.get(i) {
+        if in_string {
+            match b {
+                b'"' => {
+                    in_string = false;
+                    i += 1;
+                }
+                b'\\' => {
+                    if bytes.get(i + 1) == Some(&b'u') {
+                        if let Some(unit) = text.get(i + 2..i + 6).and_then(hex4) {
+                            if (0xD800..=0xDFFF).contains(&unit) {
+                                return FastScan::NeedsRewrite;
+                            }
+                            i += 6;
+                            continue;
+                        }
+                    }
+                    i += 2;
+                }
+                0xF4 => {
+                    let b1 = bytes.get(i + 1).copied().unwrap_or(0);
+                    let b2 = bytes.get(i + 2).copied().unwrap_or(0);
+                    if b1 >= 0x8F && (b1 > 0x8F || b2 >= 0xA0) {
+                        unsupported = true;
+                    }
+                    i += 4;
+                }
+                _ => i += 1,
+            }
+            continue;
+        }
+        match b {
+            b'"' => {
+                in_string = true;
+                i += 1;
+            }
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > DEPTH_FLAG {
+                    deep = true;
+                }
+                i += 1;
+            }
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                let mut has_exp = false;
+                let mut digits = 0usize;
+                while let Some(&nb) = bytes.get(i) {
+                    if nb.is_ascii_digit() {
+                        digits += 1;
+                    } else if matches!(nb, b'e' | b'E') {
+                        has_exp = true;
+                    } else if !matches!(nb, b'-' | b'+' | b'.') {
+                        break;
+                    }
+                    i += 1;
+                }
+                if has_exp || digits >= 309 {
+                    if let Some(lexeme) = text.get(start..i) {
+                        if lexeme.parse::<f64>().is_ok_and(f64::is_infinite) {
+                            unsupported = true;
+                        }
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    FastScan::ZeroCopy { unsupported, deep }
+}
+
 /// `JSON.parse(text)`, keeping lone surrogates.
 pub fn parse(text: &str) -> Result<JValue, Refusal> {
-    // One pass over the text: lone surrogate escapes become their mapped characters (serde_json
-    // refuses them), and what JS would accept but this port refuses is noted. Only escapes inside
-    // strings are rewritten, so the structure serde_json then validates is the text's own.
+    if let FastScan::ZeroCopy { unsupported, deep } = prescan(text) {
+        return match crate::parse(text) {
+            Ok(_) if unsupported => Err(Refusal::Unsupported),
+            Ok(v) => Ok(v),
+            Err(_) if unsupported || deep => Err(Refusal::Unsupported),
+            Err(_) => Err(Refusal::Invalid),
+        };
+    }
+
+    // Slow path (surrogate escapes present): rewrite lone surrogates to mapped characters
+    // (serde_json refuses them) and track unsupported conditions. Only escapes inside strings are
+    // rewritten, so the structure serde_json then validates is the text's own.
     let mut out = String::with_capacity(text.len());
     let mut unsupported = false;
     let mut deep = false;
@@ -170,7 +268,9 @@ pub fn parse(text: &str) -> Result<JValue, Refusal> {
                     })
                     .unwrap_or(rest.len());
                 let lexeme = rest.get(..end).unwrap_or("");
-                if lexeme.parse::<f64>().is_ok_and(f64::is_infinite) {
+                if (lexeme.contains(['e', 'E']) || end >= 309)
+                    && lexeme.parse::<f64>().is_ok_and(f64::is_infinite)
+                {
                     unsupported = true;
                 }
                 out.push_str(lexeme);
@@ -184,10 +284,7 @@ pub fn parse(text: &str) -> Result<JValue, Refusal> {
     }
     match crate::parse(&out) {
         Ok(_) if unsupported => Err(Refusal::Unsupported),
-        Ok(mut v) => {
-            js_key_order(&mut v);
-            Ok(v)
-        }
+        Ok(v) => Ok(v),
         Err(_) if unsupported || deep => Err(Refusal::Unsupported),
         Err(_) => Err(Refusal::Invalid),
     }
@@ -208,7 +305,7 @@ pub fn array_index(key: &str) -> Option<u32> {
 }
 
 /// JS property order for one object: array-index keys first, ascending, then the rest as they
-/// came. (The values are left alone; [`parse`] applies it at every level.)
+/// came. (The values are left alone; [`crate::parse`] applies it at every level.)
 pub fn order_keys(items: &mut [(String, JValue)]) {
     if items.iter().any(|(k, _)| array_index(k).is_some()) {
         // Stable: non-index keys keep their order.
@@ -216,21 +313,6 @@ pub fn order_keys(items: &mut [(String, JValue)]) {
             Some(n) => (0u8, n),
             None => (1u8, 0),
         });
-    }
-}
-
-fn js_key_order(v: &mut JValue) {
-    // Iterative, so a deep value cannot exhaust the stack.
-    let mut stack: Vec<&mut JValue> = vec![v];
-    while let Some(v) = stack.pop() {
-        match v {
-            JValue::Obj(items) => {
-                order_keys(items);
-                stack.extend(items.iter_mut().map(|(_, x)| x));
-            }
-            JValue::Arr(items) => stack.extend(items.iter_mut()),
-            _ => {}
-        }
     }
 }
 
