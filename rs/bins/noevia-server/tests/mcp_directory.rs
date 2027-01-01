@@ -54,6 +54,7 @@ async fn the_routes_keep_the_sessions_gate_and_are_for_administrators() {
         ("POST", format!("{LIST}/custom/preview")),
         ("PUT", format!("{LIST}/dir-x/keys")),
         ("PUT", format!("{LIST}/dir-x/oauth-client")),
+        ("PUT", format!("{LIST}/dir-x/file-access")),
         ("DELETE", format!("{LIST}/dir-x")),
     ] {
         // No session: the gate's own answer, before anything of the directory.
@@ -80,6 +81,8 @@ async fn the_routes_keep_the_sessions_gate_and_are_for_administrators() {
         ("DELETE", format!("{LIST}/Dir-X")),
         ("POST", format!("{LIST}/dir-x")),
         ("GET", format!("{LIST}/dir-x/keys")),
+        ("GET", format!("{LIST}/dir-x/file-access")),
+        ("POST", format!("{LIST}/dir-x/file-access")),
     ] {
         let (st, body) = write(a, method, &path, ADMIN, "{}").await;
         assert_eq!(
@@ -93,6 +96,7 @@ async fn the_routes_keep_the_sessions_gate_and_are_for_administrators() {
         ("POST", LIST.to_owned()),
         ("POST", format!("{LIST}/custom")),
         ("PUT", format!("{LIST}/dir-x/keys")),
+        ("PUT", format!("{LIST}/dir-x/file-access")),
     ] {
         let (st, body) = write(a, method, &path, ADMIN, "[1]").await;
         assert_eq!(
@@ -102,6 +106,102 @@ async fn the_routes_keep_the_sessions_gate_and_are_for_administrators() {
         );
     }
     assert_eq!(dir_count(&db), 0, "none of that wrote anything");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_access_defaults_to_sees_files_toggles_validates_and_audits() {
+    let (_d, db, _up, _s, f) = rig("", false, ECHO).await;
+    let a = f.addr;
+    let (st, body) = write(
+        a,
+        "POST",
+        LIST,
+        ADMIN,
+        r#"{"registryName":"io.test/weather"}"#,
+    )
+    .await;
+    assert_eq!(st, 201, "{body}");
+    let id = "dir-io-test-weather";
+    let fa_path = format!("{LIST}/{id}/file-access");
+    let stored = |id: &str| -> String {
+        db.query_row(
+            "SELECT file_access FROM directory_mcp_servers WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(body["server"]["fileAccess"].as_str(), Some("sees_files"));
+    assert_eq!(stored(id), "sees_files");
+
+    // Unknown id returns 404.
+    let (st, body) = write(
+        a,
+        "PUT",
+        &format!("{LIST}/dir-missing/file-access"),
+        ADMIN,
+        r#"{"fileAccess":"public"}"#,
+    )
+    .await;
+    assert_eq!((st, body["error"].as_str()), (404, Some("No such server.")));
+
+    // Invalid values return 400 and leave the stored value untouched.
+    for bad in [r#"{"fileAccess":"PUBLIC"}"#, r#"{"fileAccess":""}"#, "{}"] {
+        let (st, body) = write(a, "PUT", &fa_path, ADMIN, bad).await;
+        assert_eq!(st, 400, "{bad}: {body}");
+        assert_eq!(stored(id), "sees_files", "{bad}");
+    }
+
+    // Non-public host cannot be marked public (422).
+    add_server(&db, "dir-priv", "https://[::1]/mcp", false, false, "[]");
+    let (st, body) = write(
+        a,
+        "PUT",
+        &format!("{LIST}/dir-priv/file-access"),
+        ADMIN,
+        r#"{"fileAccess":"public"}"#,
+    )
+    .await;
+    assert_eq!(st, 422, "{body}");
+    assert_eq!(stored("dir-priv"), "sees_files");
+
+    // Toggle sees_files -> public -> sees_files and verify both the listing and audit rows.
+    let (st, body) = write(a, "PUT", &fa_path, ADMIN, r#"{"fileAccess":"public"}"#).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["server"]["fileAccess"].as_str(), Some("public"));
+    assert_eq!(stored(id), "public");
+    let (st, listed) = get(a, LIST, ADMIN).await;
+    assert_eq!(st, 200, "{listed}");
+    let listed_fa = listed["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"].as_str() == Some(id))
+        .and_then(|s| s["fileAccess"].as_str());
+    assert_eq!(listed_fa, Some("public"));
+
+    let (st, body) = write(a, "PUT", &fa_path, ADMIN, r#"{"fileAccess":"sees_files"}"#).await;
+    assert_eq!(st, 200, "{body}");
+    assert_eq!(body["server"]["fileAccess"].as_str(), Some("sees_files"));
+    assert_eq!(stored(id), "sees_files");
+
+    assert_eq!(
+        audits(&db, "mcp.directory.file_access").len(),
+        2,
+        "both toggles recorded an audit event"
+    );
+    let mut stmt = db
+        .prepare("SELECT detail FROM audit_events WHERE action='mcp.directory.file_access' ORDER BY id")
+        .unwrap();
+    let details: Vec<String> = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(j(&details[0])["from"].as_str(), Some("sees_files"));
+    assert_eq!(j(&details[0])["to"].as_str(), Some("public"));
+    assert_eq!(j(&details[1])["from"].as_str(), Some("public"));
+    assert_eq!(j(&details[1])["to"].as_str(), Some("sees_files"));
 }
 
 /// sbstndalton/noevia#2535: a directory add whose id equals an operator `MCP_SERVERS` id is refused and

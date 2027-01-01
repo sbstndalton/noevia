@@ -162,6 +162,7 @@ function check({ from, to, before, after, frames }, reduce, focused) {
     console.log('page errors', errors.length, 'failed switches', failures.length);
     assert.deepEqual(errors, []);
     assert.deepEqual(failures, []);
+    console.log('PASS: r1-L15 synchronized dots and glow transitions');
   } finally {
     await browser?.close();
     stub.kill();

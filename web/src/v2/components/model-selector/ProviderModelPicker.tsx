@@ -37,6 +37,7 @@ export interface ProviderModelPickerProps {
   selectedModelId: string | null;
   onSelect: (modelId: string | null) => void;
   settingLabel?: string;
+  effortLabel?: string;
   disabled?: boolean;
   effort?: string | null;
   onEffortChange?: (effort: string) => void;
@@ -92,7 +93,7 @@ export function ProviderModelPicker(props: ProviderModelPickerProps) {
         </div>
         {selectedModel && props.onEffortChange && (
           <TraitsPicker model={selectedModel} effort={effort?.id ?? null}
-            disabled={disabled} onEffortChange={props.onEffortChange} />
+            disabled={disabled} effortLabel={props.effortLabel} onEffortChange={props.onEffortChange} />
         )}
       </div>
     </>

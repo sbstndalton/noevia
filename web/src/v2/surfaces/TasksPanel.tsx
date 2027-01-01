@@ -27,6 +27,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { cancelTask } from '../../shared/code/api';
 import { useActiveTasks } from '../data/active-tasks';
 import { AGENTS_CHANGED, startTaskRun } from '../data/agents-api';
+import { workTypeForChannel } from '../data/agents-channels';
 import {
   createAgentSchedule,
   deleteAgentSchedule,
@@ -39,7 +40,6 @@ import {
 } from '../data/agents-schedules-api';
 import { describeInterruptedReason, describeQueuedReason } from '../data/agents-parse';
 import { shortAge } from '../data/workspace';
-import type { AgentTask } from '../data/agents-types';
 import { go } from '../shell/routes';
 import { useT } from '../i18n';
 import { formatClock, formatMonthDay } from '../i18n/format';
@@ -51,11 +51,12 @@ import {
   type TaskRingKind,
   type TasksPanelFilter,
   type TasksPanelItem,
+  type TasksPanelRunInput,
   type TasksPanelTab,
 } from './tasks-panel-model';
 
 export interface TasksPanelProps {
-  runs: AgentTask[];
+  runs: TasksPanelRunInput[];
   feedItems: AgentHomeFeedItem[];
   onOpenRun: (id: string) => void;
   onCancelRun: (id: string) => Promise<void>;
@@ -63,6 +64,8 @@ export interface TasksPanelProps {
   onRefresh: () => Promise<void>;
   /** When set, strictly scopes the panel and quick-add to this `#channel`. */
   channelName?: string | null;
+  /** Optional target project id when starting a Code-backed task from Tasks. */
+  projectId?: string | null;
 }
 
 const TABS: readonly { id: TasksPanelTab; key: 'agents.tasksPanel.tabAll' | 'agents.tasksPanel.tabSuggested' | 'agents.tasksPanel.tabScheduled' }[] = [
@@ -261,6 +264,7 @@ export function TasksPanel({
   onArchiveRun,
   onRefresh,
   channelName = null,
+  projectId = null,
 }: TasksPanelProps) {
   const t = useT();
   const liveCode = useActiveTasks();
@@ -353,11 +357,18 @@ export function TasksPanel({
     setAddError(null);
     setStartedRunId(null);
     try {
+      const channelWorkType = channelName ? workTypeForChannel(channelName) : undefined;
+      const trimmedProjectId = typeof projectId === 'string' && projectId.trim() ? projectId.trim() : undefined;
+      const explicitWorkType = trimmedProjectId
+        ? (channelWorkType && channelWorkType !== 'general' ? channelWorkType : 'code')
+        : (channelWorkType && channelWorkType !== 'general' ? channelWorkType : undefined);
       const { runId } = await startTaskRun({
         prompt,
-        harness: 'auto',
+        harness: trimmedProjectId ? 'code' : 'auto',
         approval: 'ask',
         ...(channelName ? { channel: channelName } : {}),
+        ...(explicitWorkType ? { workType: explicitWorkType } : {}),
+        ...(trimmedProjectId ? { projectId: trimmedProjectId } : {}),
       });
       setDraft('');
       setStartedRunId(runId);
@@ -411,7 +422,8 @@ export function TasksPanel({
   };
 
   const handleOpenItem = (item: TasksPanelItem) => {
-    if (item.codeTask) {
+    // Runs backed by a linked Code agent stay inline inside Tasks (RunDetail) instead of kicking the user out.
+    if (item.source === 'code' && item.codeTask) {
       go('projects', item.codeTask.projectId);
       return;
     }
@@ -422,7 +434,7 @@ export function TasksPanel({
     setRowBusy(item.id);
     setRowError(null);
     try {
-      if (item.codeTask) {
+      if (item.source === 'code' && item.codeTask) {
         await cancelTask(item.codeTask.projectId, item.codeTask.id);
         await liveCode.refresh();
       } else {
@@ -430,7 +442,7 @@ export function TasksPanel({
       }
     } catch (err) {
       setRowError(
-        item.codeTask
+        item.source === 'code' && item.codeTask
           ? plainError(err, t('agents.code.cancelFailed'))
           : err instanceof Error ? err.message : t('agents.tasks.actionFailed'),
       );

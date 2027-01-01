@@ -148,14 +148,14 @@ test('locked guard in SidePlaces.tsx never mounts unlocked hooks or DiaryRecentD
   const src = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
   const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
   const leakCheck = (code) =>
-    /\{!locked && <UnlockedEarlierTalks/.test(code) &&
+    !/<UnlockedEarlierTalks/.test(code) &&
     /\{!locked && <UnlockedChannels/.test(code) &&
     /\{!locked && <UnlockedHerFoot/.test(code) &&
     /\{!locked && <DiaryRecentDays/.test(code) &&
     /!locked && userId \? novieTabOf\(userId\) : null/.test(code);
-  assert.equal(leakCheck(src), true, 'every unlocked/private reader is gated behind !locked');
+  assert.equal(leakCheck(src), true, 'every unlocked/private reader is gated behind !locked and Novie does not dump Chat threads');
   // Real planted faults against SidePlaces.tsx source.
-  assert.equal(leakCheck(src.replace('{!locked && <UnlockedEarlierTalks', '{<UnlockedEarlierTalks')), false);
+  assert.equal(leakCheck(src.replace('{!locked && <UnlockedChannels', '{<UnlockedChannels')), false);
   assert.equal(leakCheck(src.replace('{!locked && <DiaryRecentDays', '{<DiaryRecentDays')), false);
   // Single proper Stop control (AgentStopSection), no duplicate data-her-stop button, no misleading #/agents/tasks row.
   assert.ok(!barSrc.includes('data-her-stop'), 'duplicate data-her-stop button must stay removed');
@@ -184,31 +184,40 @@ test('WCAG contrast math validates >= 7:1 body and >= 4.5:1 notes over brightest
     const hit = tokens.match(re);
     assert.ok(hit, `palette ${mode}/${preset}`);
     const pick = (name) => hit[1].match(new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, 'i'))?.[1];
-    return { surface: pick('surface'), text: pick('text'), muted: pick('text-muted') };
+    return { bg: pick('bg'), surface: pick('surface'), elevated: pick('elevated'), text: pick('text'), muted: pick('text-muted') };
   };
-  const white = [255, 255, 255];
-  const black = [0, 0, 0];
-  // Matches side.css: brightness(0.42) dims white dot to 107,107,107 under 46% translucent dark tint.
+  // Matches side.css: brightness(0.42) dims white dot to 107,107,107 under 48% translucent dark tint.
   const dimmedWhiteDot = [107, 107, 107];
-  // Matches side.css: contrast(0.55) brightness(1.25) lifts black dot to 72,72,72 under 56% translucent light tint.
+  // Matches side.css: contrast(0.55) brightness(1.25) lifts black dot to 72,72,72 under 60% translucent light tint.
   const liftedDarkDot = [72, 72, 72];
   for (const preset of presets) {
     const dark = grab('dark', preset);
-    const darkBase = model.blendRgb(model.parseHexRgb(dark.surface), black, 0.30);
-    const overWhiteDot = model.blendRgb(darkBase, dimmedWhiteDot, 0.46);
-    const bodyRatio = model.contrastRatio(model.parseHexRgb(dark.text), overWhiteDot);
-    const noteRgb = model.blendRgb(model.parseHexRgb(dark.text), model.parseHexRgb(dark.muted), 0.85);
-    const noteRatio = model.contrastRatio(noteRgb, overWhiteDot);
-    assert.ok(bodyRatio >= 7, `dark/${preset} body ${bodyRatio.toFixed(2)} < 7`);
-    assert.ok(noteRatio >= 4.5, `dark/${preset} note ${noteRatio.toFixed(2)} < 4.5`);
+    const darkBases = [
+      model.blendRgb(model.parseHexRgb(dark.surface), model.parseHexRgb(dark.bg), 0.45),
+      model.blendRgb(model.parseHexRgb(dark.surface), model.parseHexRgb(dark.bg), 0.15),
+    ];
+    for (const darkBase of darkBases) {
+      const overWhiteDot = model.blendRgb(darkBase, dimmedWhiteDot, 0.48);
+      const bodyRatio = model.contrastRatio(model.parseHexRgb(dark.text), overWhiteDot);
+      const noteRgb = model.blendRgb(model.parseHexRgb(dark.text), model.parseHexRgb(dark.muted), 0.85);
+      const noteRatio = model.contrastRatio(noteRgb, overWhiteDot);
+      assert.ok(bodyRatio >= 7, `dark/${preset} body ${bodyRatio.toFixed(2)} < 7`);
+      assert.ok(noteRatio >= 4.5, `dark/${preset} note ${noteRatio.toFixed(2)} < 4.5`);
+    }
 
     const light = grab('light', preset);
-    const overDarkDot = model.blendRgb(white, liftedDarkDot, 0.56);
-    const lBody = model.contrastRatio(model.parseHexRgb(light.text), overDarkDot);
-    const lNoteRgb = model.blendRgb(model.parseHexRgb(light.text), model.parseHexRgb(light.muted), 0.90);
-    const lNote = model.contrastRatio(lNoteRgb, overDarkDot);
-    assert.ok(lBody >= 7, `light/${preset} body ${lBody.toFixed(2)} < 7`);
-    assert.ok(lNote >= 4.5, `light/${preset} note ${lNote.toFixed(2)} < 4.5`);
+    const lightBases = [
+      model.parseHexRgb(light.elevated),
+      model.blendRgb(model.parseHexRgb(light.surface), model.parseHexRgb(light.elevated), 0.25),
+    ];
+    for (const lightBase of lightBases) {
+      const overDarkDot = model.blendRgb(lightBase, liftedDarkDot, 0.60);
+      const lBody = model.contrastRatio(model.parseHexRgb(light.text), overDarkDot);
+      const lNoteRgb = model.blendRgb(model.parseHexRgb(light.text), model.parseHexRgb(light.muted), 0.90);
+      const lNote = model.contrastRatio(lNoteRgb, overDarkDot);
+      assert.ok(lBody >= 7, `light/${preset} body ${lBody.toFixed(2)} < 7`);
+      assert.ok(lNote >= 4.5, `light/${preset} note ${lNote.toFixed(2)} < 4.5`);
+    }
   }
 });
 
@@ -239,7 +248,7 @@ test('side-3: search heading has no lit switcher place, code is gated, channels 
   assert.match(barSrc, /\.\.\.\(places\.code !== false \? \['code' as const\] : \[\]\)/);
 
   // 3. Channels splits "All channels" (lit on list) and "New channel" (opens create form, never lit on list).
-  assert.match(placesSrc, /id="channels" to=\{more\('channels'\)\} lit=\{at === 'channels'\} onGo=\{onGo\}>\{t\('next\.menu\.allChannels'\)\}/);
+  assert.match(placesSrc, /id="channels" lead=\{<Hash[^>]*\/>\} to=\{more\('channels'\)\} lit=\{at === 'channels'\} onGo=\{onGo\}>\{t\('next\.menu\.allChannels'\)\}/);
   assert.match(placesSrc, /data-next-line="channels-new"/);
   assert.match(placesSrc, /requestNewChannel\(\)/);
   assert.match(channelsSrc, /export function requestNewChannel\(\)/);
@@ -258,7 +267,7 @@ test('side-3: search heading has no lit switcher place, code is gated, channels 
   }
 
   // 5. Search everything has its own side place so no switcher place is lit and the heading says Search.
-  assert.match(barSrc, /\{place !== 'search' && place !== 'code' && \(\s*<label className="nx-side-search" data-side-search="">/);
+  assert.match(barSrc, /\{!slim && place !== 'search' && place !== 'code' && \(\s*<label className="nx-side-search" data-side-search="">/);
   assert.match(barSrc, /case 'search': return t\('next\.menu\.search'\);/);
   assert.match(barSrc, /\{place === 'search' && <div data-side-body="search" \/>\}/);
 });
@@ -271,9 +280,9 @@ test('round1 item 1: Code waiting-approval count and unknown (?) propagate from 
   const checkFrame = (s) => /codePlace = allPlaces\.find\(\(p\) => p\.id === 'code'\)/.test(s)
     && /codeCount=\{codeCount\}/.test(s)
     && /codeUnknown=\{codeUnknown\}/.test(s);
-  const checkBar = (s) => /id === 'code' && typeof codeCount === 'number' && codeCount > 0/.test(s)
-    && /id === 'code' && count === null && Boolean\(codeUnknown\)/.test(s)
-    && /data-side-wait=\{id\}/.test(s)
+  const checkBar = (s) => /const codeCountVal = typeof codeCount === 'number' && codeCount > 0/.test(s)
+    && /const codeIsUnknown = codeCountVal === null && Boolean\(codeUnknown\)/.test(s)
+    && /data-side-wait="code"/.test(s)
     && /data-unknown="true">?<\//.test(s) === false // guard against typo
     && /data-unknown="true">\?<\/em>/.test(s);
   const checkChip = (s) => /const showCode = isMobile && \(!novieHome\.known \|\| \(novie && isHers\(app \? null : surface, parts, app\)\)\);/.test(s);
@@ -333,7 +342,7 @@ test('round1 item 5: Tasks side-bar links jump to their real group, Schedules, o
 
 test('round1 items 4 & 17: Chat side bar paginates projects/buckets, links Earlier & Archived, and never double-lights Projects + planted faults', () => {
   const placesSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/SidePlaces.tsx'), 'utf8');
-  const checkItem17 = (s) => /id="projects" to="#\/projects" lit=\{on\('projects'\) && !sub\[0\]\}/.test(s);
+  const checkItem17 = (s) => /id="projects" lead=\{<Folder[^>]*\/>\} to="#\/projects" lit=\{on\('projects'\) && !sub\[0\]\}/.test(s);
   const checkItem4 = (s) => /data-next-line=\{`chat-more:\$\{key\}`\}/.test(s)
     && /data-next-line="projects-more"/.test(s)
     && /id="chat-earlier"/.test(s)
@@ -381,7 +390,7 @@ test('round1 items 10 & 6: NovieThingsRailRows gated on !locked; non-Novie agent
   const barSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/side/NextSideBar.tsx'), 'utf8');
 
   const checkItem10 = (s) => /\{!locked && <NovieThingsRailRows onNavigate=\{\(\) => onGo\?\.\(\)\} \/>\}/.test(s);
-  const checkItem6 = (ps, bs) => /id="agents" to="#\/agents"/.test(ps)
+  const checkItem6 = (ps, bs) => /id="agents" lead=\{<Sparkles[^>]*\/>\} to="#\/agents"/.test(ps)
     && /id="agents-tasks" icon="tasks" to="#\/agents\/tasks"/.test(ps)
     && /<AgentsRecentSessions/.test(ps)
     && /places\.agents \? \['novie' as const\] : \[\]/.test(bs)

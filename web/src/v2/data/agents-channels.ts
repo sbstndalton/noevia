@@ -54,6 +54,37 @@ export function parseChannelsResponse(raw: unknown): AgentChannel[] {
 
 export const RESERVED_CHANNEL_SLUGS = new Set(['brief', 'tasks', 'all', 'everything']);
 
+export type CanonicalWorkType = 'code' | 'research' | 'writing' | 'ops' | 'general';
+
+export interface WorkTypeChannelSpec {
+  workType: CanonicalWorkType;
+  channel: string;
+  label: string;
+}
+
+/** Canonical per-work-type channels matching the Rust server (`task_code_bridge.rs`). */
+export const WORK_TYPE_CHANNELS: readonly WorkTypeChannelSpec[] = [
+  { workType: 'code', channel: 'code', label: 'Code' },
+  { workType: 'research', channel: 'research', label: 'Research' },
+  { workType: 'writing', channel: 'writing', label: 'Writing' },
+  { workType: 'ops', channel: 'ops', label: 'Ops' },
+  { workType: 'general', channel: 'tasks', label: 'Tasks' },
+] as const;
+
+/** Maps a canonical work type to its default channel slug (`tasks` fallback for general/unknown). */
+export function channelForWorkType(workType: string | undefined | null): string {
+  const norm = (workType ?? '').trim().toLowerCase();
+  const found = WORK_TYPE_CHANNELS.find((entry) => entry.workType === norm);
+  return found ? found.channel : 'tasks';
+}
+
+/** Maps a channel slug to its canonical work type (`general` for non-typed user channels). */
+export function workTypeForChannel(channel: string | undefined | null): CanonicalWorkType {
+  const norm = (channel ?? '').trim().toLowerCase();
+  const found = WORK_TYPE_CHANNELS.find((entry) => entry.channel === norm);
+  return found ? found.workType : 'general';
+}
+
 export function isValidChannelName(name: string): boolean {
   const s = name.trim();
   return s.length >= 1 && s.length <= 40 && /^[A-Za-z0-9_-]+$/.test(s) && !RESERVED_CHANNEL_SLUGS.has(s.toLowerCase());

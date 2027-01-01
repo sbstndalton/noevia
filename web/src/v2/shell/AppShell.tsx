@@ -16,6 +16,8 @@ import { CommandPalette } from './CommandPalette';
 import { PhoneMenu, PhoneSettingsLinks } from './PhoneMenu';
 import { PageLead, SurfaceLayout } from './SurfaceLayout';
 import { FEATURES_CHANGED } from '../../shared/features/api';
+import { isOurWorkerMessage, setPhoneNoticeLocale, setPhoneNoticePage, syncNoticeLanguage } from '../../shared/phone-notice';
+import { SurfaceOccludedContext } from './surface-occluded';
 import { usePhoneMenu } from './use-phone-menu';
 import { railModeOf, type RailMode } from './rail-mode';
 import { hashCommand, renamedHash, requestArchivedList, requestTag, entryNotice, setEntryNotice, subscribeEntryNotice } from '../lib/entry-routes';
@@ -74,6 +76,7 @@ const EngineSurface = lazyNamed(() => import('../surfaces/Engine'), 'EngineSurfa
 const SpacesSurface = lazyNamed(() => import('../surfaces/Spaces'), 'SpacesSurface');
 const AssistantsSurface = lazyNamed(() => import('../surfaces/Assistants'), 'AssistantsSurface');
 const NovieChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
+const NovieNotes = lazyNamed(() => import('../surfaces/NovieNotes'), 'NovieNotes');
 const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
 // The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
 const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
@@ -151,6 +154,7 @@ function AgentsRoute() {
   const { failed } = useAgentsProbeError();
   const tasks = useTrying('tasks'), parts = useHashParts();
   // For the one account whose tab is Novie the plain address is her; tasks, channels and the rest stay where they are.
+  const sub = useSubroute();
   const novie = useNovieHome();
   const plain = useSubroute() === '';
   if (novie.starting && isNext()) return <Starting />;
@@ -164,11 +168,13 @@ function AgentsRoute() {
     if (page) return <NextMenuPage page={page} rest={parts.slice(2)} />;
   }
   if (novie.on && plain) return <NovieChat />;
+  const notes = sub === 'notes';
+  if (novie.on && notes) return <NovieNotes />;
   if (novie.on && tasks.on && parts[0] === TASKS_SUB) return <OurTasks id={parts[1]} />;
   // Not said yet: the old page doesn't flash first.
   if (parts[0] === TASKS_SUB && tasks.wanted && (!novie.known || tasks.offered === null) && !novie.failed && !tasks.failed) return null;
   // The old page is not drawn first and then taken away again.
-  if (!novie.known && plain) return novie.failed ? <NotLoaded /> : null;
+  if (!novie.known && (plain || notes)) return novie.failed ? <NotLoaded /> : null;
   if (available) return <AgentsSurface />;
   // An error is not "off": a 5xx or a gateway error says nothing about the account, so it gets a retry, not the off panel.
   if (failed) return <AgentsUnreachable />;
@@ -226,6 +232,25 @@ function Shell() {
   const canOpenAgent = surfaceVisible('agents', facts);
   const agentsProbed = useAgentsProbeSettled();
   useEffect(watchOpening, []);
+  const localeNow = t.locale;
+  const noticeUserId = sessionUser?.id ?? '';
+  useEffect(() => {
+    setPhoneNoticeLocale(localeNow);
+    setPhoneNoticePage(isNext());
+    void syncNoticeLanguage(localeNow);
+  }, [localeNow, noticeUserId]);
+  useEffect(() => {
+    const sw = typeof navigator !== 'undefined' ? navigator.serviceWorker : undefined;
+    if (!sw || typeof sw.addEventListener !== 'function') return;
+    const onMessage = (event: MessageEvent) => {
+      if (!isOurWorkerMessage(event)) return;
+      // The worker asks first: only a window that is signed in and has the app on it answers.
+      if (event.data?.type === 'noevia:can-open') event.ports[0]?.postMessage(true);
+      if (event.data?.type === 'noevia:open-novie') go('agents');
+    };
+    sw.addEventListener('message', onMessage);
+    return () => sw.removeEventListener('message', onMessage);
+  }, []);
   const novie = useNovieHome();
   const { failed: agentsFailed } = useAgentsProbeError();
   const userId = sessionUser?.id ?? '';
@@ -334,7 +359,7 @@ function Shell() {
   const hashParts = useHashParts();
   /** On the talk with her itself, not on the earlier tasks beside it. */
   const withHer = novie.on && !activeApp && surface === 'agents' && !pageSub;
-  const herClosed = novie.on && !activeApp && pageSurface === 'agents' && !(overlaid ? parseHash(beneath).rest[0] : pageSub) && herAt !== 'open' && herAt !== 'unreachable';
+  const herClosed = novie.on && !activeApp && pageSurface === 'agents' && (() => { const s = overlaid ? parseHash(beneath).rest[0] : pageSub; return !s || s === 'notes'; })() && herAt !== 'open' && herAt !== 'unreachable';
   // There, Chat, Tasks and the pages of her menu are pages of their own: each comes in as one. What lies under the Settings dialog stays.
   const pageParts = overlaid ? parseHash(beneath).rest : hashParts;
   const pageKey = next && pageSurface === 'agents' ? `agents/${pageParts[0] === MORE_SUB ? pageParts.slice(0, 2).join('/') : pageParts[0] ?? ''}` : pageSurface;
@@ -742,7 +767,7 @@ function Shell() {
                 <>
                   {(overlaid || surface !== 'settings') && (
                     <Later fallback={next ? null : undefined}>
-                      <div key={settled.route.pageKey} data-route-surface={settled.route.pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><HeldHash.Provider value={overlaid ? beneath : settled.pending ? settled.route.hash : null}><SurfaceView surface={settled.route.pageSurface} /></HeldHash.Provider></div>
+                      <div key={settled.route.pageKey} data-route-surface={settled.route.pageSurface} hidden={settingsIsPage} className="nv-route-in flex min-h-0 min-w-0 flex-1 flex-col"><SurfaceOccludedContext.Provider value={overlaid}><HeldHash.Provider value={overlaid ? beneath : settled.pending ? settled.route.hash : null}><SurfaceView surface={settled.route.pageSurface} /></HeldHash.Provider></SurfaceOccludedContext.Provider></div>
                     </Later>
                   )}
                   {surface === 'settings' && (

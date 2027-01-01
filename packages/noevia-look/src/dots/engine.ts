@@ -780,7 +780,7 @@ export class NoeviaDots {
         const z = m.thick ? 20 : 9, ma = Math.min(1, m.thick ? a * 2 : a * 0.95);
         if (ma !== lastAlpha) { pen.globalAlpha = ma; lastAlpha = ma; }
         pen.drawImage(frostStamp, x - z / 2, y - z / 2, z, z);
-      } else if (mine ? words.behind(x, y) : words.near(x, y, 5, 7)) {
+      } else if (mine || (!this.concept && !this.picture.planet) ? words.behind(x, y) : words.near(x, y, 5, 7)) {
         if (dust === null) continue;
         s = Math.min(s, 1.75); a = Math.min(a, MOTION.dim);
         if (leaving) {
@@ -958,7 +958,7 @@ export class NoeviaDots {
       const nx = -this.star.vx / 264, ny = -this.star.vy / 264;
       for (let k = 0; k < 6; k++) {
         const sx = this.star.x + nx * k * 7, sy = this.star.y + ny * k * 7;
-        if (sx < 4 || sx > this.W - 4 || sy < 4 || sy > this.floor - 4 || words.behind(sx, sy)) continue;
+        if (sx < 4 || sx > this.W - 4 || sy < 4 || sy > this.floor - 4 || words.near(sx, sy, 5, 7)) continue;
         const sz = Math.max(1.1, 2.8 - k * 0.3);
         pen.globalAlpha = env * (0.75 - k * 0.11);
         pen.drawImage(stamps.ink, sx - sz / 2, sy - sz / 2, sz, sz);

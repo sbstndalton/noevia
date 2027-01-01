@@ -65,7 +65,7 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
     await app({ phone }, async (d) => {
       await d.waitFor(() => d.q('[data-next-her]'), { what: 'what she is doing' });
       assert.equal(d.qa('[data-nav="next"]').length, 1);
-      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'made', 'agent', 'tasks', 'screen'] : ['diary', 'classic', 'agent', 'tasks', 'code']);
+      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['back', 'made', 'agent', 'tasks', 'screen'] : ['code', 'diary', 'classic', 'agent', 'tasks']);
       assert.equal(d.qa('.tabbar, [data-slim-menu], .second-menu, .phone-menu, [data-one-side], [data-one-bar], [data-one-settings]').length, 0);
       assert.equal(d.qa('.top .nx-name').length, 1, 'the page says its name');
       assert.equal(d.qa('[data-next-her]').length, 1, 'and what she is doing');
@@ -154,11 +154,19 @@ test('its address is a place to stay: opened, reloaded, for a newer build, and w
   assert.match(read('src', 'v2', 'main.tsx'), /hash: window\.location\.hash \}, \{ next: isNext\(\) \}\);/);
 });
 
-test('nothing in the browser answers for the server: no service worker, no cache of pages; and the installed app holds both pages, so neither opens in a browser strip', () => {
+test('nothing in the browser answers for the server: no fetch handler or cache of pages; service worker registration is only for push notices', () => {
   const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(dir, e.name)) : /\.(tsx?|js|html|webmanifest)$/.test(e.name) ? [path.join(dir, e.name)] : []));
   const web = path.join(__dirname, '../..'), all = [...files(path.join(web, 'src')), ...files(path.join(web, 'public')), path.join(web, 'ui-v2.html'), path.join(web, 'ui-next.html')];
   assert.ok(all.length > 300);
-  assert.deepEqual(all.filter((f) => /serviceWorker|caches\.open|importScripts/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(web, f)), []);
+  assert.deepEqual(all.filter((f) => /caches\.open|importScripts/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(web, f)), []);
+  assert.deepEqual(all.filter((f) => /serviceWorker/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(web, f)).sort(), [
+    'src/shared/phone-notice-browser.ts',
+    'src/shared/phone-notice.ts',
+    'src/v2/shell/AppShell.tsx',
+    'src/v2/shell/PhoneNoticeSection.tsx',
+  ]);
+  const sw = read('public', 'sw.js');
+  assert.equal(/addEventListener\(\s*['"]fetch['"]|caches\.|importScripts|indexedDB|localStorage|sessionStorage/.test(sw), false, 'push-only sw.js must not intercept fetch, cache, or store');
   const manifest = JSON.parse(read('public', 'v2-assets', 'logo', 'planet', 'manifest.webmanifest'));
   assert.equal(manifest.display, 'standalone'); assert.equal(manifest.start_url, '/'); assert.ok(manifest.scope === undefined || manifest.scope === '/', 'everything under / is the app');
   assert.match(read('ui-next.html'), /rel="manifest" href="\/v2-assets\/logo\/planet\/manifest\.webmanifest"/);

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -228,7 +229,7 @@ def typed(kept):
     for i, line in enumerate(re.split(r"(?<=\n)", kept)):
         if i:
             line = re.sub(r"^\\(#{1,6}(?=[ \t\r\n]|$))", r"\1", line)
-        out.append(re.sub(r"^\\\*\\\*((?:Me|Assistant|Claude):\*\*)", r"**\1", line))
+        out.append(re.sub(r"^\\\*\\\*((?:Me|Assistant|Claude|Novie):\*\*)", r"**\1", line))
     return "".join(out)
 
 
@@ -241,6 +242,7 @@ TEXTS = {
     "a heading": "notes\n### not a heading of the file\n# nor this\n####### seven",
     "a heading first": "### first thing",
     "labels": "she wrote\n**Me:** hello\n**Assistant:** hi\nand that was it",
+    "her label": "she wrote\n**Novie:** hello\nNovie: and this",
     "a label first": "**Assistant:** is what the label says",
     "a marker": "see <!-- xid:11111111-1111-4111-8111-111111111111 --> there\n<!--\nxid:abc -->",
     "a day heading": "## Monday, September 1, 2026\nfake day",
@@ -1091,7 +1093,6 @@ def test_the_page_is_told_once_the_busy_engine_took_the_message(diary, model, mo
     monkeypatch.setattr(llm, "BUSY_GAP_S", 0.2)
     monkeypatch.setattr(llm, "TAKEN_AFTER_S", 0.3)
     monkeypatch.setattr(appmod, "TALK_SILENCE_S", 0.2)
-    model.busy, model.busy_until = how, time.monotonic() + 1
     seen = {}
 
     def slowly(body):
@@ -1110,6 +1111,14 @@ def test_the_page_is_told_once_the_busy_engine_took_the_message(diary, model, mo
         return real(told, on_closed=on_closed)
     monkeypatch.setattr(appmod, "exchange_stream", watched)
     xid, _ = diary.words("the words")
+    # Busy from the first request on, however long the reading before it takes.
+    first = diary.st.llm_main._stream_completion
+
+    def busy_now(*a, **k):
+        if not model.busy_until:
+            model.busy, model.busy_until = how, time.monotonic() + 1
+        return first(*a, **k)
+    monkeypatch.setattr(diary.st.llm_main, "_stream_completion", busy_now)
     codes = [e.get("code") or e["type"] for e in diary.answer("the words", xid) if e.get("code") or e["type"] == "delta"]
     assert codes[0] == "busyModel" and codes.index("thinking") < codes.index("delta") and "busyModel" not in codes[codes.index("thinking"):], codes
     if how == "refuses":  # nothing has come back from the engine yet, and he is told all the same
@@ -1138,6 +1147,52 @@ def test_an_engine_that_stays_busy_is_called_busy_and_one_that_is_gone_behind_th
     assert [refusal(409, gate("engine_busy")), refusal(409, gate("automated_load_denied")), refusal(503, gate("maintenance_held")), refusal(503, {"error": {"code": 503, "message": "Loading model"}}), refusal(429, {})] == ["busy"] * 5
     assert refusal(502, gate("engine_unavailable")) == "away"
     assert [refusal(400, gate("invalid_model", False)), refusal(404, {}), refusal(409, gate("lease_model_mismatch", False)), refusal(500, {"error": "x"})] == [None] * 4
+
+
+@pytest.mark.parametrize("what", ["deletes an older message", "corrects this one", "deletes this one", "deletes a page of another day", "nothing"])
+def test_what_he_changes_while_the_engine_is_busy_counts(diary, model, monkeypatch, what):
+    """The wait may take five minutes. What he has deleted meanwhile is not sent to the model any more."""
+    from agent import llm
+    monkeypatch.setattr(llm, "BUSY_GAP_S", 0.2)
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (0.0, 0.1, 0.1, 0.1))
+    other = (datetime.now().astimezone() - timedelta(days=2)).date()
+    page = {"path": f"Entries/{other.isoformat()}.md", "content": "the secret of the harbour", "version": None}
+    saved = diary.client.put("/api/file", json=page).json()
+    first, _ = diary.words("the lamp by the door")
+    until(lambda: not diary.st.words_waiting and diary.st.journal.dirty_documents() == [])
+    monkeypatch.setattr(appmod, "INDEX_LATER_S", (300.0,) * 4)
+    xid, _ = diary.words("what now?")
+    talk = [{"id": first, "day": datetime.now().astimezone().date().isoformat(), "user": "the lamp by the door", "assistant": "A good lamp."}]
+    built, real = [], appmod.ContextAssembler.build
+    monkeypatch.setattr(appmod.ContextAssembler, "build", lambda self, *a, **k: built.append(1) or real(self, *a, **k))
+    model.busy_until = time.monotonic() + 600
+    got = []
+    asking = threading.Thread(target=lambda: got.extend(diary.answer("what now?", xid, talk=talk)))
+    asking.start()
+    until(lambda: model.refused >= 2)
+    if what == "deletes an older message":
+        rewrite(diary, without(first))
+    elif what == "corrects this one":
+        assert diary.client.post("/api/entries/edit", json={"xid": xid, "me": "what tomorrow?", "assistant": ""}).status_code == 200
+    elif what == "deletes this one":
+        rewrite(diary, without(xid))
+    elif what == "deletes a page of another day":
+        assert diary.client.put("/api/file", json={**page, "content": "empty now", "version": saved["version"]}).status_code == 200
+    if what != "deletes this one":  # that ends the waiting at once
+        asked = model.refused
+        until(lambda: model.refused >= asked + 2)
+        model.busy_until = 0
+    asking.join(20)
+    if what == "deletes this one":
+        assert [e["code"] for e in got if e["type"] == "error"] == ["entryGone"] and model.asked == []
+        return
+    assert [e["reply"] for e in got if e["type"] == "diary"] == [ANSWER], got
+    sent = json.dumps(model.asked[-1][1])
+    assert ("the lamp by the door" in sent) == (what != "deletes an older message") and ("A good lamp." in sent) == (what != "deletes an older message")
+    assert ("the secret of the harbour" in sent) == (what != "deletes a page of another day")
+    assert ("what tomorrow?" in sent) == (what == "corrects this one") and [e.get("words") for e in got if e["type"] == "diary"] == ["what tomorrow?" if what == "corrects this one" else None]
+    assert len(built) == (1 if what == "nothing" else 2), "put together anew only when something has changed"
+    assert diary.st.talk_prompt[:60] in model.asked[-1][1][0]["content"], "still in the talk's own voice"
 
 
 def test_stop_while_the_engine_is_busy_ends_the_waiting(diary, model):
@@ -1336,6 +1391,201 @@ def test_six_messages_at_the_same_moment_are_all_saved_and_answered(diary, model
     [t.join(30) for t in crowd]
     assert got == {t: (200, False, [ANSWER], 200) for t in texts}
     assert [diary.file().count(t) for t in texts] == [1] * 6 and diary.file().count(NOTE) == 6
+
+
+@pytest.mark.parametrize("why", ["database or disk is full", "disk I/O error", "database is locked"])
+@pytest.mark.parametrize("step", ["words", "words, after the file was written", "answer", "summary", "the account cannot be opened"])
+def test_a_database_that_fails_is_no_500_and_the_log_says_why(diary, model, monkeypatch, caplog, step, why):
+    secret = "the lamp by the door"
+    xid = str(uuid.uuid4())
+
+    def fails(*a, **k):
+        raise sqlite3.OperationalError(why)
+    diary.words(secret, xid) if step in ("answer", "summary") else diary.words("before it")
+    st = diary.st
+    with monkeypatch.context() as m, caplog.at_level("ERROR"):
+        if step == "the account cannot be opened":
+            m.setattr(appmod, "_talk_state", fails)
+            got = [diary.words(secret, xid)[1], diary.summary(xid), diary.client.post("/api/entries/answer", json=diary.body("text", secret, xid))]
+        elif step == "answer":
+            m.setattr(st.journal, "dirty_documents", fails)
+            events = diary.answer(secret, xid)
+            assert [e["code"] for e in events if e["type"] == "error"] == ["contextUnavailable"] and model.asked == []
+            got = []
+        else:
+            m.setattr(st.journal, "mark_applied" if "after" in step else "enqueue", fails)
+            got = [diary.summary(xid) if step == "summary" else diary.words(secret, xid)[1]]
+        if "after" in step:  # they stand in the file, and that is what was asked for
+            assert [r.status_code for r in got] == [200] and diary.file().count(secret) == 1
+        else:
+            assert [(r.status_code, r.json()["code"]) for r in got] == [(503, "storageAway")] * len(got)
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert why in logged and ("OperationalError" in logged or "after" in step) and secret not in logged and ANSWER not in logged
+    assert diary.words(secret, xid)[1].status_code == 200 and diary.summary(xid).status_code == 200
+    assert diary.file().count(secret) == 1, "the same id again never writes twice"
+
+
+def failing_ticks(m, times):
+    """The journal does not take that something is written: `times` in a row, or None: always."""
+    real, left = appmod.Journal.mark_applied, [times]
+
+    def tick(self, jid):
+        if left[0] is None or left[0] > 0:
+            left[0] = left[0] and left[0] - 1
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(self, jid)
+    m.setattr(appmod.Journal, "mark_applied", tick)
+
+
+def save_page(diary, change):
+    path = diary.st.store.daily_path(datetime.now().date())
+    page = diary.client.post("/api/file", json={"path": path}).json()
+    return diary.client.put("/api/file", json={"path": path, "content": change(page["content"]), "version": page["version"]})
+
+
+def without(xid):
+    """What he does when he deletes an entry on its page."""
+    def change(text):
+        end = text.index(f"<!-- xid:{xid} -->") + len(f"<!-- xid:{xid} -->")
+        return text[:text.rindex("### ", 0, end)] + text[end:]
+    return change
+
+
+def everything_that_writes_again(diary, tail):
+    if "restart" in tail:
+        [appmod._close_state(v) for v in list(appmod._tenant_states.values())]
+        appmod._tenant_states.clear()
+        diary.client.get("/api/day")
+    if "message" in tail:
+        assert diary.words("the next one")[1].status_code == 200
+    diary.st.store.apply_pending(force=True)
+
+
+TICKS = pytest.mark.parametrize("ticks", [1, 2, 4, None], ids=["once", "twice", "four times", "always"])
+TAILS = pytest.mark.parametrize("tail", ["message", "restart", "restart and message"])
+
+
+@TICKS
+@TAILS
+@pytest.mark.parametrize("deleted", [True, False], ids=["deleted", "kept"])
+def test_what_he_deletes_stays_deleted_when_the_journal_missed_a_tick(diary, monkeypatch, ticks, tail, deleted):
+    diary.words("before it")
+    with monkeypatch.context() as m:
+        failing_ticks(m, ticks)
+        xid, r = diary.words("the lamp by the door")
+        assert r.status_code == 200 and r.json()["queued"] is False
+    waits = diary.st.store.is_waiting(xid)
+    assert waits is (ticks is None), "ticked as soon as the journal takes it, before he is told that they are saved"
+    if deleted:
+        assert save_page(diary, without(xid)).status_code == 200
+        assert not diary.st.store.is_waiting(xid)
+    everything_that_writes_again(diary, tail)
+    assert diary.file().count("the lamp by the door") == (0 if deleted else 1) and diary.file().count("before it") == 1
+    again = diary.words("the lamp by the door", xid)[1]
+    assert again.status_code == (410 if deleted else 200) and diary.file().count("the lamp by the door") == (0 if deleted else 1)
+
+
+@TICKS
+@TAILS
+@pytest.mark.parametrize("then", ["deleted", "corrected on its page", "kept"])
+def test_an_edited_entry_keeps_what_he_wrote_last_when_the_journal_missed_a_tick(diary, monkeypatch, ticks, tail, then):
+    xid = diary.words("the lamp by the door")[0]
+    with monkeypatch.context() as m:
+        failing_ticks(m, ticks)
+        r = diary.client.post("/api/entries/edit", json={"xid": xid, "me": "the lamp by the window", "assistant": ""})
+        assert r.status_code == (200 if ticks == 1 else 503)
+    assert diary.file().count("the lamp by the window") == 1
+    if ticks is None:  # another correction, which must wait behind the first
+        with monkeypatch.context() as m:
+            failing_ticks(m, None)
+            diary.client.post("/api/entries/edit", json={"xid": xid, "me": "the lamp by the bed", "assistant": ""})
+        assert diary.file().count("the lamp by the window") == 1
+    change = {"deleted": without(xid), "corrected on its page": lambda t: t.replace("the lamp by the window", "the lamp by the stove")}.get(then)
+    if change:
+        assert save_page(diary, change).status_code == 200
+    everything_that_writes_again(diary, tail)
+    text = diary.file()
+    last = {"deleted": None, "corrected on its page": "stove", "kept": "bed" if ticks is None else "window"}[then]
+    assert [w for w in ("door", "window", "bed", "stove") if f"the lamp by the {w}" in text] == ([last] if last else [])
+    assert text.count("the lamp") == (1 if last else 0)
+
+
+def test_a_page_is_not_saved_while_the_journal_cannot_settle_what_he_deletes(diary, monkeypatch):
+    with monkeypatch.context() as m:
+        failing_ticks(m, None)
+        xid = diary.words("the lamp by the door")[0]
+        r = save_page(diary, without(xid))
+        assert r.status_code == 503 and "Nothing was saved" in r.text and diary.file().count("the lamp") == 1
+        assert save_page(diary, lambda t: t + "\nA line of his own.\n").status_code == 200, "what touches no waiting entry is saved"
+    assert save_page(diary, without(xid)).status_code == 200
+    everything_that_writes_again(diary, "restart and message")
+    assert "the lamp" not in diary.file() and "A line of his own." in diary.file()
+
+
+def test_a_correction_in_the_file_is_settled_before_the_page_is_saved(diary, monkeypatch):
+    xid = diary.words("the lamp by the door")[0]
+    with monkeypatch.context() as m:
+        failing_ticks(m, None)
+        diary.client.post("/api/entries/edit", json={"xid": xid, "me": "the lamp by the window", "assistant": ""})
+    with monkeypatch.context() as m:  # afterwards the journal takes nothing any more
+        m.setattr(appmod.Journal, "quarantine", lambda *a: (_ for _ in ()).throw(sqlite3.OperationalError("disk I/O error")))
+        assert save_page(diary, lambda t: t.replace("window", "stove")).status_code == 200
+    everything_that_writes_again(diary, "restart and message")
+    assert "by the stove" in diary.file() and "by the window" not in diary.file()
+
+
+@pytest.mark.parametrize("row", ["a correction", "a note"])
+def test_what_still_waits_for_the_storage_is_not_lost_by_saving_a_page(diary, monkeypatch, row):
+    xid = diary.words("the lamp by the door")[0]
+    st = diary.st
+    away = lambda *a, **k: (_ for _ in ()).throw(OSError("away"))
+    with monkeypatch.context() as m:
+        m.setattr(st.store.backend, "put", away)
+        if row == "a note":
+            with pytest.raises(appmod.CorpusError):
+                st.store.add_summary(xid, NOTE, datetime.now().strftime("%Y-%m"))
+        else:
+            diary.client.post("/api/entries/edit", json={"xid": xid, "me": "the lamp by the window", "assistant": ""})
+    assert st.journal.pending_count() == 1
+    path = st.store.daily_path(datetime.now().date())
+    text = diary.file()
+    body = {"path": path, "content": text.replace("the door", "the stove"), "version": appmod.file_read(st.store, path)["version"]}
+    with monkeypatch.context() as m:
+        m.setattr(st.store.backend, "put", lambda *a, **k: (False, None, 412))
+        with pytest.raises(appmod.HTTPException):
+            appmod.file_write(st.store, body)
+    assert st.journal.pending_count() == 1, "a page that was not saved settles nothing that isn't in the file"
+    if row == "a note":  # he corrects his words: the note under them still comes
+        appmod.file_write(st.store, body)
+    st.store.apply_pending(force=True)
+    text = diary.file()
+    assert (NOTE in text and "the stove" in text) if row == "a note" else "the window" in text
+
+
+def test_a_missed_tick_never_counts_as_never_written(diary, monkeypatch):
+    with monkeypatch.context() as m:
+        failing_ticks(m, None)
+        xid = diary.words("the lamp by the door")[0]
+        for _ in range(25):
+            diary.st.store.apply_pending(force=True)
+    diary.st.store.apply_pending(force=True)
+    assert diary.st.journal.exchange_state(xid) == "written" and diary.file().count("the lamp") == 1
+
+
+def test_a_storage_that_stays_busy_is_called_busy_in_every_step(diary, model, monkeypatch):
+    xid = diary.words("the lamp by the door")[0]
+
+    def locked(*a, **k):
+        raise appmod.tenant_writer.StorageLocked("synthetic")
+    with monkeypatch.context() as m:
+        m.setattr(diary.st.journal, "dirty_documents", locked)
+        assert [e["code"] for e in diary.answer("the lamp by the door", xid) if e["type"] == "error"] == ["busy"]
+    with monkeypatch.context() as m:
+        m.setattr(appmod, "_talk_state", locked)
+        for r in (diary.words("another", str(uuid.uuid4()))[1], diary.summary(xid),
+                  diary.client.post("/api/entries/answer", json=diary.body("text", "the lamp by the door", xid))):
+            assert (r.status_code, r.json()["code"]) == (503, "busy")
+    assert model.asked == []
 
 
 def test_a_busy_account_is_called_busy_and_an_answer_goes_on(diary, model, monkeypatch):

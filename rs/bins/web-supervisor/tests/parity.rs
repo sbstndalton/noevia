@@ -88,7 +88,7 @@ fn the_script_suite_passes_against_the_native_supervisor_and_the_reference() {
 }
 
 /// #4250 L5: the parity copy (`tests/parity/web-supervisor.sh`) must equal the live
-/// `build/web-supervisor.sh` byte-for-byte except for the single documented #2362 6 s stop-deadline hunk.
+/// `build/web-supervisor.sh` byte-for-byte now that both carry the 7 s stop-deadline hunk.
 #[test]
 fn parity_reference_script_equals_live_script_except_stop_deadline_4250() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -99,18 +99,13 @@ fn parity_reference_script_equals_live_script_except_stop_deadline_4250() {
     let copy = std::fs::read_to_string(&copy_path)
         .unwrap_or_else(|e| unreachable!("read {}: {e}", copy_path.display()));
 
-    const LIVE_HUNK: &str = "    local front_deadline=$((SECONDS + 5))\n    while kill -0 \"$front_pid\" 2>/dev/null; do\n      if [ \"$SECONDS\" -ge \"$front_deadline\" ]; then";
-    const COPY_HUNK: &str = "    # sbstndalton/noevia#2362: the front drains for 5 s itself, so it gets 6 s of wall time\n    # (EPOCHREALTIME, microseconds; SECONDS counts whole seconds, so a +5 deadline could fire at 4 s).\n    # EPOCHREALTIME formats with LC_NUMERIC's decimal separator; pin LC_ALL=C so ${EPOCHREALTIME/./} stays an integer.\n    local LC_ALL=C\n    local front_deadline_us=$(( ${EPOCHREALTIME/./} + 6000000 ))\n    while kill -0 \"$front_pid\" 2>/dev/null; do\n      if [ \"${EPOCHREALTIME/./}\" -ge \"$front_deadline_us\" ]; then";
-
-    assert_eq!(
-        live.matches(LIVE_HUNK).count(),
-        1,
-        "live build/web-supervisor.sh must contain the documented stop-deadline hunk exactly once"
+    assert!(
+        !live.contains("SECONDS + 5"),
+        "live build/web-supervisor.sh must not regress to the truncating SECONDS + 5 deadline"
     );
-    let expected_copy = live.replacen(LIVE_HUNK, COPY_HUNK, 1);
     assert_eq!(
-        copy, expected_copy,
-        "tests/parity/web-supervisor.sh has drifted from build/web-supervisor.sh beyond the documented #2362 6 s stop deadline"
+        copy, live,
+        "tests/parity/web-supervisor.sh has drifted from build/web-supervisor.sh"
     );
 }
 

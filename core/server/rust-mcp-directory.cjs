@@ -24,6 +24,7 @@ const ROUTES = Object.freeze([
   /^\/api\/admin\/mcp-directory\/[^/]+\/?$/,
   /^\/api\/admin\/mcp-directory\/[^/]+\/keys\/?$/,
   /^\/api\/admin\/mcp-directory\/[^/]+\/oauth-client\/?$/,
+  /^\/api\/admin\/mcp-directory\/[^/]+\/file-access\/?$/,
 ]);
 const ROUTE_REFUSAL = Object.freeze({ error: 'The MCP directory is owned by the Rust front.', code: 'RUST_MCP_DIRECTORY_OWNED' });
 

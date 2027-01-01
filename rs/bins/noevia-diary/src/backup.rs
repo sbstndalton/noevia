@@ -1,11 +1,11 @@
 //! Backup transport. All work is synchronous inside the server's detached blocking task:
 //! its writer exclusion and Python-compatible flock outlive a disconnected HTTP caller.
-use crate::{managed, server, workspace, write};
+use crate::{held_lock::HeldLock, managed, server, workspace, write};
 use axum::{body::Body, http::Response};
 use diary_backup_run::R;
 use reqwest::{Client, Response as RemoteResponse};
 use serde_json::{json, Map, Value};
-use std::{fs::OpenOptions, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 struct Dav {
     client: Client,
@@ -175,15 +175,9 @@ fn run_inner(root: &Path, uid: &str, storage: Option<&Map<String, Value>>) -> R<
             &json!({"detail":{"code":"storage_credential_required"}}),
         ));
     }
-    let lock = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(root.join("managed-backup.lock"))?;
-    match lock.try_lock() {
-        Ok(()) => {}
-        Err(std::fs::TryLockError::WouldBlock) => return Ok(server::reply(status())),
-        Err(e) => return Err(e.into()),
-    }
+    let Some(lock) = HeldLock::at_once(&root.join("managed-backup.lock"))? else {
+        return Ok(server::reply(status()));
+    };
     let remote = Dav {
         client: Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -220,7 +214,7 @@ fn run_inner(root: &Path, uid: &str, storage: Option<&Map<String, Value>>) -> R<
         // Keep the kernel flock as well while this incarnation lives. After process loss,
         // the same durable intent is checked by every backup/write/delete admission path.
         use std::sync::{Mutex, OnceLock};
-        static HOLDS: OnceLock<Mutex<Vec<std::fs::File>>> = OnceLock::new();
+        static HOLDS: OnceLock<Mutex<Vec<HeldLock>>> = OnceLock::new();
         HOLDS
             .get_or_init(Mutex::default)
             .lock()
@@ -242,7 +236,7 @@ fn run_inner(root: &Path, uid: &str, storage: Option<&Map<String, Value>>) -> R<
         }
         *bytes = serde_json::to_vec(&value)?;
     }
-    // File's Drop releases flock only after transport and final bookkeeping finish.
+    // The lock's drop releases the flock only after transport and final bookkeeping finish.
     Ok(server::reply(response))
 }
 
