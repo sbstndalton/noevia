@@ -12,6 +12,8 @@ const PICTURE_OF = {
   terminal: 'code', tool: 'code', helping: 'code', listening: 'voice',
 } as const satisfies Record<NonNullable<Doing['step']>, SceneName>;
 const of = (step: string | null | undefined): SceneName | null => (step && Object.hasOwn(PICTURE_OF, step) ? PICTURE_OF[step as keyof typeof PICTURE_OF] : null);
+/** Maps a task or round step kind to its thinking picture scene name, or null if unmapped. */
+export const stepPicture = of;
 
 /** `works`: the picture moves. Whatever isn't known for sure stands still. */
 export interface Behind { picture: SceneName; works: boolean; /** Between two steps, and while she writes. One without a word (his Diary) is the same, so the picture tells nothing of it. */ between?: true }
@@ -42,9 +44,9 @@ export function pictureOf(state: NovieState, { doing, away, sure, tasks }: { doi
   return nextFace ? QUIET : REST;
 }
 
-/** Behind his tasks: the planet, and behind one she is at the step she is at. `works`: whether any of them is worked at. Between two steps the last picture goes on for a moment. */
+/** Behind his tasks: the planet, and behind one that is working (hers or any agent's/helper's), the step picture it is at. `works`: whether any of them is worked at. Between two steps the last picture goes on for a moment. */
 export function behindTask(row: Pick<TaskRow, 'state' | 'why' | 'step'> | null, works: boolean): Behind {
-  const at = !!row && row.state === 'working' && row.why !== 'helpers', picture = at ? of(row.step) : null;
+  const at = !!row && row.state === 'working', picture = at ? of(row.step) : null;
   return picture ? { picture, works: true } : { picture: 'planet', works, ...(at ? { between: true as const } : {}) };
 }
 

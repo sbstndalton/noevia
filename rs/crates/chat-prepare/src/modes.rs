@@ -68,6 +68,10 @@ pub struct ModesTurn<'a> {
     pub user: bool,
     /// `typeof routingModes.openChoice === 'function'`.
     pub open_choice: bool,
+    /// Server-derived sticky Diary taint for this chat (`chat_graph::used_diary`: sticky disk mark,
+    /// stored transcript, or archived turns). Once `true`, client hints and remembered `allowCloud`
+    /// flags may NEVER clear it or permit cloud routing.
+    pub used_diary: bool,
 }
 
 /// Which text a pre-rule reads.
@@ -234,6 +238,7 @@ pub struct Modes<'a> {
     settings: JValue,
     force_local: bool,
     allow_cloud: bool,
+    chat_used_diary: bool,
     row: JValue,
     has_cloud: bool,
     hard_local: bool,
@@ -259,6 +264,7 @@ impl<'a> Modes<'a> {
             settings: JValue::Null,
             force_local: false,
             allow_cloud: false,
+            chat_used_diary: false,
             row: JValue::Null,
             has_cloud: false,
             hard_local: false,
@@ -298,6 +304,10 @@ impl<'a> Modes<'a> {
         self.settings.get("mode").as_str()
     }
 
+    fn sticky_diary_taint(&self) -> bool {
+        self.t.used_diary || self.chat_used_diary
+    }
+
     fn advance(&mut self, reply: Reply) -> Result<Step, Halt> {
         let stage = std::mem::replace(&mut self.stage, Stage::Over);
         match (stage, reply) {
@@ -333,8 +343,10 @@ impl<'a> Modes<'a> {
                     _ => None,
                 };
                 let flag = |k: &str| chat.is_some_and(|c| c.get(k) == &JValue::Bool(true));
-                self.force_local = flag("forceLocal");
-                self.allow_cloud = flag("allowCloud");
+                self.chat_used_diary = flag("usedDiary") || flag("diaryTainted");
+                let sticky_diary = self.sticky_diary_taint();
+                self.force_local = flag("forceLocal") || sticky_diary;
+                self.allow_cloud = flag("allowCloud") && !sticky_diary;
                 let id = prop(&prop(&self.settings, "cloud")?, "providerId")?;
                 if id.truthy() && id.as_str() != Some(self.t.default_provider_id) {
                     return self.ask(Stage::Provider, Seam::Provider(id));
@@ -418,6 +430,9 @@ impl<'a> Modes<'a> {
                     ));
                 }
                 match self.out.remember {
+                    Some("cloud") if self.hard_local || self.sticky_diary_taint() => {
+                        Ok(self.target())
+                    }
                     Some(r) if self.t.chat_id.truthy() => {
                         let project_id = if self.t.list_project {
                             self.t.project.get("id").clone()
@@ -465,7 +480,8 @@ impl<'a> Modes<'a> {
             && strict_eq(&prop(&self.row, "id")?, &id)
             && cloud_model(&cloud, "smart")?.truthy();
         let space = self.t.space_id.as_str();
-        self.hard_local = space.is_some_and(crate::retrieval::is_diary_space)
+        self.hard_local = self.sticky_diary_taint()
+            || space.is_some_and(crate::retrieval::is_diary_space)
             || self
                 .t
                 .chat_id
@@ -474,6 +490,9 @@ impl<'a> Modes<'a> {
             || (self.t.project.truthy()
                 && self.t.project.get("id").as_str() == Some(self.t.diary_project_id))
             || has_diary_content(self.t.history)?;
+        if self.hard_local {
+            self.allow_cloud = false;
+        }
         self.ask(Stage::Roles, Seam::AutoRoles)
     }
 
@@ -506,6 +525,10 @@ impl<'a> Modes<'a> {
     }
 
     fn cloud(&mut self, reason: &'static str) -> Result<Step, Halt> {
+        if self.hard_local || self.sticky_diary_taint() {
+            self.out.flag = "diary".into();
+            return self.local("sensitive-rule");
+        }
         self.out.cloud = true;
         self.out.reason = reason;
         self.log()
@@ -573,6 +596,10 @@ impl<'a> Modes<'a> {
 
     /// The question's answer (`null` when `ask` threw).
     fn answered(&mut self, answer: &JValue) -> Result<Step, Halt> {
+        if self.hard_local || self.sticky_diary_taint() {
+            self.out.flag = "diary".into();
+            return self.local("sensitive-rule");
+        }
         let choice = if answer.is_nullish() {
             &JValue::Undefined
         } else {
@@ -690,18 +717,39 @@ pub fn has_diary_content(history: &JValue) -> Result<bool, Thrown> {
         return Ok(false);
     };
     for h in items {
-        let role = h.get("role").as_str();
-        if !h.truthy() || !matches!(role, Some("tool") | Some("function")) {
+        if !h.truthy() {
             continue;
         }
-        let name = h.get("name");
-        let name = if name.truthy() {
-            to_js_string(name).map_err(|_| Thrown)?
-        } else {
-            String::new()
-        };
-        if policy_leaves::diary_scope::is_diary_tool(&name) {
+        if h.get("usedDiary") == &JValue::Bool(true)
+            || h.get("diaryTainted") == &JValue::Bool(true)
+        {
             return Ok(true);
+        }
+        let role = h.get("role").as_str();
+        if matches!(role, Some("tool") | Some("function")) {
+            let name = h.get("name");
+            let name = if name.truthy() {
+                to_js_string(name).map_err(|_| Thrown)?
+            } else {
+                String::new()
+            };
+            if policy_leaves::diary_scope::is_diary_tool(&name) {
+                return Ok(true);
+            }
+        }
+        for key in ["toolCalls", "tool_calls", "tools", "toolInvocations"] {
+            if let JValue::Arr(calls) = h.get(key) {
+                for call in calls {
+                    let call_name = call
+                        .get("name")
+                        .as_str()
+                        .or_else(|| call.get("toolName").as_str())
+                        .or_else(|| call.get("function").get("name").as_str());
+                    if call_name.is_some_and(policy_leaves::diary_scope::is_diary_tool) {
+                        return Ok(true);
+                    }
+                }
+            }
         }
     }
     Ok(false)

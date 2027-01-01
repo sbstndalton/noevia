@@ -628,5 +628,7 @@ export const EN_GB_CHAT = {
   "chat.model.gone": "{name} is not available here any more. Choose another model.",
   "chat.model.accountsOff": "Your accounts cannot answer in chats at the moment: this server has that switched off or gives no answer about it.",
   "chat.model.accountsNoChoice": "On this server a chat cannot choose its own model, so your accounts can only answer in a project.",
+  "chat.model.saveSettingFailed": "Could not save model setting.",
+  "chat.model.saveEffortFailed": "Could not save thinking effort.",
 };
 export type ChatKey = keyof typeof EN_GB_CHAT;

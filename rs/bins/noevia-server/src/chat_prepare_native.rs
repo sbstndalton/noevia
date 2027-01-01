@@ -2209,7 +2209,32 @@ async fn serve(
         Choice::Inherit
     };
     // noevia#4074: a subscription's or provider's model is not one this box serves; core runs the turn (or refuses it).
+    // Sticky Diary taint guard: never defer a Diary-scoped or Diary-touched chat to an off-box provider/CLI source.
     if choice == Choice::Source {
+        let chat_id_opt = body
+            .get("chatId")
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let diary_scoped = crate::chat_graph::diary_scope(
+            body.get("spaceId").as_str(),
+            chat_id_opt.as_deref(),
+            body.get("projectId").as_str(),
+        ) || crate::chat_graph::diary_tool_in(body.get("history"));
+        let sticky_used = if diary_scoped {
+            true
+        } else if let Some(cid) = chat_id_opt {
+            let dd = data_dir.clone();
+            let uid = authn.user.id.clone();
+            tokio::task::spawn_blocking(move || crate::chat_graph::used_diary(&dd, &uid, &cid))
+                .await
+                .unwrap_or(true)
+        } else {
+            false
+        };
+        if sticky_used {
+            return Outcome::Response(crate::hermes_diary_bridge::diary_tainted_refused_response());
+        }
         return Outcome::Defer("provider");
     }
     // Looped Depth: `loop_depth` / `looped` / `loop_cd_omega` are read on every turn (a wrong type or range is
@@ -2671,6 +2696,10 @@ async fn serve(
         let uid = authn.user.id.clone();
         let a = Arc::clone(app);
         let default_id = dep.id.clone();
+        let chat_id_for_diary = raw_chat_id
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let read = tokio::task::spawn_blocking(move || {
             let root = server_routing_mode::storage::Root::open(&dd).ok()?;
             let setting = root
@@ -2683,10 +2712,13 @@ async fn serve(
                 .read(server_routing_mode::allowed)
                 .ok()?;
             let row = cloud_row(&a, &dd, &uid, &setting.provider, &default_id);
-            Some((setting, allowed, row))
+            let used_diary = chat_id_for_diary
+                .as_deref()
+                .is_some_and(|cid| crate::chat_graph::used_diary(&dd, &uid, cid));
+            Some((setting, allowed, row, used_diary))
         })
         .await;
-        let Ok(Some((setting, allowed, row))) = read else {
+        let Ok(Some((setting, allowed, row, used_diary))) = read else {
             return Outcome::Defer("routing-modes-read");
         };
         let project_json = project_for_prep.unwrap_or(&JValue::Null);
@@ -2706,6 +2738,7 @@ async fn serve(
             diary_project_id: retrieval::DIARY_EXTRAS_PROJECT,
             user: true,
             open_choice: true,
+            used_diary,
         };
         let seams = ModesSeams {
             settings: routing_settings(&setting, project_for_prep, &allowed),

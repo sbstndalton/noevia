@@ -11,7 +11,9 @@ ACTUAL_HEAD="$(git rev-parse HEAD 2>/dev/null || echo 'no-git')"
 echo "ACTUAL_HEAD=$ACTUAL_HEAD"
 if [[ -n "$EXPECTED_HEAD" ]]; then
   echo "EXPECTED_HEAD=$EXPECTED_HEAD"
-  if [[ "$ACTUAL_HEAD" != "$EXPECTED_HEAD" ]]; then
+  if [[ "$ACTUAL_HEAD" == "no-git" ]]; then
+    echo "ACTUAL_HEAD=no-git (tar-staged; relying on SHA-256)"
+  elif [[ "$ACTUAL_HEAD" != "$EXPECTED_HEAD" ]]; then
     echo "FAIL: HEAD mismatch ($ACTUAL_HEAD != $EXPECTED_HEAD)" >&2
     exit 1
   fi
@@ -103,5 +105,12 @@ if [[ "$FINAL_SHA" != "$ORIG_SHA" ]]; then
   exit 1
 fi
 run_clean_suite
+
+echo "=== Final bearer & egress_chokepoint verification ==="
+(
+  cd rs
+  NOEVIA_RUST_CANON=0 cargo test -p noevia-server --lib bearer::tests
+  NOEVIA_RUST_CANON=0 cargo test -p noevia-server --test egress_chokepoint workspace_network_primitives_confined_to_egress_chokepoint_and_audited_allowlist
+)
 
 echo "H40_ALL_CHECKS_PASS"

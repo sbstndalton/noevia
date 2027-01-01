@@ -39,4 +39,8 @@ export const NL_NL_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.moreOptions": "Bijlagen en hulpmiddelen",
   "nextChat.toolsActive": "hulpmiddelen gewijzigd",
   "nextChat.replyPlaceholder": "Bericht",
+  "nextChat.live.workingSince": "Novie werkt, sinds {time}",
+  "nextChat.live.working": "Novie werkt",
+  "nextChat.live.lastFinishedAt": "Laatst voltooid {time}: {words}",
+  "nextChat.live.lastFinished": "Laatst voltooid: {words}",
 };

@@ -1479,7 +1479,7 @@ class CorpusStore:
                                 parts.append(f"**Me:** {ex.me}")
                                 parts.append("")
                             if ex.claude:
-                                parts.append(f"**Assistant:** {ex.claude}")
+                                parts.append(f"**{ex.shown_by}:** {ex.claude}")
                                 parts.append("")
                             if include_markers and ex.xid:
                                 parts.append(f"<!-- xid:{ex.xid} -->")

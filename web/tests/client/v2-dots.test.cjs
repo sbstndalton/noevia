@@ -217,7 +217,7 @@ test('away without a time, or her line gone: nobody can tell, so it is no pictur
   unknown({}, { sure: false }); unknown({}, { sure: false, doing: { kind: 'own', step: 'reading' } }); unknown({ mood: 'asleep' }, { sure: false });
   assert.deepEqual(steps.pictureOf(state({ card: { request: 'a' } }), { ...NOW, sure: false }), { picture: 'rest', works: false }, 'her question stands as before');
   const page = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
-  assert.match(page, /told = useRef<Behind\['picture'\]>\(nextFace \? 'planet' : 'rest'\);\n {2}if \(now\) told\.current = now\.picture;\n {2}const shown = useShown\(now \?\? \{ picture: told\.current, works: false \}\);/, 'the last one, the planet on /next or the sun elsewhere if there was none');
+  assert.match(page, /told = useRef<Behind\['picture'\]>\(nextFace \? 'planet' : 'rest'\);\n(?: {2}if \(suppressAction\) told\.current = 'planet';\n {2}else if| {2}if) \(now\) told\.current = now\.picture;\n {2}const shown = useShown\(now \?\? \{ picture: told\.current, works: false \}(?:, suppressAction)?\);/, 'the last one, the planet on /next or the sun elsewhere if there was none');
 });
 test('while she waits for him, or her line is gone, the picture stays what it was and stands still', () => {
   assert.deepEqual(steps.pictureOf(state({ live: at('terminal'), card: { request: 'a' } }), NOW), { picture: 'code', works: false });

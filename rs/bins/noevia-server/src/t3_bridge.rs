@@ -1374,8 +1374,8 @@ pub async fn after_sessions_ended(app: &Arc<App>, before: Vec<String>) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
     use super::*;
     use crate::serve;
     use ed25519_dalek::{Signature, Verifier};
