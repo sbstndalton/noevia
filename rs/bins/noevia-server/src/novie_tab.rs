@@ -673,6 +673,14 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/notes") => (
+            "notes",
+            notes(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("GET", "/note") => (
+            "note",
+            single_note(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
         ("GET", "/choices") => ("choices", choices(&settings, pass).await),
         ("POST", "/choose") => ("choose", choose(&settings, pass, body).await),
         ("GET", "/chats") => ("chats", chats(&settings, pass).await),
@@ -945,6 +953,7 @@ async fn status(
         began,
         chat,
         chat_check,
+        laid,
         things,
         log,
         whose,
@@ -992,6 +1001,9 @@ async fn status(
     // Null says that there is none. Without the field nobody knows.
     if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
         state.insert("began".into(), json!(began));
+    }
+    if let (Some(laid), Some(state)) = (laid, state.as_object_mut()) {
+        state.insert("laid".into(), json!(laid));
     }
     // An older door has none; then nothing about keys is offered.
     if let (Some(keys), Some(state)) = (keys, state.as_object_mut()) {
@@ -1231,8 +1243,15 @@ async fn lines(
             o.insert("own".into(), json!(own));
         }
     }
+    history_messages(door::once(settings, Ask::new("history", fields)).await?, own)
+}
+
+fn history_messages(
+    events: Vec<Event>,
+    own: Option<&str>,
+) -> Result<(Vec<Value>, Option<Id>), Refusal> {
     let (mut messages, mut end) = (Vec::new(), None);
-    for event in door::once(settings, Ask::new("history", fields)).await? {
+    for event in events {
         match event {
             Event::Message {
                 message,
@@ -1246,8 +1265,10 @@ async fn lines(
                 things,
                 made,
                 began,
+                laid,
                 ..
             } if end.is_none() => {
+                let is_him = matches!(who, door::Who::Him);
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
                 if matches!(who, door::Who::Novie) {
@@ -1260,6 +1281,16 @@ async fn lines(
                 }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
+                }
+                if is_him && own.is_none() {
+                    if let Some(ids) = laid
+                        .map(|v| door::clean_ids(v, door::MAX_LAID))
+                        .filter(|v| !v.is_empty())
+                    {
+                        if let Some(m) = m.as_object_mut() {
+                            m.insert("laid".into(), json!(ids));
+                        }
+                    }
                 }
                 messages.push(m);
             }
@@ -1522,6 +1553,88 @@ async fn picture(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
         HeaderValue::from_static("default-src 'none'; sandbox"),
     );
     Ok(res)
+}
+
+async fn notes(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let mut mark: Option<Id> = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "mark" if mark.is_none() => {
+                mark = Some(Id::try_from(v.into_owned()).map_err(|_| bad_request())?)
+            }
+            _ => return Err(bad_request()),
+        }
+    }
+    let _place = place(&settings.shorts).await?;
+    let mut fields = json!({"pass": pass.secret()});
+    if let (Some(mark), Some(o)) = (mark, fields.as_object_mut()) {
+        o.insert("mark".into(), json!(mark));
+    }
+    let Event::Notes {
+        mark,
+        same,
+        notes,
+        left_out,
+        reason,
+    } = only(door::once(settings, Ask::new("notes", fields)).await?)?
+    else {
+        return Err(Refusal::Odd);
+    };
+    if same == Some(true) {
+        let Some(mark) = mark else {
+            return Err(Refusal::Odd);
+        };
+        return ok(json!({"mark": mark, "same": true}));
+    }
+    if let Some(reason) = reason {
+        return ok(json!({"mark": Value::Null, "notes": [], "left_out": 0, "reason": reason}));
+    }
+    let notes_dropped = notes.dropped;
+    let extra = notes.items.len().saturating_sub(door::MAX_NOTES) as u64;
+    let notes: Vec<door::NoteSummary> = notes
+        .items
+        .into_iter()
+        .take(door::MAX_NOTES)
+        .map(door::NoteSummary::clean)
+        .collect();
+    ok(json!({
+        "mark": mark,
+        "notes": notes,
+        "left_out": left_out.saturating_add(notes_dropped).saturating_add(extra),
+        "reason": Value::Null,
+    }))
+}
+
+async fn single_note(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let mut note_id: Option<Id> = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "note" if note_id.is_none() => {
+                note_id = Some(Id::try_from(v.into_owned()).map_err(|_| bad_request())?)
+            }
+            _ => return Err(bad_request()),
+        }
+    }
+    let note_id = note_id.ok_or_else(bad_request)?;
+    let _place = place(&settings.shorts).await?;
+    let fields = json!({"pass": pass.secret(), "note": &note_id});
+    let Event::Note {
+        note,
+        title,
+        text,
+        cut,
+        names,
+    } = only(door::once(settings, Ask::new("note", fields)).await?)?
+    else {
+        return Err(Refusal::Odd);
+    };
+    if note != note_id {
+        return Err(Refusal::Odd);
+    }
+    let (text, trimmed) = door::truncate_utf8(text, door::MAX_NOTE_TEXT_BYTES);
+    ok(json!({"note": note, "title": title, "text": text, "cut": cut || trimmed, "names": names}))
 }
 
 async fn unlock(

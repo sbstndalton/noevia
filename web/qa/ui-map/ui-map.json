@@ -99,6 +99,9 @@
   "surfaces/NovieThings.tsx": {
    "place": "Menu > Her place"
   },
+  "surfaces/NovieNotes.tsx": {
+   "place": "Menu > Her notes"
+  },
   "shell/WorkspaceBar.tsx": {
    "place": "Menu > Her place"
   },

@@ -20,10 +20,11 @@ import { useTallBox } from '../lib/tall-box';
 import { LONGEST_S } from '../lib/plain-sound';
 import { useIsMobile } from '../lib/use-mobile';
 import { useMovingBackground } from '../lib/moving-background';
-import { hourOf, questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
+import { hourOf, questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NoteSummary, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
+import { goPath } from '../shell/routes';
 import { LevelButton } from './NovieLevel';
 import { NovieRichText } from './NovieCards';
 import { NovieScreenCard } from './NovieScreenCard';
@@ -217,7 +218,7 @@ export function usePhoneKey(): boolean {
   return can;
 }
 
-function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
+export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const t = useT();
   const [first] = useState(() => !tab.heard());
   const phone = usePhoneKey(), { mine: adding, mineWhy } = useKeys(tab.keys), told = !!adding || !!mineWhy, asks = adding?.how === 'making' || adding?.how === 'waiting', why = state.unlockWhy, stuck = !asks && !state.unlocking && (why === 'cancelled' || why === 'no_passkey' || why === 'touch_refused');
@@ -256,7 +257,7 @@ function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   );
 }
 
-function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
+export function Unreachable({ why, tab }: { why: Code; tab: NovieTab }) {
   const t = useT();
   const [busy, setBusy] = useState(false);
   return (
@@ -511,6 +512,8 @@ function Talk({ state, tab, name, awayAt, side, covered, beneath }: { state: Nov
     if (scroll.current) atEnd.current = stillBelow(scroll.current) < 48;
   };
 
+  const notesById = useMemo(() => new Map(state.notes.notes.map((n) => [n.id, n])), [state.notes.notes]);
+  const showLaid = state.notes.available !== false;
   return (
     <>
       <JustBefore look={stands} what={[lines, live, card, waiting]} />
@@ -520,7 +523,7 @@ function Talk({ state, tab, name, awayAt, side, covered, beneath }: { state: Nov
           {state.older && <Button type="button" variant="ghost" size="sm" className="nt-older pointer-coarse:min-h-touch" disabled={state.loadingOlder} onClick={() => void older()}>{t('novie.older')}</Button>}
           {state.begins && <p className="nt-under nt-begins" data-novie-begins="">{t('novie.begins')}</p>}
           {!lines.length && !live && (state.opening ? <p role="status" className="nt-doing">{t('common.loading')}</p> : <Hello name={name} talks={tab.chats} />)}
-          <OwnRow.Provider value={next ? row : null}>{lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) && !beneath ? saw : undefined} gone={gone} made={tab.made} things={tab.things} side={side} tapped={tapped} />)}</OwnRow.Provider>
+          <OwnRow.Provider value={next ? row : null}>{lines.map((l, i) => <Said key={under[i]!.key} line={l} when={days[i] ?? null} next={isNext(l) && lines.slice(i + 1).every(isNext)} saw={unread.includes(l.id) && !beneath ? saw : undefined} gone={gone} made={tab.made} things={tab.things} side={side} tapped={tapped} notesById={showLaid ? notesById : undefined} />)}</OwnRow.Provider>
           {asleep && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-kept="">{t('novie.keptUntil', { time: formatTime(new Date(asleep)) })}</p>}
           {live?.began && last?.kind === 'said' && last.who === 'him' && <p className="nt-under" data-novie-seen="">{t('novie.seen')}</p>}
           {live && !asleep && (
@@ -777,7 +780,7 @@ function Went({ files, previews, line }: { files: string[]; previews: string[]; 
   );
 }
 
-const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, things: thingsStore, side, tapped }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; made: NovieMadeStore; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void }) {
+const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, things: thingsStore, side, tapped, notesById }: { line: Line; when: string | null; /** Nothing has been said since, so she still has it for his next message. */ next: boolean; /** Only while it is unread. */ saw?: (id: string) => void; /** A picture that can't be fetched. */ gone: (picture: string) => Promise<void>; made: NovieMadeStore; things: NovieThingsStore; side: boolean; tapped: (row: HTMLElement | null) => void; notesById?: Map<string, NoteSummary> }) {
   const t = useT();
   if (line.kind === 'answered') return <p className="nt-over" data-novie-answered={line.outcome}>{t(OUTCOME[line.outcome])}</p>;
   const words = line.text && <div dir="auto" data-novie-words={line.who === 'novie' ? '' : undefined} className="break-words text-prose text-fg">{line.who === 'novie' ? <NovieRichText text={line.text} at={line.at} cut={line.cut} codeTools={previewTool} /> : null}</div>;
@@ -785,13 +788,28 @@ const Said = memo(function Said({ line, when, next, saw, gone, made: madeStore, 
   const unseen = line.pictures - (line.shown?.length ?? 0), pictures = line.shown && <NoviePictures shown={line.shown} his={line.who === 'him'} line={line.who === 'him' && !line.text && !line.files?.length && !line.previews?.length ? line.id : undefined} at={line.at} gone={gone} />;
   const cards = line.who === 'novie' && line.things && <NovieThingCards things={line.things} store={thingsStore} side={side} />, made = line.who === 'novie' && line.made && <NovieMadeCards made={line.made} store={madeStore} />;
   const more = [line.cut && t('novie.cut'), unseen > 0 && t.plural('novie.pictures', unseen)].filter(Boolean).join(' '), over = more && <p className="nt-over">{more}</p>;
+  const laidNotes = line.who === 'him' && line.laid?.length && notesById
+    ? line.laid.map((id) => notesById.get(id)).filter((n): n is NoteSummary => !!n)
+    : [];
   return (
     <>
       {when && <p className="nt-day"><time dateTime={line.at}>{when}</time></p>}
       {line.who === 'him'
-        ? (line.text || (!line.shown?.length && !line.files?.length && !line.previews?.length)
-          ? <><Message line={line} tapped={tapped}><div dir="auto" data-novie-him="" data-sky-glass={front() === 'next' ? '' : undefined} data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div></Message>{went}{pictures}</>
-          : pictures ? <>{went}<Message line={line} tapped={tapped}>{pictures}</Message></> : <Message line={line} tapped={tapped}>{went}</Message>)
+        ? (
+          <>
+            {line.text || (!line.shown?.length && !line.files?.length && !line.previews?.length)
+              ? <><Message line={line} tapped={tapped}><div dir="auto" data-novie-him="" data-sky-glass={front() === 'next' ? '' : undefined} data-line={line.id} className="msg-u forced-outline whitespace-pre-wrap break-words">{line.text}</div></Message>{went}{pictures}</>
+              : pictures ? <>{went}<Message line={line} tapped={tapped}>{pictures}</Message></> : <Message line={line} tapped={tapped}>{went}</Message>}
+            {laidNotes.length > 0 && (
+              <p className="nt-laid" data-novie-laid="">
+                <span>{t('novie.laid')}</span>
+                {laidNotes.map((n) => (
+                  <button key={n.id} type="button" className="nt-laid-link" onClick={() => goPath('agents', 'notes', n.id)}>{n.title}</button>
+                ))}
+              </p>
+            )}
+          </>
+        )
         : (
           <Message line={line} tapped={tapped} after={!line.began && over}>
             <article aria-label="Novie" className="nt-her" data-line={line.id} data-novie-said={line.result ?? 'completed'} data-novie-began={line.began ? '' : undefined}>
