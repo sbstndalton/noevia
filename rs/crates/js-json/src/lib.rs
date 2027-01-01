@@ -16,7 +16,7 @@ use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 pub mod raw;
 pub mod wtf16;
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 /// A JavaScript value that came out of `JSON.parse`, or one a handler builds to send.
 #[derive(Debug, Clone, PartialEq)]
@@ -211,16 +211,33 @@ impl<'de> Visitor<'de> for Seed {
         Ok(JValue::Arr(out))
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<JValue, A::Error> {
+        const SMALL_MAP_LIMIT: usize = 16;
         let mut out: Vec<(String, JValue)> = Vec::new();
-        // Key -> index in `out`, so a body with many keys parses in linear time.
-        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        // Linear scan up to 16 keys (zero HashMap alloc, zero key clone, zero SipHash).
+        // Lazily promote to HashMap at key #17 so large objects stay O(K).
+        let mut index: Option<std::collections::HashMap<String, usize>> = None;
         while let Some(k) = map.next_key::<String>()? {
             let v = map.next_value_seed(Seed)?;
             // JSON.parse: a repeated key keeps its first position and takes the last value.
-            if let Some(slot) = index.get(&k).and_then(|&i| out.get_mut(i)) {
+            if let Some(map_idx) = index.as_mut() {
+                if let Some(slot) = map_idx.get(&k).and_then(|&i| out.get_mut(i)) {
+                    slot.1 = v;
+                } else {
+                    map_idx.insert(k.clone(), out.len());
+                    out.push((k, v));
+                }
+            } else if let Some(slot) = out.iter_mut().find(|(ek, _)| ek == &k) {
                 slot.1 = v;
             } else {
-                index.insert(k.clone(), out.len());
+                if out.len() >= SMALL_MAP_LIMIT {
+                    let mut map_idx =
+                        std::collections::HashMap::with_capacity(out.len().saturating_add(16));
+                    for (i, (ek, _)) in out.iter().enumerate() {
+                        map_idx.insert(ek.clone(), i);
+                    }
+                    map_idx.insert(k.clone(), out.len());
+                    index = Some(map_idx);
+                }
                 out.push((k, v));
             }
         }
@@ -254,34 +271,134 @@ pub fn quote(s: &str, out: &mut String) {
     quote_in(s, out, false);
 }
 
+/// Bytes needing escaping in strict JSON strings (`< 0x20`, `"`, `\`).
+const NEEDS_ESCAPE_STRICT: [bool; 256] = {
+    let mut t = [false; 256];
+    let (head, rest) = t.split_at_mut(0x20);
+    let mut i = 0;
+    while i < head.len() {
+        if let Some(slot) = head.get_mut(i) {
+            *slot = true;
+        }
+        i += 1;
+    }
+    if let Some(slot) = rest.get_mut((b'"' - 0x20) as usize) {
+        *slot = true;
+    }
+    if let Some(slot) = rest.get_mut((b'\\' - 0x20) as usize) {
+        *slot = true;
+    }
+    t
+};
+
+/// Bytes needing inspection in lossless JSON strings (`NEEDS_ESCAPE_STRICT` plus UTF-8 lead `0xF4`
+/// for `U+10F800..=U+10FFFF` mapped lone surrogates).
+const NEEDS_ESCAPE_LOSSLESS: [bool; 256] = {
+    let mut t = NEEDS_ESCAPE_STRICT;
+    if let Some(slot) = t.get_mut(0xF4) {
+        *slot = true;
+    }
+    t
+};
+
+const HEX_LOWER: [u8; 16] = *b"0123456789abcdef";
+
+#[inline]
+fn push_u_escape(out: &mut String, unit: u16) {
+    let hex = |n: u16| HEX_LOWER.get(usize::from(n & 0x0f)).copied().unwrap_or(b'0');
+    let buf = [
+        b'\\',
+        b'u',
+        hex(unit >> 12),
+        hex(unit >> 8),
+        hex(unit >> 4),
+        hex(unit),
+    ];
+    if let Ok(s) = std::str::from_utf8(&buf) {
+        out.push_str(s);
+    }
+}
+
 /// [`quote`]; `lossless`: a [`wtf16`] lone surrogate is written as JSON.stringify writes one.
 fn quote_in(s: &str, out: &mut String, lossless: bool) {
+    let table = if lossless {
+        &NEEDS_ESCAPE_LOSSLESS
+    } else {
+        &NEEDS_ESCAPE_STRICT
+    };
+    let bytes = s.as_bytes();
     out.push('"');
-    for ch in s.chars() {
-        if lossless {
-            if let Some(unit) = wtf16::lone_unit(ch) {
-                let _ = write!(out, "\\u{unit:04x}");
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if !table.get(usize::from(b)).copied().unwrap_or(false) {
+            i += 1;
+            continue;
+        }
+        if lossless && b == 0xF4 {
+            let b1 = bytes.get(i + 1).copied().unwrap_or(0);
+            let b2 = bytes.get(i + 2).copied().unwrap_or(0);
+            if b1 >= 0x8F && (b1 > 0x8F || b2 >= 0xA0) {
+                if i > start {
+                    if let Some(chunk) = s.get(start..i) {
+                        out.push_str(chunk);
+                    }
+                }
+                if let Some(unit) = s
+                    .get(i..)
+                    .and_then(|tail| tail.chars().next())
+                    .and_then(wtf16::lone_unit)
+                {
+                    push_u_escape(out, unit);
+                }
+                i += 4;
+                start = i;
                 continue;
             }
+            // Valid 4-byte UTF-8 below U+10F800: keep inside the contiguous unescaped span.
+            i += 4;
+            continue;
         }
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\u{c}' => out.push_str("\\f"),
-            '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+        if i > start {
+            if let Some(chunk) = s.get(start..i) {
+                out.push_str(chunk);
             }
-            c => out.push(c),
+        }
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x08 => out.push_str("\\b"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            0x0C => out.push_str("\\f"),
+            b'\r' => out.push_str("\\r"),
+            _ => push_u_escape(out, u16::from(b)),
+        }
+        i += 1;
+        start = i;
+    }
+    if start < bytes.len() {
+        if let Some(chunk) = s.get(start..) {
+            out.push_str(chunk);
         }
     }
     out.push('"');
 }
 
+#[inline]
+fn push_num(n: f64, out: &mut String, buf: &mut ryu_js::Buffer) {
+    if !n.is_finite() {
+        out.push_str("null");
+    } else if n == 0.0 {
+        // -0 too: `JSON.stringify(-0)` is "0".
+        out.push('0');
+    } else {
+        out.push_str(buf.format(n));
+    }
+}
+
 fn emit(v: &JValue, out: &mut String, lossless: bool) {
+    let mut num_buf = ryu_js::Buffer::new();
     // Fast path for primitives: avoids allocating the traversal stack.
     match v {
         JValue::Undefined | JValue::Null => {
@@ -292,12 +409,8 @@ fn emit(v: &JValue, out: &mut String, lossless: bool) {
             out.push_str(if *b { "true" } else { "false" });
             return;
         }
-        JValue::Num(n) if n.is_finite() => {
-            out.push_str(&number_to_string(*n));
-            return;
-        }
-        JValue::Num(_) => {
-            out.push_str("null");
+        JValue::Num(n) => {
+            push_num(*n, out, &mut num_buf);
             return;
         }
         JValue::Str(s) => {
@@ -307,54 +420,84 @@ fn emit(v: &JValue, out: &mut String, lossless: bool) {
         JValue::Arr(_) | JValue::Obj(_) => {}
     }
 
-    enum Item<'a> {
-        Val(&'a JValue),
-        Str(&'static str),
-        Key(&'a str),
+    enum Frame<'a> {
+        Arr {
+            items: &'a [JValue],
+            next: usize,
+        },
+        Obj {
+            items: &'a [(String, JValue)],
+            next: usize,
+            wrote_any: bool,
+        },
     }
 
-    let mut stack = vec![Item::Val(v)];
-    while let Some(item) = stack.pop() {
-        match item {
-            Item::Str(s) => out.push_str(s),
-            Item::Key(k) => quote_in(k, out, lossless),
-            Item::Val(val) => match val {
-                JValue::Undefined | JValue::Null => out.push_str("null"),
-                JValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-                JValue::Num(n) if n.is_finite() => out.push_str(&number_to_string(*n)),
-                JValue::Num(_) => out.push_str("null"),
-                JValue::Str(s) => quote_in(s, out, lossless),
-                JValue::Arr(items) => {
-                    out.push('[');
-                    stack.push(Item::Str("]"));
-                    for (i, child) in items.iter().enumerate().rev() {
-                        stack.push(Item::Val(child));
-                        if i > 0 {
-                            stack.push(Item::Str(","));
+    let mut stack: Vec<Frame<'_>> = Vec::new();
+    let mut cur = v;
+    loop {
+        match cur {
+            JValue::Undefined | JValue::Null => out.push_str("null"),
+            JValue::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            JValue::Num(n) => push_num(*n, out, &mut num_buf),
+            JValue::Str(s) => quote_in(s, out, lossless),
+            JValue::Arr(items) => {
+                out.push('[');
+                stack.push(Frame::Arr { items, next: 0 });
+            }
+            JValue::Obj(items) => {
+                out.push('{');
+                stack.push(Frame::Obj {
+                    items,
+                    next: 0,
+                    wrote_any: false,
+                });
+            }
+        }
+
+        loop {
+            let Some(frame) = stack.last_mut() else {
+                return;
+            };
+            match frame {
+                Frame::Arr { items, next } => {
+                    if let Some(child) = items.get(*next) {
+                        if *next > 0 {
+                            out.push(',');
+                        }
+                        *next += 1;
+                        cur = child;
+                        break;
+                    }
+                    out.push(']');
+                    stack.pop();
+                }
+                Frame::Obj {
+                    items,
+                    next,
+                    wrote_any,
+                } => {
+                    let mut found = None;
+                    while let Some((k, child)) = items.get(*next) {
+                        *next += 1;
+                        if !matches!(child, JValue::Undefined) {
+                            found = Some((k, child));
+                            break;
                         }
                     }
-                }
-                JValue::Obj(items) => {
-                    out.push('{');
-                    stack.push(Item::Str("}"));
-                    let mut remaining = items
-                        .iter()
-                        .filter(|(_, x)| !matches!(x, JValue::Undefined))
-                        .count();
-                    for (k, child) in items.iter().rev() {
-                        if matches!(child, JValue::Undefined) {
-                            continue;
+                    if let Some((k, child)) = found {
+                        if *wrote_any {
+                            out.push(',');
                         }
-                        remaining -= 1;
-                        stack.push(Item::Val(child));
-                        stack.push(Item::Str(":"));
-                        stack.push(Item::Key(k));
-                        if remaining > 0 {
-                            stack.push(Item::Str(","));
-                        }
+                        *wrote_any = true;
+                        quote_in(k, out, lossless);
+                        out.push(':');
+                        cur = child;
+                        break;
                     }
+                    out.push('}');
+                    stack.pop();
                 }
-            },
+            }
         }
     }
 }
