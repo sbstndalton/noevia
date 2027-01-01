@@ -1,0 +1,88 @@
+/* Option B /next 1-hop top-level handover overlay.
+ * Semantic tokens only, zero literal colors, zero box-shadow glow,
+ * zero position:fixed/z-index (fits inside AppShell <main> and passes lint:v2 + lint:design). */
+.nx-toplevel-handover {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--nx-font-ui);
+}
+
+.nx-toplevel-handover-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  max-width: 420px;
+  min-width: 0;
+  padding: var(--sp-5);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: none;
+  text-align: center;
+}
+
+.nx-toplevel-handover-title {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--nx-font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.nx-toplevel-handover-retry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: max(44px, var(--tap));
+  min-width: max(44px, var(--tap));
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nx-toplevel-handover-retry:hover {
+    background: var(--nx-on2);
+  }
+}
+
+.nx-toplevel-handover-retry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .nx-toplevel-handover,
+  .nx-toplevel-handover-card {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+
+  .nx-toplevel-handover-retry {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+
+  .nx-toplevel-handover-retry:focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: 2px;
+  }
+}

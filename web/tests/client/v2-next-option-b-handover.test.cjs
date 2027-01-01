@@ -1,0 +1,345 @@
+'use strict';
+// Unit & jsdom tests for Option B `/next` 1-hop top-level handover (pure web/, OFF by default behind topLevel: true).
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { startServer, withDom } = require('./v2-dom-harness.cjs');
+const { tick } = require('../../qa/made-up-tab.cjs');
+
+let server;
+test.before(async () => { server = await startServer(); });
+test.after(async () => { await server.close(); });
+
+const SELF_ORIGIN = 'https://noevia.example';
+const TARGET_ORIGIN = 'https://next.example';
+const HANDOVER_PATH = '/api/t3/handover';
+const VALID_CSRF = 'B'.repeat(43);
+
+const TOP_LEVEL_ON = {
+  enabled: true,
+  ready: true,
+  topLevel: true,
+  basePath: '/t3',
+  origin: TARGET_ORIGIN,
+  handoverPath: HANDOVER_PATH,
+  authMode: 'noevia-handover',
+  modes: ['code', 'chat', 'settings', 'tasks'],
+};
+
+const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json' },
+});
+
+test('option-b: parseT3StatusForMode preserves default OFF and shuts off legacy iframe hosts when topLevel is true', async () => {
+  const { parseT3StatusForMode } = await server.ssrLoadModule('/src/v2/next/menu/code/t3-bridge.ts');
+
+  const withoutFlag = parseT3StatusForMode({
+    enabled: true,
+    ready: true,
+    basePath: '/t3',
+    origin: TARGET_ORIGIN,
+    handoverPath: HANDOVER_PATH,
+    authMode: 'noevia-handover',
+    modes: ['code'],
+  }, 'code');
+  assert.equal(withoutFlag.status, 'ready');
+  assert.equal(withoutFlag.topLevel, undefined);
+  assert.equal('topLevel' in withoutFlag, false);
+
+  for (const falsy of [false, 1, 'true', null, {}]) {
+    const res = parseT3StatusForMode({ ...TOP_LEVEL_ON, topLevel: falsy }, 'code');
+    assert.equal(res.status, 'ready');
+    assert.equal(res.topLevel, undefined);
+    assert.equal('topLevel' in res, false);
+  }
+
+  // Coexistence guard: when topLevel === true, ALL 4 legacy iframe modes return off even with full modes list!
+  for (const mode of ['code', 'chat', 'settings', 'tasks']) {
+    assert.deepEqual(parseT3StatusForMode(TOP_LEVEL_ON, mode), { status: 'off' });
+    assert.deepEqual(parseT3StatusForMode({ ...TOP_LEVEL_ON, ready: false }, mode), { status: 'off' });
+  }
+});
+
+test('option-b: parseT3TopLevelStatus fails closed on OFF, not-ready, same-origin, and invalid fields', async () => {
+  const { parseT3TopLevelStatus } = await server.ssrLoadModule('/src/v2/next/menu/code/t3-bridge.ts');
+
+  assert.deepEqual(parseT3TopLevelStatus(TOP_LEVEL_ON, SELF_ORIGIN), {
+    basePath: '/t3',
+    origin: TARGET_ORIGIN,
+    handoverPath: HANDOVER_PATH,
+  });
+
+  // Omitted/null basePath defaults to /t3.
+  assert.deepEqual(
+    parseT3TopLevelStatus({ ...TOP_LEVEL_ON, basePath: undefined }, SELF_ORIGIN),
+    { basePath: '/t3', origin: TARGET_ORIGIN, handoverPath: HANDOVER_PATH },
+  );
+  assert.deepEqual(
+    parseT3TopLevelStatus({ ...TOP_LEVEL_ON, basePath: null }, SELF_ORIGIN),
+    { basePath: '/t3', origin: TARGET_ORIGIN, handoverPath: HANDOVER_PATH },
+  );
+
+  for (const bad of [
+    null,
+    undefined,
+    'invalid',
+    { ...TOP_LEVEL_ON, enabled: false },
+    { ...TOP_LEVEL_ON, ready: false },
+    { ...TOP_LEVEL_ON, topLevel: undefined },
+    { ...TOP_LEVEL_ON, topLevel: false },
+    { ...TOP_LEVEL_ON, topLevel: 'true' },
+    { ...TOP_LEVEL_ON, topLevel: 1 },
+    { ...TOP_LEVEL_ON, basePath: '' },
+    { ...TOP_LEVEL_ON, basePath: '/diary' },
+    { ...TOP_LEVEL_ON, basePath: '//evil.example/t3' },
+    { ...TOP_LEVEL_ON, origin: SELF_ORIGIN }, // same-origin MUST reject!
+    { ...TOP_LEVEL_ON, origin: `${SELF_ORIGIN}/` }, // same-origin with trailing slash MUST reject!
+    { ...TOP_LEVEL_ON, origin: undefined },
+    { ...TOP_LEVEL_ON, origin: null },
+    { ...TOP_LEVEL_ON, origin: 'null' },
+    { ...TOP_LEVEL_ON, origin: `${TARGET_ORIGIN}/t3` },
+    { ...TOP_LEVEL_ON, handoverPath: undefined },
+    { ...TOP_LEVEL_ON, handoverPath: null },
+    { ...TOP_LEVEL_ON, handoverPath: '/t3/handover' },
+    { ...TOP_LEVEL_ON, handoverPath: '/api/diary/handover' },
+  ]) {
+    assert.equal(parseT3TopLevelStatus(bad, SELF_ORIGIN), null, `expected reject for ${JSON.stringify(bad)}`);
+  }
+
+  // Missing currentOrigin with no window fails closed.
+  assert.equal(parseT3TopLevelStatus(TOP_LEVEL_ON, ''), null);
+  assert.equal(parseT3TopLevelStatus(TOP_LEVEL_ON, 'null'), null);
+});
+
+test('option-b: mapNextHashToT3TopLevelTarget maps all routes without embed=noevia and blocks Diary wall', async () => {
+  const { mapNextHashToT3TopLevelTarget } = await server.ssrLoadModule('/src/v2/next/menu/code/t3-bridge.ts');
+
+  const cases = [
+    ['#/chat', '/t3/?room=chat'],
+    ['#/chat/abc-123', '/t3/?room=chat'],
+    ['#/code', '/t3/'],
+    ['#/code?thread=thr-42', '/t3/threads/thr-42'],
+    ['#/agents/more/code', '/t3/'],
+    ['#/agents/more/code?thread=thr_99', '/t3/threads/thr_99'],
+    ['#/agents/more/code/thr-path', '/t3/threads/thr-path'],
+    ['#/agents/tasks', '/t3/tasks'],
+    ['#/agents/our-tasks', '/t3/tasks'],
+    ['#/tasks', '/t3/tasks'],
+    ['#/agents/more/made', '/t3/make'],
+    ['#/make', '/t3/make'],
+    ['#/workspace/novie-computer', '/t3/novie-computer'],
+    ['#/novie-computer', '/t3/novie-computer'],
+    ['#/agents', '/t3/novie'],
+    ['#/settings/usage', '/t3/usage'],
+    ['#/settings', '/t3/settings'],
+    ['#/settings/providers', '/t3/settings'],
+    ['', '/t3/'],
+    ['#', '/t3/'],
+    ['#/', '/t3/'],
+    ['#/other-safe-place', '/t3/'],
+  ];
+
+  for (const [hash, expected] of cases) {
+    const got = mapNextHashToT3TopLevelTarget('/t3', hash);
+    assert.equal(got, expected, `hash ${JSON.stringify(hash)} -> expected ${expected}, got ${got}`);
+    assert.doesNotMatch(got, /embed=noevia/);
+  }
+
+  // HARD DIARY WALL & forbidden/unsafe hashes
+  for (const forbidden of [
+    '#diary',
+    '#/diary',
+    '#/diary/',
+    '#/diary/2027-01-01',
+    '#/diary?entry=1',
+    '#/%64iary',
+    '#/%2564iary',
+    '#/DIARY/2027-01-01',
+    '#/notes-to-check',
+    '#/notes_to_check',
+    '#/journal',
+    '#/agents?from=diary',
+    '#/code?thread=../diary',
+    '#/code?thread=a%2fb',
+    '#/chat\n',
+    '#/code\\evil',
+    '#/code%ZZbad',
+  ]) {
+    assert.equal(
+      mapNextHashToT3TopLevelTarget('/t3', forbidden),
+      null,
+      `expected null for forbidden hash ${JSON.stringify(forbidden)}`,
+    );
+  }
+
+  // Invalid basePath fails closed.
+  assert.equal(mapNextHashToT3TopLevelTarget('/diary', '#/tasks'), null);
+  assert.equal(mapNextHashToT3TopLevelTarget('//evil.example/t3', '#/tasks'), null);
+});
+
+test('option-b: NextTopLevelHandover is OFF when topLevel omitted/false and rejects invalid handoverUrl', async () => {
+  // 1. topLevel omitted -> zero handover POST, zero DOM overlay, zero navigate.
+  {
+    let statusCalls = 0;
+    let handoverCalls = 0;
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash: '#/tasks',
+      handler: (rel) => {
+        if (rel === '/api/t3/status') {
+          statusCalls += 1;
+          return { ...TOP_LEVEL_ON, topLevel: undefined };
+        }
+        if (rel === HANDOVER_PATH) {
+          handoverCalls += 1;
+          return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#never` });
+        }
+        return undefined;
+      },
+    }, async (d) => {
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, {
+        surface: 'agents',
+        onNavigate: (u) => navs.push(u),
+      }));
+      await tick(35);
+      assert.equal(statusCalls, 1);
+      assert.equal(handoverCalls, 0);
+      assert.deepEqual(navs, []);
+      assert.equal(d.q('[data-next-toplevel-handover]'), null);
+    });
+  }
+
+  // 2. Invalid handoverUrl (wrong origin / query ticket / missing hash) -> error card, zero navigate.
+  for (const badUrl of [
+    'https://evil.example/t3/_handover#valid_ticket_123456',
+    `${TARGET_ORIGIN}/t3/_handover?ticket=valid_ticket_123456`,
+    `${TARGET_ORIGIN}/t3/tasks#valid_ticket_123456`,
+    `${TARGET_ORIGIN}/t3/_handover#`,
+  ]) {
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash: '#/tasks',
+      handler: (rel) => {
+        if (rel === '/api/t3/status') return TOP_LEVEL_ON;
+        if (rel === HANDOVER_PATH) return jsonRes({ handoverUrl: badUrl, frameOrigin: TARGET_ORIGIN });
+        return undefined;
+      },
+    }, async (d) => {
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, {
+        surface: 'agents',
+        onNavigate: (u) => navs.push(u),
+      }));
+      await d.waitFor(() => d.q('[data-next-toplevel-handover="error"]'), { what: 'error card on invalid handoverUrl' });
+      assert.deepEqual(navs, []);
+      assert.match(d.q('[data-next-toplevel-handover="error"]').textContent, /Couldn't open Noevia right now\./);
+      assert.equal(d.q('[data-next-toplevel-handover="error"]').textContent.includes('valid_ticket_123456'), false);
+    });
+  }
+});
+
+test('option-b: NextTopLevelHandover ZERO fetches on Diary (#/diary, #/diary/2027-01-01, #/%64iary, #/notes-to-check, surface=diary)', async () => {
+  const cases = [
+    { hash: '#/diary', surface: 'diary' },
+    { hash: '#/diary/2027-01-01', surface: 'diary' },
+    { hash: '#/%64iary', surface: 'chat' },
+    { hash: '#/notes-to-check', surface: 'chat' },
+    { hash: '#/agents', surface: 'diary' },
+  ];
+
+  for (const c of cases) {
+    let statusCalls = 0;
+    let handoverCalls = 0;
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash: c.hash,
+      handler: (rel) => {
+        if (rel === '/api/t3/status') { statusCalls += 1; return TOP_LEVEL_ON; }
+        if (rel === HANDOVER_PATH) { handoverCalls += 1; return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#never` }); }
+        return undefined;
+      },
+    }, async (d) => {
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, {
+        surface: c.surface,
+        onNavigate: (u) => navs.push(u),
+      }));
+      await tick(35);
+      assert.equal(statusCalls, 0, `${c.hash}/${c.surface}: expected 0 /api/t3/status calls`);
+      assert.equal(handoverCalls, 0, `${c.hash}/${c.surface}: expected 0 /api/t3/handover calls`);
+      assert.deepEqual(navs, []);
+      assert.equal(d.q('[data-next-toplevel-handover]'), null);
+    });
+  }
+});
+
+test('option-b: NextTopLevelHandover performs 1-hop navigate, recovers on 503 Retry, and leaks zero tickets', async () => {
+  const secretTicket = 'OPT_B_SECRET_TICKET_NEVER_LEAK_0123456789abcd';
+  const navs = [];
+  const postedTargets = [];
+  const consoleLines = [];
+  const origConsole = { log: console.log, warn: console.warn, error: console.error, info: console.info };
+  let handoverStatus = 503;
+
+  await withDom(server, {
+    role: 'admin',
+    hash: '#/tasks',
+    handler: (rel, method, body) => {
+      if (rel === '/api/t3/status') return TOP_LEVEL_ON;
+      if (rel === HANDOVER_PATH && method === 'POST') {
+        postedTargets.push(body?.targetPath);
+        if (handoverStatus !== 200) return jsonRes({ error: `boom-${secretTicket}` }, handoverStatus);
+        return jsonRes({
+          handoverUrl: `${TARGET_ORIGIN}/t3/_handover#${secretTicket}`,
+          frameOrigin: TARGET_ORIGIN,
+          expiresInSec: 20,
+        });
+      }
+      return undefined;
+    },
+  }, async (d) => {
+    document.cookie = `cowork_csrf=${VALID_CSRF}; Path=/`;
+    for (const k of ['log', 'warn', 'error', 'info']) {
+      console[k] = (...args) => { consoleLines.push(args.map(String).join(' ')); };
+    }
+    try {
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, {
+        surface: 'agents',
+        onNavigate: (u) => navs.push(u),
+      }));
+
+      await d.waitFor(() => d.q('[data-next-toplevel-handover="error"]'), { what: '503 error fallback' });
+      assert.deepEqual(postedTargets, ['/t3/tasks']);
+      assert.deepEqual(navs, []);
+      const errText = d.q('[data-next-toplevel-handover="error"]').textContent;
+      assert.match(errText, /Couldn't open Noevia right now\./);
+      assert.equal(errText.includes(secretTicket), false, 'error UI must never leak ticket');
+
+      // Recover on Retry (manual click only, no auto-retry).
+      await tick(35);
+      assert.equal(postedTargets.length, 1, 'must not auto-retry on 503');
+      handoverStatus = 200;
+      await d.click(d.q('[data-next-toplevel-handover-retry]'));
+      await d.waitFor(() => navs.length === 1, { what: '1-hop navigate after retry' });
+      assert.equal(navs[0], `${TARGET_ORIGIN}/t3/_handover#${secretTicket}`);
+      assert.deepEqual(postedTargets, ['/t3/tasks', '/t3/tasks']);
+
+      // Zero leaks in DOM, console, localStorage, sessionStorage.
+      assert.equal(document.body.textContent.includes(secretTicket), false, 'ticket leaked to DOM');
+      assert.equal(consoleLines.join('\n').includes(secretTicket), false, 'ticket leaked to console');
+      for (const store of [window.localStorage, window.sessionStorage]) {
+        for (let i = 0; i < store.length; i += 1) {
+          const k = store.key(i);
+          assert.equal(String(store.getItem(k)).includes(secretTicket), false, `ticket leaked to storage ${k}`);
+        }
+      }
+    } finally {
+      Object.assign(console, origConsole);
+    }
+  });
+});

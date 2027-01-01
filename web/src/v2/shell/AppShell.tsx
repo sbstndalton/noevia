@@ -93,6 +93,7 @@ const NextPlace = lazyNamed(() => import('../next/menu/place'), 'NextPlace');
 const NextScreen = lazyNamed(() => import('../next/menu/screen'), 'NextScreen');
 const NextOldBrowser = lazyNamed(() => import('../next/menu/screen'), 'NextOldBrowser');
 const KeepsLights = lazyNamed(() => import('../next/KeepsLights'), 'KeepsLights');
+import { NextTopLevelHandover } from '../next/NextTopLevelHandover';
 const Cover = lazyNamed(() => import('../next/Cover'), 'Cover');
 const NovieComputer = lazyNamed(() => import('../surfaces/NovieComputer'), 'NovieComputer');
 const MakeSurface = lazyNamed(() => import('../surfaces/Make'), 'MakeSurface');
@@ -796,6 +797,7 @@ function Shell() {
             {/* Last in the column: from md up the tray is docked under the page, which ends above it (ui/corner-panel.tsx). */}
             {/* One tray at a time: the Settings dialog has its own. */}
             {!settingsDialog && <Later fallback={null}><DownloadsTray /></Later>}
+            {next && <NextTopLevelHandover surface={surface} />}
             {layout.preset === 'pro' && (
               <div
                 role="status"

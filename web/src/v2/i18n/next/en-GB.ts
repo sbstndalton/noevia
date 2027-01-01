@@ -91,5 +91,8 @@ export const EN_GB_NEXT = {
   "next.side.activityLog": "What she’s been doing",
   "next.side.codeHome": "Open Code",
   "next.side.stopEverything": "Stop everything",
+  "next.handover.opening": "Opening Noevia…",
+  "next.handover.error": "Couldn't open Noevia right now.",
+  "next.handover.retry": "Retry",
 };
 export type NextKey = keyof typeof EN_GB_NEXT;

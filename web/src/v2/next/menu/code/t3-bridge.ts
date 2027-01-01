@@ -9,6 +9,7 @@ export const BACK_TO_TASK_MESSAGE_TYPE = 'noevia:back-to-task';
 export const WATCH_IN_CODE_MESSAGE_TYPE = 'noevia:watch-in-code';
 export const MAX_LINK_ID_LENGTH = 128;
 export const MAX_HANDOVER_TARGET_BYTES = 1024;
+export const MAX_TOP_LEVEL_TARGET_BYTES = 512;
 export const MAX_HANDOVER_REQUEST_BYTES = 2048;
 
 export type T3Mode = 'code' | 'chat' | 'settings' | 'tasks';
@@ -35,14 +36,21 @@ export interface T3BridgeStatus {
   basePath: string;
   origin?: string | null;
   handoverPath?: string | null;
+  topLevel?: boolean;
   authMode?: string;
   modes?: string[];
 }
 
+export interface T3TopLevelStatus {
+  basePath: string;
+  origin: string;
+  handoverPath: string;
+}
+
 export type T3BridgeState =
   | { status: 'loading' }
-  | { status: 'ready'; basePath: string; authMode?: string; modes: string[]; origin?: string; handoverPath?: string }
-  | { status: 'not-ready'; basePath: string; authMode?: string; modes: string[]; origin?: string; handoverPath?: string }
+  | { status: 'ready'; basePath: string; authMode?: string; modes: string[]; origin?: string; handoverPath?: string; topLevel?: boolean }
+  | { status: 'not-ready'; basePath: string; authMode?: string; modes: string[]; origin?: string; handoverPath?: string; topLevel?: boolean }
   | { status: 'off' }
   | { status: 'error'; code?: number };
 
@@ -97,6 +105,12 @@ function utf8ByteLength(value: string): number {
 /** Returns true when the live browser hash targets the sealed Diary surface. */
 export function isOnDiaryHash(): boolean {
   return typeof window !== 'undefined' && DIARY_HASH_RE.test(window.location.hash);
+}
+
+/** Returns true when `hash` (default: live browser hash) targets Diary or contains forbidden/encoded/traversal/control needles. */
+export function isOnDiaryOrForbiddenHash(hash?: string): boolean {
+  const h = hash !== undefined ? hash : (typeof window !== 'undefined' ? window.location.hash : '');
+  return DIARY_HASH_RE.test(h) || ENCODED_SLASH_RE.test(h) || hasForbiddenDecodedContent(h);
 }
 
 /** Iteratively percent-decodes a string (up to 4 passes) and fails closed if malformed encoding, traversal, control chars, or Diary needles appear. */
@@ -209,6 +223,8 @@ export function parseT3StatusForMode(
   if (!raw || typeof raw !== 'object') return { status: 'off' };
   const record = raw as Record<string, unknown>;
   if (record.enabled !== true) return { status: 'off' };
+  // Option B top-level handover owns navigation when topLevel === true; legacy iframe hosts stay OFF.
+  if (record.topLevel === true) return { status: 'off' };
 
   const basePath = record.basePath === undefined ? CANONICAL_T3_BASE_PATH : safeT3BasePath(record.basePath);
   if (!basePath) return { status: 'error' };
@@ -252,6 +268,123 @@ export function parseT3StatusForMode(
     return { status: 'ready', basePath, authMode, modes, ...extras };
   }
   return { status: 'not-ready', basePath, authMode, modes, ...extras };
+}
+
+/** Fail-closed parser for Option B `/next` 1-hop top-level handover status.
+ *  Returns non-null ONLY when `enabled === true && ready === true && topLevel === true`,
+ *  `basePath`, `origin`, and `handoverPath` pass strict validation, AND `origin` is strictly cross-origin. */
+export function parseT3TopLevelStatus(
+  raw: unknown,
+  currentOrigin?: string,
+): T3TopLevelStatus | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  if (record.enabled !== true || record.ready !== true || record.topLevel !== true) return null;
+
+  const basePath = safeT3BasePath(record.basePath ?? CANONICAL_T3_BASE_PATH);
+  if (!basePath) return null;
+
+  const origin = safeT3Origin(record.origin);
+  if (!origin) return null;
+
+  const effectiveCurrent =
+    currentOrigin !== undefined
+      ? currentOrigin
+      : (typeof window !== 'undefined' ? window.location.origin : '');
+  const safeCurrent = safeT3Origin(effectiveCurrent);
+  if (!safeCurrent || origin === safeCurrent) return null;
+
+  const handoverPath = safeT3HandoverPath(record.handoverPath);
+  if (!handoverPath) return null;
+
+  return { basePath, origin, handoverPath };
+}
+
+/** Maps a `/next` hash route to its non-embedded top-level T3 target path, or `null` on Diary/forbidden/unsafe input. */
+export function mapNextHashToT3TopLevelTarget(basePath: string, hash: string): string | null {
+  const safeBase = safeT3BasePath(basePath);
+  if (!safeBase) return null;
+  if (typeof hash !== 'string') return null;
+
+  // HARD DIARY WALL: reject Diary hashes and forbidden/traversal/control/malformed-encoded content before any mapping.
+  if (DIARY_HASH_RE.test(hash)) return null;
+  if (ENCODED_SLASH_RE.test(hash)) return null;
+  if (hasForbiddenDecodedContent(hash)) return null;
+
+  const raw = hash.trim();
+  const withoutHash = raw.startsWith('#') ? raw.slice(1) : raw;
+  const qIdx = withoutHash.indexOf('?');
+  const rawPath = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const pathPart = (rawPath.replace(/\/+$/, '') || '/');
+  const lowerPath = pathPart.toLowerCase();
+
+  let result: string;
+  if (lowerPath === '/chat' || lowerPath.startsWith('/chat/')) {
+    result = `${safeBase}/?room=chat`;
+  } else if (
+    lowerPath === '/code'
+    || lowerPath.startsWith('/code/')
+    || lowerPath === '/agents/more/code'
+    || lowerPath.startsWith('/agents/more/code/')
+  ) {
+    let threadId = readCodeLinkParams(raw.startsWith('#') ? raw : `#${raw}`).threadId;
+    if (!threadId && lowerPath.startsWith('/code/')) {
+      const seg = pathPart.slice('/code/'.length);
+      if (seg && !seg.includes('/')) {
+        try {
+          const decoded = decodeURIComponent(seg);
+          const validated = safeLinkId(decoded);
+          if (validated && !hasForbiddenDecodedContent(decoded)) threadId = validated;
+        } catch {
+          // Ignore malformed percent-encoding.
+        }
+      }
+    }
+    result = threadId ? `${safeBase}/threads/${encodeURIComponent(threadId)}` : `${safeBase}/`;
+  } else if (
+    lowerPath === '/agents/tasks'
+    || lowerPath.startsWith('/agents/tasks/')
+    || lowerPath === '/agents/our-tasks'
+    || lowerPath.startsWith('/agents/our-tasks/')
+    || lowerPath === '/tasks'
+    || lowerPath.startsWith('/tasks/')
+  ) {
+    result = `${safeBase}/tasks`;
+  } else if (
+    lowerPath === '/agents/more/made'
+    || lowerPath.startsWith('/agents/more/made/')
+    || lowerPath === '/make'
+    || lowerPath.startsWith('/make/')
+  ) {
+    result = `${safeBase}/make`;
+  } else if (
+    lowerPath === '/workspace/novie-computer'
+    || lowerPath.startsWith('/workspace/novie-computer/')
+    || lowerPath === '/novie-computer'
+    || lowerPath.startsWith('/novie-computer/')
+  ) {
+    result = `${safeBase}/novie-computer`;
+  } else if (lowerPath === '/agents') {
+    result = `${safeBase}/novie`;
+  } else if (lowerPath === '/settings/usage' || lowerPath.startsWith('/settings/usage/')) {
+    result = `${safeBase}/usage`;
+  } else if (lowerPath === '/settings' || lowerPath.startsWith('/settings/')) {
+    result = `${safeBase}/settings`;
+  } else {
+    result = `${safeBase}/`;
+  }
+
+  if (!result.startsWith(`${safeBase}/`)) return null;
+  if (utf8ByteLength(result) > MAX_TOP_LEVEL_TARGET_BYTES) return null;
+  if (CONTROL_CHAR_RE.test(result) || /\s/.test(result)) return null;
+  if (result.includes('#') || result.includes('..') || result.includes('\\') || result.includes('//') || result.includes('://')) {
+    return null;
+  }
+  if (hasForbiddenDecodedContent(result)) return null;
+  const resultPath = result.split('?')[0];
+  if (pathTargetsHandover(resultPath, safeBase)) return null;
+  if (!isSafeHandoverTargetPath(result, safeBase)) return null;
+  return result;
 }
 
 /** Parses `GET /api/t3/status` fail-closed. Invalid `basePath` yields `error`; missing `mode` (default `'code'`) yields `off`. */

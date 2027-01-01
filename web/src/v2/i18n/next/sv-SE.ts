@@ -92,4 +92,7 @@ export const SV_SE_NEXT: Record<NextKey, string> = {
   "next.side.activityLog": "Vad hon har gjort",
   "next.side.codeHome": "Öppna Code",
   "next.side.stopEverything": "Stoppa allt",
+  "next.handover.opening": "Öppnar Noevia…",
+  "next.handover.error": "Det gick inte att öppna Noevia just nu.",
+  "next.handover.retry": "Försök igen",
 };
