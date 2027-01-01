@@ -1066,7 +1066,7 @@ mod tests {
         let q = vec![0u8; 16];
         let map_row = |r: &rusqlite::Row<'_>| {
             let opcode: String = r.get(1)?;
-            let p4: Option<String> = r.get(6)?;
+            let p4 = r.get::<_, rusqlite::types::Value>(5)?;
             Ok((opcode, p4))
         };
         let rows = if in_sql {
@@ -1077,10 +1077,8 @@ mod tests {
         let mut count = 0usize;
         for row in rows {
             let (op, p4) = row?;
-            if op == "Function"
-                && p4
-                    .as_deref()
-                    .is_some_and(|s| s.contains("vec_distance_cosine"))
+            if (op.starts_with("Function") || op == "PureFunc")
+                && matches!(p4, rusqlite::types::Value::Text(ref s) if s.contains("vec_distance_cosine"))
             {
                 count += 1;
             }
@@ -1125,6 +1123,22 @@ mod tests {
             let i_cnt = count_cosine_opcodes(&conn, &i_sql, false)?;
             assert_eq!(i_cnt, 1, "image_hits_sql {label}: got {i_cnt}");
         }
+
+        // Prove the EXPLAIN detector catches the legacy double-eval SQL (2 calls).
+        let legacy_double_eval_sql = "
+            SELECT c.id, c.file, c.body, c.version, c.kind, c.content_hash, c.meta,
+                   vec_distance_cosine(v.embedding, ?1) AS dist
+            FROM vec_items v
+            JOIN chunks c ON c.id = v.chunk_id
+            WHERE vec_distance_cosine(v.embedding, ?1) <= ?2
+            ORDER BY dist ASC
+            LIMIT ?3
+        ";
+        let legacy_cnt = count_cosine_opcodes(&conn, legacy_double_eval_sql, false)?;
+        assert_eq!(
+            legacy_cnt, 2,
+            "legacy double-eval SQL should emit 2 cosine opcodes, got {legacy_cnt}"
+        );
         Ok(())
     }
 
