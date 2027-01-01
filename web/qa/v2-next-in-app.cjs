@@ -208,14 +208,14 @@ async function main() {
       await waitReady(page, '.nx-bar.nx-side[data-next-side]');
 
       const browser820 = await inspect(page);
-      check(browser820.sideExists && browser820.placesVisible && browser820.brandVisible, '820 #/chat without mark shows side brand and 5-place row', browser820);
+      check(browser820.sideExists && browser820.placesVisible && browser820.brandVisible && browser820.sidePaddingTop === '8px', '820 #/chat without mark shows side brand and navigation with normal padding', browser820);
       await page.screenshot({ path: path.join(OUT, '820-chat-without-mark.png') });
 
       await page.evaluate(() => document.documentElement.setAttribute('data-noevia-app-bar', 'strip'));
       await page.waitForTimeout(120);
       const strip820 = await inspect(page);
-      check(!strip820.placesVisible, '820 #/chat strip hides duplicate 5-place row in side bar', strip820);
-      check(strip820.brandVisible && strip820.sidePaddingTop === '12px', '820 #/chat strip keeps brand row and normal top padding', strip820);
+      check(!strip820.placesVisible, '820 #/chat strip hides duplicate navigation in side bar', strip820);
+      check(strip820.brandVisible && strip820.sidePaddingTop === browser820.sidePaddingTop, '820 #/chat strip keeps brand row and normal top padding', strip820);
       await page.screenshot({ path: path.join(OUT, '820-chat-with-strip.png') });
       await ctx.close();
     }
@@ -230,13 +230,13 @@ async function main() {
       await waitReady(page, '.nx-bar.nx-side[data-next-side]');
 
       const browser1440 = await inspect(page);
-      check(browser1440.sideExists && browser1440.placesVisible && browser1440.brandVisible, '1440 #/chat without mark shows side brand and 5-place row', browser1440);
+      check(browser1440.sideExists && browser1440.placesVisible && browser1440.brandVisible && browser1440.sidePaddingTop === '8px', '1440 #/chat without mark shows side brand and navigation with normal padding', browser1440);
       await page.screenshot({ path: path.join(OUT, '1440-chat-without-mark.png') });
 
       await page.evaluate(() => document.documentElement.setAttribute('data-noevia-app-bar', 'side'));
       await page.waitForTimeout(120);
       const side1440 = await inspect(page);
-      check(!side1440.placesVisible && !side1440.brandVisible, '1440 #/chat side hides both brand row and 5-place row', side1440);
+      check(!side1440.placesVisible && !side1440.brandVisible, '1440 #/chat side hides both brand row and navigation', side1440);
       check(side1440.sidePaddingTop === '116px', '1440 #/chat side leaves 116px free at top', side1440);
       check(side1440.searchTop >= 116, '1440 #/chat side starts search field at or below y=116px', side1440.searchTop);
       await page.screenshot({ path: path.join(OUT, '1440-chat-with-side.png') });
@@ -244,7 +244,7 @@ async function main() {
       await page.evaluate(() => document.documentElement.removeAttribute('data-noevia-app-bar'));
       await page.waitForTimeout(120);
       const rec1440 = await inspect(page);
-      check(rec1440.placesVisible && rec1440.brandVisible && rec1440.sidePaddingTop === '12px', '1440 #/chat removing attribute restores side bar immediately', rec1440);
+      check(rec1440.placesVisible && rec1440.brandVisible && rec1440.sidePaddingTop === browser1440.sidePaddingTop, '1440 #/chat removing attribute restores side bar immediately', rec1440);
       await ctx.close();
     }
 
