@@ -1,13 +1,16 @@
 // The soft glow behind the picture, drawn once on its own canvas under the dots.
 // Dark gradient steps this faint would band on OLED screens, so triangular noise breaks up every pixel.
 
+/** Canonical dark-mode glow peak (Paper light mode is strictly 0). */
+export const GLOW_PEAK = 0.115;
+
 export interface GlowSpec {
   W: number;
   cx: number;
   cy: number;
   R: number;
   accent: string;
-  /** Peak strength (0 = off, 0.115 = subtle, 0.2 = more). */
+  /** Peak strength (0 = off, 0.115 = subtle dark-mode peak; Paper light mode is strictly 0). */
   peak: number;
 }
 
@@ -24,8 +27,13 @@ export function drawGlow(canvas: HTMLCanvasElement, spec: GlowSpec, random: () =
   canvas.height = H;
   canvas.style.width = `${W}px`;
   canvas.style.height = `${H}px`;
-  if (spec.peak <= 0 || W <= 0 || H <= 0 || spec.R <= 0) return 0;
+  const isLight = typeof document !== 'undefined' && document.documentElement?.getAttribute?.('data-theme') === 'light';
+  const peak = isLight || !Number.isFinite(spec.peak) ? 0 : Math.min(spec.peak, GLOW_PEAK);
   const g = canvas.getContext('2d');
+  if (peak <= 0 || W <= 0 || H <= 0 || spec.R <= 0) {
+    g?.clearRect?.(0, 0, W, H);
+    return 0;
+  }
   const rgb = parseHex(spec.accent);
   if (!g || !g.createImageData || !rgb) return 0;
   const im = g.createImageData(W, H);
@@ -38,7 +46,7 @@ export function drawGlow(canvas: HTMLCanvasElement, spec: GlowSpec, random: () =
     for (let x = 0; x < W; x++, k += 4) {
       const r = Math.hypot((x - spec.cx) / rx, dy);
       if (r >= 1) continue;
-      const v = spec.peak * Math.pow(0.5 + 0.5 * Math.cos(Math.PI * r), 1.2);
+      const v = peak * Math.pow(0.5 + 0.5 * Math.cos(Math.PI * r), 1.2);
       if (v <= 0) continue;
       const n = random() + random() - 1;
       d[k] = r0;

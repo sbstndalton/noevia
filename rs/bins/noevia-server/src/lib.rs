@@ -290,6 +290,7 @@ pub mod constitution_routes;
 pub mod egress;
 pub mod fork_door;
 pub mod t3_bridge;
+pub mod t3_usage_feed;
 pub mod hermes_diary_bridge;
 pub mod mail_connect;
 pub mod node_presence;
@@ -930,6 +931,8 @@ pub struct App {
     pub fork_door: Option<Arc<fork_door::State>>,
     /// Same-origin `/t3/*` unified bridge state (t3_bridge.rs); `None` when `NOEVIA_T3_UNIFIED_BRIDGE` is off.
     pub t3_bridge: Option<Arc<t3_bridge::State>>,
+    /// Abort-on-drop handle for the sanitized QuotaHub -> `usage-snapshot.jsonl` feed (t3_usage_feed.rs).
+    pub t3_usage_feed_task: std::sync::Mutex<Option<t3_usage_feed::FeedHandle>>,
     /// Structural outbound egress taint source (egress.rs).
     pub egress_source: Arc<egress::TaintSource>,
     /// The validated identity for Rust-owned routes.
@@ -1286,6 +1289,7 @@ impl App {
                 .t3_bridge
                 .is_some()
                 .then(|| Arc::new(t3_bridge::State::new())),
+            t3_usage_feed_task: std::sync::Mutex::new(None),
             egress_source,
             config,
         });
@@ -2937,6 +2941,8 @@ pub async fn before_serving(app: &std::sync::Arc<App>) {
     source_startup::run(app).await;
     // Reconcile stale/restored agent runs and task journals before serving.
     restore_reconcile::run(app).await;
+    // Start the optional sanitized QuotaHub -> usage-snapshot.jsonl feed when enabled.
+    t3_usage_feed::start(app);
 }
 pub mod source_startup;
 

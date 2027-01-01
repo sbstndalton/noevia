@@ -163,6 +163,12 @@ impl Hub {
         *last = Some((started, value.clone()));
         value
     }
+
+    /// Sanitized read helper reused by internal consumers (e.g. `t3_usage_feed`).
+    /// Keeps the existing 30s cache/throttle and returns only contract fields (no token).
+    pub(crate) async fn fetch_sanitized(&self) -> Value {
+        self.read().await
+    }
 }
 
 /// What a kept field may hold; anything else becomes `null`.
