@@ -633,6 +633,9 @@
   "next/menu/code/T3CodeHost.tsx": {
    "place": "Code"
   },
+  "next/rooms/T3ChatHost.tsx": {
+   "place": "Everyday bar > Chat"
+  },
   "next/code/lights-ui.tsx": {
    "place": "Menu > Search"
   },

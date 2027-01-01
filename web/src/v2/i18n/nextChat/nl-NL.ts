@@ -43,4 +43,13 @@ export const NL_NL_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.live.working": "Novie werkt",
   "nextChat.live.lastFinishedAt": "Laatst voltooid {time}: {words}",
   "nextChat.live.lastFinished": "Laatst voltooid: {words}",
+  "nextChat.t3.title": "Chat",
+  "nextChat.t3.frameTitle": "Chatwerkruimte",
+  "nextChat.t3.openFullScreen": "Volledig scherm openen",
+  "nextChat.t3.todayTitle": "Chat zoals vandaag",
+  "nextChat.t3.todayNote": "Open Noevia’s ingebouwde chat",
+  "nextChat.t3.starting": "Chat wordt gestart. Probeer het zo opnieuw.",
+  "nextChat.t3.unavailable": "Chat is nu niet bereikbaar.",
+  "nextChat.t3.authRequired": "Log opnieuw in om Chat te openen.",
+  "nextChat.t3.retry": "Opnieuw proberen",
 };
