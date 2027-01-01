@@ -1471,6 +1471,169 @@ async fn handle(
     }
 }
 
+fn single_cookie_value(headers: &axum::http::HeaderMap, name: &str) -> Result<Option<String>, ()> {
+    let mut found: Option<String> = None;
+    for raw in headers.get_all(axum::http::header::COOKIE) {
+        let s = raw.to_str().map_err(|_| ())?;
+        for part in s.split(';') {
+            let Some((k, v)) = part.trim().split_once('=') else {
+                continue;
+            };
+            if k.trim() == name {
+                if found.is_some() {
+                    return Err(());
+                }
+                found = Some(v.trim().to_owned());
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn peek_creds_from_headers(
+    method: &Method,
+    headers: &axum::http::HeaderMap,
+) -> Option<server_auth::Creds> {
+    let has_auth_hdr = headers.contains_key(axum::http::header::COOKIE)
+        || headers.contains_key(axum::http::header::AUTHORIZATION);
+    if !has_auth_hdr {
+        return None;
+    }
+    Some(server_auth::Creds::from_headers(
+        method.as_str(),
+        headers.iter().map(|(k, v)| (k.as_str(), v.as_bytes())),
+    ))
+}
+
+async fn peek_main_principal(
+    app: &Arc<App>,
+    peek_creds: Option<server_auth::Creds>,
+) -> (Option<(String, egress::CredentialScope)>, Vec<String>) {
+    let Some(peek_creds) = peek_creds else {
+        return (None, Vec::new());
+    };
+    let layer = Arc::clone(&app.identity);
+    let now = identity::now_ms();
+    let peeked = tokio::task::spawn_blocking(move || {
+        let auth = layer.authenticator()?;
+        let store = layer.store_blocking().ok()?;
+        let (who, extra) = store
+            .read(|r| {
+                let who = auth.authenticate_in(r, &peek_creds, now)?;
+                let extra = auth.transition_cookies(r, &peek_creds, who.as_ref(), now)?;
+                Ok((who, extra))
+            })
+            .ok()?;
+        let info = who.map(|who| {
+            let scope = match &who.credential {
+                server_auth::Credential::Session { .. } => egress::CredentialScope::BrowserSession,
+                server_auth::Credential::Device {
+                    grant_id,
+                    client_name,
+                    ..
+                } => {
+                    if server_auth::service::parse_client_name(client_name).is_some() {
+                        egress::CredentialScope::ServiceToken {
+                            token_id: grant_id.clone(),
+                        }
+                    } else {
+                        egress::CredentialScope::DeviceToken {
+                            grant_id: grant_id.clone(),
+                        }
+                    }
+                }
+                server_auth::Credential::Legacy => egress::CredentialScope::Legacy,
+            };
+            (who.user.id, scope)
+        });
+        Some((info, extra))
+    })
+    .await;
+    match peeked {
+        Ok(Some((info, extra))) => (info, extra),
+        _ => (None, Vec::new()),
+    }
+}
+
+/// Pre-`fork_door` principal binding and Diary-taint gate: runs BEFORE `fork_door::serve_door`
+/// so a Diary-tainted principal, session, token, or lineage (or an unbound request while any
+/// tenant is tainted) can NEVER reach `fork_door` / T3 and fails closed with `403`.
+async fn enforce_fork_door_taint_gate(
+    app: &Arc<App>,
+    method: &Method,
+    headers: &axum::http::HeaderMap,
+    egress_ctx: &egress::EgressContext,
+) -> Option<Response<Body>> {
+    let lineage_hdr = hermes_diary_bridge::extract_lineage_header(headers);
+    egress_ctx.set_lineage(lineage_hdr);
+
+    // Resolve Door-session principal from `__Host-fork_door` if uniquely present and valid.
+    // Poisoned session locks fail closed immediately; duplicate/invalid cookies stay Unbound.
+    let door_uid = match single_cookie_value(headers, fork_door::DOOR_COOKIE) {
+        Err(()) => None,
+        Ok(Some(token)) if fork_door::decode_canonical_b64url_32(&token).is_some() => {
+            if let Some(state) = app.fork_door.as_ref() {
+                let Ok(sessions) = state.sessions.lock() else {
+                    egress_ctx.mark_refused();
+                    return Some(hermes_diary_bridge::diary_tainted_refused_response());
+                };
+                let hash = fork_door::sha256_bytes(&token);
+                sessions.get(&hash).map(|s| s.account_id.clone())
+            } else {
+                None
+            }
+        }
+        Ok(_) => None,
+    };
+
+    let peek_creds = peek_creds_from_headers(method, headers);
+    let (peek_info, _transition) = peek_main_principal(app, peek_creds).await;
+    let door_account = app.config.fork_door.as_ref().map(|s| s.account.as_str());
+
+    if let Some((peek_uid, peek_scope)) = peek_info {
+        if matches!(peek_scope, egress::CredentialScope::Legacy) {
+            egress_ctx.set_credential_scope(egress::CredentialScope::Legacy);
+        } else if door_account == Some(peek_uid.as_str()) {
+            egress_ctx.set_tenant(&peek_uid);
+            egress_ctx.set_credential_scope(peek_scope);
+        } else {
+            // Unrelated main-host credential: refuse if that caller is tainted, and keep
+            // `egress_ctx` unbound (or bound to `door_uid`) so an untainted third-party cookie
+            // can never mask door-owner Diary taint.
+            if app
+                .egress_source
+                .is_context_tainted_async(Some(peek_uid), peek_scope, egress_ctx.lineage())
+                .await
+            {
+                egress_ctx.mark_refused();
+                return Some(hermes_diary_bridge::diary_tainted_refused_response());
+            }
+            if let Some(uid) = door_uid.as_deref() {
+                egress_ctx.set_tenant(uid);
+                egress_ctx.set_credential_scope(egress::CredentialScope::BrowserSession);
+            }
+        }
+    } else if let Some(uid) = door_uid.as_deref() {
+        egress_ctx.set_tenant(uid);
+        egress_ctx.set_credential_scope(egress::CredentialScope::BrowserSession);
+    }
+
+    // Door host has NO local-only allowlist (every path targets the fork door / T3):
+    // refuse unconditionally with `403` before `fork_door::serve_door` is ever invoked.
+    if egress::check_external_egress_allowed_async().await.is_err() {
+        return Some(hermes_diary_bridge::diary_tainted_refused_response());
+    }
+
+    if let Some(uid) = door_uid.as_deref() {
+        if hermes_diary_bridge::diary_egress_tainted_for_ctx(app, uid).await {
+            egress_ctx.mark_refused();
+            return Some(hermes_diary_bridge::diary_tainted_refused_response());
+        }
+    }
+
+    None
+}
+
 async fn handle_request(
     State(app): State<Arc<App>>,
     ConnectInfo(conn): ConnectInfo<serve::Conn>,
@@ -1479,8 +1642,21 @@ async fn handle_request(
     if let Some(route) = fork_door::classify_request(&app, &req) {
         if route == fork_door::HostRoute::Door {
             let egress_ctx = egress::EgressContext::for_app(&app);
+            let ctx_check = egress_ctx.clone();
             return egress::scope_context(egress_ctx, async move {
-                fork_door::serve_door(&app, conn, req).await
+                let gate_method = req.method().clone();
+                let gate_headers = req.headers().clone();
+                if let Some(refused) =
+                    enforce_fork_door_taint_gate(&app, &gate_method, &gate_headers, &ctx_check)
+                        .await
+                {
+                    return refused;
+                }
+                let res = fork_door::serve_door(&app, conn, req).await;
+                if ctx_check.was_taint_refused() && res.status() != StatusCode::FORBIDDEN {
+                    return hermes_diary_bridge::diary_tainted_refused_response();
+                }
+                res
             })
             .await;
         }
@@ -1493,10 +1669,6 @@ async fn handle_request(
     egress_ctx.set_lineage(lineage_hdr);
     // Lightweight read-only auth peek so EGRESS_CTX knows the active tenant AND verified
     // `CredentialScope` on line 1. `Legacy` and anonymous remain fail-closed when any taint exists.
-    let has_auth_hdr = req.headers().contains_key(axum::http::header::COOKIE)
-        || req
-            .headers()
-            .contains_key(axum::http::header::AUTHORIZATION);
     let raw_req_path = req.uri().path().to_owned();
     let norm_req_path = identity::whatwg_pathname_of(req.uri());
     let is_api_req = raw_req_path.starts_with("/api/")
@@ -1504,67 +1676,18 @@ async fn handle_request(
             .as_deref()
             .is_some_and(|p| p.starts_with("/api/"));
     let is_logout_req = norm_req_path.as_deref().unwrap_or(&raw_req_path) == "/api/auth/logout";
-    let mut transition_cookies: Vec<String> = Vec::new();
     let old_cookie_names = app
         .identity
         .authenticator()
         .is_none_or(|a| a.config().old_cookie_names);
-    if has_auth_hdr {
-        let peek_creds = server_auth::Creds::from_headers(
-            req.method().as_str(),
-            req.headers()
-                .iter()
-                .map(|(k, v)| (k.as_str(), v.as_bytes())),
-        );
-        let layer = Arc::clone(&app.identity);
-        let now = identity::now_ms();
-        let peeked = tokio::task::spawn_blocking(move || {
-            let auth = layer.authenticator()?;
-            let store = layer.store_blocking().ok()?;
-            let (who, extra) = store
-                .read(|r| {
-                    let who = auth.authenticate_in(r, &peek_creds, now)?;
-                    let extra = auth.transition_cookies(r, &peek_creds, who.as_ref(), now)?;
-                    Ok((who, extra))
-                })
-                .ok()?;
-            let info = who.map(|who| {
-                let scope = match &who.credential {
-                    server_auth::Credential::Session { .. } => {
-                        egress::CredentialScope::BrowserSession
-                    }
-                    server_auth::Credential::Device {
-                        grant_id,
-                        client_name,
-                        ..
-                    } => {
-                        if server_auth::service::parse_client_name(client_name).is_some() {
-                            egress::CredentialScope::ServiceToken {
-                                token_id: grant_id.clone(),
-                            }
-                        } else {
-                            egress::CredentialScope::DeviceToken {
-                                grant_id: grant_id.clone(),
-                            }
-                        }
-                    }
-                    server_auth::Credential::Legacy => egress::CredentialScope::Legacy,
-                };
-                (who.user.id, scope)
-            });
-            Some((info, extra))
-        })
-        .await;
-        if let Ok(Some((info, extra))) = peeked {
-            transition_cookies = extra;
-            if let Some((uid, scope)) = info {
-                if matches!(scope, egress::CredentialScope::Legacy) {
-                    egress_ctx.set_credential_scope(egress::CredentialScope::Legacy);
-                } else {
-                    egress_ctx.set_tenant(&uid);
-                    egress_ctx.set_credential_scope(scope);
-                }
-            }
+    let peek_creds = peek_creds_from_headers(req.method(), req.headers());
+    let (peek_info, transition_cookies) = peek_main_principal(&app, peek_creds).await;
+    if let Some((uid, scope)) = peek_info {
+        if matches!(scope, egress::CredentialScope::Legacy) {
+            egress_ctx.set_credential_scope(egress::CredentialScope::Legacy);
+        } else {
+            egress_ctx.set_tenant(&uid);
+            egress_ctx.set_credential_scope(scope);
         }
     }
     let ctx_check = egress_ctx.clone();
@@ -1770,7 +1893,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         || (top_raw_path == "/api/providers/test"
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
                 == Some(routes::Native::ProviderTest))
-        || (top_raw_path.starts_with("/api/diary/")
+        || (legacy_proxy::is_explicit_conditional_diary_route(top_raw_path)
             && routes::dispatch_under(req.method().as_str(), top_raw_path, app.config.switches())
                 == Some(routes::Native::Diary))
         || (req.method() == Method::POST
