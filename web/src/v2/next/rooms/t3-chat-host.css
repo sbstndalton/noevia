@@ -1,0 +1,189 @@
+/* Real T3 Chat full-bleed same-origin host inside /next: semantic tokens only, zero Paper-light glow,
+ * >= 44px (--tap) interactive targets on both desktop and phone, forced-colors safe, zero layout shift. */
+html[data-front="next"] .nx-t3-chat-host[data-next-page="chat"] {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+html[data-front="next"] .nx-t3-chat-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: 0 var(--sp-3);
+  border-bottom: 1px solid var(--nx-line);
+  background: var(--nx-top);
+}
+
+html[data-front="next"] .nx-t3-chat-sp {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+html[data-front="next"] .nx-t3-chat-act {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-front="next"] .nx-t3-chat-act:hover {
+    background: var(--nx-on);
+    color: var(--text);
+  }
+}
+
+html[data-front="next"] .nx-t3-chat-act:focus-visible {
+  outline: none;
+  box-shadow: var(--nx-focus-ring);
+  color: var(--text);
+}
+
+html[data-front="next"] .nx-t3-chat-frame {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  border: 0;
+  background: var(--bg);
+}
+
+html[data-front="next"] .nx-t3-chat-banner {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-3);
+  width: 100%;
+  min-width: 0;
+  padding: var(--sp-1) var(--sp-3);
+  border-bottom: 1px solid var(--nx-line);
+  background: var(--nx-card);
+  color: var(--text-muted);
+  font-size: 0.875rem;
+}
+
+html[data-front="next"] .nx-t3-chat-banner-note {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+html[data-front="next"] .nx-t3-chat-status-wrap[data-next-page="chat"] {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  width: 100%;
+  max-width: 640px;
+  min-width: 0;
+  margin-inline: auto;
+  padding: var(--sp-4) var(--sp-3);
+}
+
+html[data-front="next"] .nx-t3-chat-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  color: var(--text);
+}
+
+html[data-front="next"] .nx-t3-chat-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+html[data-front="next"] .nx-t3-chat-card-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+html[data-front="next"] .nx-t3-chat-card-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+
+html[data-front="next"] .nx-t3-chat-card-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+html[data-front="next"] .nx-t3-chat-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--tap);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--nx-line);
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-front="next"] .nx-t3-chat-btn:hover {
+    background: var(--nx-on2);
+  }
+}
+
+html[data-front="next"] .nx-t3-chat-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--nx-focus-ring);
+}
+
+@media (forced-colors: active) {
+  html[data-front="next"] .nx-t3-chat-bar {
+    background: Canvas;
+    color: CanvasText;
+    border-bottom-color: CanvasText;
+  }
+  html[data-front="next"] .nx-t3-chat-card,
+  html[data-front="next"] .nx-t3-chat-banner {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  html[data-front="next"] .nx-t3-chat-act:focus-visible,
+  html[data-front="next"] .nx-t3-chat-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

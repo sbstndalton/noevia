@@ -4,7 +4,7 @@ import { lazy, Suspense, useRef, useSyncExternalStore } from 'react';
 import type { NovieTab } from '../../data/novie-tab';
 
 const TasksBeside = lazy(() => import('../tasks/NextTasks').then((m) => ({ default: m.TasksBeside }), () => ({ default: (() => null) as unknown as typeof import('../tasks/NextTasks').TasksBeside })));
-const WIDE = '(min-width: 900px)';
+const WIDE = '(min-width: 1120px)';
 const subscribe = (tell: () => void) => { const m = window.matchMedia?.(WIDE); m?.addEventListener?.('change', tell); return () => m?.removeEventListener?.('change', tell); };
 const wide = (): boolean => !!window.matchMedia?.(WIDE).matches;
 

@@ -271,6 +271,7 @@ const attachedWindows = typeof WeakSet !== 'undefined' ? new WeakSet<Window>() :
 function handlePageHide(): void {
   pageUnloading = true;
   for (const entry of entries.values()) {
+    flushStreamEmit(entry);
     // web#301: a kept turn goes on without this page; the reply so far is remembered for the reloaded page to show meanwhile.
     const kept = entry.run?.kept ? keptTurnOf(entry.chatId) : null;
     const reply = entry.streamingReplyId ? entry.messages.find((m) => m.id === entry.streamingReplyId) : undefined;
@@ -301,8 +302,57 @@ function notifyListeners(chatId: string): void {
   for (const fn of subs) fn();
 }
 
-function emitEntry(entry: ChatStreamEntry): void {
+const FRAME_BUDGET_MS = 16;
+const pendingEmitRaf = new Map<ChatStreamEntry, number>();
+const pendingEmitDirty = new Set<ChatStreamEntry>();
+const lastEmitAt = new Map<ChatStreamEntry, number>();
+
+function streamNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+function cancelPendingEmit(entry: ChatStreamEntry): void {
+  const rafId = pendingEmitRaf.get(entry);
+  if (rafId !== undefined) {
+    pendingEmitRaf.delete(entry);
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+  }
+  pendingEmitDirty.delete(entry);
+}
+
+function flushStreamEmit(entry: ChatStreamEntry): void {
+  if (!pendingEmitDirty.has(entry) && !pendingEmitRaf.has(entry)) return;
+  cancelPendingEmit(entry);
+  emitEntry(entry, true);
+}
+
+function scheduleStreamEmit(entry: ChatStreamEntry): void {
   if (entries.get(entry.chatId) !== entry) return;
+  if (typeof requestAnimationFrame !== 'function') {
+    emitEntry(entry, true);
+    return;
+  }
+  pendingEmitDirty.add(entry);
+  if (pendingEmitRaf.has(entry)) return;
+  const elapsed = streamNow() - (lastEmitAt.get(entry) ?? -Infinity);
+  if (elapsed > FRAME_BUDGET_MS) {
+    emitEntry(entry, true);
+    return;
+  }
+  const rafId = requestAnimationFrame(() => {
+    pendingEmitRaf.delete(entry);
+    if (!pendingEmitDirty.delete(entry)) return;
+    emitEntry(entry, true);
+  });
+  pendingEmitRaf.set(entry, rafId);
+}
+
+function emitEntry(entry: ChatStreamEntry, recordFrame = false): void {
+  cancelPendingEmit(entry);
+  if (entries.get(entry.chatId) !== entry) return;
+  if (recordFrame) lastEmitAt.set(entry, streamNow());
   snapshots.set(entry.chatId, {
     messages: entry.messages,
     streaming: entry.streaming,
@@ -314,8 +364,11 @@ function emitEntry(entry: ChatStreamEntry): void {
 function maybeDropEntry(chatId: string, expected?: ChatStreamEntry): void {
   const entry = entries.get(chatId);
   if (!entry || (expected && entry !== expected)) return;
+  flushStreamEmit(entry);
   if (entry.streaming || entry.run?.readingStream || entry.pendingSaves > 0 || entry.saveError !== null) return;
   if ((viewers.get(chatId) ?? 0) > 0) return;
+  cancelPendingEmit(entry);
+  lastEmitAt.delete(entry);
   entries.delete(chatId);
   snapshots.delete(chatId);
   notifyListeners(chatId);
@@ -371,10 +424,11 @@ export function releaseChatViewer(chatId: string): void {
   maybeDropEntry(chatId);
 }
 
-function patchEntryReply(entry: ChatStreamEntry, id: string, patch: Partial<Message> | ((m: Message) => Message)): void {
+function patchEntryReply(entry: ChatStreamEntry, id: string, patch: Partial<Message> | ((m: Message) => Message), coalesce = false): void {
   if (entries.get(entry.chatId) !== entry) return;
   entry.messages = entry.messages.map((m) => (m.id === id ? (typeof patch === 'function' ? patch(m) : { ...m, ...patch }) : m));
-  emitEntry(entry);
+  if (coalesce) scheduleStreamEmit(entry);
+  else emitEntry(entry);
 }
 
 export function patchChatStreamReply(chatId: string, id: string, patch: Partial<Message> | ((m: Message) => Message)): void {
@@ -644,6 +698,7 @@ export async function startChatStream(opts: {
     });
   }
   markChatStreaming(chatId, true);
+  lastEmitAt.delete(entry);
   emitEntry(entry);
   let cancelledBeforeAccept = false;
   let resolveAttempt: ((outcome: 'accepted' | 'not_accepted') => void) | null = null;
@@ -814,7 +869,7 @@ export async function startChatStream(opts: {
       }
       else if (ev.type === 'route_pending' && typeof ev.id === 'string') patchEntryReply(entry, replyId, { routePending: { id: ev.id, flag: (typeof ev.flag === 'string' ? ev.flag : 'unavailable') as NonNullable<Message['routePending']>['flag'] } });
       else if (ev.type === 'warning' && ev.text) patchEntryReply(entry, replyId, { warning: ev.text });
-      else if (ev.type === 'reasoning' && ev.text) { const from = reasoning.length; reasoning += ev.text; log.thinking(from, reasoning.length); patchEntryReply(entry, replyId, { reasoning, processingStatus: undefined, queue: undefined, ...stepped() }); }
+      else if (ev.type === 'reasoning' && ev.text) { const from = reasoning.length; reasoning += ev.text; log.thinking(from, reasoning.length); patchEntryReply(entry, replyId, { reasoning, processingStatus: undefined, queue: undefined, ...stepped() }, true); }
       else if (ev.type === 'preamble' && ev.text) {
         const at = acc.lastIndexOf(ev.text);
         if (at >= 0) acc = acc.slice(0, at) + acc.slice(at + ev.text.length);
@@ -822,7 +877,7 @@ export async function startChatStream(opts: {
         reasoning += (reasoning ? '\n\n' : '') + ev.text.trim();
         log.thinking(from, reasoning.length);
         patchEntryReply(entry, replyId, { content: acc.trimStart(), reasoning, ...stepped() });
-      } else if (ev.type === 'delta' && ev.text) { acc += ev.text; log.answer(); patchEntryReply(entry, replyId, { content: acc, processingStatus: undefined, queue: undefined, ...stepped() }); }
+      } else if (ev.type === 'delta' && ev.text) { acc += ev.text; log.answer(); patchEntryReply(entry, replyId, { content: acc, processingStatus: undefined, queue: undefined, ...stepped() }, true); }
       else if (ev.type === 'tool') {
         const at = typeof ev.index === 'number' ? ev.index : tools.length;
         tools[at] = { name: ev.name || 'tool', args: ev.args || '', status: 'running' };
@@ -1163,6 +1218,7 @@ export async function startTaskTurn(opts: {
   }
   const isCurrentRun = (): boolean => entries.get(chatId) === entry && entry.runToken === runToken;
   markChatStreaming(chatId, true);
+  lastEmitAt.delete(entry);
   emitEntry(entry);
   const sentAt = Date.now();
   await opts.upsertChat(projectId, chatId, (meta) => meta
@@ -1196,6 +1252,8 @@ export function cancelChatStream(chatId: string): void {
   const entry = entries.get(chatId);
   const hadSnapshot = snapshots.has(chatId);
   if (entry) {
+    cancelPendingEmit(entry);
+    lastEmitAt.delete(entry);
     entry.runToken = null;
     entry.streaming = false;
     entries.delete(chatId);
@@ -1227,11 +1285,19 @@ export function clearChatStreams(): void {
   safeSession.remove(AUTO_TITLES_KEY);
   clearAllKeptTurns();
   for (const [chatId, entry] of active) {
+    cancelPendingEmit(entry);
+    lastEmitAt.delete(entry);
     entry.runToken = null;
     entry.streaming = false;
     entry.controller?.abort();
     markChatStreaming(chatId, false);
   }
+  for (const rafId of pendingEmitRaf.values()) {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+  }
+  pendingEmitRaf.clear();
+  pendingEmitDirty.clear();
+  lastEmitAt.clear();
   resetStreamingState();
   for (const chatId of toNotify) {
     notifyListeners(chatId);

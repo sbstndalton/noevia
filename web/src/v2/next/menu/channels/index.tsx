@@ -35,6 +35,9 @@ import '../../../i18n/common';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../menu.css';
+import '../../alive/drop-menu.css';
+import { groupChannelsByType } from '../../side/model';
+import { EmptyHonest } from '../EmptyHonest';
 
 /** First non-empty trimmed line of a channel's specialty, or empty string when none is written. */
 export function firstSpecialtyLine(prompt: string | undefined): string {
@@ -107,10 +110,11 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
   const agentsLoading = !agentsAvailable && !agentsFailed && !agentsSettled;
   const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (agentsAvailable && channelState.loaded && !channelState.allowed && !channelState.error);
 
+  const channels = groupChannelsByType(channelState.channels).flatMap((group) => group.channels);
   const needle = filterQuery.trim().toLowerCase();
   const visible = needle
-    ? channelState.channels.filter((c) => c.name.toLowerCase().includes(needle))
-    : channelState.channels;
+    ? channels.filter((c) => c.name.toLowerCase().includes(needle))
+    : channels;
 
   const submitCreate = async () => {
     const clean = nameDraft.trim().toLowerCase();
@@ -163,20 +167,27 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
         )}
 
         {agentsFailed && (
-          <div className="nx-unknown" role="alert" data-next-channels="error">
-            <p className="nx-row-title">{t('nextMenu.channels.unknown')}</p>
-            <div className="nx-actions">
+          <EmptyHonest
+            kind="unreachable"
+            surface="channels"
+            role="alert"
+            rootProps={{ 'data-next-channels': 'error' }}
+            message={t('nextMenu.channels.unknown')}
+            action={(
               <button type="button" className="nx-btn" data-next-channels-retry="" onClick={agentsProbeError.retry}>
                 {t('nextMenu.channels.retry')}
               </button>
-            </div>
-          </div>
+            )}
+          />
         )}
 
         {agentsOff && (
-          <p className="nx-not-yet" data-next-channels="unavailable">
-            {t('nextMenu.channels.unavailable')}
-          </p>
+          <EmptyHonest
+            kind="unreachable"
+            surface="channels"
+            rootProps={{ 'data-next-channels': 'unavailable' }}
+            message={t('nextMenu.channels.unavailable')}
+          />
         )}
 
         {agentsAvailable && !agentsOff && (
@@ -196,7 +207,7 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
                 <Plus className="size-4" aria-hidden />
                 <span>{t('rail.agent.addChannel')}</span>
               </button>
-              {channelState.channels.length > 0 && (
+              {channels.length > 0 && (
                 <button
                   type="button"
                   className="nx-chip"
@@ -299,9 +310,13 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
             )}
 
             {channelState.loaded && channelState.error && (
-              <div className="nx-unknown" role="alert" data-next-channels="error">
-                <p className="nx-row-title">{t('nextMenu.channels.unknown')}</p>
-                <div className="nx-actions">
+              <EmptyHonest
+                kind="unreachable"
+                surface="channels"
+                role="alert"
+                rootProps={{ 'data-next-channels': 'error' }}
+                message={t('nextMenu.channels.unknown')}
+                action={(
                   <button
                     type="button"
                     className="nx-btn"
@@ -310,14 +325,17 @@ export function NextChannelsPage({ rest = [] }: { rest?: readonly string[] }) {
                   >
                     {t('nextMenu.channels.retry')}
                   </button>
-                </div>
-              </div>
+                )}
+              />
             )}
 
             {channelState.loaded && !channelState.error && visible.length === 0 && (
-              <p className="nx-reply" data-next-channels="empty">
-                {needle ? t('nextMenu.channels.emptyMatch') : t('nextMenu.channels.empty')}
-              </p>
+              <EmptyHonest
+                kind="empty"
+                surface="channels"
+                message={needle ? t('nextMenu.channels.emptyMatch') : t('nextMenu.channels.empty')}
+                messageProps={{ className: 'nx-reply', 'data-next-channels': 'empty' }}
+              />
             )}
 
             {channelState.loaded && visible.length > 0 && (

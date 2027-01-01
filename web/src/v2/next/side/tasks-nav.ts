@@ -10,6 +10,7 @@ let activeCancel: (() => void) | null = null;
 
 /** Selector matching the element inside the Tasks board for a given side-bar target. */
 export function tasksTargetSelector(target: TasksTarget): string {
+  if (target === 'schedule') return '[data-task-schedules]';
   if (target === 'add') return '[data-next-tasks] .nt-foot-run textarea';
   return `[data-task-group="${target}"]`;
 }

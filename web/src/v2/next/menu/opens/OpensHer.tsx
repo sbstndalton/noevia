@@ -130,13 +130,16 @@ function Page({ tab, open }: { tab: NovieTab; open: boolean }) {
                     <h2 id={title} className="nx-heading">{t('nextMenu.opens.passkeys')}</h2>
                     <p className="nx-opens-says">{t.plural('novie.keys.count', keys.list.length)} {t('novie.keys.most', { most: keys.most })}</p>
                     <ul className="nx-group">
-                      {keys.list.map((k, i) => (
-                        <li key={k.ask ?? i} className="nx-row">
-                          {k.noted ? <KeyRound aria-hidden className="nx-opens-key" /> : <span className="nx-mark" data-state="needs" aria-hidden />}
-                          <span className="nx-row-title">{k.ask ? <Name name={k.name} /> : t('novie.keys.byHand')}</span>
-                          {k.at && <span className="nx-row-meta">{t('novie.keys.since', { day: formatDay(new Date(k.at)) })}</span>}
-                        </li>
-                      ))}
+                      {keys.list.map((k, i) => {
+                        const day = k.at ? formatDay(new Date(k.at)) : '';
+                        return (
+                          <li key={k.ask ?? i} className="nx-row">
+                            {k.noted ? <KeyRound aria-hidden className="nx-opens-key" /> : <span className="nx-mark" data-state="needs" aria-hidden />}
+                            <span className="nx-row-title">{k.ask ? <Name name={k.name} /> : t('novie.keys.byHand')}</span>
+                            <span className="nx-row-meta">{day ? t('novie.keys.since', { day }) : t('novie.keys.noDay')}</span>
+                          </li>
+                        );
+                      })}
                     </ul>
                     <p className="nx-opens-says" data-nx-opens-add="">{t('nextMenu.opens.add', { add: t('novie.add.button') })} {t('novie.keys.remove')}</p>
                   </section>

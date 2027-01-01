@@ -104,15 +104,26 @@ async function unlockWithPasskey(ctx, page, base, expectNovieTab = true) {
     },
   });
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(800);
+  const target = expectNovieTab
+    ? '[data-novie-unlock], [data-novie-tab="open"]'
+    : '[data-novie-unlock], [data-novie-tab="open"], [data-next-tasks], [data-task-group]';
+  await page.locator(target).first().waitFor({ timeout: 20000 }).catch(() => {});
   const lock = page.locator('[data-novie-unlock]');
-  if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
-    await lock.last().click({ timeout: 5000 }).catch(() => {});
+  if (await lock.count()) {
+    const btn = lock.last();
+    await btn.waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+    for (let i = 0; i < 20; i += 1) {
+      if (!(await lock.count())) break;
+      if (await btn.isEnabled({ timeout: 500 }).catch(() => false)) break;
+      await page.waitForTimeout(100);
+    }
+    if (await lock.count()) await btn.click({ timeout: 5000 }).catch(() => {});
   }
   if (expectNovieTab) {
     await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 });
   } else {
     await page.locator('[data-novie-unlock]').waitFor({ state: 'detached', timeout: 15000 });
+    await page.locator('[data-next-checking]').waitFor({ state: 'detached', timeout: 15000 });
   }
   await page.waitForTimeout(500);
 }
@@ -155,6 +166,7 @@ async function measureSideContrast(page, mode, preset, trans) {
     return {
       surface: resolveColor(rootCs.getPropertyValue('--surface').trim()),
       bg: resolveColor(rootCs.getPropertyValue('--bg').trim()),
+      elevated: resolveColor(rootCs.getPropertyValue('--elevated').trim()),
       text: resolveColor(lineCs?.color || rootCs.getPropertyValue('--text').trim()),
       note: resolveColor(noteCs?.color || rootCs.getPropertyValue('--text-muted').trim()),
       backdrop: cs?.backdropFilter || cs?.webkitBackdropFilter || 'none',
@@ -198,7 +210,7 @@ async function runDesktop(browser) {
     await unlockWithPasskey(ctx, page, base);
 
     const sideWidth = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
-    check(sideWidth === 236, 'desktop side bar is 236 px wide', sideWidth);
+    check(sideWidth === 252, 'desktop side bar is 252 px wide (v44 default)', sideWidth);
 
     const places = [
       ['novie', '#/agents'],
@@ -281,7 +293,7 @@ async function runDesktop(browser) {
     // Settings Back returns to the place he came from
     await page.evaluate(() => { location.hash = '#/chat'; });
     await page.waitForTimeout(300);
-    await page.locator('[data-next-line="settings"]').click();
+    await page.locator('[data-next-place="settings"]').click();
     await page.waitForTimeout(400);
     await page.locator('[data-next-line="settings-back"]').click();
     await page.waitForTimeout(400);
@@ -295,9 +307,8 @@ async function runDesktop(browser) {
       place: document.querySelector('[data-side-place]')?.getAttribute('data-side-place') ?? null,
       heading: document.querySelector('[data-next-side] .nx-side-place-name')?.textContent?.trim() ?? null,
       litSwitcher: [...document.querySelectorAll('[data-next-side] [data-next-place][aria-current="page"]')].map((e) => e.getAttribute('data-next-place')),
-      footLit: document.querySelector('[data-next-side] [data-next-line="search"]')?.getAttribute('aria-current') ?? null,
     }));
-    check(searchSide.place === 'search' && searchSide.heading === 'Search' && searchSide.litSwitcher.length === 0 && searchSide.footLit === 'page', 'desktop Search everything shows Search heading, lights no switcher place, lights foot search', searchSide);
+    check(searchSide.place === 'search' && searchSide.heading === 'Search' && searchSide.litSwitcher.length === 0, 'desktop Search everything shows Search heading and lights no switcher place', searchSide);
     await page.locator('[data-next-search-input]').fill(DIARY_SENTINEL);
     await page.waitForTimeout(600);
     const searchText = await page.locator('main').innerText();
@@ -310,7 +321,7 @@ async function runDesktop(browser) {
     const chLines = await page.evaluate(() => ({
       allText: document.querySelector('[data-next-side] [data-next-line="channels"]')?.textContent?.trim() ?? null,
       allLit: document.querySelector('[data-next-side] [data-next-line="channels"]')?.getAttribute('aria-current') ?? null,
-      newText: document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.textContent?.trim() ?? null,
+      newText: document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.getAttribute('aria-label')?.trim() || document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.textContent?.trim() || null,
       newLit: document.querySelector('[data-next-side] [data-next-line="channels-new"]')?.getAttribute('aria-current') ?? null,
     }));
     check(chLines.allText === 'All channels' && chLines.allLit === 'page' && chLines.newText === 'New channel' && chLines.newLit === null, 'desktop Channels lights All channels and keeps New channel unlit', chLines);
@@ -335,11 +346,13 @@ async function runDesktop(browser) {
       for (const preset of PRESETS) {
         for (const mode of ['dark', 'light']) {
           const info = await measureSideContrast(page, mode, preset, trans);
-          const alpha = (parseFloat(info.alphaVar) || (mode === 'dark' ? 46 : 56)) / 100;
+          const alpha = (parseFloat(info.alphaVar) || (mode === 'dark' ? 48 : 60)) / 100;
           const surface = parseRgb(info.surface);
+          const bg = parseRgb(info.bg);
+          const elevated = parseRgb(info.elevated);
           const text = parseRgb(info.text);
           const note = parseRgb(info.note);
-          const base = mode === 'dark' ? blend(surface, { r: 0, g: 0, b: 0 }, 0.30) : { r: 255, g: 255, b: 255 };
+          const base = mode === 'dark' ? blend(surface, bg, 0.45) : blend(surface, elevated, 0.25);
           // Backdrop dimming from side.css: brightness(0.42) dark, contrast(0.55) brightness(1.25) light.
           const brightestDot = mode === 'dark' ? { r: 107, g: 107, b: 107 } : { r: 72, g: 72, b: 72 };
           const effBg = blend(base, brightestDot, alpha);
@@ -519,7 +532,7 @@ async function runPhone(browser) {
     const hasSide = await page.locator('[data-next-side]').count();
     if (hasSide > 0) {
       const sw = await page.locator('[data-next-side]').evaluate((e) => Math.round(e.getBoundingClientRect().width));
-      check(sw === 236, 'landscape 844x390 shows 236 px side bar', sw);
+      check(sw === 252, 'landscape 844x390 shows 252 px side bar', sw);
     } else {
       await openPhoneMenu();
       await page.waitForTimeout(350);
@@ -598,6 +611,7 @@ async function runPlanetMotion(browser) {
     await page.goto(`${base}/next#/agents/our-tasks`);
     await page.locator('[data-menu-button]').waitFor({ timeout: 20000 });
     await unlockWithPasskey(ctx, page, base, false);
+    await page.locator('[data-task-group="done"]').waitFor({ timeout: 15000 });
     await page.waitForTimeout(1000);
     await page.locator('[data-menu-button]').click();
     const getPageOpacity = () => page.evaluate(() => {
@@ -652,8 +666,8 @@ async function runNoCode(browser) {
     await desk.goto(`${base}/next#/chat`);
     await desk.locator('[data-next-side]').waitFor({ timeout: 20000 });
     await desk.waitForTimeout(400);
-    const deskPlaces = await desk.locator('[data-next-side] [data-next-place]').evaluateAll((els) => els.map((e) => e.getAttribute('data-next-place')));
-    check(!deskPlaces.includes('code'), 'desktop side bar hides Code sign on account without Code', deskPlaces);
+    const deskPlaces = await desk.locator('[data-next-side] .vrail [data-next-place]').evaluateAll((els) => els.map((e) => e.getAttribute('data-next-place')));
+    check(deskPlaces.includes('classic') && !deskPlaces.includes('code'), 'desktop side bar hides Code sign on account without Code', deskPlaces);
 
     ctxPhone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
     await ctxPhone.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
@@ -690,17 +704,17 @@ async function runTouchWide(browser) {
   const { base, child } = startStub();
   try {
     await waitUp(base);
-    for (const [label, vp] of [['844x390', { width: 844, height: 390 }], ['1024x768', { width: 1024, height: 768 }]]) {
+    for (const [label, vp] of [['900x768', { width: 900, height: 768 }], ['1024x768', { width: 1024, height: 768 }]]) {
       const ctx = await browser.newContext({ viewport: vp, isMobile: true, hasTouch: true, deviceScaleFactor: 2, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
       try {
         await ctx.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
         const page = await ctx.newPage();
         page.on('pageerror', (e) => check(false, `touch-${label} pageerror: ${e.message}`));
         await page.goto(`${base}/next#/agents`);
-        await page.locator('[data-next-side] .nx-side-places').waitFor({ timeout: 20000 });
+        await page.locator('[data-next-side] .vrail').waitFor({ timeout: 20000 });
         await page.waitForTimeout(400);
         const info = await page.evaluate(() => {
-          const row = document.querySelector('[data-next-side] .nx-side-places');
+          const row = document.querySelector('[data-next-side] .vrail');
           if (!row) return null;
           const r = row.getBoundingClientRect();
           const btns = [...row.querySelectorAll('[data-next-place]')].map((b) => {
@@ -717,14 +731,14 @@ async function runTouchWide(browser) {
             btns,
           };
         });
-        const allFiveFit = Boolean(
+        const chooserFits = Boolean(
           info &&
           info.coarse &&
           info.btns.length === 5 &&
           info.scrollW <= info.clientW + 1 &&
           info.btns.every((b) => b.left >= info.rowLeft - 0.5 && b.right <= info.rowRight + 0.5 && b.h >= 43.5),
         );
-        check(allFiveFit, `touch ${label}: all 5 place signs fit whole inside the side-bar row at >= 44 px tall`, info);
+        check(chooserFits, `touch ${label}: 5 vertical rail buttons fit inside the rail at >= 44 px tall`, info);
         await page.screenshot({ path: path.join(OUT, `touch-${label}-places.png`) });
       } finally {
         await ctx.close().catch(() => {});
@@ -757,7 +771,7 @@ async function runCodeWaitingEverywhere(browser) {
       });
     };
 
-    // Desktop 1440: Code waiting badge ("1" and "?" when unknown) visible from every place!
+    // Desktop 1440: Code waiting badge ("1" and "?" when unknown) inside the mode menu.
     const ctxDesk = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark', reducedMotion: 'reduce', locale: 'en-GB' });
     try {
       await ctxDesk.request.post(`${base}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
@@ -765,11 +779,11 @@ async function runCodeWaitingEverywhere(browser) {
       const desk = await ctxDesk.newPage();
       desk.on('pageerror', (e) => check(false, `code-wait desktop pageerror: ${e.message}`));
       await desk.goto(`${base}/next#/chat`);
-      await desk.locator('[data-next-side] [data-side-wait="code"]').waitFor({ timeout: 20000 });
-      for (const [place, hash] of [['diary', '#/diary'], ['chat', '#/chat'], ['novie', '#/agents'], ['tasks', '#/agents/our-tasks'], ['code', '#/agents/more/code'], ['settings', '#/settings'], ['search', '#/agents/more/search']]) {
+      await desk.locator('[data-next-side] .vrail').waitFor({ timeout: 20000 });
+      for (const [place, hash] of [['diary', '#/diary'], ['chat', '#/chat'], ['code', '#/agents/more/code'], ['search', '#/agents/more/search']]) {
         await desk.evaluate((h) => { location.hash = h; }, hash);
         await desk.waitForTimeout(250);
-        const badge = await desk.locator('[data-next-side] [data-side-wait="code"]').textContent().catch(() => null);
+        const badge = await desk.locator('[data-next-side] .vrail [data-side-wait="code"]').textContent().catch(() => null);
         check(badge?.trim() === '1', `desktop ${place}: Code waiting badge shows 1`, badge);
       }
       await desk.evaluate(() => { location.hash = '#/chat'; });
@@ -779,8 +793,8 @@ async function runCodeWaitingEverywhere(browser) {
       // Unknown state when /api/code/active fails
       failActive = true;
       await desk.reload({ waitUntil: 'domcontentloaded' });
-      await desk.locator('[data-next-side] [data-side-wait="code"][data-unknown="true"]').waitFor({ timeout: 20000 });
-      const unknownText = await desk.locator('[data-next-side] [data-side-wait="code"]').textContent();
+      await desk.locator('[data-next-side] .vrail [data-side-wait="code"][data-unknown="true"]').waitFor({ timeout: 20000 });
+      const unknownText = await desk.locator('[data-next-side] .vrail [data-side-wait="code"]').textContent();
       check(unknownText?.trim() === '?', 'desktop: Code waiting badge shows ? when unreadable', unknownText);
       await desk.screenshot({ path: path.join(OUT, 'round1-item1-desktop-unknown-1440.png') });
     } finally {
@@ -832,16 +846,10 @@ async function runCodeWaitingEverywhere(browser) {
       await page.goto(`${base}/next#/agents/our-tasks`);
       await page.locator('[data-menu-button], [data-next-side]').first().waitFor({ timeout: 20000 });
       await unlockWithPasskey(ctxTasks, page, base, false);
-      await page.locator('[data-task-group="ready"]').waitFor({ timeout: 15000 });
-      await page.locator('[data-next-side] [data-next-line="tasks-ready"]').click();
-      await page.waitForTimeout(250);
-      const readyFocused = await page.evaluate(() => Boolean(document.activeElement?.closest('[data-task-group="ready"]')));
-      check(readyFocused, 'Tasks side bar: Ready link jumps into and focuses the Ready group');
-
-      await page.locator('[data-next-side] [data-next-line="tasks-add"]').click();
-      await page.waitForTimeout(250);
-      const addFocused = await page.evaluate(() => Boolean(document.activeElement?.matches('[data-next-tasks] .nt-foot-run textarea')));
-      check(addFocused, 'Tasks side bar: Add a task link focuses the add-task composer');
+      await page.locator('[data-task-group="done"]').waitFor({ timeout: 15000 });
+      await page.locator('[data-next-side] [data-next-line="task:33333333-3333-4333-8333-333333333333"]').click();
+      await page.waitForURL('**/next#/agents/our-tasks/33333333-3333-4333-8333-333333333333');
+      check(true, 'Tasks side bar: task link opens its focused task page');
     } finally {
       await ctxTasks.close().catch(() => {});
     }

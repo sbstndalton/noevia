@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { fetchPermittedTools } from '../../shared/api';
 import type { PermittedBox } from '../../shared/tool-catalogue';
 import { applyPreferencesLocally, currentPreferences, savePreferences, useAccountPreferences, type ToolsPreferences } from '../../shared/user-preferences';
+import { onDeviceCleared } from '../../shared/account-device-state';
 import { safeSession } from '../../shared/safe-storage';
 
 // The composer's Tools sheet (L38 PR 7b, backend noevia-rs L38 PR 8). Nothing here is a switch the server needs to hear on every turn:
@@ -60,6 +61,7 @@ export function chooseWebMode(chatId: string, mode: WebMode): void {
 }
 /** Tests: forget every chat's choices, in memory and in storage. */
 export function resetChatTools(): void { webModes = new Map(); store(); resetToolSaves(); emit(); }
+onDeviceCleared(() => { resetChatTools(); });
 /** Tests: a page reload. Memory is lost; what was stored is read back. */
 export function reloadChatTools(): void { webModes = readStored(); resetToolSaves(); emit(); }
 

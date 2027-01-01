@@ -874,6 +874,59 @@ pub async fn lookup_own_name(host: &str) -> std::io::Result<Vec<IpAddr>> {
     Ok(found.map(|a| a.ip()).collect())
 }
 
+/// The notices' own way out (`notices.rs`): to one push service, looked up once and pinned. It doesn't ask the Diary lock, and so it
+/// takes nothing but a [`SealedNotice`](crate::notices::sealed::SealedNotice), one of a few fixed words, and gives nothing back but
+/// the number of the answer. Only for the notices (tests/egress_chokepoint.rs names the users).
+pub struct NoticePush {
+    inner: reqwest::Client,
+    url: reqwest::Url,
+}
+
+impl NoticePush {
+    /// Only to a push service that `policy` allows: https on port 443, every address public, no proxy and no redirect.
+    pub async fn open(
+        policy: &crate::notices::endpoint::Policy,
+        endpoint: &str,
+    ) -> Result<Self, crate::notices::endpoint::ResolveErr> {
+        use crate::notices::endpoint::{PinnedResolver, ResolveErr};
+        let url = policy.parse(endpoint).map_err(|_| ResolveErr::Refused)?;
+        let addrs = policy
+            .addresses(&url, |host, port| async move {
+                Ok(tokio::net::lookup_host((host, port)).await?.collect())
+            })
+            .await?;
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let inner = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10))
+            .user_agent("noevia-notices/1")
+            // Any other name is refused, and this one is not looked up again.
+            .dns_resolver(Arc::new(PinnedResolver { host, addrs }))
+            .build()
+            .map_err(|_| ResolveErr::Refused)?;
+        Ok(NoticePush { inner, url })
+    }
+
+    pub fn url(&self) -> &reqwest::Url {
+        &self.url
+    }
+
+    /// The status of the answer; the rest of it is thrown away. `None`: no answer.
+    pub async fn send(&self, notice: &crate::notices::sealed::SealedNotice) -> Option<u16> {
+        let post = self
+            .inner
+            .post(self.url.clone())
+            .headers(notice.headers().clone())
+            .body(notice.body().to_vec());
+        post.send()
+            .await
+            .ok()
+            .map(|answer| answer.status().as_u16())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // DNS resolver & synthetic reqwest::Error constructor (zero outbound packets, no panic path)
 // ---------------------------------------------------------------------------

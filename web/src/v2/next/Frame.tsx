@@ -1,6 +1,8 @@
-// The frame of the next front end, after its concept: the header (the logo, which opens her menu, the page's name and what she is doing), the bar with its four places and the mark that slides
+import '../i18n/common';
+// The frame of the next front end, after its concept: the header (the logo, which opens her menu, the page's name and what she is doing), the bar with its places and the mark that slides
 // between them, and the side of a wide screen. What stands in the bar is decided in shell/nav-list.ts (`next`); the header itself is SurfaceLayout's, so every page keeps its own buttons.
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Settings } from 'lucide-react';
 import { useOptionalActiveTasks } from '../data/active-tasks';
 import { useHer } from '../data/novie-mood';
 import { useT, type Translate } from '../i18n';
@@ -14,11 +16,13 @@ import { useTaskLights } from '../lib/dots/task-lights';
 import { useHash, useHashParts, useSurface } from '../shell/routes';
 import { workspaceFromHash } from '../data/workspaces';
 import { cn } from '../lib/utils';
-import { HerLines, type HerLinesProps } from './HerMenu';
+import { NextSideBar } from './side/NextSideBar';
+import { type HerLinesProps } from './HerMenu';
 import { herState } from './her-state';
 import { ChatHeaderContext } from './rooms/ChatSky';
 import { MORE_SUB } from './menu/pages';
 import { NextIcon, type NextIconName } from './icons';
+import { usePeerSwipe } from './use-peer-swipe';
 import { NextLogo } from './NextLogo';
 import './frame.css';
 
@@ -29,7 +33,18 @@ type OnPick = (place: NavPlace) => void;
 
 function usePlaceName(): (id: PlaceId) => string {
   const t = useT();
-  return (id) => (id === 'novie' ? 'Novie' : id === 'tasks' ? t('next.bar.tasks') : id === 'made' ? t('next.bar.made') : id === 'screen' ? t('next.bar.screen') : id === 'diary' || id === 'code' ? surfaceLabel(t, id) : t('next.bar.chat'));
+  return (id) => {
+    switch (id) {
+      case 'novie': return t('shell.mode.novie');
+      case 'agent': return t('next.bar.thread');
+      case 'tasks': return t('next.bar.tasks');
+      case 'made': return t('next.bar.made');
+      case 'screen': return t('next.bar.screen');
+      case 'settings': return t('common.settings');
+      case 'diary': case 'code': return surfaceLabel(t, id);
+      default: return t('next.bar.chat');
+    }
+  };
 }
 /** What stands on a place: its sign, its name, and how many need him. The way back is a sign alone. */
 function Face({ place }: { place: NavPlace }) {
@@ -37,7 +52,7 @@ function Face({ place }: { place: NavPlace }) {
   if (id === 'back') return <NextIcon name="back" />;
   return (
     <>
-      {id === 'novie' ? <span className="nx-place-logo" aria-hidden="true"><NextLogo size={27} /></span> : <NextIcon name={ICON[id] ?? 'chat'} />}
+      {id === 'novie' ? <span className="nx-place-logo" aria-hidden="true"><NextLogo size={27} /></span> : id === 'settings' ? <Settings className="nx-icon" aria-hidden="true" /> : <NextIcon name={ICON[id] ?? 'chat'} />}
       <span>{nameOf(id)}</span>
       {count > 0 && <><span className="sr-only">, {t('rail.waiting', { count: formatCount(count) })}</span><em aria-hidden="true">{formatCount(count)}</em></>}
       {!count && unknown && <><span className="sr-only">, {t('shell.waiting.unknown')}</span><em aria-hidden="true">?</em></>}
@@ -45,17 +60,15 @@ function Face({ place }: { place: NavPlace }) {
   );
 }
 
-/** Where a place stands, from the left, on an account that has Novie: the same in both bars, so what one bar has stays where it was when the other comes. */
-const SLOT: Partial<Record<PlaceId, number>> = { diary: 0, back: 0, classic: 1, made: 1, novie: 2, agent: 2, tasks: 3, code: 4, screen: 4 };
 /** How long a place takes to turn into the other bar's (frame.css). It can be pressed all the while, and does what it shows. */
 const TURNS_MS = 320;
 
-/** The phone's bar: his everyday one, or at one of her places Novie's own. The bar, its places and Tasks stay; a place whose meaning changes turns from the old sign into the new one. The page runs
+/** The phone's bar: his everyday one, or at one of her places Novie's own. The slots stay; a place whose meaning changes turns from the old sign into the new one. The page runs
  *  on behind it (`--nx-bar`, frame.css). Its place is kept, empty, until the server has said whose app it is. */
 export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; inert: boolean }) {
   const t = useT(), bar = useRef<HTMLElement>(null), last = useRef(0), inside = useRef(false);
   const there = !!nav.bar, hers = !!nav.hers, places = nav.bar ?? [], isOwn = places.some((p) => p.id === 'back');
-  const slotOf = (p: NavPlace, i: number) => (isOwn ? SLOT[p.id] ?? i : i);
+  usePeerSwipe(bar, places, onPick, hers && there && !inert && nav.menu?.list !== null);
   // What stood there before the last change, for as long as it takes to go. None at the first look.
   const [was, setWas] = useState<{ hers: boolean; places: NavPlace[]; old: NavPlace[] }>({ hers, places, old: [] });
   if (places.length > 0 && (was.hers !== hers || was.places.length === 0)) setWas({ hers, places, old: was.places });
@@ -77,7 +90,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
     watch?.observe(el);
     return () => { watch?.disconnect(); around.style.removeProperty('--nx-bar'); };
   }, [there, places.length === 0]); // the empty one that keeps the place is another element: gone from the page it has no measures, and would say NaN
-  // The places stay, so the focus does; only the way back has turned into the Diary, which he didn't ask for: then it goes to where he is.
+  // On exit, focus the restored destination instead of the new center action.
   const known = useRef(hers);
   useLayoutEffect(() => {
     if (known.current === hers) return;
@@ -88,14 +101,14 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
   if (places.length === 0) return <div ref={bar as never} className="nx-bar" data-next-bar="kept" data-sky-floor="" data-sky-glass="thick" aria-hidden="true" />;
   const lit = places.findIndex((p) => p.lit), n = isOwn ? 5 : places.length;
   // On a page that is none of its places the mark goes out where it was, and comes back from there.
-  if (lit >= 0) last.current = slotOf(places[lit], lit);
+  if (lit >= 0) last.current = lit;
   return (
     <nav ref={bar} className="nx-bar" data-next-bar="" data-hers={hers ? '' : undefined} data-phone-tabs="" data-sky-floor="" data-sky-glass="thick" data-away={lit < 0 ? '' : undefined} style={{ '--n': n, '--at': last.current } as CSSProperties}
       aria-label={hers ? 'Novie' : 'Noevia'} inert={inert} onFocus={() => { inside.current = true; }} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) inside.current = false; }}>
       {places.map((place, i) => {
-        const slot = slotOf(place, i), before = old.find((p, k) => slotOf(p, k) === slot && p.id !== place.id);
+        const before = old[i]?.id !== place.id ? old[i] : undefined;
         return (
-          <button key={slot} type="button" className={cn('nx-place', place.id === 'back' && 'nx-back')} style={{ gridColumn: slot + 1 }} data-next-place={place.id} aria-current={place.lit ? 'page' : undefined} aria-label={place.id === 'back' ? t('next.bar.back') : undefined}
+          <button key={i} type="button" className={cn('nx-place', place.id === 'back' && 'nx-back')} style={{ gridColumn: i + 1 }} data-next-place={place.id} aria-current={place.lit ? 'page' : undefined} aria-label={place.id === 'back' ? t('common.back') : undefined}
             onClick={() => onPick(place)}>
             <span key={place.id} className="nx-face" data-turns={before ? 'in' : undefined}><Face place={place} /></span>
             {before && <span className="nx-face" data-turns="out" aria-hidden="true"><Face place={before} /></span>}
@@ -106,7 +119,7 @@ export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; iner
   );
 }
 
-/** A wide screen has no drawer: the per-place side bar stands at the side (236 px), always. */
+/** A wide screen has no drawer: the per-place side bar stands at the side (252 px), always. */
 export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lines: HerLinesProps }) {
   const t = useT();
   const allPlaces = [...nav.menu.first, ...(nav.menu.second ?? [])];
@@ -122,10 +135,12 @@ export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lin
   const sideSub = page === 'settings' ? sub : lines.sub;
   const sideApp = page === 'settings' ? app : lines.app;
   const hasCode = lines.places.code ?? nav.menu.first.some((p) => p.id === 'code');
-  void onPick;
+
   return (
     <aside className="nx-bar nx-side print:hidden" data-next-side="" data-sky-glass="thick" aria-label={t('shell.nav.main')}>
-      <HerLines
+      <NextSideBar
+        nav={nav}
+        onPick={onPick}
         {...lines}
         places={{ ...lines.places, code: hasCode }}
         tasksCount={tasksCount}
@@ -134,7 +149,6 @@ export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lin
         page={sidePage}
         sub={sideSub}
         app={sideApp}
-        side
       />
       {tasksCount !== null && <span className="sr-only" data-side-tasks-count={tasksCount} />}
     </aside>

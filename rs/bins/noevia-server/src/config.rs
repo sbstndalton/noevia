@@ -38,6 +38,12 @@ pub const NATIVE_WORKFLOWS: &str = "NOEVIA_FEATURE_NATIVE_WORKFLOWS";
 pub const CLI_TURNS: &str = "NOEVIA_FEATURE_CLI_TURNS";
 /// The `signInHistory` flag (see [`Config::sign_in_history`]). An operator switch only, default off; it needs `cliTurns`.
 pub const SIGN_IN_HISTORY: &str = "NOEVIA_FEATURE_SIGN_IN_HISTORY";
+/// Phone push notices (`/api/notices/*`, see [`Config::notices`]). Off by default.
+pub const NOTICES: &str = "NOEVIA_FEATURE_NOTICES";
+/// Path to the raw 32-byte P-256 VAPID private key file (default `UI_DATA_DIR/notices-vapid.key`).
+pub const NOTICES_KEY_FILE: &str = "NOEVIA_NOTICES_KEY_FILE";
+/// Optional VAPID JWT `sub` claim (`mailto:` or `https:` URL).
+pub const NOTICES_SUBJECT: &str = "NOEVIA_NOTICES_SUBJECT";
 /// Owner-explicit read-only Hermes Diary bridge (default OFF, held in release-kit).
 pub const HERMES_DIARY_BRIDGE: &str = "NOEVIA_HERMES_DIARY_BRIDGE";
 /// Private-LAN IP/CIDR allowlist required when `NOEVIA_HERMES_DIARY_BRIDGE=1`.
@@ -268,6 +274,8 @@ pub struct Config {
     /// `NOEVIA_NOVIE_TAB=1` and its four settings: the Agents tab is a chat with Novie for one account
     /// (novie_tab.rs). Default off.
     pub novie_tab: Option<crate::novie_tab::Settings>,
+    /// `NOEVIA_FEATURE_NOTICES=1`: phone push notices (notices.rs). Default off.
+    pub notices: Option<crate::notices::Settings>,
     /// `NOEVIA_TRY_NEW_ACCOUNTS`: who may try what is new (try_new.rs). Default nobody.
     pub try_new: crate::try_new::Accounts,
     /// `NOEVIA_NEXT_PAGE_ACCOUNT`: who is shown the new page (next_page.rs). Default nobody.
@@ -278,6 +286,11 @@ pub struct Config {
     /// `NOEVIA_FORK_DOOR=1` and its settings: isolated second-host door to the fork workspace
     /// (fork_door.rs). Default off.
     pub fork_door: Option<crate::fork_door::Settings>,
+    /// `NOEVIA_T3_UNIFIED_BRIDGE=1` and its settings: same-origin single-sign-in `/t3/*` bridge
+    /// (t3_bridge.rs). Default off.
+    pub t3_bridge: Option<crate::t3_bridge::Settings>,
+    /// `NOEVIA_CODE_LIGHTS=1` and its loopback Code-box upstream (`code_lights.rs`). Default off.
+    pub code_lights: Option<crate::code_lights::Settings>,
     /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
     /// (mail_connect.rs). Default off.
     pub mail_connect: Option<crate::mail_connect::Settings>,
@@ -1434,12 +1447,36 @@ impl Config {
         )?;
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
+        let notices_dir = get("UI_DATA_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
+        let notices = crate::notices::Settings::read(&get, notices_dir.as_deref())?;
         let try_new =
             crate::try_new::Accounts::parse(get(crate::try_new::ACCOUNTS_ENV).as_deref())?;
         let next_page =
             crate::next_page::Account::parse(get(crate::next_page::ACCOUNT_ENV).as_deref())?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
+        let fork_door_on = get(crate::fork_door::ENABLE_ENV)
+            .is_some_and(|v| v.trim() == "1");
+        let t3_bridge_on = get(crate::t3_bridge::ENABLE_ENV)
+            .is_some_and(|v| v.trim() == "1");
+        if fork_door_on && t3_bridge_on {
+            return Err(format!(
+                "{}=1 cannot be enabled alongside {}=1",
+                crate::t3_bridge::ENABLE_ENV,
+                crate::fork_door::ENABLE_ENV
+            ));
+        }
         let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
+        let t3_bridge = crate::t3_bridge::Settings::read(&get)?;
+        if fork_door.is_some() && t3_bridge.is_some() {
+            return Err(format!(
+                "{}=1 cannot be enabled alongside {}=1",
+                crate::t3_bridge::ENABLE_ENV,
+                crate::fork_door::ENABLE_ENV
+            ));
+        }
+        let code_lights = crate::code_lights::Settings::read(&get, fork_door.as_ref())?;
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
@@ -1505,10 +1542,13 @@ impl Config {
             workspace_novies_place,
             novie_screen,
             novie_tab,
+            notices,
             try_new,
             next_page,
             novie_door,
             fork_door,
+            t3_bridge,
+            code_lights,
             mail_connect,
             live_status,
             draw_blocks,

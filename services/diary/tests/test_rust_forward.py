@@ -8,6 +8,7 @@ every replay is refused by that one cache, whichever process would have answered
 tenant-assertion leaf); the routing and fallback cases without a server binary always run.
 """
 import base64
+import contextlib
 import datetime
 import json
 import os
@@ -298,15 +299,29 @@ def request(client, case):
     return client.get(path + ('?' + query.decode() if query else ''), headers=headers)
 
 
+def settled(state_dir, *uids, seconds=10):
+    """A recovery clears the marks of changed documents in the background; while one stands, Rust hands a request back to
+    Python, with the same answer. Whoever wants to see who answered waits for that."""
+    end = time.monotonic() + seconds
+    for uid in uids:
+        while (state_dir / 'users' / uid / 'managed-index.db').is_file():
+            with contextlib.closing(sqlite3.connect(state_dir / 'users' / uid / 'managed-index.db', timeout=30)) as idx:
+                if idx.execute('SELECT COUNT(*) FROM dirty_documents').fetchone()[0] == 0:
+                    break
+            assert time.monotonic() < end, 'the marks of changed documents still stand'
+            time.sleep(0.01)
+
+
 @needs_binary
 @needs_server
-def test_parity_table_python_vs_rust(both):
+def test_parity_table_python_vs_rust(both, world):
     client, modes = both
     rows = []
     for case in CASES:
         modes.python()
         p = request(client, case)
         _wait_for_reindex()
+        settled(world, DAILY, MONTHLY)
         modes.rust()
         Recording.served = []
         r = request(client, case)
@@ -492,10 +507,18 @@ def test_dirty_state_first_read_is_served_and_recovered_by_python(both, world, m
     Recording.served = []
     # A forged "recovered" header from the client is dropped: Python serves and recovers first.
     first = client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months', {'X-Noevia-Diary-Recovered': '1'}))
+    assert first.status_code == 200 and Recording.served == [False]
+    # Recovery clears the marks in the background, after the first answer.
     _wait_for_reindex()
-    assert first.status_code == 200 and Recording.served == [False] and calls
-    with index_db(world, DAILY) as db:
-        assert db.execute('SELECT COUNT(*) FROM dirty_documents').fetchone()[0] == 0
+    until = time.monotonic() + 20
+    while time.monotonic() < until:
+        with index_db(world, DAILY) as db:
+            if db.execute('SELECT COUNT(*) FROM dirty_documents').fetchone()[0] == 0:
+                break
+        time.sleep(0.02)
+    else:
+        raise AssertionError('the marks are still there')
+    assert calls
     second = client.get('/api/months', headers=signed(DAILY, 'GET', '/api/months'))
     assert Recording.served == [False, True] and second.content == first.content
     # Dirty documents appearing later (a write elsewhere) send reads back to Python.

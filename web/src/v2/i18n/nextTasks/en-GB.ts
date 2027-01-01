@@ -88,5 +88,15 @@ export const EN_GB_NEXTTASKS = {
   "nextTasks.line.up": "Move up",
   "nextTasks.line.back": "Take back",
   "nextTasks.line.start": "Start now",
+  "nextTasks.unified.title": "Tasks",
+  "nextTasks.unified.frameTitle": "Tasks workspace",
+  "nextTasks.unified.fallbackBtn": "Tasks as today",
+  "nextTasks.unified.useUnifiedBtn": "Use unified tasks",
+  "nextTasks.unified.fallbackBanner": "Showing Noevia’s built-in tasks.",
+  "nextTasks.unified.loading": "Loading tasks…",
+  "nextTasks.unified.starting": "These tasks are starting up. Try again in a moment.",
+  "nextTasks.unified.unavailable": "These tasks can’t be reached right now.",
+  "nextTasks.unified.authRequired": "Sign in again to open these tasks.",
+  "nextTasks.unified.retry": "Try again",
 };
 export type NextTasksKey = keyof typeof EN_GB_NEXTTASKS;

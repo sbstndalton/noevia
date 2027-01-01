@@ -51,7 +51,7 @@ test('tasks schedules and inside-task notes mark glass cards and apply quiet hel
     await tick(20);
     await d.mount(d.React.createElement(NextTasks, { tab }));
     await settle(d);
-    assert.ok(d.q('[data-task-group="schedule"] ul.nx-group').hasAttribute('data-sky-glass'));
+    assert.ok(d.q('[data-task-schedules] ul.nx-group').hasAttribute('data-sky-glass'));
 
     await d.mount(d.React.createElement(NextTasks, { key: one.task, tab, id: one.task }));
     await settle(d);

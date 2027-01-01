@@ -490,7 +490,7 @@ def _subsequence(short: Sequence[str], long: Sequence[str]) -> bool:
 ABOUT = ("match", "extended", "partial")
 _RANK = {"match": 6, "extended": 5, "partial": 4, "near": 3, "variant": 2, "shared": 1}
 _ROLE_WORDS = {"assistant", "claude", "companion", "user"}
-_ROLE_LABEL = re.compile(r"\*\*\s*(?:Me|Assistant|Claude|Companion|User)\s*:\s*\*\*", re.I)
+_ROLE_LABEL = re.compile(r"\*\*\s*(?:Me|Assistant|Claude|Novie|Companion|User)\s*:\s*\*\*", re.I)
 
 
 def _clean(text: str) -> str:

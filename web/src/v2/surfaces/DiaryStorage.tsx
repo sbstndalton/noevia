@@ -33,6 +33,7 @@ export function useStorageHealth(revision: number) {
   const checkNow = useCallback(() => setKick((n) => n + 1), []);
   useEffect(() => {
     let stopped = false, running = false, failures = 0;
+    let lastOkAt = 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let current: Health = { state: 'checking' };
     const visible = () => document.visibilityState !== 'hidden';
@@ -52,12 +53,13 @@ export function useStorageHealth(revision: number) {
       try {
         const status = await fetchStorageStatus();
         failures = 0;
+        lastOkAt = Date.now();
         current = healthOf(status, Date.now() - t0);
       } catch { failures += 1; current = healthOf(null, 0); }
       finally { running = false; }
       if (!stopped) { setHealth(current); reschedule(); }
     }
-    const onWake = () => { if (!stopped && visible()) void poll(); else reschedule(); };
+    const onWake = () => { if (!stopped && visible()) { if (lastOkAt !== 0 && Date.now() - lastOkAt < 250) return; void poll(); } else reschedule(); };
     void poll();
     window.addEventListener('focus', onWake);
     document.addEventListener('visibilitychange', onWake);

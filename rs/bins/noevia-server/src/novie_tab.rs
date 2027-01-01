@@ -39,6 +39,7 @@ use server_auth::{Credential, Creds, Role};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
@@ -116,6 +117,8 @@ pub struct Settings {
     silence: Duration,
     talks: Arc<Semaphore>,
     pub(super) shorts: Arc<Semaphore>,
+    /// Whether her door looks itself which talk is open; learned from its last `status`.
+    checks: Arc<AtomicBool>,
     urgent: Arc<Semaphore>,
     carries: Arc<Semaphore>,
     hints: Arc<Semaphore>,
@@ -172,6 +175,7 @@ impl Settings {
             silence,
             talks: Arc::new(Semaphore::new(TALKS)),
             shorts: Arc::new(Semaphore::new(SHORTS)),
+            checks: Arc::new(AtomicBool::new(false)),
             log: Arc::default(),
             urgent: Arc::new(Semaphore::new(URGENT)),
             carries: Arc::new(Semaphore::new(CARRIES)),
@@ -186,6 +190,11 @@ impl Settings {
     /// Whether this is the one account.
     pub fn is_for(&self, account: &str) -> bool {
         self.account == account
+    }
+
+    /// The account id that has her page.
+    pub fn account(&self) -> &str {
+        &self.account
     }
 
     /// Whether there is somewhere to send his voice.
@@ -531,6 +540,8 @@ struct Send {
     #[serde(rename = "while")]
     meanwhile: Option<Meanwhile>,
     run: Option<Id>,
+    /// The talk his page showed when he pressed: his words go into that one or nowhere.
+    chat: Option<Id>,
 }
 
 #[derive(Deserialize)]
@@ -556,6 +567,18 @@ struct Stop {
 #[serde(deny_unknown_fields)]
 struct Choose {
     thinking: door::Level,
+    /// The talk his page showed when he pressed.
+    chat: Option<Id>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewChat {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenChat {
+    chat: Id,
 }
 
 #[derive(Deserialize)]
@@ -655,8 +678,23 @@ pub async fn serve(app: &Arc<App>, him: Him, creds: Creds, req: Request<Body>) -
             "history",
             history(&settings, pass, parts.uri.query().unwrap_or_default()).await,
         ),
+        ("GET", "/notes") => (
+            "notes",
+            notes(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("GET", "/note") => (
+            "note",
+            single_note(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
         ("GET", "/choices") => ("choices", choices(&settings, pass).await),
         ("POST", "/choose") => ("choose", choose(&settings, pass, body).await),
+        ("GET", "/chats") => ("chats", chats(&settings, pass).await),
+        ("GET", "/opening") => (
+            "opening",
+            opening(&settings, pass, parts.uri.query().unwrap_or_default()).await,
+        ),
+        ("POST", "/new-chat") => ("new-chat", new_chat(&settings, pass, body).await),
+        ("POST", "/open-chat") => ("open-chat", open_chat(&settings, pass, body).await),
         ("GET", "/picture") => (
             "picture",
             picture(&settings, pass, parts.uri.query().unwrap_or_default()).await,
@@ -806,6 +844,7 @@ fn refuse(why: &Refusal) -> Response<Body> {
             | Code::AlreadySent
             | Code::NotRead
             | Code::NotOffered
+            | Code::OtherChat
             | Code::Busy
             | Code::WrongNumber
             | Code::KeyKnown
@@ -918,6 +957,8 @@ async fn status(
         added,
         began,
         chat,
+        chat_check,
+        laid,
         things,
         log,
         whose,
@@ -943,6 +984,9 @@ async fn status(
     if !unlocked {
         return ok(json!({"unlocked": false}));
     }
+    settings
+        .checks
+        .store(chat_check == Some(true), Ordering::Relaxed);
     let mut approval = approval.map(|card| json!(card));
     let tasks = tasks.filter(|_| own == Some(true));
     if let (Some(tasks), Some(pass)) = (tasks, &pass) {
@@ -962,6 +1006,9 @@ async fn status(
     // Null says that there is none. Without the field nobody knows.
     if let (Some(began), Some(state)) = (began, state.as_object_mut()) {
         state.insert("began".into(), json!(began));
+    }
+    if let (Some(laid), Some(state)) = (laid, state.as_object_mut()) {
+        state.insert("laid".into(), json!(laid));
     }
     // An older door has none; then nothing about keys is offered.
     if let (Some(keys), Some(state)) = (keys, state.as_object_mut()) {
@@ -1019,15 +1066,135 @@ async fn choices(settings: &Settings, pass: Option<Pass>) -> Reply {
 /// Another level, from his next message on. The answer is what the door says is set now, also when that is not the one
 /// he chose.
 async fn choose(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
-    let Choose { thinking } = body_of(body).await?;
+    let Choose { thinking, chat } = body_of(body).await?;
     let pass = need(pass)?;
+    let chat = his_talk(settings, &pass, chat).await?;
     let _place = place(&settings.shorts).await?;
-    let fields = json!({"pass": pass.secret(), "thinking": thinking});
+    let mut fields = json!({"pass": pass.secret(), "thinking": thinking});
+    if let (Some(chat), Some(o)) = (chat, fields.as_object_mut()) {
+        o.insert("chat".into(), json!(chat));
+    }
     match only(door::once(settings, Ask::new("choose", fields)).await?)? {
         Event::Chosen {
             thinking: Some(thinking),
         } => ok(json!({"thinking": thinking})),
         _ => Err(Refusal::Odd),
+    }
+}
+
+/// His talks with her on this page, the newest first, and which one is open. No words of them.
+async fn chats(settings: &Settings, pass: Option<Pass>) -> Reply {
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("chats", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Chats { now, list, more } => ok(json!({"now": now, "list": list, "more": more})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// A new one. The door says no while she answers, and gives an empty one back as it is.
+async fn new_chat(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let NewChat {} = body_of(body).await?;
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("new_chat", json!({"pass": pass.secret()}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Chat { chat } => ok(json!({"chat": chat})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// Back to an older one, and to no other than he asked for.
+async fn open_chat(settings: &Settings, pass: Option<Pass>, body: Body) -> Reply {
+    let OpenChat { chat: asked } = body_of(body).await?;
+    let pass = need(pass)?;
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("open_chat", json!({"pass": pass.secret(), "chat": asked}));
+    match only(door::once(settings, ask).await?)? {
+        Event::Chat { chat } if chat == asked => ok(json!({"chat": chat})),
+        _ => Err(Refusal::Odd),
+    }
+}
+
+/// How many pages of a talk are looked through for its beginning.
+const BACK: usize = 3;
+
+/// The first words he wrote in a talk, for its name in his list: her door has no names for them. One short line, and
+/// `null` when the beginning is too far back or has no words of his. Looking opens nothing.
+async fn opening(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let mut chat = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "chat" if chat.is_none() => {
+                chat = Some(Id::try_from(v.into_owned()).map_err(|_| bad_request())?);
+            }
+            _ => return Err(bad_request()),
+        }
+    }
+    let chat = chat.ok_or_else(bad_request)?;
+    let _place = place(&settings.shorts).await?;
+    let mut fields = json!({"pass": pass.secret(), "limit": 100, "chat": chat});
+    let mut first: Option<door::Words<80>> = None;
+    for _ in 0..BACK {
+        let (mut here, mut end) = (None, None);
+        for event in door::once(settings, Ask::new("history", fields)).await? {
+            match event {
+                Event::Message { who, text, .. } if end.is_none() => {
+                    if here.is_none() && matches!(who, door::Who::Him) {
+                        here = Some(door::Words::from(text)).filter(|w| !w.is_blank());
+                    }
+                }
+                Event::Page { older } if end.is_none() => end = Some(older),
+                _ => return Err(Refusal::Odd),
+            }
+        }
+        first = here.or(first);
+        match end.ok_or(Refusal::Odd)? {
+            None => return ok(json!({"words": first})),
+            // The way back belongs to its talk: with it the talk isn't named again.
+            Some(older) => {
+                fields = json!({"pass": pass.secret(), "limit": 100, "before": older});
+            }
+        }
+    }
+    ok(json!({"words": null}))
+}
+
+/// His words and his choices belong to the talk he saw when he pressed. Her door looks which one is open in the same
+/// moment as it takes them, and then gets `chat`. An older one can't: it is asked here right before, which leaves a small
+/// gap. `None`: nothing to hand on.
+async fn his_talk(
+    settings: &Settings,
+    pass: &Pass,
+    chat: Option<Id>,
+) -> Result<Option<Id>, Refusal> {
+    let Some(chat) = chat else {
+        return Ok(None);
+    };
+    if settings.checks.load(Ordering::Relaxed) {
+        return Ok(Some(chat));
+    }
+    let _place = place(&settings.shorts).await?;
+    let ask = Ask::new("status", json!({"pass": pass.secret()}));
+    let Event::State {
+        unlocked,
+        chat: open,
+        chat_check,
+        ..
+    } = only(door::once(settings, ask).await?)?
+    else {
+        return Err(Refusal::Odd);
+    };
+    if !unlocked {
+        return Err(Refusal::code(Code::Locked));
+    }
+    let checks = chat_check == Some(true);
+    settings.checks.store(checks, Ordering::Relaxed);
+    match open {
+        Some(open) if open != chat => Err(Refusal::code(Code::OtherChat)),
+        _ => Ok(checks.then_some(chat)),
     }
 }
 
@@ -1081,8 +1248,15 @@ async fn lines(
             o.insert("own".into(), json!(own));
         }
     }
+    history_messages(door::once(settings, Ask::new("history", fields)).await?, own)
+}
+
+fn history_messages(
+    events: Vec<Event>,
+    own: Option<&str>,
+) -> Result<(Vec<Value>, Option<Id>), Refusal> {
     let (mut messages, mut end) = (Vec::new(), None);
-    for event in door::once(settings, Ask::new("history", fields)).await? {
+    for event in events {
         match event {
             Event::Message {
                 message,
@@ -1096,8 +1270,10 @@ async fn lines(
                 things,
                 made,
                 began,
+                laid,
                 ..
             } if end.is_none() => {
+                let is_him = matches!(who, door::Who::Him);
                 let mut m = json!({"message": message, "at": at, "who": who, "text": text, "cut": cut, "pictures": pictures,
                     "files": files.unwrap_or_default(), "shown": shown.unwrap_or_default()});
                 if matches!(who, door::Who::Novie) {
@@ -1110,6 +1286,16 @@ async fn lines(
                 }
                 if let (Some(true), Some(m)) = (began, m.as_object_mut()) {
                     m.insert("began".into(), json!(true));
+                }
+                if is_him && own.is_none() {
+                    if let Some(ids) = laid
+                        .map(|v| door::clean_ids(v, door::MAX_LAID))
+                        .filter(|v| !v.is_empty())
+                    {
+                        if let Some(m) = m.as_object_mut() {
+                            m.insert("laid".into(), json!(ids));
+                        }
+                    }
                 }
                 messages.push(m);
             }
@@ -1374,6 +1560,88 @@ async fn picture(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply 
     Ok(res)
 }
 
+async fn notes(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let mut mark: Option<Id> = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "mark" if mark.is_none() => {
+                mark = Some(Id::try_from(v.into_owned()).map_err(|_| bad_request())?)
+            }
+            _ => return Err(bad_request()),
+        }
+    }
+    let _place = place(&settings.shorts).await?;
+    let mut fields = json!({"pass": pass.secret()});
+    if let (Some(mark), Some(o)) = (mark, fields.as_object_mut()) {
+        o.insert("mark".into(), json!(mark));
+    }
+    let Event::Notes {
+        mark,
+        same,
+        notes,
+        left_out,
+        reason,
+    } = only(door::once(settings, Ask::new("notes", fields)).await?)?
+    else {
+        return Err(Refusal::Odd);
+    };
+    if same == Some(true) {
+        let Some(mark) = mark else {
+            return Err(Refusal::Odd);
+        };
+        return ok(json!({"mark": mark, "same": true}));
+    }
+    if let Some(reason) = reason {
+        return ok(json!({"mark": Value::Null, "notes": [], "left_out": 0, "reason": reason}));
+    }
+    let notes_dropped = notes.dropped;
+    let extra = notes.items.len().saturating_sub(door::MAX_NOTES) as u64;
+    let notes: Vec<door::NoteSummary> = notes
+        .items
+        .into_iter()
+        .take(door::MAX_NOTES)
+        .map(door::NoteSummary::clean)
+        .collect();
+    ok(json!({
+        "mark": mark,
+        "notes": notes,
+        "left_out": left_out.saturating_add(notes_dropped).saturating_add(extra),
+        "reason": Value::Null,
+    }))
+}
+
+async fn single_note(settings: &Settings, pass: Option<Pass>, query: &str) -> Reply {
+    let pass = need(pass)?;
+    let mut note_id: Option<Id> = None;
+    for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+        match k.as_ref() {
+            "note" if note_id.is_none() => {
+                note_id = Some(Id::try_from(v.into_owned()).map_err(|_| bad_request())?)
+            }
+            _ => return Err(bad_request()),
+        }
+    }
+    let note_id = note_id.ok_or_else(bad_request)?;
+    let _place = place(&settings.shorts).await?;
+    let fields = json!({"pass": pass.secret(), "note": &note_id});
+    let Event::Note {
+        note,
+        title,
+        text,
+        cut,
+        names,
+    } = only(door::once(settings, Ask::new("note", fields)).await?)?
+    else {
+        return Err(Refusal::Odd);
+    };
+    if note != note_id {
+        return Err(Refusal::Odd);
+    }
+    let (text, trimmed) = door::truncate_utf8(text, door::MAX_NOTE_TEXT_BYTES);
+    ok(json!({"note": note, "title": title, "text": text, "cut": cut || trimmed, "names": names}))
+}
+
 async fn unlock(
     app: &Arc<App>,
     settings: &Settings,
@@ -1587,6 +1855,7 @@ async fn send(
         files,
         meanwhile,
         run,
+        chat,
     } = body_of(body).await?;
     let twice = (1..files.len()).any(|i| {
         files
@@ -1620,6 +1889,10 @@ async fn send(
     let place = Arc::clone(lane)
         .try_acquire_owned()
         .map_err(|_| too_many())?;
+    let chat = his_talk(settings, &pass, chat).await?;
+    if let (Some(chat), Some(o)) = (chat, fields.as_object_mut()) {
+        o.insert("chat".into(), json!(chat));
+    }
     let ask = Ask::new("send", fields);
     let (page, events) = mpsc::channel::<Bytes>(PAGE_BEHIND);
     let settings = settings.clone();

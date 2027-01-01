@@ -496,3 +496,93 @@ async fn the_kind_of_a_step_goes_with_it_and_is_said_only_while_she_works() {
     }
     drop(begun);
 }
+
+/// Publishing `l.said` inside `put()` before `tx.commit()` (holding `db -> live`) ensures a concurrent reader
+/// never observes `needs_you` with `(null, null, false)`. Also verifies a stale round leaves `l.said` untouched.
+#[tokio::test]
+async fn put_publishes_said_before_needs_you_commits() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let on = |name: &str| if name == ENABLE_ENV { "1".to_owned() } else { String::new() };
+    let tasks = Tasks::read(&on, Some(dir.path().display().to_string())).unwrap().unwrap();
+    let said = Said {
+        text: "Two ways.".to_owned(),
+        question: Some((
+            "Cold or warm weather?".to_owned(),
+            vec!["Cold".to_owned(), "Warm".to_owned()],
+        )),
+        put_off: None,
+    };
+    for i in 0..100 {
+        let tid = format!("t-{i}");
+        let own = format!("k-{i}");
+        let mid = format!("m-{i}");
+        let run = format!("r-{i}");
+        let tid_ins = tid.clone();
+        tasks
+            .with(move |c| {
+                c.execute(
+                    "INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at,touched) VALUES(?1,'u1',?2,'x','waiting',1,1,1,1)",
+                    params![&tid_ins, &own],
+                )?;
+                c.execute(
+                    "INSERT INTO turns(task_id,n,message_id,run,at) VALUES(?1,1,?2,?3,1)",
+                    params![&tid_ins, &mid, &run],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let rt = Arc::clone(&tasks);
+        let rs = Arc::clone(&stop);
+        let rtid = tid.clone();
+        let reader = crate::egress::spawn_in_context(async move {
+            while !rs.load(Ordering::Relaxed) {
+                if let Ok(Some(t)) = rt.one("u1", &rtid).await {
+                    let view = told(&rt, &t);
+                    if view["state"] == "needs_you" {
+                        assert_eq!(
+                            (&view["question"], &view["choices"], &view["kept"]),
+                            (
+                                &json!("Cold or warm weather?"),
+                                &json!(["Cold", "Warm"]),
+                                &json!(false)
+                            ),
+                            "saw needs_you without published question/choices"
+                        );
+                        break;
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        let now = Now {
+            state: "needs_you",
+            why: Some("question"),
+            said: Some(said.clone()),
+            cut: false,
+            touched: true,
+        };
+        tasks.put(&tid, 1, now).await.unwrap();
+        let stale = Now {
+            state: "ready",
+            why: None,
+            said: Some(Said {
+                text: "stale".to_owned(),
+                question: None,
+                put_off: None,
+            }),
+            cut: false,
+            touched: true,
+        };
+        tasks.put(&tid, 0, stale).await.unwrap();
+        stop.store(true, Ordering::Relaxed);
+        reader.await.unwrap();
+        let t = tasks.one("u1", &tid).await.unwrap().unwrap();
+        let view = told(&tasks, &t);
+        assert_eq!(view["state"], "needs_you");
+        assert_eq!(view["question"], "Cold or warm weather?");
+        assert_eq!(view["choices"], json!(["Cold", "Warm"]));
+    }
+}

@@ -629,4 +629,6 @@ export const SV_SE_CHAT: Record<ChatKey, string> = {
   "chat.model.gone": "{name} finns inte här längre. Välj en annan modell.",
   "chat.model.accountsOff": "Dina konton kan inte svara i chattar just nu: det är avstängt på den här servern, eller så ger den inget svar om det.",
   "chat.model.accountsNoChoice": "På den här servern kan en chatt inte välja sin egen modell, så dina konton kan bara svara i ett projekt.",
+  "chat.model.saveSettingFailed": "Det gick inte att spara modellinställningen.",
+  "chat.model.saveEffortFailed": "Det gick inte att spara tankeansträngningen.",
 };

@@ -180,6 +180,7 @@ const MCP_DIRECTORY: &[&str] = &[
     "/api/admin/mcp-directory/{*}",
     "/api/admin/mcp-directory/{*}/keys",
     "/api/admin/mcp-directory/{id}/oauth-client",
+    "/api/admin/mcp-directory/{id}/file-access",
 ];
 
 /// The route [`Native::ToolboxesPermitted`] implements (routes.toml gives Rust every method; the
@@ -238,7 +239,7 @@ const CHATGPT_OAUTH: &[&str] = &[
 /// the front's; the throttle and gate it holds are Node's, by lease (contracts/http/README.md). Paths marked `methods` in
 /// routes.toml answer only those; the rest answer every method and give their own 405 after the
 /// add-on gate, as core does.
-pub(crate) const DIARY_ROUTES: &[&str] = &[
+pub const DIARY_ROUTES: &[&str] = &[
     "/api/diary/files",
     "/api/diary/file",
     "/api/diary/workspace-trash",

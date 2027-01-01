@@ -1,7 +1,7 @@
 /* Her screen and her place in the next front end: today's parts, under the frame's own header and without a bar of their own. */
 /* The header has the notch already; full, the picture has the whole window and nothing of the frame lies over it. */
 html[data-front="next"] .her-screen:not([data-full]) { --edge-top: 0px; padding-block-start: var(--sp-3) }
-html[data-front="next"] .nx-screen-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain }
+html[data-front="next"] .nx-screen-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: max(var(--sp-4), 16px); scroll-padding-bottom: var(--sp-4) }
 html[data-front="next"] .nxm-ground[data-sky-on] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) { flex: 0 0 auto; padding-block-start: 0 }
 html[data-front="next"] .nx-screen-scroll:has(.her-screen:is([data-full], [data-has-it="mine"])) { display: flex; flex-direction: column; overflow: hidden }
 html[data-front="next"] .nx-screen-scroll:has(.her-screen:is([data-full], [data-has-it="mine"])) > :is([data-sky-stage], .nx-screen-under) { display: none }
@@ -38,8 +38,10 @@ html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="
 html[data-front="next"] .her-screen[data-framed] .her-screen-go { height: auto; min-height: var(--tap); font-size: 0.9375rem }
 /* What stands under her picture lines up at the start of the concept column. */
 @media (min-width: 768px) and (min-height: 480.16px) {
+  html[data-front="next"] .nx-screen-scroll > [data-sky-stage] { max-height: clamp(72px, 20dvh, 180px) }
   html[data-front="next"] .her-screen[data-framed]:not([data-full]) .her-screen-head { width: 100%; max-width: 860px; margin-inline: 0; gap: var(--sp-4) }
   html[data-front="next"] .her-screen[data-framed]:not([data-full], [data-has-it="mine"]) .her-screen-room { max-width: 860px; margin-inline: 0 }
+  html[data-front="next"] .her-screen[data-framed][data-novie-computer="live"]:not([data-full], [data-has-it="mine"]) .her-screen-room { max-height: clamp(220px, 46dvh, 420px) }
 }
 html[data-front="next"] .her-screen-back { text-align: center }
 @media (max-width: 767px) and (min-height: 480.16px) {

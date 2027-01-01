@@ -55,6 +55,9 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 |---|---|
 | `GET /log?before=` | Her live log, 100 lines a page: how many talks with him run now, and for each line when, how it ended and her own words, if she wrote any. No line says how long it took, and what she does by herself comes only when it is over and she wrote words for it. `log` in `status` is another number when what is shown has changed. Nothing here or there tells of her private time: an older door still sends lines about it, a newer one leaves out the lengths beside it, and the answer is the same as without them. The page never says that she is quiet, and shows nothing of the engine: that moves with whatever she does |
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
+| `GET /chats` | His talks on this page, the newest first, and which one is open: ids and times, no words |
+| `GET /opening?chat=` | The first words he wrote in one of them, one line of at most 80 characters, or `null`. Opens nothing |
+| `POST /new-chat`, `POST /open-chat` | A new talk (`{}`), or back to an older one (`chat`). The answer names the one that is open then; `busy` while she answers |
 | `GET /choices` | How much she thinks: the level that is set, the levels there are, where it counts. `null` when her door can't tell |
 | `POST /choose` | `thinking`: one of those levels. The answer is what is set then |
 | `POST /unlock` | `begin`, `answer`, `lock` |
@@ -147,10 +150,26 @@ he has read it, in each of his browsers. The count tells neither when it was nor
 one that came back stands in the list like any other. The notice says that it may be closed or open, and no more. A device he closed with
 "That wasn't me" is counted as answered only when `status` has said that the password is gone; after a reload before that it is told again.
 
-**What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and the password itself. The page
+**Every opening.** A door whose `password` in `status` has `"seen_names": true` keeps each opening with the password past its end, up to 100, with
+his answer (`openings`). Then the page tells of every one that nobody has answered for, open or over: from what, when, from where and how it ended;
+three at first, all of them at a press. An answer goes by name, 50 at a time, and only for what stands there; the door keeps it, so no other device
+asks again. "That wasn't me" also counts for one that is over. The list is fetched when `opened` in `status` (every opening there ever was)
+is another number than before, higher or lower. Where the number is missing (a door that doesn't count them, or can't read its file), that never
+means "nobody was here": then the list is fetched once a minute. A page the password has opened can't answer; there "OK, I know" only ends the
+telling in that browser. Its own openings are no news in a browser (`noevia.v2.novieTab.openings.`: their ids, those he has read there, and how
+many had to go). When older ones weren't kept (`openings_dropped`), the notice says how many until he has read it, also when there is no opening to show, and "What opens Novie" says
+it always. The count above is then left with what was there before the door kept any of this.
+
+Such a door also lets a page that the password has opened remove it, never set it. That closes everything the password had opened, this page too,
+and the lock screen says so.
+
+When another tab of the same browser has answered or counted, the others fetch the list again.
+
+**What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and for setting the password. The page
 doesn't offer them then, and says why, with the button for the passkey. Her live log is none of them: a password gets all of it, as a passkey does, so the page says nothing about it. "Allow once" is one of them too, except while `status` says
 `"once_touch": false`: then a page opened with the password allows as any other does. Whoever adds the Diary to her page asks `password.mayDiary()` and
-shows `NeedsPasskey` with `diary`. When he changes over on the same page, the session before that is closed.
+shows `NeedsPasskey` with `diary`. When he changes over on the same page, the session before that is closed. His talks (a new one, an older one) and how much she thinks
+need no passkey: her door does them for either.
 
 A second step (a code from an app, or a number shown on an open device) is not in the format yet. When a door asks for one (`code_needed`),
 the page says that this version doesn't know it. Its place is the form in `UsePassword`. A notice on his phone isn't there yet either.
@@ -244,6 +263,33 @@ is shown and said. When no answer comes, the page asks what is set. A level with
 - An older door has no `choice`: then nothing of this is shown, and it isn't asked. With fewer than two levels there is the word without a button.
 - On a narrow page the level has a row with the buttons. While the view is low (a phone's keyboard, a small phone on its side) or a new device asks, that row is needed and the level isn't there.
 - Which model she runs on is in the door's answer too. The app passes it on to no page.
+
+## Several talks
+
+He can begin a new talk and go back to an older one: on a phone behind one button in the head of her page, on a computer in the side list under "Our talk" (`web/src/v2/data/novie-talks.ts`,
+`surfaces/NovieTalks.tsx`; what belongs to a talk is in `novie-tab.ts`, "His talks"). A new one starts fresh, she keeps her memory, and nothing is deleted; the page says so before and after the press. One talk is
+open, on every page of his. `chat` in `status` names it, and the page goes by that, never by the press.
+
+- **Nothing is broken off for another talk.** While she answers, while a message of his waits, while she asks something, and while he is speaking into the box, the talk stays, and the page says why. Her door says the
+  same (`busy`) when she is at something this page doesn't know of.
+- **His words and his choices go into the talk he saw when he pressed, or nowhere.** The page names it (`chat` in `POST /send`, also for a hint, and in `POST /choose`). A door with `chat_check` in `status` looks itself which
+  one is open; for an older one the server asks `status` right before, which leaves a small gap: a talk that another device opens in that very moment gets his message. The page says so when that talk's history proves it (his words, from the time they were under way, with the answer
+  this page has read), and never as a guess. Is it another one, the answer is `other_chat` and nothing was sent: his words stay with the talk he wrote them in, the page goes
+  along, says which talk is open now and where his words are, and one press leads back. A send that waits (for a level on its way, for what became of a broken answer) takes the words of the press and nothing else, and a second press meanwhile is the same message.
+  It waits five seconds at most; then Send is his again and his words are in the box. No request of the page waits for ever: a short one ends as a broken line does when no answer has begun after 45 seconds, a message when its line says nothing for 60. Her door says every 15 seconds that it is there, however long she thinks; and what
+  has begun to come may take five minutes. An upload has no such limit.
+- **While another talk is on its way** nothing can be typed, sent or said, and the page says so.
+- **What isn't sent belongs to its talk:** the words in the box with their number, files, and what he took back. It is there again when he is back, also after a reload, and the list says where something stands.
+  A file still on its way stops and goes on when he is back.
+- **He comes back to the line where he was,** and what he had loaded is still there, as long as the page is.
+- **Something new in another talk** (an answer she had kept over a restart, for example) is shown as new there, with a dot on the button. For that the browser writes down how far he has seen each talk, by id and time. In a
+  talk this browser has never had open, nobody here knows, and nothing is claimed. The list is asked for once a minute while the page is in view.
+- **When another device opens another talk,** the page goes along with its next look at her and says so.
+- **Names.** Her door has none. A talk is called by his first words there, asked for one at a time and only for the rows he sees; the server looks three pages of 100 back at most, and beyond that the talk has its day. The names
+  live in the page's memory, go with the lock, and are in no log.
+- **His Diary's talks are never in this list.** Her door leaves them out, and the server drops any that says it is one.
+- An open list of hers beside the talk stays open: it belongs to no talk. The thinking level belongs to one, so the page asks for it again.
+- An older door has no `chats`: then none of this is shown.
 
 ## When an answer fails, and what she is doing
 
@@ -342,14 +388,15 @@ and his own words that she doesn't have, for this account alone:
 
 - a hint in the middle of an answer (`noevia.v2.novieTab.hints`), because her door holds that in its memory only. It goes as
   soon as she has read it, it has become a message of its own, or it is back in the box;
-- his draft (`noevia.v2.novieTab.draft:` and the tab's name): what stands in her box, and a message that may not have arrived
+- how far he has seen each of his talks (`noevia.v2.novieTab.seen`): ids and times, no words;
+- his draft (`noevia.v2.novieTab.draft:` and the tab's name): what stands in her box, in each of his talks, and a message that may not have arrived
   yet, with its number, so that it can't be said twice. A message that came back keeps its number for as long as it stands in the
   box. The draft goes as soon as she has it and a day after he last wrote. A locked page says nothing about it. When the browser
   has no room, or the draft is longer than 400,000 letters, nothing is written down, and no older draft stays in its place.
   Each of his tabs has a draft of its own and never touches another's. When a tab is gone, the next new one takes over what it
   left, into an empty box only; which tabs are still there, the browser's locks say. Without them, one tab is assumed.
 
-Both go with a sign-out. A sign-out, a session that is gone or another account in the browser
+All go with a sign-out. A sign-out, a session that is gone or another account in the browser
 empties it, and an answer that still runs is no longer read by that page.
 
 The text travels to the browser the same way as the rest of the app, so through your proxy or tunnel
@@ -415,4 +462,4 @@ Under the account's Diary lock he can still speak: like her door, the listening 
 
 `rs/contracts/novie-door/made-up-door.cjs` is a made-up door with a made-up Novie behind it. The Rust
 tests (`tests/suite_2/novie_tab.rs`) find it in place of `ssh`, and the stub server uses it for the
-browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-level.cjs` for how much she thinks; `v2-novie-add-device.cjs` with two browsers; `v2-novie-password.cjs` with one that knows no passkeys). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.
+browser checks (`web/qa/v2-novie-tab.cjs`; `v2-novie-level.cjs` for how much she thinks; `v2-novie-talks.cjs` for several talks; `v2-novie-add-device.cjs` with two browsers; `v2-novie-password.cjs` with one that knows no passkeys). It connects to nothing. `rs/contracts/novie-hear/made-up-ear.cjs` is the same for the listening service.

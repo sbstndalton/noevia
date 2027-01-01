@@ -252,7 +252,7 @@ fn is_valid_ws_key(k: &str) -> bool {
         && STANDARD.decode(k).ok().is_some_and(|b| b.len() == 16 && STANDARD.encode(&b) == k)
 }
 
-pub(super) fn is_ws_handshake(method: &Method, h: &HeaderMap) -> bool {
+pub fn is_ws_handshake(method: &Method, h: &HeaderMap) -> bool {
     if h.contains_key(header::TRANSFER_ENCODING) { return false; }
     if !matches!(single_header(h, "content-length"), Ok(None) | Ok(Some("0"))) { return false; }
     *method == Method::GET
