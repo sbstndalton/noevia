@@ -120,6 +120,22 @@ const T3_BRIDGE = process.env.QA_T3_BRIDGE === '1';
 const T3_CHAT_BRIDGE = process.env.QA_T3_CHAT_BRIDGE === '1';
 const T3_SETTINGS_BRIDGE = process.env.QA_T3_SETTINGS_BRIDGE === '1';
 const T3_TASKS_BRIDGE = process.env.QA_T3_TASKS_BRIDGE === '1';
+const T3_FRAME_ORIGIN = (process.env.QA_T3_FRAME_ORIGIN || '').trim();
+const T3_CSRF_TOKEN = crypto.randomBytes(32).toString('base64url');
+const t3HandoverTickets = new Map();
+const T3_FORBIDDEN_RE = /diary|journal|notes[-_.]*to[-_.]*check/i;
+function t3HasForbidden(raw) {
+  let cur = String(raw);
+  for (let i = 0; i < 4; i += 1) {
+    if (/[\u0000-\u001f\u007f]/.test(cur) || cur.includes('\\') || cur.includes('..') || T3_FORBIDDEN_RE.test(cur)) return true;
+    if (!cur.includes('%')) return false;
+    let next;
+    try { next = decodeURIComponent(cur); } catch { return true; }
+    if (next === cur) return false;
+    cur = next;
+  }
+  return true;
+}
 // Opt-in synthetic states, fixed at startup. No request can enable them; no inference or external action.
 const AGENT_STATES = process.env.QA_AGENT_STATES === '1' && process.env.AGENTS_BACKEND === '1';
 const steerQueueState = { queues: new Map(), ownedSessions: new Set(), activeRuns: new Map(), seq: 0, log: [], heldStreams: new Map() };
@@ -1385,7 +1401,14 @@ document.getElementById('t3-back').addEventListener('click', function () {
     let file = path.join(DIST, (p === '/' || p === '/index.html') ? (process.env.QA_ROOT_NEXT === '1' ? 'ui-next.html' : 'ui-v2.html') : p === '/next' && process.env.QA_NEXT === '1' ? 'ui-next.html' : p);
     if (!path.extname(p) && (!fs.existsSync(file) || fs.statSync(file).isDirectory())) file = path.join(DIST, process.env.QA_ROOT_NEXT === '1' ? 'ui-next.html' : 'ui-v2.html');
     if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', ...(file.endsWith('.html') ? { ...novieTab.page(), ...continuing.page() } : {}) });
+    const pageHeaders = file.endsWith('.html') ? { ...novieTab.page(), ...continuing.page() } : {};
+    if (file.endsWith('.html') && T3_FRAME_ORIGIN && pageHeaders['content-security-policy']) {
+      const csp = pageHeaders['content-security-policy'];
+      pageHeaders['content-security-policy'] = csp.includes("frame-src 'self'")
+        ? csp.replace("frame-src 'self'", `frame-src 'self' ${T3_FRAME_ORIGIN}`)
+        : `${csp}; frame-src 'self' ${T3_FRAME_ORIGIN}`;
+    }
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', ...pageHeaders });
     return fs.createReadStream(file).pipe(res);
   }
   if (novieTab.hear(req, res, p)) return undefined;
@@ -1420,11 +1443,19 @@ document.getElementById('t3-back').addEventListener('click', function () {
   if (passed) return json(passed[1], passed[0]);
   if (p === '/api/auth/session') return state.signedIn ? json({ user: USER }) : json({ error: 'not signed in' }, 401);
   if (p === '/api/auth/login/password') {
-    if (ACCOUNTS[b.username] && b.password === 'qa-v2-password') { USER = ACCOUNTS[b.username]; state.signedIn = true; return json({ user: USER }); }
+    const loginJson = (v, status = 200) => {
+      const headers = { 'content-type': 'application/json' };
+      if (status === 200 && T3_FRAME_ORIGIN) {
+        headers['set-cookie'] = `cowork_csrf=${T3_CSRF_TOKEN}; Path=/; SameSite=Lax`;
+      }
+      res.writeHead(status, headers);
+      res.end(JSON.stringify(v));
+    };
+    if (ACCOUNTS[b.username] && b.password === 'qa-v2-password') { USER = ACCOUNTS[b.username]; state.signedIn = true; return loginJson({ user: USER }); }
     // A person whose password was set with an administrator's recovery link signs in with that password (qa/v2-recovery-link.cjs).
     const reset = state.people.find((x) => x.username === b.username && state.resetPasswords[x.id] && state.resetPasswords[x.id] === b.password);
-    if (reset) { USER = { ...reset, diaryEnabled: true, onboarded: true }; state.signedIn = true; return json({ user: USER }); }
-    return json({ error: 'Wrong username or password.' }, 401);
+    if (reset) { USER = { ...reset, diaryEnabled: true, onboarded: true }; state.signedIn = true; return loginJson({ user: USER }); }
+    return loginJson({ error: 'Wrong username or password.' }, 401);
   }
   // Get-in links (v2 B5/B6): open /ui-v2.html?invite=qa-invite or ?recovery=qa-recover; any other token is refused as expired. A link made in
   // Settings > Members (qa-recover-<person id>) works once and sets that person's password.
@@ -1483,6 +1514,18 @@ document.getElementById('t3-back').addEventListener('click', function () {
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
   if (p === '/api/features' && req.method === 'GET') return json({ ...(state.signedIn ? continuing.said : {}), flags: { ...(TALK ? { diaryTalk: true } : {}), ...(process.env.QA_TRY_NEW === '1' ? { tryNew: true } : {}), ...(process.env.QA_NEXT === '1' ? { nextPage: true } : {}), ...phoneNoticeStub.flag(), ...novieTab.flag, ...mail.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/t3/status' && req.method === 'GET') {
+    if (T3_FRAME_ORIGIN) {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      return res.end(JSON.stringify({
+        enabled: true,
+        ready: true,
+        basePath: '/t3',
+        origin: T3_FRAME_ORIGIN,
+        handoverPath: '/api/t3/handover',
+        authMode: 'noevia-handover',
+        modes: ['code', 'chat', 'settings', 'tasks'],
+      }));
+    }
     if (T3_TASKS_BRIDGE) {
       return json({ enabled: true, ready: true, basePath: '/t3', authMode: 'noevia-session', modes: ['code', 'chat', 'settings', 'tasks'] });
     }
@@ -1495,6 +1538,51 @@ document.getElementById('t3-back').addEventListener('click', function () {
     return json(T3_BRIDGE
       ? { enabled: true, ready: true, basePath: '/t3', authMode: 'noevia-session', modes: ['code'] }
       : { enabled: false, ready: false, basePath: '/t3', authMode: 'noevia-session', modes: [] });
+  }
+  if (p === '/api/t3/handover' && req.method === 'POST') {
+    const sendHo = (v, status = 200) => {
+      res.writeHead(status, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      });
+      res.end(JSON.stringify(v));
+    };
+    if (!T3_FRAME_ORIGIN) return sendHo({ error: 'handover disabled' }, 404);
+    if (!state.signedIn) return sendHo({ error: 'not signed in' }, 401);
+    const csrfHeader = String(req.headers['x-csrf-token'] || '');
+    if (!csrfHeader || csrfHeader !== T3_CSRF_TOKEN) return sendHo({ error: 'invalid csrf token' }, 403);
+    const rawLen = (req.qaBytes || []).reduce((acc, buf) => acc + buf.length, 0);
+    if (rawLen > 2048) return sendHo({ error: 'body too large' }, 400);
+    const rawTarget = b && typeof b.targetPath === 'string' ? b.targetPath : '';
+    if (!rawTarget || Buffer.byteLength(rawTarget, 'utf8') > 1024) return sendHo({ error: 'invalid targetPath' }, 400);
+    if (rawTarget.includes('#') || rawTarget.includes('://') || rawTarget.includes('//') || rawTarget.includes('\\') || rawTarget.includes('..') || /[\u0000-\u001f\u007f\s]/.test(rawTarget)) {
+      return sendHo({ error: 'invalid targetPath' }, 400);
+    }
+    const targetPath = rawTarget === '/t3' ? '/t3/' : rawTarget;
+    if (!targetPath.startsWith('/t3/')) return sendHo({ error: 'invalid targetPath' }, 400);
+    const qIdx = targetPath.indexOf('?');
+    const pathOnly = qIdx >= 0 ? targetPath.slice(0, qIdx) : targetPath;
+    if (pathOnly === '/t3/_handover' || pathOnly.startsWith('/t3/_handover/')) return sendHo({ error: 'invalid targetPath' }, 400);
+    if (t3HasForbidden(targetPath)) return sendHo({ error: 'diary forbidden' }, 403);
+    const ticket = crypto.randomBytes(32).toString('base64url');
+    const expiresInSec = 20;
+    const expiresAtMs = Date.now() + expiresInSec * 1000;
+    t3HandoverTickets.set(ticket, { targetPath, expiresAtMs, used: false });
+    return sendHo({
+      handoverUrl: `${T3_FRAME_ORIGIN}/t3/_handover#${ticket}`,
+      frameOrigin: T3_FRAME_ORIGIN,
+      expiresInSec,
+      expiresAtMs,
+    }, 200);
+  }
+  if (p === '/api/qa-t3-redeem' && req.method === 'POST') {
+    if (!T3_FRAME_ORIGIN) return json({ error: 'handover disabled' }, 404);
+    const ticket = b && typeof b.ticket === 'string' ? b.ticket : '';
+    const entry = t3HandoverTickets.get(ticket);
+    if (!entry || entry.used || Date.now() > entry.expiresAtMs) return json({ error: 'invalid ticket' }, 403);
+    entry.used = true;
+    return json({ ok: true, targetPath: entry.targetPath });
   }
   if (p === '/api/profile/sharing') {
     const available = process.env.QA_SHARING !== 'unavailable';

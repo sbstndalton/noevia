@@ -5,6 +5,7 @@
 'use strict';
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { takePort } = require('./ports.cjs');
@@ -178,7 +179,7 @@ async function unlockWithPasskey(ctx, page, base) {
 
 // WebKit has no CDP virtual authenticator, so we sign the WebAuthn challenge using Node crypto
 // against the stub door and inject the resulting HttpOnly cookie.
-async function unlockWithCookie(ctx, page, base) {
+async function unlockWithCookie(ctx, page, base, cookieDomain = 'localhost') {
   const sha = (v) => crypto.createHash('sha256').update(v).digest();
   const { key } = await doorApi(base);
   const ask = (data) => ctx.request.post(`${base}/api/novie-tab/unlock`, { data });
@@ -190,7 +191,7 @@ async function unlockWithCookie(ctx, page, base) {
   const setCookie = res.headersArray().find((h) => /^set-cookie$/i.test(h.name))?.value || '';
   const match = /noevia_novie_pass=([^;]+)/.exec(setCookie);
   if (!match) throw new Error(`WebKit cookie unlock missing cookie (status=${res.status()})`);
-  await ctx.addCookies([{ name: 'noevia_novie_pass', value: match[1], domain: 'localhost', path: '/api/novie-tab', httpOnly: true }]);
+  await ctx.addCookies([{ name: 'noevia_novie_pass', value: match[1], domain: cookieDomain, path: '/api/novie-tab', httpOnly: true }]);
   await page.goto(`${base}/next#/agents`, { waitUntil: 'domcontentloaded' });
   const lock = page.locator('[data-novie-unlock]');
   const open = page.locator('[data-novie-tab="open"]');
@@ -545,6 +546,284 @@ async function runOffDefault(browser, engineName) {
   }
 }
 
+async function startOriginB(parentOrigin, parentRedeemBase) {
+  const port = takePort();
+  const origin = `http://localhost:${port}`;
+  const state = { redeemCount: 0, redeemedTargets: [], sessions: new Set() };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, origin);
+    const p = url.pathname;
+    if (p === '/t3/_handover' && req.method === 'GET') {
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': `default-src 'self' 'unsafe-inline'; frame-ancestors ${parentOrigin}`,
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      });
+      return res.end(`<!doctype html><html><head><meta charset="utf-8"><title>Handover</title></head><body><script>
+(function () {
+  var ticket = location.hash ? location.hash.slice(1) : '';
+  try { history.replaceState(null, '', '/t3/_handover'); } catch (e) {}
+  fetch('/t3/_handover', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ticket: ticket }),
+  }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+    .then(function (out) {
+      if (out.ok && out.j && out.j.redirectTo) location.replace(out.j.redirectTo);
+      else document.body.textContent = 'handover_failed';
+    }).catch(function () { document.body.textContent = 'handover_error'; });
+})();
+</script></body></html>`);
+    }
+    if (p === '/t3/_handover' && req.method === 'POST') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', async () => {
+        try {
+          const parsed = raw ? JSON.parse(raw) : {};
+          const r = await fetch(`${parentRedeemBase}/api/qa-t3-redeem`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ticket: parsed.ticket || '' }),
+          });
+          const j = await r.json();
+          if (!r.ok || !j.ok || !j.targetPath) {
+            res.writeHead(403, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            return res.end(JSON.stringify({ error: 'invalid_ticket' }));
+          }
+          const sid = crypto.randomBytes(16).toString('base64url');
+          state.sessions.add(sid);
+          state.redeemCount += 1;
+          state.redeemedTargets.push(j.targetPath);
+          res.writeHead(200, {
+            'content-type': 'application/json',
+            'cache-control': 'no-store',
+            'set-cookie': `t3_opt_c=${sid}; Path=/t3; HttpOnly; SameSite=Lax`,
+          });
+          return res.end(JSON.stringify({ redirectTo: j.targetPath }));
+        } catch {
+          res.writeHead(500, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+          return res.end(JSON.stringify({ error: 'redeem_error' }));
+        }
+      });
+      return;
+    }
+    if (p === '/t3' || p.startsWith('/t3/')) {
+      const cookies = String(req.headers.cookie || '');
+      const m = /(?:^|;\s*)t3_opt_c=([^;]+)/.exec(cookies);
+      if (!m || !state.sessions.has(m[1])) {
+        res.writeHead(401, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+        return res.end(JSON.stringify({ error: 'unauthorized' }));
+      }
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'content-security-policy': `default-src 'self' 'unsafe-inline'; frame-ancestors ${parentOrigin}`,
+        'cache-control': 'no-store',
+      });
+      return res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Synthetic T3 Option C</title></head><body data-synthetic-t3="1" data-synthetic-t3-opt-c="1" style="margin:0;padding:24px;font:16px system-ui"><h1>Synthetic T3 Option C</h1><p id="t3-url"></p><p id="t3-sop" data-sop-blocked="unknown"></p><button type="button" id="t3-back" data-t3-stub-back="">Back to task</button><script>
+var p = new URLSearchParams(location.search);
+document.getElementById('t3-url').textContent = location.pathname + location.search;
+var sopEl = document.getElementById('t3-sop');
+try {
+  var x = window.parent.document;
+  sopEl.dataset.sopBlocked = x ? 'false' : 'false';
+  sopEl.textContent = 'SOP_NOT_BLOCKED';
+} catch (err) {
+  sopEl.dataset.sopBlocked = 'true';
+  sopEl.textContent = 'SOP_BLOCKED:' + (err && err.name || 'Error');
+}
+document.getElementById('t3-back').addEventListener('click', function () {
+  window.parent.postMessage({ type: 'noevia:back-to-task', taskId: p.get('fromTask') || 'task-opt-c-1' }, ${JSON.stringify(parentOrigin)});
+});
+</script></body></html>`);
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{"error":"not found"}');
+  });
+  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+  return { origin, server, state };
+}
+
+async function runOptionCTwoOrigin(browser, engineName) {
+  const check = makeCheck(engineName);
+  const portA = takePort();
+  const baseA = `http://localhost:${portA}`;
+  const originB = await startOriginB(baseA, `http://127.0.0.1:${portA}`);
+  const child = spawn(process.execPath, [path.join(__dirname, 'v2-stub-server.cjs'), String(portA)], {
+    env: {
+      ...process.env,
+      QA_DIST: DIST,
+      AGENTS_BACKEND: '1',
+      QA_AGENT_STATES: '1',
+      QA_NOVIE_TAB: '1',
+      QA_NOVIE_SCREEN: 'live',
+      QA_WORKSPACES: 'novies-place',
+      QA_NEXT: '1',
+      QA_TRY_NEW: '1',
+      QA_CODE: '1',
+      QA_FRAMING: '1',
+      QA_ENGINE_VIEW: '1',
+      QA_APPEARANCE: '1',
+      QA_CATALOG: '1',
+      QA_CONTEXT: '1',
+      QA_CONNECT: '1',
+      QA_DEVICES: '1',
+      QA_CONTINUE: '1',
+      QA_ALL_FEATURES: '1',
+      QA_AI_PANE: '1',
+      QA_T3_FRAME_ORIGIN: originB.origin,
+    },
+    stdio: 'ignore',
+  });
+  for (let i = 0; i < 120; i += 1) {
+    try { if ((await fetch(`${baseA}/api/ready`)).status < 500) break; } catch { /* wait */ }
+    await wait(100);
+  }
+  let ctx;
+  const pageErrors = [];
+  let statusCalls = 0;
+  const handoverCalls = [];
+  try {
+    ctx = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+      locale: 'en-GB',
+    });
+    await ctx.request.post(`${baseA}/api/auth/login/password`, { data: { username: 'qa-v2', password: 'qa-v2-password' } });
+    await installV67Routes(ctx);
+    const page = await ctx.newPage();
+    page.setDefaultTimeout(15000);
+    page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 160)));
+    page.on('request', (req) => {
+      if (/\/api\/t3\/status(\?|$)/.test(req.url())) statusCalls += 1;
+      if (/\/api\/t3\/handover(\?|$)/.test(req.url()) && req.method() === 'POST') {
+        handoverCalls.push({
+          csrf: req.headers()['x-csrf-token'] || '',
+          body: req.postData() || '',
+        });
+      }
+    });
+
+    // 1. Diary (#/diary): 0 status & 0 handover calls.
+    statusCalls = 0;
+    handoverCalls.length = 0;
+    await page.goto(`${baseA}/next#/diary`, { waitUntil: 'domcontentloaded' });
+    await wait(600);
+    check(statusCalls === 0, 'option-c diary: 0 /api/t3/status calls', statusCalls);
+    check(handoverCalls.length === 0, 'option-c diary: 0 /api/t3/handover calls', handoverCalls.length);
+
+    // 2. Locked Novie (#/agents/our-tasks): 0 status & 0 handover calls.
+    statusCalls = 0;
+    handoverCalls.length = 0;
+    await page.evaluate(() => { location.hash = '#/agents/our-tasks'; });
+    await page.locator('[data-novie-unlock]').first().waitFor({ timeout: 15000 });
+    await wait(500);
+    check(statusCalls === 0, 'option-c locked Novie: 0 /api/t3/status calls', statusCalls);
+    check(handoverCalls.length === 0, 'option-c locked Novie: 0 /api/t3/handover calls', handoverCalls.length);
+
+    // 3. Chat (#/chat) -> cross-origin handover + real SOP block + Open full screen fresh mint.
+    await page.evaluate(() => { location.hash = '#/chat'; });
+    await page.frameLocator('[data-t3-chat-frame]').locator('[data-synthetic-t3-opt-c="1"]').waitFor({ timeout: 15000 });
+    const chatSop = await page.frameLocator('[data-t3-chat-frame]').locator('#t3-sop').getAttribute('data-sop-blocked');
+    const chatUrl = await page.frameLocator('[data-t3-chat-frame]').locator('#t3-url').textContent();
+    check(chatSop === 'true', 'option-c chat: browser SOP blocks Origin B from reading window.parent.document', chatSop);
+    check(chatUrl === '/t3/?embed=noevia&room=chat', 'option-c chat: Origin B redirected to exact targetPath', chatUrl);
+    check(handoverCalls.length === 1 && handoverCalls[0].csrf.length === 43, 'option-c chat: POST /api/t3/handover included X-CSRF-Token', handoverCalls.length);
+    const chatFullTag = await page.locator('[data-t3-chat-open-full]').evaluate((el) => el.tagName);
+    check(chatFullTag === 'BUTTON', 'option-c chat: Open full screen is a <button> (no ticket in href)', chatFullTag);
+
+    // 4. Unlock Novie -> Tasks (#/agents/our-tasks)
+    await page.evaluate(() => { location.hash = '#/agents'; });
+    await wait(200);
+    if (engineName === 'webkit') {
+      await unlockWithCookie(ctx, page, baseA);
+    } else {
+      await unlockWithPasskey(ctx, page, baseA);
+    }
+    await page.evaluate(() => { location.hash = '#/agents/our-tasks'; });
+    await page.frameLocator('[data-t3-tasks-frame]').locator('[data-synthetic-t3-opt-c="1"]').waitFor({ timeout: 15000 });
+    const tasksSop = await page.frameLocator('[data-t3-tasks-frame]').locator('#t3-sop').getAttribute('data-sop-blocked');
+    const tasksUrl = await page.frameLocator('[data-t3-tasks-frame]').locator('#t3-url').textContent();
+    check(tasksSop === 'true', 'option-c tasks: browser SOP blocks cross-origin parent access', tasksSop);
+    check(tasksUrl === '/t3/tasks?embed=noevia', 'option-c tasks: Origin B redirected to exact targetPath', tasksUrl);
+
+    // 5. Settings (#/settings/providers)
+    await page.evaluate(() => { location.hash = '#/settings/providers'; });
+    await page.frameLocator('[data-t3-settings-frame]').locator('[data-synthetic-t3-opt-c="1"]').waitFor({ timeout: 15000 });
+    const setSop = await page.frameLocator('[data-t3-settings-frame]').locator('#t3-sop').getAttribute('data-sop-blocked');
+    const setUrl = await page.frameLocator('[data-t3-settings-frame]').locator('#t3-url').textContent();
+    check(setSop === 'true', 'option-c settings: browser SOP blocks cross-origin parent access', setSop);
+    check(setUrl === '/t3/settings?embed=noevia&section=providers', 'option-c settings: Origin B redirected to exact targetPath', setUrl);
+
+    // 5b. Privacy & Appearance Settings -> 0 status & 0 handover calls.
+    await wait(250);
+    statusCalls = 0;
+    const handoverBeforePriv = handoverCalls.length;
+    await page.evaluate(() => { location.hash = '#/settings/privacy'; });
+    await wait(450);
+    await page.evaluate(() => { location.hash = '#/settings/appearance'; });
+    await wait(450);
+    check(statusCalls === 0, 'option-c settings/privacy+appearance: 0 /api/t3/status calls', statusCalls);
+    check(handoverCalls.length === handoverBeforePriv, 'option-c settings/privacy+appearance: 0 /api/t3/handover calls', handoverCalls.length - handoverBeforePriv);
+
+    // 6. Code (#/agents/more/code?fromTask=task-e2e-7) -> SOP + spoofed postMessage rejected + real Origin B postMessage accepted + Open full screen fresh mint!
+    await page.evaluate(() => { location.hash = '#/agents/more/code?fromTask=task-e2e-7'; });
+    await page.frameLocator('[data-t3-code-frame]').locator('[data-synthetic-t3-opt-c="1"]').waitFor({ timeout: 15000 });
+    const codeSop = await page.frameLocator('[data-t3-code-frame]').locator('#t3-sop').getAttribute('data-sop-blocked');
+    const codeUrl = await page.frameLocator('[data-t3-code-frame]').locator('#t3-url').textContent();
+    check(codeSop === 'true', 'option-c code: browser SOP blocks cross-origin parent access', codeSop);
+    check(codeUrl === '/t3/?embed=noevia&fromTask=task-e2e-7', 'option-c code: Origin B redirected to exact targetPath', codeUrl);
+
+    // Spoofed Origin A postMessage & wrong-source postMessage MUST be rejected!
+    await page.evaluate(({ evilOrigin }) => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: window.location.origin,
+        source: document.querySelector('[data-t3-code-frame]')?.contentWindow || null,
+        data: { type: 'noevia:back-to-task', taskId: 'spoof-origin-a' },
+      }));
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: evilOrigin,
+        source: window,
+        data: { type: 'noevia:back-to-task', taskId: 'spoof-wrong-source' },
+      }));
+    }, { evilOrigin: originB.origin });
+    await wait(150);
+    const hashAfterSpoof = await page.evaluate(() => location.hash);
+    check(hashAfterSpoof === '#/agents/more/code?fromTask=task-e2e-7', 'option-c code: spoofed Origin A / wrong-source postMessage rejected', hashAfterSpoof);
+
+    // Real cross-origin postMessage from Origin B iframe MUST navigate to #/agents/our-tasks/task-e2e-7!
+    await page.frameLocator('[data-t3-code-frame]').locator('#t3-back').click();
+    let landedBack = false;
+    for (let i = 0; i < 100; i += 1) {
+      if ((await page.evaluate(() => location.hash)) === '#/agents/our-tasks/task-e2e-7') {
+        landedBack = true;
+        break;
+      }
+      await wait(100);
+    }
+    check(landedBack, 'option-c code: real Origin B noevia:back-to-task navigated to #/agents/our-tasks/task-e2e-7');
+
+    // Open full screen fresh handover mint on Code (non-embedded targetPath)!
+    await page.evaluate(() => { location.hash = '#/agents/more/code?fromTask=task-e2e-9'; });
+    await page.frameLocator('[data-t3-code-frame]').locator('[data-synthetic-t3-opt-c="1"]').waitFor({ timeout: 15000 });
+    const countBeforeFull = handoverCalls.length;
+    await Promise.all([
+      page.waitForURL(`${originB.origin}/t3/?fromTask=task-e2e-9`, { timeout: 15000 }),
+      page.locator('[data-t3-open-full]').click(),
+    ]);
+    check(handoverCalls.length === countBeforeFull + 1, 'option-c code: Open full screen minted a fresh POST /api/t3/handover', handoverCalls.length - countBeforeFull);
+    check(originB.state.redeemCount >= 5, 'option-c: Origin B redeemed every single-use handover ticket', originB.state.redeemCount);
+    check(pageErrors.length === 0, 'option-c: 0 pageerror across 2-origin SOP journey', pageErrors);
+  } finally {
+    child.kill();
+    originB.server.close();
+    await ctx?.close().catch(() => {});
+  }
+}
+
 async function runEngine(engineName) {
   if (engineName === 'webkit') {
     const execPath = pw.webkit.executablePath();
@@ -578,6 +857,7 @@ async function runEngine(engineName) {
       await runSingleSession(browser, engineName, profile);
     }
     await runOffDefault(browser, engineName);
+    await runOptionCTwoOrigin(browser, engineName);
   } finally {
     await browser.close();
   }

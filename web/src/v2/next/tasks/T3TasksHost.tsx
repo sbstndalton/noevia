@@ -1,21 +1,73 @@
-// Same-origin host for unified Tasks inside /next when the H46 bridge advertises the 'tasks' mode.
+// Host for unified Tasks inside /next when the H46/H51a bridge advertises the 'tasks' mode.
 // Strictly fail-closed and OFF by default: renders fallback untouched when inactive or bridge is off.
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useT } from '../../i18n';
 import '../../i18n/nextTasks';
-import { t3TasksFrameUrl, useT3BridgeStatus } from '../menu/code/t3-bridge';
+import {
+  backToTaskHash,
+  isCrossOriginT3,
+  parseBackToTaskMessage,
+  safeT3HandoverPath,
+  safeT3Origin,
+  t3TasksFrameUrl,
+  useT3BridgeStatus,
+  useT3FrameSrc,
+} from '../menu/code/t3-bridge';
 import './t3-tasks-host.css';
 
 export interface T3TasksHostProps {
   active: boolean;
   taskId?: string;
   fallback: ReactNode;
+  onBackToTask?: (taskId: string) => void;
 }
 
-export function T3TasksHost({ active, taskId, fallback }: T3TasksHostProps) {
+export function T3TasksHost({ active, taskId, fallback, onBackToTask }: T3TasksHostProps) {
   const t = useT();
   const [bridge, retry] = useT3BridgeStatus('tasks', active);
   const [useFallback, setUseFallback] = useState(false);
+  const [handoverRetry, setHandoverRetry] = useState(0);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+
+  const frameUrl = bridge.status === 'ready' ? t3TasksFrameUrl(bridge.basePath, taskId ? { taskId } : undefined) : null;
+  const frameOrigin = bridge.status === 'ready' ? bridge.origin : undefined;
+  const handoverPath = bridge.status === 'ready' ? bridge.handoverPath : undefined;
+  const crossOrigin = isCrossOriginT3(frameOrigin);
+  const canRetryHandover = Boolean(
+    bridge.status === 'ready'
+    && frameUrl
+    && crossOrigin
+    && safeT3Origin(frameOrigin)
+    && safeT3HandoverPath(handoverPath),
+  );
+
+  const frameState = useT3FrameSrc({
+    basePath: bridge.status === 'ready' ? bridge.basePath : '',
+    frameOrigin,
+    handoverPath,
+    targetPath: frameUrl,
+    enabled: active && !useFallback && bridge.status === 'ready' && Boolean(frameUrl),
+    retryNonce: handoverRetry,
+  });
+
+  const expectedOrigin = frameState.status === 'ready' ? frameState.expectedOrigin : null;
+
+  useEffect(() => {
+    if (!expectedOrigin) return undefined;
+    const onMessage = (ev: MessageEvent) => {
+      const frameWin = frameRef.current?.contentWindow;
+      if (!frameWin || ev.source !== frameWin) return;
+      const backTaskId = parseBackToTaskMessage(ev, expectedOrigin);
+      if (!backTaskId) return;
+      if (onBackToTask) {
+        onBackToTask(backTaskId);
+      } else {
+        window.location.hash = backToTaskHash(backTaskId);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [expectedOrigin, onBackToTask]);
 
   if (!active || bridge.status === 'off') {
     return <>{fallback}</>;
@@ -43,7 +95,7 @@ export function T3TasksHost({ active, taskId, fallback }: T3TasksHostProps) {
     );
   }
 
-  if (bridge.status === 'loading') {
+  if (bridge.status === 'loading' || (bridge.status === 'ready' && frameUrl && frameState.status === 'loading')) {
     return (
       <div className="nx-t3-tasks-state-wrap">
         <div className="nx-t3-tasks-card" role="status" data-t3-tasks-state="loading">
@@ -63,10 +115,18 @@ export function T3TasksHost({ active, taskId, fallback }: T3TasksHostProps) {
     );
   }
 
-  const frameUrl = bridge.status === 'ready' ? t3TasksFrameUrl(bridge.basePath, taskId ? { taskId } : undefined) : null;
-  if (bridge.status !== 'ready' || !frameUrl) {
-    const authError = bridge.status === 'error' && (bridge.code === 401 || bridge.code === 403);
-    const isError = bridge.status === 'error' || (bridge.status === 'ready' && !frameUrl);
+  if (bridge.status === 'ready' && frameState.status === 'off' && frameUrl) {
+    return <>{fallback}</>;
+  }
+
+  if (bridge.status !== 'ready' || !frameUrl || frameState.status !== 'ready') {
+    const errCode = bridge.status === 'error'
+      ? bridge.code
+      : frameState.status === 'error'
+        ? frameState.code
+        : undefined;
+    const authError = errCode === 401 || errCode === 403;
+    const isError = bridge.status === 'error' || (bridge.status === 'ready' && (!frameUrl || frameState.status === 'error'));
     const messageKey = bridge.status === 'not-ready'
       ? 'nextTasks.unified.starting'
       : authError
@@ -90,7 +150,13 @@ export function T3TasksHost({ active, taskId, fallback }: T3TasksHostProps) {
               type="button"
               className="nx-t3-tasks-btn"
               data-t3-tasks-retry=""
-              onClick={retry}
+              onClick={() => {
+                if (canRetryHandover) {
+                  setHandoverRetry((n) => n + 1);
+                } else {
+                  retry();
+                }
+              }}
             >
               {t('nextTasks.unified.retry')}
             </button>
@@ -123,9 +189,10 @@ export function T3TasksHost({ active, taskId, fallback }: T3TasksHostProps) {
         </button>
       </div>
       <iframe
+        ref={frameRef}
         className="nx-t3-tasks-frame"
         data-t3-tasks-frame=""
-        src={frameUrl}
+        src={frameState.src}
         title={t('nextTasks.unified.frameTitle')}
         allow="clipboard-read; clipboard-write"
       />
