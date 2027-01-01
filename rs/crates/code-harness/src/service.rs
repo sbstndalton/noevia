@@ -1560,6 +1560,7 @@ impl Service {
                 standing,
                 once: yes.then(|| crate::session::exactly(&card)),
                 so_far: Some(note.get("soFar").clone()),
+                made: crate::executor::Made::of(note),
             }),
             time_zone: note.get("timeZone").as_str().map(str::to_string),
             received_ms: Some((self.options.now)() as i64),

@@ -303,6 +303,34 @@ pub struct Resume {
     pub once: Option<JValue>,
     /// What the task did before ([`crate::session::Asleep::so_far`]).
     pub so_far: Option<JValue>,
+    /// What is on record of the turns before ([`Made`]); `None` where the record doesn't say it.
+    pub made: Option<Made>,
+}
+
+/// Proof about all of a task's turns so far, written when it is put to sleep: the agent was really asked in
+/// each, and each gave back its workspace and its network cleanly (else the task does not sleep at all).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    /// The branch the work was on when the task was put to sleep, its commit then, and the one the task began
+    /// with.
+    pub branch: String,
+    pub base: String,
+    pub head: String,
+}
+
+impl Made {
+    /// From the note of a sleeping question. A record from before this was written has none.
+    pub(crate) fn of(note: &JValue) -> Option<Made> {
+        let said = |k: &str| {
+            let said = note.get("made").get(k).as_str()?;
+            (!said.is_empty()).then(|| said.to_string())
+        };
+        Some(Made {
+            branch: said("branch")?,
+            base: said("baseSha")?,
+            head: said("headSha")?,
+        })
+    }
 }
 
 /// The `parked.kind` of a question whose program was stopped.
@@ -367,6 +395,11 @@ struct Handle {
     turn_failed: Mutex<Option<JValue>>,
     /// The agent never answered at all: its error says "stopped", which is not what happened.
     unreachable: Mutex<bool>,
+    /// The agent was given its prompt in this run.
+    asked: Mutex<bool>,
+    /// This run ended because its engine or its agent could not be had, before the agent was asked: what the
+    /// task had done by then.
+    never_asked: Mutex<Option<JValue>>,
     asleep: Mutex<Option<Asleep>>,
 }
 
@@ -381,17 +414,54 @@ impl Handle {
             .unwrap_or_else(|| self.workspace.get("branch").clone())
     }
 
-    /// Whether the workspace came back cleanly with a commit on the task's branch that was not there before.
-    fn has_new_commit(&self) -> bool {
-        let released = self.released.lock().ok().and_then(|r| r.clone());
-        released.is_some_and(|r| {
-            let sha = |k: &str| r.get(k).as_str().filter(|v| !v.is_empty());
-            r.get("status").as_str() == Some("released")
-                && sha("baseSha").is_some()
-                && sha("headSha").is_some()
-                && sha("headSha") != sha("baseSha")
+    /// What a cleanly given back workspace says: its branch, and the commits base and head.
+    fn commits(&self) -> Option<Made> {
+        let released = self.released.lock().ok()?.clone()?;
+        let said = |k: &str| released.get(k).as_str().filter(|v| !v.is_empty());
+        (released.get("status").as_str() == Some("released")).then_some(())?;
+        Some(Made {
+            branch: said("branch")?.to_string(),
+            base: said("baseSha")?.to_string(),
+            head: said("headSha")?.to_string(),
         })
     }
+
+    /// Whether the workspace came back cleanly with a commit on the task's branch that was not there before.
+    fn has_new_commit(&self) -> bool {
+        self.commits().is_some_and(|c| c.head != c.base)
+    }
+
+    /// What an earlier turn is reviewed with when this run could not ask the agent at all. Everything is
+    /// proven, nothing concluded: the turns before are on record as made and clean, this run ended at one
+    /// of two known places, and the work is on that very branch, at that very commit.
+    fn earlier_work(&self, req: &StartRequest) -> Option<JValue> {
+        let earlier = self.never_asked.lock().ok()?.take()?;
+        let made = req.resume.as_ref()?.made.as_ref()?;
+        (self.commits().as_ref() == Some(made)).then_some(earlier)
+    }
+}
+
+/// Notes in `handle` that this run ends without its agent having been asked, with what the task did before.
+fn never_asked(handle: &Handle, req: &StartRequest) {
+    let so_far = req.resume.as_ref().and_then(|r| r.so_far.as_ref());
+    let (Some(JValue::Obj(items)), Ok(mut slot)) = (so_far, handle.never_asked.lock()) else {
+        return;
+    };
+    let exits = items.iter().find(|(k, _)| k == "exits");
+    let exits = exits.map_or(JValue::Arr(Vec::new()), |(_, v)| v.clone());
+    let meta = meta::summarize(&JValue::obj([
+        ("agent", JValue::Obj(Vec::new())),
+        ("usage", JValue::Null),
+        ("context", JValue::Null),
+        ("exits", exits),
+        ("messageChunks", JValue::Num(0.0)),
+    ]));
+    let mut made = vec![
+        ("branch".to_string(), handle.workspace.get("branch").clone()),
+        ("meta".to_string(), meta),
+    ];
+    made.extend(items.iter().filter(|(k, _)| k != "exits").cloned());
+    *slot = Some(JValue::Obj(made));
 }
 
 /// The `cause` of a run whose agent never answered at all.
@@ -605,6 +675,8 @@ impl Executor {
             last_engine_key: Mutex::new(None),
             turn_failed: Mutex::new(None),
             unreachable: Mutex::new(false),
+            asked: Mutex::new(false),
+            never_asked: Mutex::new(None),
             asleep: Mutex::new(None),
         };
         let wants_network = req
@@ -1157,6 +1229,17 @@ impl Executor {
         if saved != Some(true) || !confirmed {
             return Err(Fail::new(None, NOT_PUT_ASIDE));
         }
+        // Only a turn that was made, after turns that all were, is on record as such.
+        let asked = handle.asked.lock().is_ok_and(|a| *a);
+        let before = req.resume.as_ref().is_none_or(|r| r.made.is_some());
+        let made = handle.commits().filter(|_| asked && before);
+        let made = made.map_or(JValue::Null, |m| {
+            JValue::obj([
+                ("branch", s(&m.branch)),
+                ("baseSha", s(&m.base)),
+                ("headSha", s(&m.head)),
+            ])
+        });
         let mut row = match asleep.request {
             JValue::Obj(items) => items,
             _ => Vec::new(),
@@ -1171,6 +1254,7 @@ impl Executor {
                 ("standing", list(&asleep.standing)),
                 ("canStand", JValue::Bool(asleep.can_stand)),
                 ("soFar", asleep.so_far),
+                ("made", made),
                 ("prompt", s(&req.prompt)),
                 ("domains", list(&req.domains)),
                 ("harness", s(&req.harness)),
@@ -1189,6 +1273,9 @@ impl Executor {
     /// the answer goes into the failure's result. The failure itself stays what it was, whatever the
     /// review does. No review: nothing committed, a stopped task, one the rules ended, a workspace that
     /// did not come back cleanly, or a network whose end could not be confirmed.
+    ///
+    /// A task that goes on after a question and cannot ask its agent (no engine, no agent) made no turn in
+    /// this run. Then an earlier turn counts, but only a recorded one ([`Handle::earlier_work`]).
     fn review_failed(
         &self,
         task_id: &str,
@@ -1198,6 +1285,7 @@ impl Executor {
         mut e: Fail,
     ) -> Result<Gated, Fail> {
         let made = handle.turn_failed.lock().ok().and_then(|mut m| m.take());
+        let made = made.or_else(|| handle.earlier_work(req));
         let (Some(reviewer), Some(mut made)) = (&req.review, made) else {
             return Err(e);
         };
@@ -1333,7 +1421,8 @@ impl Executor {
                 if cancel.is_cancelled() {
                     return Err(Fail::new(None, "Cancelled"));
                 }
-                let opened = open(task_id, req.model.as_deref(), req.machine.as_ref())?;
+                let opened = open(task_id, req.model.as_deref(), req.machine.as_ref())
+                    .inspect_err(|_| never_asked(handle, req))?;
                 if let Some(close) = opened.close {
                     cancel.on_cancel(Box::new(move || close()));
                 }
@@ -1521,6 +1610,10 @@ impl Executor {
                     finish(&session);
                     if let (None, Ok(mut unreachable)) = (e.status, handle.unreachable.lock()) {
                         *unreachable = true;
+                        // Whoever stopped it meanwhile, a rule among them, is no missing agent.
+                        if !agent_cancel.is_cancelled() && session.blocked().is_none() {
+                            never_asked(handle, req);
+                        }
                     }
                     return Err(Fail {
                         status: e.status,
@@ -1554,6 +1647,9 @@ impl Executor {
                 received_ms,
                 (self.deps.now)() as i64,
             );
+            if let Ok(mut asked) = handle.asked.lock() {
+                *asked = true;
+            }
             let prompted = agent.prompt(&text);
             let _ = session.flush_output();
             let outcome = match prompted {
