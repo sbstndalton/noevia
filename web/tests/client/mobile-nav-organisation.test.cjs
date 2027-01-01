@@ -30,7 +30,7 @@ test('the Settings page has a search field, and on a phone the list of pages is 
   assert.match(settings, /data-settings-search=""/);
   assert.match(settings, /const onList = isMobile && !resolved\.groupId;/);
   // One status region for a no-match search, in the page body (it replaces the page behind it).
-  assert.match(settings, /const noMatch = Boolean\(query\.trim\(\)\) && \(isMobile \? matches\.length === 0 && !todayHit : pageMatches\.length === 0\);/);
+  assert.match(settings, /const noMatch = Boolean\(query\.trim\(\)\) && \(isMobile \? matches\.length === 0 : pageMatches\.length === 0\);/);
   assert.match(settings, /<div role="status" data-testid="settings-no-match"/);
   assert.equal((settings.match(/t\('settings\.noMatch'\)/g) || []).length, 1, 'the no-match text is rendered once');
 });

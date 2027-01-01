@@ -111,7 +111,7 @@ test('t3-bridge: parseT3StatusForMode gates chat strictly on explicit modes.incl
   assert.deepEqual(parseT3StatusForMode(null, 'chat'), { status: 'off' });
 });
 
-test('NextChatGround: mounts real T3 Chat iframe when modes includes chat and toggles back via Chat as today', async () => {
+test('NextChatGround: mounts real T3 Chat iframe when modes includes chat with no Chat as today button', async () => {
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
     if (rel === '/api/t3/status') {
@@ -127,10 +127,7 @@ test('NextChatGround: mounts real T3 Chat iframe when modes includes chat and to
     assert.equal(frame.getAttribute('allow'), 'clipboard-read; clipboard-write');
     assert.equal(d.q('[data-t3-chat-open-full]').getAttribute('href'), '/t3/?room=chat');
     assert.equal(d.q('[data-classic-chat-stub]'), null);
-
-    await d.click(d.q('[data-next-chat-today]'));
-    await d.waitFor(() => d.q('[data-classic-chat-stub]'), { what: 'classic chat fallback' });
-    assert.equal(d.q('[data-t3-chat-frame]'), null);
+    assert.equal(d.qa('[data-next-chat-today]').length, 0, 'no Chat as today button in live T3 host bar');
   });
 });
 
@@ -156,7 +153,7 @@ test('NextChatGround: stays classic when modes lacks chat, enabled is false, or 
   }
 });
 
-test('NextChatGround: not-ready, 401, and 500 show honest status card with Retry recovery and Chat as today', async () => {
+test('NextChatGround: not-ready, 401, and 500 show honest status card with Retry recovery and no Chat as today button', async () => {
   let mode = 'not-ready';
   const handler = (rel) => {
     if (rel === '/api/workspace') return { projects: [], freeChats: [] };
@@ -172,7 +169,7 @@ test('NextChatGround: not-ready, 401, and 500 show honest status card with Retry
     await mountChatGround(d);
     await d.waitFor(() => d.q('[data-next-chat-t3="not-ready"]'), { what: 'not-ready card' });
     assert.equal(d.q('[data-t3-chat-frame]'), null);
-    assert.ok(d.q('[data-next-chat-today]'));
+    assert.equal(d.qa('[data-next-chat-today]').length, 0, 'no Chat as today button on status card');
 
     mode = '401';
     await d.click(d.q('[data-next-chat-t3-retry]'));
@@ -211,7 +208,7 @@ test('NextChatGround: #/diary NEVER calls /api/t3/status and NEVER renders [data
 
 test('T3ChatHost: enforces strict origin AND contentWindow source on postMessage', async () => {
   await withDom(server, { role: 'admin', hash: '#/chat' }, async (d) => {
-    await mountChatHost(d, { basePath: '/t3', threadId: 'thr-9', onUseClassic: () => {} });
+    await mountChatHost(d, { basePath: '/t3', threadId: 'thr-9' });
     const frame = d.q('[data-t3-chat-frame]');
     assert.equal(frame.getAttribute('src'), '/t3/threads/thr-9?embed=noevia&room=chat');
     assert.equal(d.q('[data-t3-chat-open-full]').getAttribute('href'), '/t3/threads/thr-9?room=chat');

@@ -194,7 +194,7 @@ test('T3SettingsHost: OFF, code+chat only, and 404 render fallback with 0 iframe
   }
 });
 
-test('T3SettingsHost: ready mounts iframe, fallback toggles cleanly, and Use unified settings restores iframe', async () => {
+test('T3SettingsHost: ready mounts iframe with zero Settings as today fallback button', async () => {
   const handler = (rel) => {
     if (rel === '/api/t3/status') {
       return { enabled: true, ready: true, basePath: '/t3', authMode: 'noevia-session', modes: ['code', 'chat', 'settings'] };
@@ -211,19 +211,11 @@ test('T3SettingsHost: ready mounts iframe, fallback toggles cleanly, and Use uni
     await d.waitFor(() => d.q('[data-t3-settings-frame]'), { what: 'settings iframe' });
     assert.equal(d.q('[data-t3-settings-frame]').getAttribute('src'), '/t3/settings?embed=noevia&section=providers');
     assert.equal(d.q('[data-native-stub]'), null);
-
-    await d.click(d.q('[data-t3-settings-fallback-btn]'));
-    await d.waitFor(() => d.q('[data-native-stub]'), { what: 'fallback rendered' });
-    assert.equal(d.q('[data-t3-settings-frame]'), null);
-    assert.ok(d.q('[data-t3-settings-use-unified]'));
-
-    await d.click(d.q('[data-t3-settings-use-unified]'));
-    await d.waitFor(() => d.q('[data-t3-settings-frame]'), { what: 'restored iframe' });
-    assert.equal(d.q('[data-t3-settings-frame]').getAttribute('src'), '/t3/settings?embed=noevia&section=providers');
+    assert.equal(d.qa('[data-t3-settings-fallback-btn]').length, 0, 'no Settings as today button in live T3 host bar');
   });
 });
 
-test('T3SettingsHost: stopped (ready:false), 401, and 503 show honest card with Retry + fallback (never blank)', async () => {
+test('T3SettingsHost: stopped (ready:false), 401, and 503 show honest card with Retry and zero Settings as today button', async () => {
   let mode = 'not-ready';
   const handler = (rel) => {
     if (rel === '/api/t3/status') {
@@ -243,7 +235,7 @@ test('T3SettingsHost: stopped (ready:false), 401, and 503 show honest card with 
     });
     await d.waitFor(() => d.q('[data-t3-settings-state="not-ready"]'), { what: 'not-ready card' });
     assert.ok(d.q('[data-t3-settings-retry]'));
-    assert.ok(d.q('[data-t3-settings-fallback-btn]'));
+    assert.equal(d.qa('[data-t3-settings-fallback-btn]').length, 0, 'no Settings as today button on status card');
 
     mode = '401';
     await d.click(d.q('[data-t3-settings-retry]'));

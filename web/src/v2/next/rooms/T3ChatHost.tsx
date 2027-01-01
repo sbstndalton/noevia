@@ -19,10 +19,9 @@ export interface T3ChatStatusCardProps {
   state: 'not-ready' | 'error';
   code?: number;
   onRetry?: () => void;
-  onUseClassic: () => void;
 }
 
-export function T3ChatStatusCard({ state, code, onRetry, onUseClassic }: T3ChatStatusCardProps) {
+export function T3ChatStatusCard({ state, code, onRetry }: T3ChatStatusCardProps) {
   const t = useT();
   const authError = state === 'error' && (code === 401 || code === 403);
   const messageKey = state === 'not-ready'
@@ -43,8 +42,8 @@ export function T3ChatStatusCard({ state, code, onRetry, onUseClassic }: T3ChatS
           <h2 className="nx-t3-chat-card-title">{t('nextChat.t3.title')}</h2>
           <p className="nx-t3-chat-card-note">{t(messageKey)}</p>
         </div>
-        <div className="nx-t3-chat-card-acts">
-          {onRetry && (
+        {onRetry && (
+          <div className="nx-t3-chat-card-acts">
             <button
               type="button"
               className="nx-t3-chat-btn"
@@ -53,16 +52,8 @@ export function T3ChatStatusCard({ state, code, onRetry, onUseClassic }: T3ChatS
             >
               {t('nextChat.t3.retry')}
             </button>
-          )}
-          <button
-            type="button"
-            className="nx-t3-chat-btn"
-            data-next-chat-today=""
-            onClick={onUseClassic}
-          >
-            {t('nextChat.t3.todayTitle')}
-          </button>
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -73,7 +64,6 @@ export interface T3ChatHostProps {
   frameOrigin?: string | null;
   handoverPath?: string | null;
   threadId?: string | null;
-  onUseClassic: () => void;
   onBackToTask?: (taskId: string) => void;
   onOpenFullScreen?: (url: string) => void;
   onRetry?: () => void;
@@ -84,7 +74,6 @@ export function T3ChatHost({
   frameOrigin,
   handoverPath,
   threadId,
-  onUseClassic,
   onBackToTask,
   onOpenFullScreen,
   onRetry,
@@ -196,7 +185,6 @@ export function T3ChatHost({
         state="error"
         code={errCode}
         onRetry={canRetryHandover || onRetry ? handleRetry : undefined}
-        onUseClassic={onUseClassic}
       />
     );
   }
@@ -205,7 +193,6 @@ export function T3ChatHost({
     return (
       <T3ChatStatusCard
         state="not-ready"
-        onUseClassic={onUseClassic}
       />
     );
   }
@@ -229,14 +216,6 @@ export function T3ChatHost({
             {t('nextChat.t3.openFullScreen')}
           </a>
         )}
-        <button
-          type="button"
-          className="nx-t3-chat-act"
-          data-next-chat-today=""
-          onClick={onUseClassic}
-        >
-          {t('nextChat.t3.todayTitle')}
-        </button>
       </div>
       <iframe
         ref={frameRef}

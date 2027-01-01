@@ -137,7 +137,7 @@ test('T3TasksHost: OFF, missing tasks mode, and 404 render fallback with 0 extra
   }
 });
 
-test('T3TasksHost: ready mounts iframe, fallback toggles cleanly, and Use unified tasks restores iframe', async () => {
+test('T3TasksHost: ready mounts iframe with zero Tasks as today fallback button', async () => {
   const handler = (rel) => {
     if (rel === '/api/t3/status') {
       return { enabled: true, ready: true, basePath: '/t3', authMode: 'noevia-session', modes: ['code', 'chat', 'settings', 'tasks'] };
@@ -153,19 +153,11 @@ test('T3TasksHost: ready mounts iframe, fallback toggles cleanly, and Use unifie
     await d.waitFor(() => d.q('[data-t3-tasks-frame]'), { what: 'tasks iframe' });
     assert.equal(d.q('[data-t3-tasks-frame]').getAttribute('src'), '/t3/tasks?embed=noevia&task=task-42');
     assert.equal(d.q('[data-native-stub]'), null);
-
-    await d.click(d.q('[data-t3-tasks-fallback-btn]'));
-    await d.waitFor(() => d.q('[data-native-stub]'), { what: 'fallback rendered' });
-    assert.equal(d.q('[data-t3-tasks-frame]'), null);
-    assert.ok(d.q('[data-t3-tasks-use-unified]'));
-
-    await d.click(d.q('[data-t3-tasks-use-unified]'));
-    await d.waitFor(() => d.q('[data-t3-tasks-frame]'), { what: 'restored iframe' });
-    assert.equal(d.q('[data-t3-tasks-frame]').getAttribute('src'), '/t3/tasks?embed=noevia&task=task-42');
+    assert.equal(d.qa('[data-t3-tasks-fallback-btn]').length, 0, 'no Tasks as today button in live T3 host bar');
   });
 });
 
-test('T3TasksHost: stopped (ready:false), 401, and 503 show honest card with Retry + fallback (never blank)', async () => {
+test('T3TasksHost: stopped (ready:false), 401, and 503 show honest card with Retry and zero Tasks as today button', async () => {
   let mode = 'not-ready';
   const handler = (rel) => {
     if (rel === '/api/t3/status') {
@@ -183,7 +175,7 @@ test('T3TasksHost: stopped (ready:false), 401, and 503 show honest card with Ret
     });
     await d.waitFor(() => d.q('[data-t3-tasks-state="not-ready"]'), { what: 'not-ready card' });
     assert.ok(d.q('[data-t3-tasks-retry]'));
-    assert.ok(d.q('[data-t3-tasks-fallback-btn]'));
+    assert.equal(d.qa('[data-t3-tasks-fallback-btn]').length, 0, 'no Tasks as today button on status card');
 
     mode = '401';
     await d.click(d.q('[data-t3-tasks-retry]'));

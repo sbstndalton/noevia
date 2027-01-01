@@ -64,8 +64,7 @@ import { adminKeywords, searchSettingsPages, SETTINGS_ADMIN_ONLY, SETTINGS_GROUP
 import { useIsMobile } from '../../lib/use-mobile';
 import { CodeList } from '../../shell/CodeList';
 import { RECENT_RUNS, useRecentRuns } from '../../shell/agent-recent';
-import { useHash, useSubroute, type Surface } from '../../shell/routes';
-import { activeRouteForSwitch, isCutoverAtRoot, isTasksEnabledOnToday, recordFrontChoice, todayFrontUrl } from '../../lib/front-switch';
+import { useSubroute, type Surface } from '../../shell/routes';
 import { NovieThingsRailRows } from '../../surfaces/NovieThings';
 import { TASKS_SUB } from '../../shell/nav-list';
 import { selectSettingsPage, settingsSlug } from '../../shell/settings-nav';
@@ -76,7 +75,6 @@ import { NextIcon, type NextIconName } from '../icons';
 import { MORE_SUB, menuPageOf, type MenuPage } from '../menu/pages';
 import {
   diaryDatesOnly,
-  getSettingsBackHash,
   groupChannelsByType,
   isDiaryChannel,
   groupChatsByDay,
@@ -762,14 +760,7 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
   const isMobile = useIsMobile();
   const slug = useSubroute();
   const session = useContext(SessionContext);
-  const userId = session?.user.id ?? '';
   const isAdmin = session?.user.role === 'admin';
-  const currentHash = useHash();
-  const fromRootCutover = isCutoverAtRoot();
-  const todayHref = todayFrontUrl(activeRouteForSwitch(currentHash, getSettingsBackHash()), {
-    cutoverAtRoot: fromRootCutover,
-    tasksEnabledOnToday: isTasksEnabledOnToday(userId),
-  });
   const mailOn = useFeature('mail').on;
   const switches = useServerSwitches(isAdmin);
   const canSee = (p: SettingsPageName) => (p === 'Mods' ? false : p === 'Mail' ? mailOn : isAdmin || !(SETTINGS_ADMIN_ONLY as readonly string[]).includes(p));
@@ -841,23 +832,6 @@ export function SettingsSideBody({ query, onBack, onGo }: { query: string; onBac
           </section>
         );
       })}
-      <h2 className="nx-cat">{t('next.menu.you')}</h2>
-      {matchesQuery(t('next.menu.today'), query, t.locale) && (
-        <a
-          href={todayHref}
-          className="nx-line nx-side-line"
-          data-next-line="today"
-          data-no-icon=""
-          onClick={(e) => {
-            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-              recordFrontChoice(userId, 'today', { fromRootCutover });
-            }
-            onGo?.();
-          }}
-        >
-          <span className="nx-side-label">{t('next.menu.today')}</span>
-        </a>
-      )}
     </div>
   );
 }

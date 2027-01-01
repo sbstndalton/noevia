@@ -51,11 +51,11 @@ test('each address of her menu shows its own page', async () => {
   }
 });
 
-test('Code in the bar leads to the small page, and from there to all of today\'s Code; an address into Code is as ever', async () => {
+test('Code in the bar leads to the small page with no "Code as today" link; an address into Code is as ever', async () => {
   for (const phone of [true, false]) await app({ hash: '#/diary', phone }, async (d) => {
     await d.click(d.q('[data-next-place="code"]')); await d.settle(200);
     assert.equal(d.w.location.hash, '#/agents/more/code');
-    assert.equal(d.q('[data-next-code-today]').getAttribute('href'), '#/code');
+    assert.equal(d.qa('[data-next-code-today]').length, 0);
   });
   await app({ hash: '#/code' }, async (d) => {
     await d.waitFor(() => d.q('[data-code-page], .code-note'), { what: 'today\'s Code' });

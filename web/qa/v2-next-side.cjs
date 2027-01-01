@@ -251,7 +251,7 @@ async function runDesktop(browser) {
 
       if (name === 'settings') {
         check(await page.locator('[data-next-line="settings-back"]').count() === 1, 'desktop settings shows Back on top');
-        check(await page.locator('[data-next-line="today"]').count() === 1, 'desktop settings holds Today\'s Noevia');
+        check(await page.locator('[data-next-line="today"], [data-today-front]').count() === 0, 'desktop settings omits Today\'s Noevia switch-back button');
         await page.waitForTimeout(500);
         const sCheck = await page.evaluate(() => {
           const dlg = document.querySelector('[data-slot="dialog-content"][data-settings-modal]');

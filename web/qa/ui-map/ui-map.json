@@ -1996,10 +1996,6 @@
    "place": "Side bar > Settings",
    "name": "Open one Settings section"
   },
-  "next/side/SidePlaces.tsx#SettingsSideBody#next.menu.today": {
-   "place": "Side bar > Settings",
-   "name": "Today’s Noevia"
-  },
   "next/side/SidePlaces.tsx#SettingsSideBody#rail.matchesWord": {
    "place": "Side bar > Settings",
    "name": "Open a Settings section matched by keyword or switch name"

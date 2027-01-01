@@ -27,7 +27,6 @@ export interface T3SettingsHostProps {
 export function T3SettingsHost({ section, pageTitle, fallback, active, onBackToTask }: T3SettingsHostProps) {
   const t = useT();
   const [bridge, retry] = useT3BridgeStatus('settings', active);
-  const [useFallback, setUseFallback] = useState(false);
   const [handoverRetry, setHandoverRetry] = useState(0);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -48,7 +47,7 @@ export function T3SettingsHost({ section, pageTitle, fallback, active, onBackToT
     frameOrigin,
     handoverPath,
     targetPath: frameUrl,
-    enabled: active && !useFallback && bridge.status === 'ready' && Boolean(frameUrl),
+    enabled: active && bridge.status === 'ready' && Boolean(frameUrl),
     retryNonce: handoverRetry,
   });
 
@@ -75,41 +74,10 @@ export function T3SettingsHost({ section, pageTitle, fallback, active, onBackToT
     return <>{fallback}</>;
   }
 
-  if (useFallback) {
-    return (
-      <div className="nx-t3-settings-fallback" data-t3-settings-fallback="">
-        {bridge.status === 'ready' && (
-          <div className="nx-t3-settings-banner" data-t3-settings-banner="">
-            <span className="nx-t3-settings-banner-note">{t('settings.unified.fallbackBanner')}</span>
-            <button
-              type="button"
-              className="nx-t3-settings-act"
-              data-t3-settings-use-unified=""
-              onClick={() => setUseFallback(false)}
-            >
-              {t('settings.unified.useUnifiedBtn')}
-            </button>
-          </div>
-        )}
-        {fallback}
-      </div>
-    );
-  }
-
   if (bridge.status === 'loading' || (bridge.status === 'ready' && frameUrl && frameState.status === 'loading')) {
     return (
       <div className="nx-t3-settings-card" role="status" data-t3-settings-state="loading">
         <p className="nx-t3-settings-note">{t('settings.unified.loading')}</p>
-        <div className="nx-t3-settings-acts">
-          <button
-            type="button"
-            className="nx-t3-settings-btn"
-            data-t3-settings-fallback-btn=""
-            onClick={() => setUseFallback(true)}
-          >
-            {t('settings.unified.fallbackBtn')}
-          </button>
-        </div>
       </div>
     );
   }
@@ -158,14 +126,6 @@ export function T3SettingsHost({ section, pageTitle, fallback, active, onBackToT
           >
             {t('settings.unified.retry')}
           </button>
-          <button
-            type="button"
-            className="nx-t3-settings-btn"
-            data-t3-settings-fallback-btn=""
-            onClick={() => setUseFallback(true)}
-          >
-            {t('settings.unified.fallbackBtn')}
-          </button>
         </div>
       </div>
     );
@@ -176,14 +136,6 @@ export function T3SettingsHost({ section, pageTitle, fallback, active, onBackToT
       <div className="nx-t3-settings-bar" data-t3-settings-bar="">
         <span className="nx-t3-settings-label">{pageTitle}</span>
         <span className="nx-t3-settings-sp" aria-hidden />
-        <button
-          type="button"
-          className="nx-t3-settings-act"
-          data-t3-settings-fallback-btn=""
-          onClick={() => setUseFallback(true)}
-        >
-          {t('settings.unified.fallbackBtn')}
-        </button>
       </div>
       <iframe
         ref={frameRef}

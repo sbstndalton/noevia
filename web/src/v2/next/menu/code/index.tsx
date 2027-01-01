@@ -5,8 +5,6 @@ import { useHashParts } from '../../../shell/routes';
 import { TASKS_SUB } from '../../../shell/nav-list';
 import { runKey } from '../../tasks/task-model';
 import { useTaskRuns, useRunDetail } from '../../tasks/task-runs';
-import { useOptionalActiveTasks } from '../../../data/active-tasks';
-import { useCodeTasks } from '../../../data/code-tasks';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
 import { useSurfaceOccluded } from '../../../shell/surface-occluded';
 import { useT } from '../../../i18n';
@@ -27,8 +25,6 @@ export function NextCodePage(props: NextCodePageProps = {}) {
   const occluded = useSurfaceOccluded();
   const [t3, retryT3] = useT3BridgeStatus('code', !occluded);
   const [door, retryDoor] = useDoorState();
-  const active = useOptionalActiveTasks();
-  const codeTasks = useCodeTasks();
   const rawSource = useHashParts()[2];
   const source = rawSource ? rawSource.split('?')[0] : undefined;
   const run = useTaskRuns().runs.find((r) => r.id === source);
@@ -63,14 +59,6 @@ export function NextCodePage(props: NextCodePageProps = {}) {
       </SurfaceLayout>
     );
   }
-
-  const tasksFailed = active ? Boolean(active.error) : codeTasks.failed;
-  const tasksUnknown = tasksFailed || (active ? !active.loaded : !codeTasks.loaded);
-  const needsYou = tasksUnknown
-    ? 0
-    : active
-      ? active.needsYou
-      : codeTasks.tasks.filter((x) => x.status === 'waiting_approval').length;
 
   const authError = t3.status === 'error' && (t3.code === 401 || t3.code === 403);
 
@@ -156,18 +144,6 @@ export function NextCodePage(props: NextCodePageProps = {}) {
               </div>
             </div>
           )}
-
-          <a className="nx-row" href="#/code" data-next-code-today="">
-            <span className="nx-mark" data-state={needsYou > 0 ? 'needs' : undefined} aria-hidden />
-            <b className="nx-row-title">{t('nextMenu.code.todayTitle')}</b>
-            <small className="nx-row-meta">
-              {tasksFailed
-                ? t('nextMenu.code.unknown')
-                : needsYou > 0
-                  ? t.plural('nextMenu.code.waiting', needsYou)
-                  : t('nextMenu.code.todayNote')}
-            </small>
-          </a>
         </div>
       </div>
     </SurfaceLayout>

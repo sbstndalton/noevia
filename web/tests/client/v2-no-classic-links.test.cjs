@@ -63,11 +63,15 @@ test('Classic only names the in-app mode, never the retired screen', () => {
   assert.deepEqual(hits, []);
 });
 
-test('the only href="/" in v2 is the Open Noevia button of the device approval page, and the next front end\'s way back to today\'s delegates through todayFrontUrl', () => {
+test('the only href="/" in v2 is the Open Noevia button of the device approval page, and /next has no Today\'s Noevia switch-back link', () => {
   const hits = files.filter((f) => /href=["'{`]+\/["'}`]/.test(f.text)).map((f) => f.rel);
   assert.deepEqual(hits.sort(), ['shell/DeviceApprovalPage.tsx']);
   const sidePlaces = files.find((f) => f.rel === 'next/side/SidePlaces.tsx');
   assert.ok(sidePlaces, 'next/side/SidePlaces.tsx must exist');
-  assert.match(sidePlaces.text, /const todayHref = todayFrontUrl\(/);
-  assert.match(sidePlaces.text, /href=\{todayHref\}[\s\S]*?data-next-line="today"/);
+  assert.doesNotMatch(sidePlaces.text, /todayFrontUrl\(/);
+  assert.doesNotMatch(sidePlaces.text, /data-next-line="today"/);
+  const settingsPage = files.find((f) => f.rel === 'shell/SettingsPage.tsx');
+  assert.ok(settingsPage, 'shell/SettingsPage.tsx must exist');
+  assert.doesNotMatch(settingsPage.text, /data-today-front/);
+  assert.doesNotMatch(settingsPage.text, /front-way-back/);
 });

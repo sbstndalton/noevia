@@ -160,24 +160,12 @@ async function runDesktopBridgeOn(browser, themeMode) {
       };
     });
     check(layout.over <= 0 && layout.w > 300 && layout.h > 250, `${label}: iframe sized cleanly with 0 horizontal overflow`, layout);
-    check(layout.acts.length >= 1 && layout.acts.every((h) => h >= 44), `${label}: controls >= 44px`, layout.acts);
+    check(layout.acts.every((h) => h >= 44), `${label}: controls >= 44px`, layout.acts);
+    check(await page.locator('[data-t3-tasks-fallback-btn]').count() === 0, `${label}: 0 Tasks as today buttons in live T3 host bar`);
     if (themeMode === 'paper') {
       check(layout.hostShadow === 'none' && layout.barShadow === 'none', `${label}: zero glow/box-shadow on Paper-light`, layout);
     }
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${label}-tasks-iframe.png`) });
-
-    // Toggle "Tasks as today" and switch back.
-    await page.locator('[data-t3-tasks-fallback-btn]').click();
-    await page.locator('[data-t3-tasks-fallback]').waitFor({ timeout: 10000 });
-    await page.locator('[data-next-tasks]').waitFor({ timeout: 10000 });
-    await page.waitForTimeout(250);
-    check(await page.locator('[data-t3-tasks-frame]').count() === 0, `${label}: fallback hides iframe`);
-    check(await page.locator('[data-t3-tasks-use-unified]').isVisible(), `${label}: Use unified tasks button visible`);
-    if (SHOTS && themeMode === 'dark') await page.screenshot({ path: path.join(SHOTS, `${label}-fallback-banner.png`) });
-
-    await page.locator('[data-t3-tasks-use-unified]').click();
-    await page.locator('[data-t3-tasks-frame]').waitFor({ timeout: 10000 });
-    check(await page.locator('[data-t3-tasks-frame]').count() === 1, `${label}: Use unified tasks restores iframe`);
   } finally {
     child.kill();
     await ctx?.close().catch(() => {});
@@ -249,7 +237,7 @@ async function runMobileAndOffError(browser) {
     await clickUnlockIfNeeded(page);
     await page.locator('[data-t3-tasks-state="error"]').waitFor({ timeout: 15000 });
     check(await page.locator('[data-t3-tasks-retry]').isVisible(), 'error: Retry button visible');
-    check(await page.locator('[data-t3-tasks-fallback-btn]').isVisible(), 'error: Tasks as today button visible');
+    check(await page.locator('[data-t3-tasks-fallback-btn]').count() === 0, 'error: 0 Tasks as today buttons');
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'desktop-error.png') });
 
     mode = 'ready';

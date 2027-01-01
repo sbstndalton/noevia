@@ -143,7 +143,7 @@ test('SB-1 / SB-2: side.css hygiene — 0 literal hex/rgb, 0 !important, 0 z-ind
   assert.match(css, /scale\(0\.97\)/, 'tactile micro-press scale(0.97) present');
 });
 
-test('SB-1 / v44: clampSideWidth, slim rail toggle, mode chooser, resizer, zero ghost gutters, Settings chevrons, and Today\'s Noevia preserved', () => {
+test('SB-1 / v44: clampSideWidth, slim rail toggle, mode chooser, resizer, zero ghost gutters, Settings chevrons, and Today\'s Noevia removed from /next', () => {
   const barSrc = readSide('NextSideBar.tsx');
   const placesSrc = readSide('SidePlaces.tsx');
 
@@ -158,8 +158,8 @@ test('SB-1 / v44: clampSideWidth, slim rail toggle, mode chooser, resizer, zero 
   // No empty ghost leading slots left anywhere in SidePlaces.tsx.
   assert.equal(/<span className="nx-side-lead" aria-hidden="true"\s*\/>/.test(placesSrc), false, 'no empty ghost nx-side-lead spans');
   assert.match(placesSrc, /data-no-icon=\{hasLead \? undefined : ''\}/, 'Row marks iconless rows with data-no-icon');
-  assert.match(placesSrc, /todayFrontUrl\(/, "Today's Noevia way back preserved intact");
-  assert.match(placesSrc, /data-next-line="today"/, "Today's Noevia selector preserved");
+  assert.doesNotMatch(placesSrc, /todayFrontUrl\(/, "Today's Noevia way back removed from /next SidePlaces");
+  assert.doesNotMatch(placesSrc, /data-next-line="today"/, "Today's Noevia selector removed from /next SidePlaces");
   assert.match(placesSrc, /ChevronRight/, 'Settings rows include subtle trailing chevron');
   assert.match(placesSrc, /GROUP_SUB\[group\.id\]/, 'Settings groups show quiet muted subtitles');
 

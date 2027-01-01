@@ -176,32 +176,31 @@ async function runEra1(browser, cfg) {
     st = await readState(page, userId);
     check(st.pathname === '/next' && st.front === 'next' && st.hash === '#/chat/qa-c1' && !st.signedOut, `${tag}: / honors opted-in next preference and preserves #/chat/qa-c1`, st);
 
-    // 5. Open Settings and verify 1-tap "Today's Noevia" way back (directly on phone Settings screen, sidebar on desktop).
+    // 5. Open Settings and verify NO "Today's Noevia" switch-back button exists in /next.
     if (cfg.phone) {
       await press(page, '[data-next-place="settings"]', true);
-      await page.locator('[data-today-front]').waitFor({ state: 'visible', timeout: 15000 });
+      await page.locator('[data-settings-page]').waitFor({ state: 'visible', timeout: 15000 });
       await page.waitForTimeout(400);
-      const box = await page.locator('[data-today-front]').boundingBox();
-      const wayHref = await page.locator('[data-today-front]').getAttribute('href');
-      check(box && box.height >= 43.5 && wayHref === '/#/chat/qa-c1', `${tag}: phone Settings shows 1-tap Today's Noevia (>=44px) preserving #/chat/qa-c1`, { box, wayHref });
+      const backCount = await page.locator('[data-today-front], [data-next-line="today"], [data-settings-group="front-way-back"]').count();
+      check(backCount === 0, `${tag}: phone /next Settings has 0 Today's Noevia switch-back buttons`, backCount);
       await shot('3-next-settings-wayback');
-      await press(page, '[data-today-front]', true);
     } else {
       await press(page, '[data-next-place="settings"]', false);
-      await page.locator('[data-next-line="today"]').waitFor({ state: 'visible', timeout: 15000 });
+      await page.locator('[data-side-body="settings"]').waitFor({ state: 'visible', timeout: 15000 });
       await page.waitForTimeout(400);
-      const wayHref = await page.locator('[data-next-line="today"]').getAttribute('href');
-      check(wayHref === '/#/chat/qa-c1', `${tag}: desktop Settings sidebar shows Today's Noevia preserving #/chat/qa-c1`, wayHref);
+      const backCount = await page.locator('[data-today-front], [data-next-line="today"], [data-settings-group="front-way-back"]').count();
+      check(backCount === 0, `${tag}: desktop /next Settings has 0 Today's Noevia switch-back buttons`, backCount);
       await shot('3-next-settings-wayback');
-      await press(page, '[data-next-line="today"]', false);
     }
 
-    // 6. Verify return to Today's Noevia at `/#/chat/qa-c1`, zero logout, theme/locale/chats intact!
+    // 6. Verify Today's Noevia at `/#/chat/qa-c1` still loads cleanly when frontChoice='today', zero logout, theme/locale/chats intact!
+    await page.evaluate((uid) => { localStorage.setItem(`noevia.v2.frontChoice.${uid}`, 'today'); }, userId);
+    await page.goto(`${base}/#/chat/qa-c1`);
     await page.locator(cfg.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 20000 });
     await page.waitForTimeout(700);
     st = await readState(page, userId);
     const wsAfter = await page.evaluate(() => fetch('/api/workspace').then((r) => r.json()).then((d) => (d.freeChats || []).length));
-    check(st.pathname === '/' && !st.front && st.hash === '#/chat/qa-c1' && st.choice === 'today' && !st.signedOut && st.theme === cfg.scheme && st.lang === cfg.locale && wsAfter === wsBefore && st.bodyLen > 20, `${tag}: returned to Today's Noevia at /#/chat/qa-c1 with theme/locale/chats/session intact`, { ...st, wsBefore, wsAfter });
+    check(st.pathname === '/' && !st.front && st.hash === '#/chat/qa-c1' && st.choice === 'today' && !st.signedOut && st.theme === cfg.scheme && st.lang === cfg.locale && wsAfter === wsBefore && st.bodyLen > 20, `${tag}: classic /#/chat/qa-c1 loads cleanly with theme/locale/chats/session intact`, { ...st, wsBefore, wsAfter });
     await shot('4-today-returned');
 
     // 7. Reload `/#/chat/qa-c1` -> MUST persist on Today's Noevia (no bounce back to /next!).
@@ -230,18 +229,26 @@ async function runEra2Cutover(browser, cfg) {
     let st = await readState(page, userId);
     check(st.pathname === '/' && st.front === 'next' && st.hash === '#/diary' && !st.signedOut && st.theme === cfg.scheme, `${tag}: cutover / serves new UI directly`, st);
 
-    // 2. Tap 1-tap "Today's Noevia" -> routes cleanly to `/ui-v2.html#/diary`!
+    // 2. Verify NO "Today's Noevia" switch-back button in cutover / Settings, then verify /ui-v2.html#/diary still works when frontChoice='today'.
     if (cfg.phone) {
       await press(page, '[data-next-place="settings"]', true);
-      await press(page, '[data-today-front]', true);
+      await page.locator('[data-settings-page]').waitFor({ state: 'visible', timeout: 15000 });
     } else {
       await press(page, '[data-next-place="settings"]', false);
-      await press(page, '[data-next-line="today"]', false);
+      await page.locator('[data-side-body="settings"]').waitFor({ state: 'visible', timeout: 15000 });
     }
+    await page.waitForTimeout(400);
+    const backCount = await page.locator('[data-today-front], [data-next-line="today"], [data-settings-group="front-way-back"]').count();
+    check(backCount === 0, `${tag}: cutover / Settings has 0 Today's Noevia switch-back buttons`, backCount);
+    await page.evaluate((uid) => {
+      localStorage.setItem(`noevia.v2.frontChoice.${uid}`, 'today');
+      localStorage.setItem(`noevia.v2.frontCutoverRoot.${uid}`, '1');
+    }, userId);
+    await page.goto(`${base}/ui-v2.html#/diary`);
     await page.locator(cfg.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 20000 });
     await page.waitForTimeout(700);
     st = await readState(page, userId);
-    check(st.pathname === '/ui-v2.html' && !st.front && st.hash === '#/diary' && st.choice === 'today' && st.rootCutover === '1' && !st.signedOut, `${tag}: Today's Noevia routes cutover / cleanly to /ui-v2.html#/diary`, st);
+    check(st.pathname === '/ui-v2.html' && !st.front && st.hash === '#/diary' && st.choice === 'today' && st.rootCutover === '1' && !st.signedOut, `${tag}: classic /ui-v2.html#/diary stays intact post-cutover`, st);
 
     // 3. Reload `/ui-v2.html#/diary` -> stays on Today's Noevia.
     await page.reload();
