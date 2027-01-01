@@ -1,13 +1,18 @@
 // NV-1: Honest quiet live status line in Novie's section.
-// Shows real non-private working status ("Novie is working, since HH:MM" + her words if present) or the last non-private finished item when idle.
-// Shows NOTHING (null) during private rounds, sleep hour, Stop, locked, away, lost/unsure, or Diary.
+// Shows real non-private working status (localized "Novie is working, since HH:MM" + her words if present) or the last non-private finished item when idle.
+// Shows NOTHING inside a reserved slot during private rounds, sleep hour, Stop, locked, away, lost/unsure, or Diary so vertical layout shift is 0 px.
 // Zero animations, zero moving dots, zero fake timestamps.
 import { useNovieLog, type NovieLogState } from '../../data/novie-log';
 import type { Doing, NovieState, NovieTab } from '../../data/novie-tab';
 import { isNext } from '../../front';
+import { activeLocale, useT } from '../../i18n';
 import { formatClock } from '../../i18n/format';
+import { translate } from '../../i18n/registry';
+import '../../i18n/nextChat';
 import { isDiaryLocation } from './task-offer';
 import './novie-live-line.css';
+
+type LiveTranslate = (key: 'nextChat.live.workingSince' | 'nextChat.live.working' | 'nextChat.live.lastFinishedAt' | 'nextChat.live.lastFinished', params?: Record<string, string>) => string;
 
 export interface LiveLineInput {
   doing: Doing | null;
@@ -16,6 +21,7 @@ export interface LiveLineInput {
   log?: Pick<NovieLogState, 'running' | 'rows' | 'lost'> | null;
   inDiary?: boolean;
   locale?: string;
+  t?: LiveTranslate;
 }
 
 export interface LiveLineResult {
@@ -49,6 +55,8 @@ const joinParts = (head: string, words: string | null): string =>
 /** Pure resolver for Novie's live status line. Never fabricates a clock and fails closed on every privacy/charter border. */
 export function resolveNovieLiveLine(state: NovieState, input: LiveLineInput): LiveLineResult | null {
   const { doing, away, sure, log = null, inDiary = false, locale } = input;
+  const loc = locale ?? activeLocale();
+  const tr: LiveTranslate = input.t ?? ((key, params) => translate(loc, key, params));
 
   // Hard privacy & charter borders: show NOTHING.
   if (inDiary) return null;
@@ -61,8 +69,8 @@ export function resolveNovieLiveLine(state: NovieState, input: LiveLineInput): L
   if (doing?.kind === 'own' || doing?.kind === 'night') return null;
 
   const formatWorking = (since: number | null, words: string | null): LiveLineResult => {
-    const clock = since !== null ? formatClock(since, locale) : '';
-    const head = clock ? `Novie is working, since ${clock}` : 'Novie is working';
+    const clock = since !== null ? formatClock(since, loc) : '';
+    const head = clock ? tr('nextChat.live.workingSince', { time: clock }) : tr('nextChat.live.working');
     return { mode: 'working', text: joinParts(head, words), since, words };
   };
 
@@ -103,16 +111,19 @@ export function resolveNovieLiveLine(state: NovieState, input: LiveLineInput): L
     const words = cleanWords(lastDone.line);
     if (!words) return null;
     const since = parseIsoMs(lastDone.at);
-    const clock = since !== null ? formatClock(since, locale) : '';
-    const text = clock ? `Last finished ${clock}: ${words}` : `Last finished: ${words}`;
+    const clock = since !== null ? formatClock(since, loc) : '';
+    const text = clock
+      ? tr('nextChat.live.lastFinishedAt', { time: clock, words })
+      : tr('nextChat.live.lastFinished', { words });
     return { mode: 'idle', text, since, words };
   }
 
   return null;
 }
 
-/** Quiet, static status line rendered underneath her thinking picture in Novie's section (/next). */
+/** Quiet, static status line rendered inside a fixed-height reservation slot in Novie's section (/next). */
 export function NovieLiveLine({ state, tab }: { state: NovieState; tab: NovieTab }) {
+  const t = useT();
   const log = useNovieLog(tab.log);
   if (!isNext()) return null;
   const resolved = resolveNovieLiveLine(state, {
@@ -121,11 +132,16 @@ export function NovieLiveLine({ state, tab }: { state: NovieState; tab: NovieTab
     sure: tab.sure(),
     log,
     inDiary: isDiaryLocation(),
+    locale: t.locale,
+    t,
   });
-  if (!resolved) return null;
   return (
-    <p className="nv-live-line" data-novie-live-line={resolved.mode}>
-      {resolved.text}
-    </p>
+    <div className="nv-live-line-slot" data-novie-live-line-slot={resolved ? resolved.mode : 'empty'}>
+      {resolved && (
+        <p className="nv-live-line" data-novie-live-line={resolved.mode}>
+          {resolved.text}
+        </p>
+      )}
+    </div>
   );
 }

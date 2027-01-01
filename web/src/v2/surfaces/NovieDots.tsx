@@ -42,19 +42,32 @@ export function shouldPulseLine(prev: LinePulseSnap | null, next: LinePulseSnap)
 export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieTab; /** Her question, as long as it can be answered. */ asks: string | null }) {
   const nextFace = isNext(), STEP = nextFace ? 0 : ROOM;
   const lights = useTaskLights();
-  const now = pictureOf(state, { doing: tab.doing(), away: tab.awayUntil(), sure: tab.sure(), tasks: lights }), told = useRef<Behind['picture']>(nextFace ? 'planet' : 'rest');
-  if (now) told.current = now.picture;
-  const shown = useShown(now ?? { picture: told.current, works: false });
   const inDiary = isDiaryLocation();
   const doing = tab.doing();
+  const away = tab.awayUntil();
+  const sure = tab.sure();
   const privateRound = doing?.kind === 'own' || doing?.kind === 'night';
-  const awayNow = !!tab.awayUntil() || state.mood === 'away';
+  const awayNow = !!away || state.mood === 'away';
+  const asleepNow = state.mood === 'asleep' || !!state.live?.asleepUntil;
   const stopping = !!state.live?.stopping;
-  const hidden = !nextFace || state.at !== 'open' || inDiary || isPrivateTime(state, tab) || awayNow || stopping;
-  const outlineBlocked = hidden || !!asks || !!state.card || !!state.live?.lost;
+  const privacyBlocked = inDiary || state.at !== 'open' || privateRound || asleepNow || isPrivateTime(state, tab) || awayNow || stopping;
+  // On /next apply private/sleep/Stop/Diary suppression BEFORE pictureOf, told, and useShown so suppressed steps never enter or retain an earlier action picture.
+  const suppressAction = nextFace && privacyBlocked;
+  const hidden = !nextFace || privacyBlocked;
+  const now = suppressAction
+    ? { picture: 'planet' as const, works: false }
+    : pictureOf(state, { doing, away, sure: tab.sure(), tasks: lights });
+  const told = useRef<Behind['picture']>(nextFace ? 'planet' : 'rest');
+  if (suppressAction) told.current = 'planet';
+  else if (now) told.current = now.picture;
+  const shown = useShown(now ?? { picture: told.current, works: false }, suppressAction);
+  const liveWorking = !!state.live && !!state.live.run && state.live.began !== false && !state.live.stopping && !state.live.lost && !state.live.asleepUntil;
+  const elsewhereWorking = state.mood === 'awake' && doing?.kind === 'elsewhere';
+  const novieWorking = liveWorking || elsewhereWorking;
+  const outlineBlocked = hidden || !sure || !novieWorking || !!asks || !!state.card || !!state.live?.lost;
   const drawnPic = useDrawnPicture(state, tab, asks);
-  const outline = useAgentOutline('novie', outlineBlocked);
-  const drawn = outline ?? (hidden ? null : drawnPic);
+  const outline = useAgentOutline('novie', outlineBlocked, privacyBlocked);
+  const drawn = hidden ? null : (outline ?? drawnPic);
   const it = useRef<MovingBackgroundRef>(null), had = useRef<number | null>(null), timer = useRef(0), touches = useRef(false), went = useRef(-Infinity), stands = useRef(false);
   /** Whether he was at the end of the talk before the newest thing came; and the free top is to go, but he is reading right below it. */
   const atEnd = useRef(true), owed = useRef(false);
@@ -187,6 +200,6 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
       scroll.removeEventListener('scroll', scrolls); window.removeEventListener('pointerdown', down, true); for (const e of ['pointerup', 'pointercancel']) window.removeEventListener(e, up, true); window.removeEventListener('resize', both);
     };
   }, [words]);
-  const basePic = nextFace && (inDiary || privateRound || stopping) ? 'planet' : shown.picture;
+  const basePic = suppressAction ? 'planet' : shown.picture;
   return <MovingBackground ref={it} picture={drawn ?? basePic} works={drawn ? !!drawn.move : hidden ? false : shown.works} calm={drawn ? false : !!shown.between} asks={asks} words={words} tasks={nextFace && !hidden ? lights.tasks : undefined} done={nextFace && !hidden ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
 }

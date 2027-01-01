@@ -88,8 +88,12 @@ const SAMPLE_OUTLINE = {
   ],
 };
 
-test('NV-1: live line formats real working start time + her words, never fabricates a clock', async () => {
+test('NV-1: live line formats real working start time + her words, localizes across locales, and never fabricates a clock', async () => {
   const { resolveNovieLiveLine } = await server.ssrLoadModule('/src/v2/next/chat/NovieLiveLine.tsx');
+  await server.ssrLoadModule('/src/v2/i18n/nextChat/index.ts');
+  const reg = await server.ssrLoadModule('/src/v2/i18n/registry.ts');
+  await reg.whenReady('de-DE', 8000);
+  await reg.whenReady('fr-FR', 8000);
   const start = new Date(2026, 11, 31, 9, 5, 0).getTime();
 
   const withTimeAndWords = resolveNovieLiveLine(
@@ -100,6 +104,29 @@ test('NV-1: live line formats real working start time + her words, never fabrica
   assert.equal(withTimeAndWords.mode, 'working');
   assert.equal(withTimeAndWords.text, 'Novie is working, since 09:05 · Reading your notes');
   assert.equal(withTimeAndWords.since, start);
+
+  // German localization (no hardcoded English!)
+  const germanWorking = resolveNovieLiveLine(
+    baseState({ live: baseLive({ since: start }) }),
+    { doing: baseDoing({ kind: 'here', words: 'Notizen lesen', since: start }), away: null, sure: true, locale: 'de-DE' },
+  );
+  assert.ok(germanWorking);
+  assert.equal(germanWorking.text, 'Novie arbeitet seit 09:05 · Notizen lesen');
+  assert.doesNotMatch(germanWorking.text, /Novie is working/);
+
+  // French localization (with and without timestamp)
+  const frenchWorkingSince = resolveNovieLiveLine(
+    baseState({ live: baseLive({ since: start }) }),
+    { doing: null, away: null, sure: true, locale: 'fr-FR' },
+  );
+  assert.ok(frenchWorkingSince);
+  assert.equal(frenchWorkingSince.text, 'Novie travaille depuis 09:05');
+  const frenchWorking = resolveNovieLiveLine(
+    baseState({ live: baseLive({ since: null }) }),
+    { doing: null, away: null, sure: true, locale: 'fr-FR' },
+  );
+  assert.ok(frenchWorking);
+  assert.equal(frenchWorking.text, 'Novie travaille');
 
   // No real timestamp: MUST NOT fabricate HH:MM!
   const noTime = resolveNovieLiveLine(
@@ -136,8 +163,11 @@ test('NV-1: live line formats real working start time + her words, never fabrica
   assert.equal(fromLog.text, 'Novie is working, since 14:22 · Checking links');
 });
 
-test('NV-1: idle live line shows last non-private finished item or nothing', async () => {
+test('NV-1: idle live line shows last non-private finished item (localized) or nothing', async () => {
   const { resolveNovieLiveLine } = await server.ssrLoadModule('/src/v2/next/chat/NovieLiveLine.tsx');
+  await server.ssrLoadModule('/src/v2/i18n/nextChat/index.ts');
+  const reg = await server.ssrLoadModule('/src/v2/i18n/registry.ts');
+  await reg.whenReady('de-DE', 8000);
   const doneIso = new Date(2026, 11, 31, 11, 30, 0).toISOString();
 
   // Idle with no log entries -> null (nothing).
@@ -165,6 +195,21 @@ test('NV-1: idle live line shows last non-private finished item or nothing', asy
   assert.ok(idle);
   assert.equal(idle.mode, 'idle');
   assert.equal(idle.text, 'Last finished 11:30: Updated garden notes');
+
+  const idleDe = resolveNovieLiveLine(
+    baseState(),
+    {
+      doing: null,
+      away: null,
+      sure: true,
+      locale: 'de-DE',
+      log: baseLog({
+        rows: [{ entry: 'e_bbbbbbbbbb', kind: 'job', at: doneIso, end: 'done', line: 'Gartennotizen' }],
+      }),
+    },
+  );
+  assert.ok(idleDe);
+  assert.equal(idleDe.text, 'Zuletzt beendet 11:30: Gartennotizen');
 
   // Latest entry was stopped -> null (Stop border).
   assert.equal(
@@ -215,15 +260,16 @@ test('NV-1 & NV-2 & NV-3: hard privacy/charter matrix blocks live line, thinking
     assert.equal(resolveNovieLiveLine(st, input), null, `live line must be null during ${label}`);
   }
 
-  // CSS contract: zero animation, zero transition, readable token color, zero Paper-light glow, clean forced-colors.
+  // CSS contract: zero animation, zero transition, reserved slot min-height (0 px layout shift), readable token color, zero Paper-light glow, clean forced-colors.
   const css = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/chat/novie-live-line.css'), 'utf8');
+  assert.match(css, /\.nv-live-line-slot\s*\{[\s\S]*min-height:\s*2\.75rem/);
   assert.match(css, /animation:\s*none/);
   assert.match(css, /transition:\s*none/);
   assert.match(css, /color:\s*var\(--text\)/);
   assert.match(css, /\[data-theme="light"\][\s\S]*text-shadow:\s*none/);
   assert.match(css, /@media\s*\(forced-colors:\s*active\)/);
 
-  // Hook clears outline immediately when blocked (private / sleep / Stop / locked / Diary / asks).
+  // Hook clears outline immediately when blocked AND drops pushes arriving while blocked so they never surface on reopen.
   await withDom(server, {}, async (d) => {
     const { useAgentOutline } = await d.ssr('/src/v2/lib/dots/agent-outline-hook.ts');
     outlines.clearAllAgentOutlines();
@@ -231,7 +277,10 @@ test('NV-1 & NV-2 & NV-3: hard privacy/charter matrix blocks live line, thinking
     assert.ok(outlines.getAgentOutline('novie'));
 
     let seen = 'unset';
-    const Probe = ({ blocked }) => { seen = useAgentOutline('novie', blocked); return null; };
+    const Probe = ({ blocked, globalBlock = false }) => {
+      seen = useAgentOutline('novie', blocked, globalBlock);
+      return null;
+    };
     await d.mount(d.React.createElement(Probe, { blocked: false }));
     await d.settle();
     assert.ok(seen && seen.dots.length === 1600, 'active outline shown when unblocked');
@@ -240,7 +289,42 @@ test('NV-1 & NV-2 & NV-3: hard privacy/charter matrix blocks live line, thinking
     await d.settle();
     assert.equal(seen, null, 'blocked drops outline to null');
     assert.equal(outlines.getAgentOutline('novie'), null, 'blocked clears stored outline');
+
+    // Push WHILE blocked MUST be rejected and NEVER stored or surfaced upon reopening!
+    assert.equal(outlines.pushAgentOutline('novie', SAMPLE_OUTLINE), false, 'push while target blocked must return false');
+    assert.equal(outlines.getAgentOutline('novie'), null, 'push while target blocked must not store');
+
+    await d.mount(d.React.createElement(Probe, { blocked: false }));
+    await d.settle();
+    assert.equal(seen, null, 'reopening must NEVER surface an outline pushed while blocked');
+    assert.equal(outlines.getAgentOutline('novie'), null, 'outline map remains empty after reopening');
+
+    // Fresh push AFTER reopening succeeds.
+    assert.equal(outlines.pushAgentOutline('novie', SAMPLE_OUTLINE), true, 'push after unblocking succeeds');
+    await d.settle();
+    assert.ok(seen && seen.dots.length === 1600, 'fresh outline shown after unblocking');
+
+    // Global privacy block drops pushes for ANY target (even unrelated task ids) and clears all stored outlines.
+    assert.equal(outlines.pushAgentOutline('task-abc', SAMPLE_OUTLINE), true);
+    await d.mount(d.React.createElement(Probe, { blocked: true, globalBlock: true }));
+    await d.settle();
+    assert.equal(outlines.getAgentOutline('novie'), null);
+    assert.equal(outlines.getAgentOutline('task-abc'), null);
+    assert.equal(outlines.pushAgentOutline('task-xyz', SAMPLE_OUTLINE), false, 'global privacy block rejects any target');
+    await d.mount(d.React.createElement(Probe, { blocked: false, globalBlock: false }));
+    await d.settle();
+    assert.equal(outlines.getAgentOutline('task-xyz'), null, 'globally blocked push never surfaces on reopen');
   });
+
+  // Bound check: map never exceeds AGENT_OUTLINE_MAX_TARGETS (evicts oldest).
+  outlines.clearAllAgentOutlines();
+  for (let i = 0; i < outlines.AGENT_OUTLINE_MAX_TARGETS + 12; i += 1) {
+    assert.equal(outlines.pushAgentOutline(`t-${i}`, SAMPLE_OUTLINE), true);
+  }
+  assert.equal(outlines.getAgentOutlineCount(), outlines.AGENT_OUTLINE_MAX_TARGETS, 'outline map strictly capped');
+  assert.equal(outlines.getAgentOutline('t-0'), null, 'oldest target evicted');
+  assert.ok(outlines.getAgentOutline(`t-${outlines.AGENT_OUTLINE_MAX_TARGETS + 11}`), 'newest target retained');
+  outlines.clearAllAgentOutlines();
 });
 
 test('NV-2: Tasks & individual task pages show real steps for BOTH Novie and helper/agent tasks, zero fake idle animation', async () => {
@@ -288,6 +372,7 @@ test('NV-3: outlineOnly in toPlaces enforces strictly outline dots (fill=0, soli
 test('NV-3: adversarial data-only security suite rejects executable/HTML/SVG/proto/NaN/oversized payloads and strips solid/fill', async () => {
   const { validateAgentOutline, parseAgentOutline, pushAgentOutline, getAgentOutline, clearAllAgentOutlines, readTaskOutline } =
     await server.ssrLoadModule('/src/v2/lib/dots/agent-outline.ts');
+  const outlines = await server.ssrLoadModule('/src/v2/lib/dots/agent-outline.ts');
 
   clearAllAgentOutlines();
 
@@ -380,9 +465,124 @@ test('NV-3: adversarial data-only security suite rejects executable/HTML/SVG/pro
   const ovalPic = parseAgentOutline(nullProto);
   assert.ok(ovalPic && ovalPic.dots.length === 1600 && typeof ovalPic.move === 'function');
 
-  // Valid task outline field reader
+  // Valid task outline field reader + production pushOutlineFromRow helper
   const fromTask = readTaskOutline({ task: 't1', outline: SAMPLE_OUTLINE });
   assert.ok(fromTask && fromTask.dots.length === 1600);
+  assert.equal(outlines.pushOutlineFromRow('t1', { task: 't1', outline: SAMPLE_OUTLINE }, { blocked: true }), false);
+  assert.equal(outlines.getAgentOutline('t1'), null);
+  assert.equal(outlines.pushOutlineFromRow('t1', { task: 't1', outline: SAMPLE_OUTLINE }, { blocked: false }), true);
+  assert.ok(outlines.getAgentOutline('t1'));
+  assert.equal(outlines.pushOutlineFromRow('t1', { task: 't1', outline: null }, { blocked: false }), true);
+  assert.equal(outlines.getAgentOutline('t1'), null);
 
   clearAllAgentOutlines();
+});
+
+test('NV-2 & NV-3: suppression order drops retained action picture immediately, idle/stopped clears outlines, and production stores wire outlines', async () => {
+  const outlines = await server.ssrLoadModule('/src/v2/lib/dots/agent-outline.ts');
+  outlines.clearAllAgentOutlines();
+
+  // 1) useShown(..., immediate=true) immediately drops a previously retained action picture (no 1.2 s hold leak!).
+  await withDom(server, {}, async (d) => {
+    const { useShown } = await d.ssr('/src/v2/lib/dots/shown.ts');
+    let shown;
+    const Probe = ({ behind, immediate }) => { shown = useShown(behind, immediate); return null; };
+    await d.mount(d.React.createElement(Probe, { behind: { picture: 'read', works: true }, immediate: false }));
+    await d.settle();
+    assert.equal(shown.picture, 'read');
+
+    await d.mount(d.React.createElement(Probe, { behind: { picture: 'planet', works: false }, immediate: true }));
+    await d.settle();
+    assert.equal(shown.picture, 'planet', 'suppressed state must drop retained action picture immediately');
+    assert.equal(shown.works, false);
+
+    // Reopening idle stays on planet (never resurrects 'read'!).
+    await d.mount(d.React.createElement(Probe, { behind: { picture: 'planet', works: false }, immediate: false }));
+    await d.settle();
+    assert.equal(shown.picture, 'planet', 'reopening after suppression must not resurrect previous action picture');
+  });
+
+  // 2) Real NovieTasksStore pushes valid outline on active working task, clears on stopped/ready, clears all on clear()/close().
+  const { NovieTasksStore } = await server.ssrLoadModule('/src/v2/data/novie-tasks.ts');
+  const taskId = '11111111-1111-4111-8111-111111111111';
+  let serverTask = {
+    task: taskId,
+    title: 'Active task',
+    state: 'working',
+    why: null,
+    round: 1,
+    question: null,
+    choices: [],
+    put_off: null,
+    result: null,
+    cut: false,
+    kept: true,
+    stopping: false,
+    since: 100,
+    updated: 100,
+    step: 'reading',
+    outline: SAMPLE_OUTLINE,
+    can: { reply: false, stop: true, retry: false, done: false },
+  };
+  const store = new NovieTasksStore('u1', {
+    ask: async (_m, p) => {
+      if (p === '/tasks') return { tasks: [serverTask], needs_you: 0, number: 1 };
+      if (p.startsWith('/task?task=')) return { task: { ...serverTask, talk: [], older: null } };
+      return {};
+    },
+    look: async () => {},
+    tab: () => 't1',
+    tries: () => true,
+    uuid: () => '00000000-0000-4000-8000-000000000000',
+    now: () => 1000,
+    clock: () => 1000,
+    later: () => () => {},
+    visible: () => true,
+    locked: () => {},
+  });
+
+  await store.load();
+  assert.ok(outlines.getAgentOutline(taskId), 'real NovieTasksStore.load pushes valid outline for working task');
+
+  // Malicious outline payload on working task is strictly rejected.
+  serverTask = { ...serverTask, updated: 101, outline: '<script>window.__xss=1</script>' };
+  outlines.clearAgentOutline(taskId);
+  await store.read(taskId);
+  assert.equal(outlines.getAgentOutline(taskId), null, 'real NovieTasksStore.read rejects malicious outline');
+
+  // Valid outline pushed, then task finishes/stops -> MUST clear immediately.
+  serverTask = { ...serverTask, updated: 102, outline: SAMPLE_OUTLINE };
+  await store.read(taskId);
+  assert.ok(outlines.getAgentOutline(taskId));
+  serverTask = { ...serverTask, updated: 103, state: 'stopped', outline: SAMPLE_OUTLINE };
+  await store.load();
+  assert.equal(outlines.getAgentOutline(taskId), null, 'stopped task MUST clear/ignore outline even if payload still has one');
+
+  // Lock/clear clears all outlines.
+  outlines.pushAgentOutline('novie', SAMPLE_OUTLINE);
+  outlines.pushAgentOutline(taskId, SAMPLE_OUTLINE);
+  store.clear();
+  assert.equal(outlines.getAgentOutline('novie'), null, 'store.clear clears all outlines');
+  assert.equal(outlines.getAgentOutline(taskId), null);
+  store.close();
+
+  // 3) Source wiring guards for suppression order, inactive outline clearing, and production novie-tab wiring.
+  const dotsSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/surfaces/NovieDots.tsx'), 'utf8');
+  assert.ok(dotsSrc.indexOf('const suppressAction =') < dotsSrc.indexOf('pictureOf('), 'NovieDots must compute suppression BEFORE pictureOf');
+  assert.match(dotsSrc, /useShown\(now \?\? \{ picture: told\.current, works: false \}, suppressAction\)/);
+  assert.match(dotsSrc, /useAgentOutline\('novie', outlineBlocked, privacyBlocked\)/);
+  assert.match(dotsSrc, /const outlineBlocked = hidden \|\| !sure \|\| !novieWorking/);
+
+  const tasksSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/tasks/NextTasks.tsx'), 'utf8');
+  assert.match(tasksSrc, /const outlineKey = activeTask && !tasksQuiet \? activeTask\.task : null;/);
+  assert.doesNotMatch(tasksSrc, /const outlineKey = activeTask\?\.task \?\? \(id \? id : 'tasks'\);/);
+
+  const skySrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/next/SkyBehind.tsx'), 'utf8');
+  assert.match(skySrc, /const outlineActive = task !== undefined/);
+  assert.match(skySrc, /useAgentOutline\(outlineKey, outlineBlocked, privacyBlocked\)/);
+
+  const tabSrc = fs.readFileSync(path.resolve(__dirname, '../../src/v2/data/novie-tab.ts'), 'utf8');
+  assert.match(tabSrc, /pushOutlineFromRow\('novie', e/);
+  assert.match(tabSrc, /pushOutlineFromRow\('novie', statusDoing/);
+  assert.match(tabSrc, /clearAllAgentOutlines\(\)/);
 });

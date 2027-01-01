@@ -10,6 +10,7 @@ export const AGENT_OUTLINE_MAX_COORD_Y = 95;
 export const AGENT_OUTLINE_MAX_RADIUS_X = 150;
 export const AGENT_OUTLINE_MAX_RADIUS_Y = 90;
 export const AGENT_OUTLINE_MAX_TARGET_LEN = 120;
+export const AGENT_OUTLINE_MAX_TARGETS = 64;
 
 export type AgentOutlineMove = '' | 'sway' | 'bob' | 'spin';
 
@@ -198,35 +199,110 @@ const isSafeTarget = (target: unknown): target is string =>
   SAFE_TARGET_RE.test(target);
 
 const outlines = new Map<string, Picture>();
+const targetBlocks = new Map<string, Set<symbol>>();
 const listeners = new Set<() => void>();
 
 const notify = (): void => {
   for (const fn of [...listeners]) fn();
 };
 
+const storeOutline = (target: string, pic: Picture): void => {
+  if (outlines.has(target)) outlines.delete(target);
+  outlines.set(target, pic);
+  while (outlines.size > AGENT_OUTLINE_MAX_TARGETS) {
+    const oldest = outlines.keys().next().value;
+    if (oldest !== undefined) outlines.delete(oldest);
+    else break;
+  }
+  notify();
+};
+
+/** Returns true when pushes for `target` are currently suppressed (either directly or via global '*' block). */
+export function isAgentOutlineBlocked(target: string): boolean {
+  if (!isSafeTarget(target)) return true;
+  if ((targetBlocks.get('*')?.size ?? 0) > 0) return true;
+  return (targetBlocks.get(target)?.size ?? 0) > 0;
+}
+
+/**
+ * Registers a ref-counted block for `target` (or `'*'` for a global privacy block covering all targets).
+ * Immediately clears any stored outline for the blocked scope. Returns an idempotent release function.
+ */
+export function blockAgentOutline(target: string): () => void {
+  if (target !== '*' && !isSafeTarget(target)) return () => {};
+  const token = Symbol('outline-block');
+  let set = targetBlocks.get(target);
+  if (!set) {
+    set = new Set();
+    targetBlocks.set(target, set);
+  }
+  set.add(token);
+  if (target === '*') clearAllAgentOutlines();
+  else clearAgentOutline(target);
+  return () => {
+    const cur = targetBlocks.get(target);
+    if (!cur) return;
+    cur.delete(token);
+    if (cur.size === 0) targetBlocks.delete(target);
+  };
+}
+
+/** Number of targets currently stored in the bounded outline map. */
+export function getAgentOutlineCount(): number {
+  return outlines.size;
+}
+
 /**
  * Pushes a live 2D outline for a target key (e.g. 'novie' or a task id).
- * Passing `null` clears the target. Invalid/unsafe payloads are rejected and return `false`.
+ * Passing `null` clears the target. Invalid/unsafe payloads or pushes while blocked are rejected and return `false`.
  */
-export function pushAgentOutline(target: string, raw: unknown): boolean {
+export function pushAgentOutline(target: string, raw: unknown, opts?: { blocked?: boolean }): boolean {
   if (!isSafeTarget(target)) return false;
+  if (opts?.blocked || isAgentOutlineBlocked(target)) {
+    clearAgentOutline(target);
+    return false;
+  }
   if (raw === null) {
     if (outlines.delete(target)) notify();
     return true;
   }
   const pic = parseAgentOutline(raw);
   if (!pic) return false;
-  outlines.set(target, pic);
-  notify();
+  storeOutline(target, pic);
+  return true;
+}
+
+/**
+ * Reads an optional data-only `outline` field from a task/round update via `readTaskOutline` and pushes/clears it.
+ * Rejects and clears while blocked; never stores or executes non-data payloads.
+ */
+export function pushOutlineFromRow(target: string, row: unknown, opts?: { blocked?: boolean }): boolean {
+  if (!isSafeTarget(target)) return false;
+  if (opts?.blocked || isAgentOutlineBlocked(target)) {
+    clearAgentOutline(target);
+    return false;
+  }
+  if (!isPlainObject(row) || !Object.prototype.hasOwnProperty.call(row, 'outline')) return false;
+  if (row.outline === null) {
+    if (outlines.delete(target)) notify();
+    return true;
+  }
+  const pic = readTaskOutline(row);
+  if (!pic) return false;
+  storeOutline(target, pic);
   return true;
 }
 
 export function getAgentOutline(target: string | null | undefined): Picture | null {
-  if (!isSafeTarget(target)) return null;
+  if (!isSafeTarget(target) || isAgentOutlineBlocked(target)) return null;
   return outlines.get(target) ?? null;
 }
 
 export function clearAgentOutline(target: string | null | undefined): void {
+  if (target === '*') {
+    clearAllAgentOutlines();
+    return;
+  }
   if (!isSafeTarget(target)) return;
   if (outlines.delete(target)) notify();
 }

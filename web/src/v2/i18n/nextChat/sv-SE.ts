@@ -39,4 +39,8 @@ export const SV_SE_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.moreOptions": "Bilagor och verktyg",
   "nextChat.toolsActive": "verktyg ändrade",
   "nextChat.replyPlaceholder": "Meddelande",
+  "nextChat.live.workingSince": "Novie arbetar, sedan {time}",
+  "nextChat.live.working": "Novie arbetar",
+  "nextChat.live.lastFinishedAt": "Senast klart {time}: {words}",
+  "nextChat.live.lastFinished": "Senast klart: {words}",
 };

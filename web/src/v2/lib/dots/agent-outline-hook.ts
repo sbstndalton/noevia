@@ -1,19 +1,26 @@
 // React subscription hook for agent-pushed outline pictures (agent-outline.ts).
-// Immediately returns null and clears any stored outline when safety-gated (private, sleep, Stop, locked, Diary, or asks/card).
+// Immediately returns null, clears stored outlines, and rejects incoming pushes while safety-gated
+// (private, sleep, Stop, locked, Diary, idle, or asks/card).
 import { useEffect, useSyncExternalStore } from 'react';
-import { clearAgentOutline, getAgentOutline, subscribeAgentOutline } from './agent-outline';
+import { blockAgentOutline, getAgentOutline, subscribeAgentOutline } from './agent-outline';
 import type { Picture } from './pictures';
 
-export function useAgentOutline(target: string | null, blocked: boolean): Picture | null {
+export function useAgentOutline(target: string | null, blocked: boolean, globalBlock = false): Picture | null {
   const stored = useSyncExternalStore(
     subscribeAgentOutline,
-    () => (target && !blocked ? getAgentOutline(target) : null),
+    () => (target && !blocked && !globalBlock ? getAgentOutline(target) : null),
     () => null,
   );
 
   useEffect(() => {
-    if (blocked && target) clearAgentOutline(target);
-  }, [blocked, target]);
+    if (!blocked && !globalBlock) return undefined;
+    const releases: (() => void)[] = [];
+    if (globalBlock) releases.push(blockAgentOutline('*'));
+    if (blocked && target) releases.push(blockAgentOutline(target));
+    return () => {
+      for (const release of releases) release();
+    };
+  }, [blocked, globalBlock, target]);
 
-  return blocked || !target ? null : stored;
+  return blocked || globalBlock || !target ? null : stored;
 }

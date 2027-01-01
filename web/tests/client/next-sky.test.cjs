@@ -745,6 +745,6 @@ test('behind one of his tasks stands the step she is at; behind the list, and wh
   assert.deepEqual(behindTask(row('reading', { why: 'helpers' }), false), { picture: 'read', works: true }, 'helper/agent task drives its real step picture');
   const page = read('next/tasks/NextTasks.tsx'), behind = read('next/SkyBehind.tsx');
   assert.match(page, /<Sky picture="planet" task=\{activeTask\} works=\{tasksQuiet \? false : sky\.works\}/);
-  assert.match(behind, /useShown\(behindTask\(hideThinking \? null : task \?\? null, hideThinking \? false : rawWorks\)\)/);
+  assert.match(behind, /useShown\(behindTask\(hideThinking \? null : task \?\? null, hideThinking \? false : rawWorks\), hideThinking\)/);
   assert.match(behind, /picture=\{shownPic\}[\s\S]*?works=\{shownWorks\}[\s\S]*?tasks=\{shownTasks\}/);
 });

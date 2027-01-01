@@ -21,6 +21,7 @@ import { asButtons, HisAnswer } from '../HisAnswer';
 import { Sky } from '../Sky';
 import { skyOf } from './lights';
 import { isDiaryLocation } from '../chat/task-offer';
+import { clearAgentOutline, clearAllAgentOutlines } from '../../lib/dots/agent-outline';
 import { Schedules } from './Schedules';
 import { TaskFileBags } from './files-contract';
 import { filesText } from './files-i18n';
@@ -105,6 +106,7 @@ export function NextTasks({ id, tab: given, fileDeps, hearDeps }: { id?: string;
     her.mood === 'away' ||
     !!her.live?.asleepUntil ||
     !!her.live?.stopping ||
+    !!her.live?.lost ||
     !!tab.awayUntil() ||
     herDoing?.kind === 'own' ||
     herDoing?.kind === 'night' ||
@@ -118,7 +120,16 @@ export function NextTasks({ id, tab: given, fileDeps, hearDeps }: { id?: string;
     const workingRows = state.list.rows.filter((r) => r.state === 'working' && !r.stopping);
     return workingRows.find((r) => r.step && r.step !== 'shortening' && Object.hasOwn(STEP_LABEL, r.step)) ?? workingRows[0] ?? null;
   }, [shown, tasksQuiet, state.lost, state.list, id, it]);
-  const outlineKey = activeTask?.task ?? (id ? id : 'tasks');
+  const outlineKey = activeTask && !tasksQuiet ? activeTask.task : null;
+  useEffect(() => {
+    if (tasksQuiet) {
+      clearAllAgentOutlines();
+      return;
+    }
+    if (id && (!activeTask || activeTask.task !== id)) {
+      clearAgentOutline(id);
+    }
+  }, [tasksQuiet, id, activeTask]);
   if (her.at === 'locked') return null;
   // On a computer the list stays beside the task; on a phone each has the page for itself (next-tasks.css).
   return (

@@ -174,21 +174,25 @@ export default function SkyBehind({ picture: rawPicture, works: rawWorks = false
 
   const isDiaryRoute = isDiaryLocation();
   const hideThinking = suppressed || isDiaryRoute;
-  const taskNow = useShown(behindTask(hideThinking ? null : task ?? null, hideThinking ? false : rawWorks));
+  const taskNow = useShown(behindTask(hideThinking ? null : task ?? null, hideThinking ? false : rawWorks), hideThinking);
   const picture = task !== undefined ? taskNow.picture : rawPicture;
   const works = task !== undefined ? taskNow.works : rawWorks;
   const pictureRef = useRef<SkyPicture>(picture);
   pictureRef.current = picture;
 
   const isDiary = picture === 'moon';
-  const outlineBlocked = !known || isDiary || isDiaryRoute || asks;
-  const outline = useAgentOutline(outlineKey, outlineBlocked);
+  const outlineActive = task !== undefined
+    ? !!task && task.state === 'working'
+    : rawWorks && rawPicture !== 'moon' && rawPicture !== 'last';
+  const privacyBlocked = suppressed || isDiary || isDiaryRoute;
+  const outlineBlocked = !known || privacyBlocked || asks || !outlineActive || !outlineKey;
+  const outline = useAgentOutline(outlineKey, outlineBlocked, privacyBlocked);
   const baseTasks = tasks !== undefined ? tasks : storeLights.tasks;
   const baseKnown = tasks !== undefined ? known : known && storeLights.known;
   const { tasks: effectiveTasks, known: effectiveKnown } = useSkyWithCodeLights(picture, baseTasks, baseKnown, tasks === undefined && known);
-  const shownPic = outline ?? (suppressed ? PICTURES.planet : resolveSkyPicture(picture, lastPicture(), known));
+  const shownPic = outline && !outlineBlocked ? outline : (suppressed ? PICTURES.planet : resolveSkyPicture(picture, lastPicture(), known));
   const shownTasks = suppressed ? EMPTY_TASKS : resolveSkyTasks(picture, effectiveTasks, lastTaskList(), effectiveKnown);
-  const shownWorks = known && !isDiary && !isDiaryRoute && picture !== 'last' && (outline ? !!outline.move : works) && !asks;
+  const shownWorks = known && !isDiary && !isDiaryRoute && !suppressed && picture !== 'last' && (outline && !outlineBlocked ? !!outline.move : works) && !asks;
   const quiet = isDiary || suppressed || wasDiary.current || (!wasKnown.current && effectiveKnown);
   const shownDone = quiet || !effectiveKnown ? EMPTY_DONE : done ?? (tasks === undefined ? storeLights.done : EMPTY_DONE);
 
