@@ -320,6 +320,7 @@ pub mod turn_fence;
 pub mod turn_fence_routes;
 pub mod turn_log;
 pub mod upkeep;
+pub mod usage_router_routes;
 pub mod usage_routes;
 pub mod usage_writes;
 pub mod web_address_routes;
@@ -2406,6 +2407,12 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
     if whatwg.as_deref().is_some_and(owner_loop::owns) {
         let p = whatwg.unwrap_or_default();
         return owner_loop::serve(&app, req, p).await;
+    }
+    // H55: Deterministic usage + burn-rate autorouter read-only admin endpoint
+    // (default OFF via NOEVIA_USAGE_ROUTER_API; returns 404 when OFF).
+    if whatwg.as_deref() == Some(usage_router_routes::PATH) {
+        let p = whatwg.unwrap_or_default();
+        return usage_router_routes::serve(&app, req, p).await;
     }
     // Agents S1: with NOEVIA_AGENTS_FEED=1 the front answers /api/agents/* and /api/admin/agents*
     // (agents_routes.rs); unset, they stay unowned paths, Node's.
