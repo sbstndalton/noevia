@@ -1359,6 +1359,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
+            "crates/autorouter/src/t3_bridge_allowlist.rs",
+            (
+                &["TcpStream::connect", "TcpStream::connect_timeout"][..],
+                "Loopback-only T3 MCP bridge allowlist proxy (`LoopbackUpstream` enforces numeric 127.0.0.1 or ::1 only; zero DNS, zero external egress, zero subprocesses; CLI off by default via NOEVIA_T3_BRIDGE_ALLOWLIST_ENABLED=1)",
+            ),
+        ),
+        (
             "crates/backend-runtime/src/transport.rs",
             (
                 &[

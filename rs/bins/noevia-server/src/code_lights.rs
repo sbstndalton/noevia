@@ -384,8 +384,8 @@ pub async fn serve(app: &Arc<App>, req: Request<Body>) -> Response<Body> {
 }
 
 async fn fetch_upstream_lights(settings: &Settings) -> Response<Body> {
-    let Ok(client) = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    let Ok(client) = crate::egress::Client::builder()
+        .no_redirects()
         .no_proxy()
         .timeout(settings.timeout)
         .build()
@@ -399,7 +399,7 @@ async fn fetch_upstream_lights(settings: &Settings) -> Response<Body> {
         .header(header::ACCEPT, "application/json");
 
     if let Some(token) = settings.upstream_token.as_ref() {
-        req_builder = req_builder.header(header::AUTHORIZATION, format!("Bearer {}", token.as_str()));
+        req_builder = crate::bearer::with_bearer(req_builder, token.as_str());
     }
 
     let mut upstream_res = match req_builder.send().await {
