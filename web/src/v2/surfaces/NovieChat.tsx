@@ -23,6 +23,7 @@ import { useMovingBackground } from '../lib/moving-background';
 import { hourOf, questionOf, tooLongForNow, useNovieTab, type Card, type Code, type Doing, type Failed, type Line, type NoteSummary, type NovieState, type NovieTab, type Waiting } from '../data/novie-tab';
 import { MOST_FILES, type Attached, type FileWhy } from '../data/novie-files';
 import { AgentStopSection } from '../shell/Rail';
+import { useSurfaceOccluded } from '../shell/surface-occluded';
 import { SurfaceLayout } from '../shell/SurfaceLayout';
 import { goPath } from '../shell/routes';
 import { LevelButton } from './NovieLevel';
@@ -47,6 +48,7 @@ import { FreshTalk, TalkMoved, TalksButton, useTalkPlace } from './NovieTalks';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
 import { AddThisDevice, HerKeys, useKeys } from './NovieKeys';
 import { NovieLogButton, NovieLogPane, useLogPlace } from './NovieLog';
+import { NovieLiveLine } from '../next/chat/NovieLiveLine';
 import { HerPassword, Notices, UsePassword, canPasskey, mayType, usePassword } from './NoviePassword';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
@@ -57,6 +59,7 @@ import { composerKeyAction, useAccountPreferences } from '../../shared/user-pref
 import { showDirectionControls } from '../../shared/visible-controls';
 import { activeLocale, useT } from '../i18n';
 import { formatDay, formatList, formatLongDay, formatMonthDay, formatTime } from '../i18n/format';
+import { NOTICE_KIND_NOVIE_WROTE, createHerePinger, fetchNotices, noticesAvailableCached, pingNoticesHere } from '../../shared/phone-notice';
 import '../i18n/common';
 import '../i18n/novie';
 import '../i18n/password';
@@ -128,6 +131,10 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
   const { at } = state;
   const away = tab.awayUntil();
   const awayAt = away ? awayTime(away, tab.clock()) : '';
+  const occluded = useSurfaceOccluded();
+  // Without notices on this server nothing is asked about them.
+  const notices = useFeature('notices').on;
+  useNovieHerePing(notices && at === 'open' && !occluded);
   const up = at === 'open' && state.mood === 'awake' && !state.live && !state.card ? upTo(tab.doing(), t) : null;
   // Her hour is over when its time has come: then her door is asked how she is, and until it has said so there is no word at the top.
   const hour = hourOf(state), slept = useStillAhead(hour, tab, () => void tab.hourOver()) === null && hour !== null;
@@ -166,7 +173,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} data-log-over={beneath ? '' : undefined} aria-label="Novie">
           {isMobile || framed ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}{logButton}</header>}
           {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
-          <div className="nt-sky">{up?.more && !logPane && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}{until && <p className="nt-up" data-next-until="">{until}</p>}</div>
+          <div className="nt-sky">{up?.more && !logPane && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}{until && <p className="nt-up" data-next-until="">{until}</p>}{!logPane && <NovieLiveLine state={state} tab={tab} />}</div>
           {moving && at === 'open' && <OnlyForTheEye><Suspense fallback={null}><NovieDots state={state} tab={tab} asks={behind === 'question' ? state.card!.request : null} /></Suspense></OnlyForTheEye>}
           <p role="status" className="sr-only">{line}</p>
           {at === 'open' && !state.card && !covered && !beneath && <Notices tab={tab} />}
@@ -202,6 +209,35 @@ function upTo(doing: Doing | null, t: ReturnType<typeof useT>): { says: string; 
 
 function Middle({ title, children }: { title?: string; children: ReactNode }) {
   return <div className="nt-middle">{title && <h2>{title}</h2>}{children}</div>;
+}
+
+/** Tells the server every 30 s while Novie's page is visible, unlocked, and notices are on for this account. */
+function useNovieHerePing(unlocked: boolean) {
+  const unlockedRef = useRef(unlocked);
+  unlockedRef.current = unlocked;
+  const pingerRef = useRef<ReturnType<typeof createHerePinger> | null>(null);
+  useEffect(() => {
+    const pinger = createHerePinger({
+      isActive: () => unlockedRef.current && (typeof document === 'undefined' || document.visibilityState === 'visible'),
+      ensureAvailable: async () => {
+        const cached = noticesAvailableCached();
+        if (cached !== null) return cached;
+        const res = await fetchNotices();
+        return res.status === 'ok' && res.data.kinds.includes(NOTICE_KIND_NOVIE_WROTE);
+      },
+      ping: () => pingNoticesHere(NOTICE_KIND_NOVIE_WROTE),
+    });
+    pingerRef.current = pinger;
+    const onVisibility = () => { void pinger.sync(); };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+    void pinger.sync();
+    return () => {
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+      pinger.dispose();
+      pingerRef.current = null;
+    };
+  }, []);
+  useEffect(() => { void pingerRef.current?.sync(); }, [unlocked]);
 }
 
 /** One button. The sentence about a finger asked for out of nowhere is there until he has unlocked once. */

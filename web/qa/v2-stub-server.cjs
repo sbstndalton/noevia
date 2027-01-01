@@ -1226,6 +1226,8 @@ const workspaces = new Set((process.env.QA_WORKSPACES || '').split(',').filter((
 const novieScreen = require('./novie-screen-stub.cjs')(process.env.QA_NOVIE_SCREEN);
 // QA_NOVIE_TAB=1 makes the Agents tab a chat with a made-up Novie (novie-tab-stub.cjs); POST /api/qa-novie-tab {set:{...}} changes her, and its answer holds the made-up passkey.
 const mail = require('./mail-stub.cjs')(process.env.QA_MAIL === '1'); // Settings > Mail; see that file
+// QA_PHONE_NOTICE=1|off|nokind|failing|toomany|error|refuse serves /api/notices* with made-up data (phone-notice-stub.cjs).
+const phoneNoticeStub = require('./phone-notice-stub.cjs')(process.env.QA_PHONE_NOTICE);
 const novieTab = require('./novie-tab-stub.cjs')(process.env.QA_NOVIE_TAB === '1', Number(process.argv[2]), process.env.QA_NOVIE_HEAR === '1');
 // QA_CONTINUE=<https origin>: #/continue passes a signed-in person on to that address (qa/continue-stub.cjs).
 const continuing = require('./continue-stub.cjs')(process.env.QA_CONTINUE || '', () => state.signedIn);
@@ -1393,6 +1395,7 @@ document.getElementById('t3-back').addEventListener('click', function () {
   }
   if (p === '/api/qa-workspaces' && req.method === 'POST') { for (const x of b.down || []) workspaces.delete(x); for (const x of b.up || []) if (['hermes', 'novies-place', 'n8n'].includes(x)) workspaces.add(x); return json({ up: [...workspaces] }); }
   if (novieTab.serve(req, res, p, b)) return undefined;
+  if (phoneNoticeStub.serve(req, res, p, b)) return undefined;
   if (p === '/api/qa-novie-screen' && req.method === 'POST') { if (b.mode) novieScreen.set(b.mode); return json({ mode: b.mode, heard: novieScreen.heard(), hand: novieScreen.hand(b.hand) }); }
   if (p === '/api/qa-novies-place' && req.method === 'POST') {
     if (typeof b.state === 'string') noviesPlace.state = b.state;
@@ -1466,7 +1469,7 @@ document.getElementById('t3-back').addEventListener('click', function () {
   } }
   if (p === '/api/profile') { USER.displayName = b.displayName || USER.displayName; return json({ user: USER }); }
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
-  if (p === '/api/features' && req.method === 'GET') return json({ ...(state.signedIn ? continuing.said : {}), flags: { ...(TALK ? { diaryTalk: true } : {}), ...(process.env.QA_TRY_NEW === '1' ? { tryNew: true } : {}), ...(process.env.QA_NEXT === '1' ? { nextPage: true } : {}), ...novieTab.flag, ...mail.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
+  if (p === '/api/features' && req.method === 'GET') return json({ ...(state.signedIn ? continuing.said : {}), flags: { ...(TALK ? { diaryTalk: true } : {}), ...(process.env.QA_TRY_NEW === '1' ? { tryNew: true } : {}), ...(process.env.QA_NEXT === '1' ? { nextPage: true } : {}), ...phoneNoticeStub.flag(), ...novieTab.flag, ...mail.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/t3/status' && req.method === 'GET') {
     return json(T3_BRIDGE
       ? { enabled: true, ready: true, basePath: '/t3', authMode: 'noevia-session', modes: ['code'] }
