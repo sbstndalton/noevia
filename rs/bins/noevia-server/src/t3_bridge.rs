@@ -17,9 +17,10 @@ use crate::fork_door::ws_guard::WsFrameGuard;
 use crate::fork_door::{
     apply_plain_security_headers, apply_response_security_headers, decode_canonical_b64url_32,
     has_duplicate_noevia_auth_cookie, is_immutable_t3_asset, is_safe_relative_location,
-    is_ws_handshake, random_token, sanitize_request_headers, sha256_bytes, sign_door_assertion,
-    single_header, strip_csp_report_directives, ALLOWED_RESPONSE_HEADERS, CONNECT_TIMEOUT,
-    MAX_REQ_BODY, MAX_URI_LEN, MAX_WS_FRAME_BYTES, RESPONSE_IDLE_TIMEOUT, SIGN_OUT_PATH,
+    is_ws_handshake, random_token, sanitize_request_headers, sha256_bytes, single_header,
+    strip_csp_report_directives, ALLOWED_RESPONSE_HEADERS, ASSERTION_MAX_BYTES, ASSERTION_PREFIX,
+    ASSERTION_TTL_S, CONNECT_TIMEOUT, MAX_REQ_BODY, MAX_URI_LEN, MAX_WS_FRAME_BYTES,
+    RESPONSE_IDLE_TIMEOUT, SIGN_OUT_PATH,
 };
 use crate::{code_routes, egress, identity, owner_loop, reply, App};
 use axum::body::Body;
@@ -27,8 +28,8 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, Re
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use bytes::Bytes;
-use ed25519_dalek::SigningKey;
-use http_body_util::Limited;
+use ed25519_dalek::{Signer, SigningKey};
+use http_body_util::{BodyExt, Limited};
 use serde_json::json;
 use server_auth::{Credential, Creds, Refusal};
 use std::collections::{HashMap, HashSet};
@@ -607,6 +608,45 @@ pub fn strip_and_validate_t3_path(uri: &Uri) -> Result<(String, Option<String>),
     Ok((stripped, clean_query))
 }
 
+fn sign_unified_assertion(
+    signing_key: &SigningKey,
+    aud: &str,
+    sub: &str,
+    sid_b64: &str,
+    jti_b64: &str,
+    iat_s: i64,
+) -> Result<Zeroizing<String>, &'static str> {
+    if decode_canonical_b64url_32(sid_b64).is_none() || decode_canonical_b64url_32(jti_b64).is_none() {
+        return Err("non_canonical_id");
+    }
+    if sub.is_empty()
+        || sub.len() > 256
+        || sub.trim().is_empty()
+        || sub.bytes().any(|b| b < 0x20 || b == 0x7f)
+    {
+        return Err("invalid_sub");
+    }
+    let payload = json!({
+        "v": 1,
+        "aud": aud,
+        "sub": sub,
+        "sid": sid_b64,
+        "jti": jti_b64,
+        "iat": iat_s,
+        "exp": iat_s.saturating_add(ASSERTION_TTL_S),
+    });
+    let payload_b64 = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
+    let mut msg = Zeroizing::new(Vec::with_capacity(ASSERTION_PREFIX.len() + payload_b64.len()));
+    msg.extend_from_slice(ASSERTION_PREFIX);
+    msg.extend_from_slice(payload_b64.as_bytes());
+    let sig_b64 = URL_SAFE_NO_PAD.encode(signing_key.sign(&msg).to_bytes());
+    let assertion = Zeroizing::new(format!("{payload_b64}.{sig_b64}"));
+    if assertion.len() > ASSERTION_MAX_BYTES {
+        return Err("assertion_too_large");
+    }
+    Ok(assertion)
+}
+
 fn build_assertion_value(
     settings: &Settings,
     user_id: &str,
@@ -621,7 +661,14 @@ fn build_assertion_value(
         return Err("non_canonical_id");
     }
     let iat_s = identity::now_ms() / 1000;
-    let assertion = sign_door_assertion(&settings.signing_key, &settings.aud, &sid_b64, jti.as_str(), iat_s)?;
+    let assertion = sign_unified_assertion(
+        &settings.signing_key,
+        &settings.aud,
+        user_id,
+        &sid_b64,
+        jti.as_str(),
+        iat_s,
+    )?;
     let mut hv = HeaderValue::from_str(assertion.as_str()).map_err(|_| "bad_header")?;
     hv.set_sensitive(true);
     Ok(hv)
@@ -1354,10 +1401,20 @@ mod tests {
         p.display().to_string()
     }
 
-    fn verify_assertion_header(header_val: &str, expected_aud: &str, expected_sid_b64: &str) {
+    fn verify_assertion_header(
+        header_val: &str,
+        expected_aud: &str,
+        expected_sub: &str,
+        expected_sid_b64: &str,
+    ) {
         let sk = owner_loop::parse_signing_key_hex(TEST_SEED_HEX).unwrap();
         let (payload_b64, sig_b64) = header_val.split_once('.').expect("dot separator");
-        let mut msg = Vec::from(crate::fork_door::ASSERTION_PREFIX);
+        assert_eq!(
+            crate::fork_door::ASSERTION_PREFIX,
+            b"noevia-fork-door-v1\n",
+            "domain prefix must match H41 byte-for-byte"
+        );
+        let mut msg = Vec::from(b"noevia-fork-door-v1\n".as_slice());
         msg.extend_from_slice(payload_b64.as_bytes());
         let sig_bytes: [u8; 64] = URL_SAFE_NO_PAD
             .decode(sig_b64)
@@ -1371,7 +1428,9 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(&payload_bytes).unwrap();
         assert_eq!(v["v"], 1);
         assert_eq!(v["aud"], expected_aud);
+        assert_eq!(v["sub"], expected_sub);
         assert_eq!(v["sid"], expected_sid_b64);
+        assert!(v["jti"].as_str().is_some_and(|s| s.len() == 43));
         assert!(v["exp"].as_i64().unwrap() > v["iat"].as_i64().unwrap());
     }
 
@@ -1655,7 +1714,7 @@ mod tests {
             "t3:{OWNER_ID}:{}",
             digest(OWNER_SESSION)
         )));
-        verify_assertion_header(assertion, DEFAULT_AUD, &expected_sid);
+        verify_assertion_header(assertion, DEFAULT_AUD, OWNER_ID, &expected_sid);
     }
 
     #[tokio::test]
@@ -1816,7 +1875,7 @@ mod tests {
             "t3:{OWNER_ID}:{}",
             digest(OWNER_SESSION)
         )));
-        verify_assertion_header(&assertion, DEFAULT_AUD, &expected_sid);
+        verify_assertion_header(&assertion, DEFAULT_AUD, OWNER_ID, &expected_sid);
 
         let sid_hash = digest(OWNER_SESSION);
         assert_eq!(fx.app.t3_bridge.as_ref().unwrap().active_ws_count(&sid_hash), 1);
