@@ -179,6 +179,38 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   return response;
 }
 
+/** Dedicated same-origin POST for H51a cross-origin T3 frame handover tickets.
+ *  Lives in `shared/api.ts` so it obeys the raw-mutating-fetch boundary while avoiding
+ *  `WORKSPACE_KEY` invalidation and `WRITTEN_EVENT` spam on iframe mounts. Never logs or stores the response. */
+export async function postT3Handover(
+  handoverPath: string,
+  body: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  if (accountChangedElsewhere()) throw new AccountChangedError();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (typeof document !== 'undefined') {
+    let token = '';
+    try {
+      token = csrfToken();
+    } catch {
+      token = '';
+    }
+    if (token) headers['X-CSRF-Token'] = token;
+  }
+  return fetch(handoverPath, {
+    method: 'POST',
+    credentials: 'same-origin',
+    cache: 'no-store',
+    headers,
+    body,
+    signal,
+  });
+}
+
 export interface AuthUser { id: string; username: string; displayName: string; role: 'admin' | 'member'; disabled: boolean; diaryEnabled: boolean; onboarded?: boolean }
 export const setupStatus = (): Promise<{ configured: boolean; publicOrigin: string }> => fetch('/api/setup/status').then(r => r.json());
 export const completeSetup = (body: { setupCode: string; publicOrigin: string; username: string; displayName: string; password: string; diaryEnabled: boolean }) => postJson<{ user: AuthUser }>('/api/setup/complete', body);

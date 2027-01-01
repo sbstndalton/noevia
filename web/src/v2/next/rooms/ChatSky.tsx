@@ -78,6 +78,8 @@ export function NextChatGround({ children }: { children: ReactNode }) {
         <SurfaceLayout bare title={t('nextChat.t3.title')} ownHeading>
           <T3ChatHost
             basePath={t3.basePath}
+            frameOrigin={t3.origin}
+            handoverPath={t3.handoverPath}
             onUseClassic={() => setUseClassic(true)}
             onRetry={retryT3}
           />

@@ -52,6 +52,8 @@ export function NextCodePage(props: NextCodePageProps = {}) {
         {!occluded && (
           <T3CodeHost
             basePath={t3.basePath}
+            frameOrigin={t3.origin}
+            handoverPath={t3.handoverPath}
             threadId={threadId}
             fromTaskId={fromTaskId}
             onRetry={retryT3}
