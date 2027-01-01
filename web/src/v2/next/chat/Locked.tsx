@@ -22,6 +22,7 @@ export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const can = usePassword(tab.password).can === true, only = can && !canPasskey();
   // Not https: neither of the two works here, and one sentence (in `UsePassword`) says where they do.
   const elsewhere = can && !mayType();
+  const whyText = why && !elsewhere && !(only && why === 'no_passkey') ? t(WHY[why]) : '';
   return (
     <div className="nx-lock" data-nx-locked="">
       <div className="nx-lock-middle">
@@ -33,7 +34,7 @@ export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
             <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
           </Button>
         )}
-        <p role="alert" className="nx-lock-why">{why && !elsewhere && !(only && why === 'no_passkey') ? t(WHY[why]) : ''}</p>
+        <p role={whyText ? 'alert' : undefined} className="nx-lock-why">{whyText}</p>
         {!asks && (
           <div className="nx-lock-ways">
             {phone && !only && !elsewhere && <Button type="button" className="nx-btn nx-btn-quiet" data-novie-phone="" disabled={state.unlocking} onClick={() => void tab.unlock(false, true)}><Smartphone aria-hidden /> {t('novie.key.button')}</Button>}

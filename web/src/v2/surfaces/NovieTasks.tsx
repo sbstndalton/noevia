@@ -358,7 +358,7 @@ export function Way({ task, store, why }: { task: string; store: NovieTasksStore
       <p role="status" className="nt-note" data-task-going={tries.length ? '' : undefined}>{lost ? t('novie.task.why.lost') : tries.length ? t('novie.sending') : ''}</p>
       {typeof words === 'string' && <p className="nk-words" dir="auto" data-task-unclear="">{plain(words)}</p>}
       {lost && <div className="nk-acts"><HerButton kind="pill" data-task-again="" disabled={state.lost} onClick={() => store.again(lost.write)}>{t('common.tryAgain')}</HerButton><HerButton kind="pill" data-task-drop="" onClick={() => store.leave(lost.write)}>{t('novie.task.leave')}</HerButton></div>}
-      <p role="alert" className="nt-note" data-task-why={why}>{why && (why === 'line_full' ? t('nextTasks.line.fullShort') : t(`novie.task.why.${why}`))}</p>
+      <p role={why ? 'alert' : undefined} className="nt-note" data-task-why={why}>{why && (why === 'line_full' ? t('nextTasks.line.fullShort') : t(`novie.task.why.${why}`))}</p>
     </>
   );
 }

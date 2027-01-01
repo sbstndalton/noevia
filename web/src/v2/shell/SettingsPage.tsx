@@ -829,6 +829,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   const body = (
     <div className="settings" data-settings-page="">
+      {isMobile && onList && !noMatch && <h1 className="sr-only">{t('common.settings')}</h1>}
       {isMobile ? searchBar : sidebar}
       {onList && (
         <nav aria-label={t('settings.pagesNav')} className="snav snav-list">

@@ -262,6 +262,7 @@ export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
   const can = usePassword(tab.password).can === true, only = can && !canPasskey();
   // Not https: neither of the two works here, and one sentence says where they do.
   const elsewhere = can && !mayType();
+  const whyText = why && !elsewhere && !(only && why === 'no_passkey') ? t(WHY[why]) : '';
   return (
     <div className="nt-scroll">
       <Middle>
@@ -273,7 +274,7 @@ export function Locked({ state, tab }: { state: NovieState; tab: NovieTab }) {
             <KeyRound aria-hidden /> {t(state.unlocking ? 'novie.lock.waiting' : 'novie.lock.button')}
           </Button>
         )}
-        <p role="alert" className="nt-why">{why && !elsewhere && !(only && why === 'no_passkey') ? t(WHY[why]) : ''}</p>
+        <p role={whyText ? 'alert' : undefined} className="nt-why">{whyText}</p>
         {!asks && <UsePassword password={tab.password} first={only} />}
         {/* How adding this device went is the newest thing here: it comes before the older reason. */}
         {told && <AddThisDevice keys={tab.keys} offered={stuck} />}
@@ -932,7 +933,7 @@ export function Ask({ card, state, tab, locked = false, docked = false, ended = 
         <span className="nt-left" role="timer" aria-live="off">{ended && left > 0 ? t('novie.ask.ended') : over ? t('novie.ask.over') : t('novie.ask.left', { time: minutes })}</span>
       </div>
       {docked && <p role="status" className="nt-reason empty:sr-only" data-novie-ask-shut={shut ?? undefined}>{over || !may(card) || byPassword ? '' : shut === 'zoom' ? t('novie.ask.zoomOut') : shut === 'covered' ? t('novie.ask.covered') : shut === 'room' && room !== 'compact' ? t('novie.ask.room') : ''}</p>}
-      {docked && stop && <p role="alert" className="nt-reason empty:sr-only" data-novie-stop-why="">{stop.why ?? ''}</p>}
+      {docked && stop && <p role={stop.why ? 'alert' : undefined} className="nt-reason empty:sr-only" data-novie-stop-why="">{stop.why ?? ''}</p>}
       <p role="status" className="nt-reason empty:sr-only" data-novie-ask-waits="">{state.cardTouch ? t('novie.lock.waiting') : ''}</p>
       <p role="alert" className="nt-why" data-novie-missed={missed ?? undefined}>{/* What a press said since is newer than why the one before came to nothing: one that counts clears it. */ missed && !state.cardBusy && !over ? <span key={times}>{t(missed === 'moved' ? 'common.pressMoved' : 'novie.ask.readFirst')}</span> : why ? t(why === 'cancelled' ? 'novie.ask.cancelled' : WHY[why]) : ''}</p>
       {may(card) && !locked && !byPassword && <CanAllow question={questionOf(card)} waits={more} on={says === 'seen' && !over && !stopped} />}
@@ -1035,11 +1036,11 @@ export function Box({ state, tab, covered = false, waits: list, sends, deps, awa
   return (
     <div className={next ? cn('nt-box nx-box', taskAsk && 'nx-box-asks') : 'nt-box'} data-sky-floor={next ? '' : undefined} data-sky-glass={next && !state.card && !taskAsk ? 'thick' : undefined} data-novie-hears={at}>
       {taskAsk && <TaskAsk key={`${taskAsk.task} ${taskAsk.round}`} tab={tab} row={taskAsk} />}
-      <p role="alert" className="nt-note" data-novie-note={note?.code}>{note && <>{note.names ? t('novie.why.chooseAgain', { names: formatList(note.names.map(showDirectionControls)) }) : t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
+      <p role={note ? 'alert' : undefined} className="nt-note" data-novie-note={note?.code}>{note && <>{note.names ? t('novie.why.chooseAgain', { names: formatList(note.names.map(showDirectionControls)) }) : t(WHY[note.code])} {minutes > 0 && note.code === 'too_many' && t.plural('novie.why.inMinutes', minutes)} {note.cameBack && t('novie.why.kept')} {note.cut && t('novie.cut')}</>}</p>
       {long && <p role="status" className="nt-note" data-novie-long="">{t('novie.send.long')}</p>}
       {mayHear && (
         <>
-          <p role="alert" className="nt-note" data-novie-hear-why={why ?? undefined}>{why && t(HEAR_WHY[why])}</p>
+          <p role={why ? 'alert' : undefined} className="nt-note" data-novie-hear-why={why ?? undefined}>{why && t(HEAR_WHY[why])}</p>
           {why === 'reload' && <Button type="button" variant="secondary" size="sm" className="nt-reload pointer-coarse:min-h-touch" onClick={() => window.location.reload()}>{t('novie.hear.reloadNow')}</Button>}
           <p role="status" className="sr-only">{doing}</p>
           {doing && (
@@ -1056,7 +1057,7 @@ export function Box({ state, tab, covered = false, waits: list, sends, deps, awa
           {files.map((f) => <OneFile key={f.key} file={f} tab={tab} />)}
         </ul>
       )}
-      <p role="alert" className="nt-note" data-novie-left-out={state.leftOut ? '' : undefined}>{state.leftOut && t('novie.file.leftOut')}</p>
+      <p role={state.leftOut ? 'alert' : undefined} className="nt-note" data-novie-left-out={state.leftOut ? '' : undefined}>{state.leftOut && t('novie.file.leftOut')}</p>
       <p role="status" className="nt-note" data-novie-holding={state.holding ? '' : undefined}>{state.holding && t('novie.think.going')}</p>
       {tooMany && <p role="alert" className="nt-note">{t('novie.file.tooMany', { count: MOST_FILES })}</p>}
       <form
