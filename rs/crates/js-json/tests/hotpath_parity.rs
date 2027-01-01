@@ -75,7 +75,7 @@ fn small_and_large_object_duplicate_keys_and_index_order() {
     let v_small = parse(&small_json).unwrap();
     assert_eq!(v_small.get("k0"), &JValue::Num(999.0));
     let JValue::Obj(items) = &v_small else {
-        panic!("expected object");
+        unreachable!("expected object");
     };
     assert_eq!(items.len(), 16);
     assert_eq!(items[0].0, "2");
@@ -95,7 +95,7 @@ fn small_and_large_object_duplicate_keys_and_index_order() {
     let big_json = format!("{{{}}}", big_pairs.join(","));
     let v_big = wtf16::parse(&big_json).unwrap();
     let JValue::Obj(big_items) = &v_big else {
-        panic!("expected object");
+        unreachable!("expected object");
     };
     assert_eq!(big_items.len(), 32);
     assert_eq!(big_items[0].0, "2");
@@ -137,5 +137,27 @@ fn special_numbers_and_all_control_chars() {
     assert_eq!(
         stringify_pretty(&JValue::obj([("s", val.clone()), ("u", JValue::Undefined)])).unwrap(),
         format!("{{\n  \"s\": {encoded}\n}}")
+    );
+
+    // Malformed \u escapes remain Invalid (must not desync in_string);
+    // reserved U+10F800 after malformed \u returns Unsupported.
+    for bad in [
+        "\"\\u\"",
+        "\"\\u\\\"\"",
+        "\"\\u12\"",
+        "\"\\u\\ud800\"",
+    ] {
+        assert_eq!(wtf16::parse(bad), Err(wtf16::Refusal::Invalid), "{bad:?}");
+    }
+    assert_eq!(
+        wtf16::parse("\"\\u\u{10F800}\""),
+        Err(wtf16::Refusal::Unsupported)
+    );
+    // Empty containers and all-undefined objects through iterative emit.
+    assert_eq!(stringify(&JValue::Arr(vec![])).unwrap(), "[]");
+    assert_eq!(stringify(&JValue::Obj(vec![])).unwrap(), "{}");
+    assert_eq!(
+        stringify(&JValue::obj([("a", JValue::Undefined), ("b", JValue::Undefined)])).unwrap(),
+        "{}"
     );
 }

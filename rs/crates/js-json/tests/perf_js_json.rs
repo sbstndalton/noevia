@@ -247,9 +247,9 @@ fn baseline_stringify(v: &JValue, lossless: bool) -> String {
 
 fn build_chat_json_2mib() -> String {
     let code_block = "fn solve(x: f64) -> f64 { let y = x * 1.6180339; y + 0.5 }\\n".repeat(120);
-    let mut out = String::with_capacity(2_200_000);
+    let mut out = String::with_capacity(2_300_000);
     out.push_str(r#"{"id":"chat-bench","version":2,"messages":["#);
-    for i in 0..220 {
+    for i in 0..280 {
         if i > 0 {
             out.push(',');
         }
