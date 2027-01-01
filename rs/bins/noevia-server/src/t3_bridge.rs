@@ -49,6 +49,7 @@ pub const UPSTREAM_ORIGIN_ENV: &str = "NOEVIA_T3_UPSTREAM_ORIGIN";
 pub const SIGNING_KEY_FILE_ENV: &str = "NOEVIA_T3_SIGNING_KEY_FILE";
 pub const AUD_ENV: &str = "NOEVIA_T3_AUD";
 pub const ASSETS_DIR_ENV: &str = "NOEVIA_T3_ASSETS_DIR";
+pub const ALLOWED_ACCOUNTS_ENV: &str = "NOEVIA_T3_UNIFIED_BRIDGE_ALLOWED_ACCOUNTS";
 
 pub const DEFAULT_AUD: &str = "noevia-unified-t3-v1";
 pub const STATUS_PATH: &str = "/api/t3/status";
@@ -63,7 +64,10 @@ const REVOKED_TTL_MS: i64 = 60_000;
 const MAX_REVOKED_ENTRIES: usize = 256;
 const HTTP_MAX_OPEN: usize = 32;
 const WS_MAX_OPEN: usize = 16;
+const WS_RECHECK_INTERVAL: Duration = Duration::from_secs(15);
+const WS_HARD_CUT: Duration = Duration::from_secs(30);
 const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PERCENT_DECODE_PASSES: usize = 8;
 const IMMUTABLE_CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
 const BRIDGE_CSP: &str =
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
@@ -89,6 +93,16 @@ const DIARY_NEEDLES: &[&str] = &[
     "diary_entry",
     "diary-entry",
     "diary",
+    "journal",
+];
+
+const DIARY_HEADER_NAMES: &[&str] = &[
+    "x-forwarded-uri",
+    "x-forwarded-prefix",
+    "x-original-url",
+    "x-rewrite-url",
+    "referer",
+    "location",
 ];
 
 #[derive(Clone)]
@@ -99,6 +113,7 @@ pub struct Settings {
     pub signing_key: Arc<SigningKey>,
     pub aud: String,
     pub assets_dir: Option<PathBuf>,
+    pub allowed_accounts: Vec<String>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -193,6 +208,30 @@ fn parse_assets_dir(raw: &str) -> Result<Option<PathBuf>, String> {
     Ok(Some(p.to_path_buf()))
 }
 
+fn parse_allowed_accounts(raw: &str) -> Result<Vec<String>, String> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let acct = part.trim();
+        if acct.is_empty()
+            || acct.len() > 128
+            || !acct
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        {
+            return Err(format!(
+                "{ALLOWED_ACCOUNTS_ENV}: invalid account id (expected comma-separated [A-Za-z0-9._-]{{1,128}})"
+            ));
+        }
+        if !out.iter().any(|existing: &String| existing == acct) {
+            out.push(acct.to_owned());
+        }
+    }
+    Ok(out)
+}
+
 impl Settings {
     pub fn read(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Self>, String> {
         let val = |k: &str| get(k).map(|s| s.trim().to_owned()).unwrap_or_default();
@@ -200,6 +239,12 @@ impl Settings {
             "" | "0" => return Ok(None),
             "1" => {}
             _ => return Err(format!("{ENABLE_ENV}: must be 0, 1, or unset")),
+        }
+        if val(crate::fork_door::ENABLE_ENV) == "1" {
+            return Err(format!(
+                "{ENABLE_ENV}=1 cannot be enabled alongside {}=1",
+                crate::fork_door::ENABLE_ENV
+            ));
         }
         let (upstream_origin, upstream_addr, upstream_host) =
             parse_loopback_upstream_origin(&val(UPSTREAM_ORIGIN_ENV))?;
@@ -222,6 +267,7 @@ impl Settings {
             ));
         }
         let assets_dir = parse_assets_dir(&val(ASSETS_DIR_ENV))?;
+        let allowed_accounts = parse_allowed_accounts(&val(ALLOWED_ACCOUNTS_ENV))?;
         Ok(Some(Self {
             upstream_origin,
             upstream_addr,
@@ -229,6 +275,7 @@ impl Settings {
             signing_key,
             aud,
             assets_dir,
+            allowed_accounts,
         }))
     }
 }
@@ -241,9 +288,22 @@ impl Drop for AbortOnDrop {
     }
 }
 
+#[derive(Clone)]
+pub struct ActiveWsSession {
+    pub session_id_hash: String,
+    pub user_id: String,
+    pub credential_epoch: Option<i64>,
+}
+
+struct ActiveWsEntry {
+    user_id: String,
+    credential_epoch: Option<i64>,
+    handle: AbortHandle,
+}
+
 struct WsRegistry {
     next_id: u64,
-    by_session: HashMap<String, HashMap<u64, AbortHandle>>,
+    by_session: HashMap<String, HashMap<u64, ActiveWsEntry>>,
     revoked_sessions: HashMap<String, i64>,
 }
 
@@ -318,7 +378,13 @@ impl State {
 
     /// Registers an active `/t3/ws` relay task for `session_id`.
     /// Aborts immediately and returns `None` if `session_id` has been revoked.
-    pub fn register_ws(self: &Arc<Self>, session_id: &str, handle: AbortHandle) -> Option<WsLiveGuard> {
+    pub fn register_ws(
+        self: &Arc<Self>,
+        session_id: &str,
+        user_id: &str,
+        credential_epoch: Option<i64>,
+        handle: AbortHandle,
+    ) -> Option<WsLiveGuard> {
         let now_ms = identity::now_ms();
         let Ok(mut reg) = self.ws_registry.lock() else {
             handle.abort();
@@ -333,7 +399,14 @@ impl State {
         reg.by_session
             .entry(session_id.to_owned())
             .or_default()
-            .insert(id, handle);
+            .insert(
+                id,
+                ActiveWsEntry {
+                    user_id: user_id.to_owned(),
+                    credential_epoch,
+                    handle,
+                },
+            );
         Some(WsLiveGuard {
             state: Arc::clone(self),
             session_id: session_id.to_owned(),
@@ -362,7 +435,7 @@ impl State {
                     .insert(session_id.to_owned(), now_ms.saturating_add(REVOKED_TTL_MS));
                 reg.by_session
                     .remove(session_id)
-                    .map(|m| m.into_values().collect())
+                    .map(|m| m.into_values().map(|e| e.handle).collect())
                     .unwrap_or_default()
             }
             Err(_) => return 0,
@@ -382,10 +455,22 @@ impl State {
             .unwrap_or(0)
     }
 
-    pub fn active_session_ids(&self) -> Vec<String> {
+    pub fn active_sessions(&self) -> Vec<ActiveWsSession> {
         self.ws_registry
             .lock()
-            .map(|reg| reg.by_session.keys().cloned().collect())
+            .map(|reg| {
+                reg.by_session
+                    .iter()
+                    .filter_map(|(sid, entries)| {
+                        let first = entries.values().next()?;
+                        Some(ActiveWsSession {
+                            session_id_hash: sid.clone(),
+                            user_id: first.user_id.clone(),
+                            credential_epoch: first.credential_epoch,
+                        })
+                    })
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }
@@ -448,16 +533,170 @@ fn not_found_response() -> Response<Body> {
     res
 }
 
-fn require_person_session(id: &server_auth::Identity) -> Result<(String, String), Box<Response<Body>>> {
+fn account_allowed(id: &server_auth::Identity, allowed_accounts: &[String]) -> bool {
+    if id.user.role == server_auth::Role::Admin {
+        return true;
+    }
+    allowed_accounts.iter().any(|a| a == &id.user.id)
+}
+
+fn require_person_session(
+    id: &server_auth::Identity,
+    allowed_accounts: &[String],
+) -> Result<(String, String, Option<i64>), Box<Response<Body>>> {
     if !code_routes::started_by_person(id) {
         return Err(Box::new(person_session_required_response()));
     }
-    let sid = match &id.credential {
-        Credential::Session { id_hash, .. } => id_hash.clone(),
-        Credential::Device { grant_id, .. } => grant_id.clone(),
-        Credential::Legacy => "legacy".to_owned(),
+    if !account_allowed(id, allowed_accounts) {
+        return Err(Box::new(error_json(
+            StatusCode::FORBIDDEN,
+            "This requires an administrator or allowlisted account.",
+            "forbidden",
+        )));
+    }
+    let (sid, credential_epoch) = match &id.credential {
+        Credential::Session {
+            id_hash,
+            credential_epoch,
+            ..
+        } => (id_hash.clone(), *credential_epoch),
+        Credential::Device { grant_id, .. } => (grant_id.clone(), None),
+        Credential::Legacy => ("legacy".to_owned(), None),
     };
-    Ok((id.user.id.clone(), sid))
+    Ok((id.user.id.clone(), sid, credential_epoch))
+}
+
+fn query_session_liveness(
+    app: &App,
+    session_id_hash: &str,
+    expected_user_id: &str,
+    expected_epoch: Option<i64>,
+    allowed_accounts: &[String],
+) -> Result<Option<i64>, ()> {
+    use server_auth::js;
+    use server_store::rusqlite::types::Value as SqlValue;
+    let store = app.identity.store_blocking().map_err(|_| ())?;
+    let now = identity::now_ms() as f64;
+    let found = store
+        .read(|r| {
+            r.row(
+                "SELECT s.expires_at, s.last_seen_at, u.id, u.role, u.disabled_at, u.credential_epoch \
+                 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=?1",
+                [session_id_hash],
+                |row| {
+                    Ok((
+                        row.get::<_, SqlValue>(0)?,
+                        row.get::<_, SqlValue>(1)?,
+                        row.get::<_, SqlValue>(2)?,
+                        row.get::<_, SqlValue>(3)?,
+                        row.get::<_, SqlValue>(4)?,
+                        row.get::<_, SqlValue>(5)?,
+                    ))
+                },
+            )
+        })
+        .map_err(|_| ())?;
+    let Some((expires_at, last_seen_at, uid, role, disabled_at, epoch)) = found else {
+        return Ok(None);
+    };
+    let epoch_val = match epoch {
+        SqlValue::Integer(i) => Some(i),
+        _ => None,
+    };
+    let exp_ms = match js::number(&expires_at) {
+        Some(e) if e > now => e as i64,
+        _ => return Ok(None),
+    };
+    let role_ok = js::text(&role).is_some_and(|r| r == "admin")
+        || allowed_accounts.iter().any(|a| a == expected_user_id);
+    let live = js::text(&uid).is_some_and(|u| u == expected_user_id)
+        && role_ok
+        && !js::truthy(&disabled_at)
+        && js::number(&last_seen_at).is_some_and(|l| l + server_auth::identity::IDLE_MS > now)
+        && epoch_val == expected_epoch;
+    Ok(live.then_some(exp_ms))
+}
+
+/// Checks whether `session_id_hash` is still live, enabled, non-expired, non-idle,
+/// matches `credential_epoch`, and satisfies admin-or-allowlist scope (matching `fork_door`).
+pub fn session_still_live_sync(
+    app: &App,
+    session_id_hash: &str,
+    expected_user_id: &str,
+    expected_epoch: Option<i64>,
+    allowed_accounts: &[String],
+) -> Result<bool, ()> {
+    query_session_liveness(
+        app,
+        session_id_hash,
+        expected_user_id,
+        expected_epoch,
+        allowed_accounts,
+    )
+    .map(|opt| opt.is_some())
+}
+
+async fn run_ws_liveness_guard<F>(
+    state: Arc<State>,
+    session_id_hash: String,
+    recheck: Duration,
+    hard_cut: Duration,
+    exp_ms: Option<i64>,
+    check_fn: F,
+) -> &'static str
+where
+    F: Fn() -> tokio::task::JoinHandle<bool> + Send + 'static,
+{
+    let ttl_deadline = exp_ms.map(|e| {
+        let now_ms = identity::now_ms();
+        let ttl = if e > now_ms {
+            Duration::from_millis(u64::try_from(e - now_ms).unwrap_or(0))
+        } else {
+            Duration::ZERO
+        };
+        tokio::time::Instant::now() + ttl
+    });
+    let mut last_ok = tokio::time::Instant::now();
+    let mut hard_deadline = last_ok + hard_cut;
+    let mut next_recheck = last_ok + recheck;
+    let mut pending: Option<tokio::task::JoinHandle<bool>> = None;
+    let reason = loop {
+        if state.is_session_revoked(&session_id_hash) {
+            break "closed_revoked";
+        }
+        tokio::select! {
+            () = async {
+                match ttl_deadline {
+                    Some(d) => tokio::time::sleep_until(d).await,
+                    None => std::future::pending().await,
+                }
+            } => break "session_expired",
+            () = tokio::time::sleep_until(hard_deadline) => break "closed_hard_cut",
+            () = tokio::time::sleep_until(next_recheck), if pending.is_none() => {
+                pending = Some(check_fn());
+            }
+            res = async {
+                match pending.as_mut() {
+                    Some(h) => h.await,
+                    None => std::future::pending().await,
+                }
+            }, if pending.is_some() => {
+                pending = None;
+                match res {
+                    Ok(true) => {
+                        last_ok = tokio::time::Instant::now();
+                        hard_deadline = last_ok + hard_cut;
+                        next_recheck = last_ok + recheck;
+                    }
+                    _ => break "closed_recheck",
+                }
+            }
+        }
+    };
+    if let Some(h) = pending.take() {
+        h.abort();
+    }
+    reason
 }
 
 fn map_rejection(rej: identity::Rejection) -> Response<Body> {
@@ -478,27 +717,55 @@ fn map_rejection(rej: identity::Rejection) -> Response<Body> {
     }
 }
 
-fn decode_percent_once(input: &str) -> String {
+fn decode_hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Strict single-pass percent decoder: rejects truncated/malformed `%` escapes and invalid UTF-8.
+fn decode_percent_once_strict(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes.get(i) == Some(&b'%') {
-            if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
-                if let (Some(n1), Some(n2)) = ((h1 as char).to_digit(16), (h2 as char).to_digit(16))
-                {
-                    out.push(((n1 << 4) | n2) as u8);
-                    i += 3;
-                    continue;
-                }
-            }
+        let b = *bytes.get(i)?;
+        if b == b'%' {
+            let h1 = *bytes.get(i + 1)?;
+            let h2 = *bytes.get(i + 2)?;
+            let n1 = decode_hex_digit(h1)?;
+            let n2 = decode_hex_digit(h2)?;
+            out.push((n1 << 4) | n2);
+            i += 3;
+            continue;
         }
-        if let Some(&b) = bytes.get(i) {
-            out.push(b);
-        }
+        out.push(b);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
+}
+
+fn resolve_dot_segments(path_like: &str) -> String {
+    let leading_slash = path_like.starts_with('/');
+    let mut stack: Vec<&str> = Vec::new();
+    for segment in path_like.split('/') {
+        if segment.is_empty() || segment == "." {
+            continue;
+        }
+        if segment == ".." {
+            stack.pop();
+            continue;
+        }
+        stack.push(segment);
+    }
+    if leading_slash {
+        format!("/{}", stack.join("/"))
+    } else {
+        stack.join("/")
+    }
 }
 
 fn collapse_slashes(input: &str) -> String {
@@ -519,27 +786,63 @@ fn collapse_slashes(input: &str) -> String {
     out
 }
 
+fn matches_diary_forms(current: &str) -> bool {
+    let folded = policy_leaves::diary_scope::normalise(current);
+    let slashed = collapse_slashes(&folded);
+    let resolved = resolve_dot_segments(&slashed);
+    for form in [folded.as_str(), slashed.as_str(), resolved.as_str()] {
+        if DIARY_NEEDLES.iter().any(|needle| form.contains(needle)) {
+            return true;
+        }
+        if form
+            .split(['/', '\\', '&', '=', ':', '.', '_', '-', '?', '#'])
+            .any(|seg| !seg.is_empty() && policy_leaves::diary_scope::is_diary_or_journal_marker(seg))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn text_targets_diary(raw: &str) -> bool {
     let mut current = raw.to_owned();
-    for _ in 0..6 {
-        let folded = policy_leaves::diary_scope::normalise(&current);
-        let slashed = collapse_slashes(&folded);
-        for form in [folded.as_str(), slashed.as_str()] {
-            if DIARY_NEEDLES.iter().any(|needle| form.contains(needle)) {
-                return true;
-            }
-            if form
-                .split(['/', '\\', '&', '=', ':', '.', '_', '-', '?', '#'])
-                .any(|seg| !seg.is_empty() && policy_leaves::diary_scope::is_diary_or_journal_marker(seg))
-            {
-                return true;
-            }
+    for _ in 0..MAX_PERCENT_DECODE_PASSES {
+        if matches_diary_forms(&current) {
+            return true;
         }
-        let decoded = decode_percent_once(&current);
+        let Some(decoded) = decode_percent_once_strict(&current) else {
+            // Malformed % escape or invalid UTF-8 fails closed.
+            return true;
+        };
         if decoded == current {
-            break;
+            return false;
         }
         current = decoded;
+    }
+    // Check the result of pass 8; if pass 9 would still change the string (or fail), fail closed.
+    if matches_diary_forms(&current) {
+        return true;
+    }
+    match decode_percent_once_strict(&current) {
+        None => true,
+        Some(pass_nine) => pass_nine != current,
+    }
+}
+
+/// Hard Diary wall run on Diary-related request headers (matches `H41`'s `DIARY_HEADER_NAMES`).
+pub fn headers_target_diary(headers: &HeaderMap) -> bool {
+    for name in DIARY_HEADER_NAMES {
+        for val in headers.get_all(*name) {
+            match val.to_str() {
+                Ok(s) => {
+                    if text_targets_diary(s) {
+                        return true;
+                    }
+                }
+                // Non-UTF-8 value in a Diary-inspected header fails closed.
+                Err(_) => return true,
+            }
+        }
     }
     false
 }
@@ -792,7 +1095,12 @@ pub async fn serve_status(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
             );
         }
     };
-    if let Err(res) = require_person_session(&id) {
+    let allowed_accounts = app
+        .config
+        .t3_bridge
+        .as_ref()
+        .map_or(&[][..], |s| s.allowed_accounts.as_slice());
+    if let Err(res) = require_person_session(&id, allowed_accounts) {
         return *res;
     }
     let Some(settings) = app.config.t3_bridge.as_ref() else {
@@ -909,6 +1217,15 @@ fn try_serve_local_asset(root: &Path, upstream_path: &str, head_only: bool) -> A
             }
         }
     };
+    let Ok(rel_resolved) = resolved.strip_prefix(&canon_root) else {
+        return AssetLookup::Refused(not_found_response());
+    };
+    let Some(rel_str) = rel_resolved.to_str() else {
+        return AssetLookup::Refused(diary_forbidden_response());
+    };
+    if text_targets_diary(rel_str) {
+        return AssetLookup::Refused(diary_forbidden_response());
+    }
     use std::os::unix::fs::OpenOptionsExt;
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
     let Ok(mut file) = std::fs::OpenOptions::new()
@@ -992,6 +1309,9 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
     if is_diary_target(raw_path, raw_query) {
         return diary_forbidden_response();
     }
+    if headers_target_diary(req.headers()) {
+        return diary_forbidden_response();
+    }
     // 2. Path normalization & traversal wall BEFORE auth/upstream.
     let (upstream_path, upstream_query) = match strip_and_validate_t3_path(req.uri()) {
         Ok(pair) => pair,
@@ -1031,15 +1351,27 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
             );
         }
     };
-    let (user_id, session_id_hash) = match require_person_session(&id) {
-        Ok(pair) => pair,
-        Err(res) => return *res,
-    };
+    let (user_id, session_id_hash, credential_epoch) =
+        match require_person_session(&id, &settings.allowed_accounts) {
+            Ok(triple) => triple,
+            Err(res) => return *res,
+        };
     if state.is_session_revoked(&session_id_hash) {
         return unauthorized_response();
     }
     if is_ws {
-        return serve_ws(settings, state, req, &upstream_path, upstream_query.as_deref(), &user_id, &session_id_hash).await;
+        return serve_ws(
+            app,
+            settings,
+            state,
+            req,
+            &upstream_path,
+            upstream_query.as_deref(),
+            &user_id,
+            &session_id_hash,
+            credential_epoch,
+        )
+        .await;
     }
     // Optional local static asset serving (non-API, GET/HEAD only).
     if let Some(assets_dir) = settings.assets_dir.as_ref() {
@@ -1174,6 +1506,7 @@ async fn serve_http_proxy(
 
 #[allow(clippy::too_many_arguments)]
 async fn serve_ws(
+    app: &Arc<App>,
     settings: &Settings,
     state: &Arc<State>,
     mut req: Request<Body>,
@@ -1181,6 +1514,7 @@ async fn serve_ws(
     upstream_query: Option<&str>,
     user_id: &str,
     session_id_hash: &str,
+    credential_epoch: Option<i64>,
 ) -> Response<Body> {
     if !is_ws_handshake(req.method(), req.headers()) {
         return error_json(StatusCode::BAD_REQUEST, "Invalid WebSocket upgrade.", "bad_ws");
@@ -1260,11 +1594,32 @@ async fn serve_ws(
     };
     let up_upgrade = hyper::upgrade::on(&mut res);
     let (guard_tx, guard_rx) = tokio::sync::oneshot::channel::<WsLiveGuard>();
+    let app_c = Arc::clone(app);
+    let state_c = Arc::clone(state);
+    let sid_c = session_id_hash.to_owned();
+    let uid_c = user_id.to_owned();
+    let allowed_c = settings.allowed_accounts.clone();
     let relay = egress::spawn_in_context(async move {
         let _permit = permit;
         let _driver = driver_guard;
         let Ok(_live_guard) = guard_rx.await else {
             return;
+        };
+        let initial_exp = {
+            let (a, s, u, aa) = (
+                Arc::clone(&app_c),
+                sid_c.clone(),
+                uid_c.clone(),
+                allowed_c.clone(),
+            );
+            match tokio::task::spawn_blocking(move || {
+                query_session_liveness(&a, &s, &u, credential_epoch, &aa)
+            })
+            .await
+            {
+                Ok(Ok(Some(exp))) => exp,
+                _ => return,
+            }
         };
         let (cli, up) = match timeout(CONNECT_TIMEOUT, async { tokio::try_join!(on_upgrade, up_upgrade) }).await {
             Ok(Ok(pair)) => pair,
@@ -1292,12 +1647,31 @@ async fn serve_ws(
                 if cw.write_all(chunk).await.is_err() { break; }
             }
         };
+        let liveness_guard = run_ws_liveness_guard(
+            state_c,
+            sid_c.clone(),
+            WS_RECHECK_INTERVAL,
+            WS_HARD_CUT,
+            Some(initial_exp),
+            move || {
+                let (a, s, u, aa) = (
+                    Arc::clone(&app_c),
+                    sid_c.clone(),
+                    uid_c.clone(),
+                    allowed_c.clone(),
+                );
+                tokio::task::spawn_blocking(move || {
+                    session_still_live_sync(&a, &s, &u, credential_epoch, &aa).unwrap_or(false)
+                })
+            },
+        );
         tokio::select! {
             () = c2u => {}
             () = u2c => {}
+            _ = liveness_guard => {}
         }
     });
-    let Some(live_guard) = state.register_ws(session_id_hash, relay.abort_handle()) else {
+    let Some(live_guard) = state.register_ws(session_id_hash, user_id, credential_epoch, relay.abort_handle()) else {
         return unauthorized_response();
     };
     let _ = guard_tx.send(live_guard);
@@ -1334,40 +1708,51 @@ pub fn after_sign_out(app: &Arc<App>, session_id_hash: &str) {
     }
 }
 
-/// Captures currently active `/t3/ws` session hashes before `DELETE /api/auth/sessions/*`.
-pub fn before_sessions_ended(app: &Arc<App>) -> Option<Vec<String>> {
+/// Captures currently active `/t3/ws` sessions before `DELETE /api/auth/sessions/*`,
+/// `PUT /api/admin/users/*/disabled`, or `POST /api/auth/recovery/complete`.
+pub fn before_sessions_ended(app: &Arc<App>) -> Option<Vec<ActiveWsSession>> {
     let state = app.t3_bridge.as_ref()?;
-    let ids = state.active_session_ids();
-    (!ids.is_empty()).then_some(ids)
+    let sessions = state.active_sessions();
+    (!sessions.is_empty()).then_some(sessions)
 }
 
-/// Cuts any `/t3/ws` stream whose Noevia session row no longer exists after `DELETE /api/auth/sessions/*`.
-pub async fn after_sessions_ended(app: &Arc<App>, before: Vec<String>) {
+/// Cuts any `/t3/ws` stream whose Noevia session is no longer live (deleted, disabled,
+/// expired, idle, credential_epoch changed, or role/allowlist revoked).
+pub async fn after_sessions_ended(app: &Arc<App>, before: Vec<ActiveWsSession>) {
     let Some(state) = app.t3_bridge.as_ref() else {
         return;
     };
+    let allowed = app
+        .config
+        .t3_bridge
+        .as_ref()
+        .map(|s| s.allowed_accounts.clone())
+        .unwrap_or_default();
     let app_c = Arc::clone(app);
     let before_c = before.clone();
     let alive: HashSet<String> = tokio::task::spawn_blocking(move || {
-        let Ok(store) = app_c.identity.store_blocking() else {
-            return HashSet::new();
-        };
         let mut kept = HashSet::new();
-        let _ = store.read(|r| {
-            for sid in &before_c {
-                if let Ok(Some(_)) = r.row("SELECT id_hash FROM sessions WHERE id_hash=?1", [sid.as_str()], |row| row.get::<_, String>(0)) {
-                    kept.insert(sid.clone());
-                }
+        for entry in &before_c {
+            if matches!(
+                session_still_live_sync(
+                    &app_c,
+                    &entry.session_id_hash,
+                    &entry.user_id,
+                    entry.credential_epoch,
+                    &allowed,
+                ),
+                Ok(true)
+            ) {
+                kept.insert(entry.session_id_hash.clone());
             }
-            Ok(())
-        });
+        }
         kept
     })
     .await
     .unwrap_or_default();
-    for sid in before {
-        if !alive.contains(&sid) {
-            state.cut_session_streams(&sid);
+    for entry in before {
+        if !alive.contains(&entry.session_id_hash) {
+            state.cut_session_streams(&entry.session_id_hash);
         }
     }
 }
@@ -1440,6 +1825,15 @@ mod tests {
     }
 
     fn build_fixture(enabled: bool, upstream_origin: Option<&str>, assets_dir: Option<&Path>) -> Fixture {
+        build_fixture_with_extra(enabled, upstream_origin, assets_dir, &[])
+    }
+
+    fn build_fixture_with_extra(
+        enabled: bool,
+        upstream_origin: Option<&str>,
+        assets_dir: Option<&Path>,
+        extra_env: &[(&str, &str)],
+    ) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
         let web = dir.path().join("web");
@@ -1468,6 +1862,9 @@ mod tests {
             if let Some(ad) = assets_dir {
                 env.insert(ASSETS_DIR_ENV.into(), ad.display().to_string());
             }
+        }
+        for (k, v) in extra_env {
+            env.insert((*k).to_owned(), (*v).to_owned());
         }
         let boot_ctx = boot_schema::Context::from_lookup(|k: &str| env.get(k).cloned());
         boot_schema::ensure(&data, &boot_ctx, &mut |buf| {
@@ -1765,12 +2162,19 @@ mod tests {
         for diary_uri in [
             "/t3/diary",
             "/t3/api/diary/entries",
+            "/t3/api/journal",
+            "/t3/api/myjournal",
             "/t3/api/files?path=/var/lib/noevia-diary/secret",
             "/t3/api/files?path=%2fvar%2flib%2fnoevia-diary",
             "/t3/api/files?path=%252fvar%252flib%252fnoevia-diary",
             "/t3/api/files?path=%5cvar%5clib%5cdiaryro",
+            "/t3/api/files?path=/foo/../diary/secret",
             "/t3/api/search?q=d%E2%80%8Biary",
             "/t3/api/search?q=%EF%BC%A4%EF%BC%A9%EF%BC%A1%EF%BC%B2%EF%BC%B9",
+            "/t3/api/search?q=%ZZ",
+            "/t3/api/search?q=abc%2",
+            "/t3/api/search?q=%FF",
+            "/t3/api/search?q=%252525252525252561",
         ] {
             let (st, _, body) = send_oneshot(
                 &fx.app,
@@ -1787,6 +2191,45 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(&body).unwrap();
             assert_eq!(v["code"], "diary_forbidden", "uri={diary_uri}");
         }
+
+        // Verify 8-round harmless encoding is allowed while 9-round fails closed.
+        assert!(!is_diary_target("/t3/api/search", Some("q=%2525252525252561")));
+        assert!(is_diary_target("/t3/api/search", Some("q=%252525252525252561")));
+        assert!(!is_diary_target("/t3/api/search", Some("q=hello%20world")));
+
+        // Diary-targeting request headers fail closed before upstream.
+        for (hdr, val) in [
+            ("referer", "https://noevia.example.test/diary/entries"),
+            ("x-original-url", "/var/lib/noevia-diary/secret"),
+            ("x-forwarded-uri", "/api/journal/1"),
+            ("x-forwarded-prefix", "/diary"),
+            ("x-rewrite-url", "/notes%20to%20check"),
+            ("location", "/diary"),
+        ] {
+            let (st, _, body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/api/auth/session")
+                    .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                    .header("sec-fetch-site", "same-origin")
+                    .header(hdr, val)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "hdr={hdr} val={val} body={body}");
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["code"], "diary_forbidden", "hdr={hdr} val={val}");
+        }
+
+        // Non-UTF-8 value in a Diary-inspected header fails closed.
+        let mut non_utf8_headers = HeaderMap::new();
+        non_utf8_headers.insert(
+            header::REFERER,
+            HeaderValue::from_bytes(b"\xff\xfe").unwrap(),
+        );
+        assert!(headers_target_diary(&non_utf8_headers));
 
         for bad_uri in [
             "/t3/api/%2e%2e/etc/passwd",
@@ -1931,6 +2374,8 @@ mod tests {
         std::fs::write(&secret, "TOPSECRET").unwrap();
         std::fs::write(root.path().join("index.html"), "<!doctype html><title>T3</title>").unwrap();
         std::fs::write(root.path().join(".env"), "SECRET=1").unwrap();
+        std::fs::write(root.path().join("diary.txt"), "PRIVATE").unwrap();
+        std::os::unix::fs::symlink(root.path().join("diary.txt"), root.path().join("alias.js")).unwrap();
         std::os::unix::fs::symlink(&secret, root.path().join("escape.txt")).unwrap();
 
         assert!(matches!(
@@ -1945,5 +2390,381 @@ mod tests {
             try_serve_local_asset(root.path(), "/escape.txt", false),
             AssetLookup::Refused(res) if res.status() == StatusCode::NOT_FOUND
         ));
+        assert!(matches!(
+            try_serve_local_asset(root.path(), "/alias.js", false),
+            AssetLookup::Refused(res) if res.status() == StatusCode::FORBIDDEN
+        ));
+    }
+
+    #[test]
+    fn config_mutual_exclusion_with_fork_door_and_allowlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = write_key_file(dir.path());
+        let data = dir.path().join("data");
+        let web = dir.path().join("web");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&web).unwrap();
+
+        // Both NOEVIA_T3_UNIFIED_BRIDGE=1 and NOEVIA_FORK_DOOR=1 refused by Settings::read.
+        let both_env: HashMap<&str, String> = HashMap::from([
+            (ENABLE_ENV, "1".into()),
+            (crate::fork_door::ENABLE_ENV, "1".into()),
+            (UPSTREAM_ORIGIN_ENV, "http://127.0.0.1:3773".into()),
+            (SIGNING_KEY_FILE_ENV, key_file.clone()),
+        ]);
+        let err = Settings::read(&|k| both_env.get(k).cloned()).unwrap_err();
+        assert!(err.contains(ENABLE_ENV) && err.contains(crate::fork_door::ENABLE_ENV), "err={err}");
+
+        // Both refused by full Config::from_lookup as well.
+        let cfg_env: HashMap<String, String> = HashMap::from([
+            ("NOEVIA_LEGACY_UPSTREAM".into(), "http://127.0.0.1:9".into()),
+            ("UI_DATA_DIR".into(), data.display().to_string()),
+            ("NOEVIA_WEB_DIST".into(), web.display().to_string()),
+            ("NOEVIA_FRONT_ONLY".into(), "1".into()),
+            ("PUBLIC_ORIGIN".into(), "https://noevia.example.test".into()),
+            ("TRUST_PROXY".into(), "true".into()),
+            (ENABLE_ENV.into(), "1".into()),
+            (crate::fork_door::ENABLE_ENV.into(), "1".into()),
+            (UPSTREAM_ORIGIN_ENV.into(), "http://127.0.0.1:3773".into()),
+            (SIGNING_KEY_FILE_ENV.into(), key_file.clone()),
+        ]);
+        let cfg_err = crate::config::Config::from_lookup(|k| cfg_env.get(k).cloned()).unwrap_err();
+        assert!(
+            cfg_err.contains(ENABLE_ENV) && cfg_err.contains(crate::fork_door::ENABLE_ENV),
+            "cfg_err={cfg_err}"
+        );
+
+        // Allowlist parsing: valid dedup + reject empty/bad entries.
+        let good_env: HashMap<&str, String> = HashMap::from([
+            (ENABLE_ENV, "1".into()),
+            (UPSTREAM_ORIGIN_ENV, "http://127.0.0.1:3773".into()),
+            (SIGNING_KEY_FILE_ENV, key_file.clone()),
+            (ALLOWED_ACCOUNTS_ENV, "user-a, user-b ,user-a".into()),
+        ]);
+        let parsed = Settings::read(&|k| good_env.get(k).cloned()).unwrap().unwrap();
+        assert_eq!(parsed.allowed_accounts, vec!["user-a", "user-b"]);
+
+        for bad in ["user-a,,user-b", "bad id", "user/slash", ","] {
+            let bad_env: HashMap<&str, String> = HashMap::from([
+                (ENABLE_ENV, "1".into()),
+                (UPSTREAM_ORIGIN_ENV, "http://127.0.0.1:3773".into()),
+                (SIGNING_KEY_FILE_ENV, key_file.clone()),
+                (ALLOWED_ACCOUNTS_ENV, bad.into()),
+            ]);
+            assert!(
+                Settings::read(&|k| bad_env.get(k).cloned()).is_err(),
+                "expected rejection for allowlist={bad:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn non_admin_member_refused_unless_allowlisted() {
+        const MEMBER_ID: &str = "00000000-0000-4000-8000-000000000002";
+        const MEMBER_SESSION: &str = "t3-member-session-token-02";
+        const MEMBER_CSRF: &str = "t3-member-csrf-token-02";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hit_c = Arc::clone(&hit_count);
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hit_c.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}")
+                    .await;
+            }
+        });
+
+        let add_member = |fx: &Fixture| {
+            let db = Connection::open(db_path(&fx._dir.path().join("data"))).unwrap();
+            let now = identity::now_ms();
+            db.execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) \
+                 VALUES(?1,'member','member','Member','member','unused','wa-member',?2,?2)",
+                (MEMBER_ID, now),
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) \
+                 VALUES(?1,?2,?3,?4,?4,?5,'test-ua','127.0.0.1')",
+                (digest(MEMBER_SESSION), MEMBER_ID, digest(MEMBER_CSRF), now, now + 3_600_000),
+            )
+            .unwrap();
+        };
+
+        // Default (no allowlist): member is refused 403 on status, HTTP proxy, and WS.
+        let fx_default = build_fixture(true, Some(&format!("http://{addr}")), None);
+        add_member(&fx_default);
+        for uri in [STATUS_PATH, "/t3/api/auth/session"] {
+            let (st, _, body) = send_oneshot(
+                &fx_default.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(uri)
+                    .header(header::COOKIE, format!("__Host-noevia_session={MEMBER_SESSION}"))
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "uri={uri} body={body}");
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["code"], "forbidden", "uri={uri}");
+        }
+        let (st, _, body) = send_oneshot(
+            &fx_default.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/ws")
+                .header(header::ORIGIN, fx_default.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, format!("__Host-noevia_session={MEMBER_SESSION}"))
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "ws body={body}");
+        assert_eq!(hit_count.load(Ordering::SeqCst), 0, "upstream touched for refused member");
+
+        // Explicitly allowlisted member is accepted.
+        let fx_allowed = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[(ALLOWED_ACCOUNTS_ENV, MEMBER_ID)],
+        );
+        add_member(&fx_allowed);
+        let (st, _, body) = send_oneshot(
+            &fx_allowed.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/auth/session")
+                .header(header::COOKIE, format!("__Host-noevia_session={MEMBER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "allowlisted member body={body}");
+        assert_eq!(hit_count.load(Ordering::SeqCst), 1);
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_liveness_guard_cuts_disabled_and_revoked_session() {
+        let fx = build_fixture(true, Some("http://127.0.0.1:3773"), None);
+        let sid_hash = digest(OWNER_SESSION);
+
+        assert_eq!(
+            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(0), &[]),
+            Ok(true)
+        );
+        assert_eq!(
+            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(99), &[]),
+            Ok(false)
+        );
+
+        // Start guard loop against real SQLite session; disable user out-of-band and verify cut.
+        let app_c = Arc::clone(&fx.app);
+        let sid_c = sid_hash.clone();
+        let state_c = Arc::clone(fx.app.t3_bridge.as_ref().unwrap());
+        let guard_task = tokio::spawn(async move {
+            run_ws_liveness_guard(
+                state_c,
+                sid_c.clone(),
+                Duration::from_millis(25),
+                Duration::from_millis(500),
+                None,
+                move || {
+                    let (a, s) = (Arc::clone(&app_c), sid_c.clone());
+                    tokio::task::spawn_blocking(move || {
+                        session_still_live_sync(&a, &s, OWNER_ID, Some(0), &[]).unwrap_or(false)
+                    })
+                },
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        {
+            let db = Connection::open(db_path(&fx._dir.path().join("data"))).unwrap();
+            db.execute(
+                "UPDATE users SET disabled_at=?1 WHERE id=?2",
+                (identity::now_ms(), OWNER_ID),
+            )
+            .unwrap();
+        }
+        let reason = timeout(Duration::from_secs(2), guard_task).await.unwrap().unwrap();
+        assert_eq!(reason, "closed_recheck");
+        assert_eq!(
+            session_still_live_sync(&fx.app, &sid_hash, OWNER_ID, Some(0), &[]),
+            Ok(false)
+        );
+
+        // Hard cut fires if check_fn hangs.
+        let hard_reason = run_ws_liveness_guard(
+            Arc::new(State::new()),
+            "hang-sid".into(),
+            Duration::from_millis(10),
+            Duration::from_millis(60),
+            None,
+            || tokio::spawn(async { std::future::pending::<bool>().await }),
+        )
+        .await;
+        assert_eq!(hard_reason, "closed_hard_cut");
+
+        // Expired TTL cuts immediately.
+        let exp_reason = run_ws_liveness_guard(
+            Arc::new(State::new()),
+            "exp-sid".into(),
+            Duration::from_secs(15),
+            Duration::from_secs(30),
+            Some(identity::now_ms() - 1000),
+            || tokio::spawn(async { true }),
+        )
+        .await;
+        assert_eq!(exp_reason, "session_expired");
+    }
+
+    #[tokio::test]
+    async fn ws_cut_on_disable_and_recovery_hooks() {
+        const ADMIN2_ID: &str = "00000000-0000-4000-8000-000000000003";
+        const ADMIN2_SESSION: &str = "t3-admin2-session-token-03";
+        const ADMIN2_CSRF: &str = "t3-admin2-csrf-token-03";
+
+        let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = up_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let Ok(n) = sock.read(&mut buf).await else { return };
+                    let req_text = String::from_utf8_lossy(&buf[..n]);
+                    let Some(key) = req_text.lines().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("sec-websocket-key").then(|| v.trim().to_owned())
+                    }) else {
+                        return;
+                    };
+                    let accept = screen_view::accept_key(key.as_bytes());
+                    let resp = format!(
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+                    );
+                    if sock.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let mut sink = [0u8; 64];
+                    while matches!(sock.read(&mut sink).await, Ok(r) if r > 0) {}
+                });
+            }
+        });
+
+        let fx = build_fixture(true, Some(&format!("http://{up_addr}")), None);
+        {
+            let db = Connection::open(db_path(&fx._dir.path().join("data"))).unwrap();
+            let now = identity::now_ms();
+            db.execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) \
+                 VALUES(?1,'admin2','admin2','Admin2','admin','unused','wa-admin2',?2,?2)",
+                (ADMIN2_ID, now),
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) \
+                 VALUES(?1,?2,?3,?4,?4,?5,'test-ua','127.0.0.1')",
+                (digest(ADMIN2_SESSION), ADMIN2_ID, digest(ADMIN2_CSRF), now, now + 3_600_000),
+            )
+            .unwrap();
+        }
+        let front_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let front_addr = front_listener.local_addr().unwrap();
+        let app_c = Arc::clone(&fx.app);
+        let front_task = tokio::spawn(async move {
+            axum::serve(
+                front_listener,
+                crate::router(app_c).into_make_service_with_connect_info::<serve::Conn>(),
+            )
+            .await
+            .unwrap();
+        });
+
+        async fn open_ws(front_addr: SocketAddr, session: &str, origin: &str) -> TcpStream {
+            let mut client = TcpStream::connect(front_addr).await.unwrap();
+            let req = format!(
+                "GET /t3/ws HTTP/1.1\r\nHost: noevia.example.test\r\nOrigin: {origin}\r\nSec-Fetch-Site: same-origin\r\nCookie: __Host-noevia_session={session}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            );
+            client.write_all(req.as_bytes()).await.unwrap();
+            let mut buf = vec![0u8; 1024];
+            let n = client.read(&mut buf).await.unwrap();
+            assert!(
+                String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/1.1 101 Switching Protocols"),
+                "unexpected ws resp"
+            );
+            client
+        }
+
+        // 1. Disabling ADMIN2 via PUT /api/admin/users/{id}/disabled cuts live /t3/ws immediately.
+        let mut admin2_ws = open_ws(front_addr, ADMIN2_SESSION, &fx.origin).await;
+        let admin2_sid = digest(ADMIN2_SESSION);
+        assert_eq!(fx.app.t3_bridge.as_ref().unwrap().active_ws_count(&admin2_sid), 1);
+
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::PUT)
+                .uri(format!("/api/admin/users/{ADMIN2_ID}/disabled"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(
+                    header::COOKIE,
+                    format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"),
+                )
+                .body(Body::from("{\"disabled\":true}"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "disable body={body}");
+        let mut after_buf = [0u8; 16];
+        let closed = timeout(Duration::from_secs(2), admin2_ws.read(&mut after_buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed, 0, "live /t3/ws was not cut on PUT /api/admin/users/:id/disabled");
+        assert_eq!(fx.app.t3_bridge.as_ref().unwrap().active_ws_count(&admin2_sid), 0);
+
+        // 2. Credential epoch bump (as performed by POST /api/auth/recovery/complete) cuts live /t3/ws
+        // via before_sessions_ended/after_sessions_ended even if the session row still exists.
+        let mut owner_ws = open_ws(front_addr, OWNER_SESSION, &fx.origin).await;
+        let owner_sid = digest(OWNER_SESSION);
+        assert_eq!(fx.app.t3_bridge.as_ref().unwrap().active_ws_count(&owner_sid), 1);
+        let before = before_sessions_ended(&fx.app).expect("active ws session");
+        {
+            let db = Connection::open(db_path(&fx._dir.path().join("data"))).unwrap();
+            db.execute(
+                "UPDATE users SET credential_epoch = credential_epoch + 1 WHERE id=?1",
+                [OWNER_ID],
+            )
+            .unwrap();
+        }
+        after_sessions_ended(&fx.app, before).await;
+        let closed = timeout(Duration::from_secs(2), owner_ws.read(&mut after_buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(closed, 0, "live /t3/ws was not cut after credential_epoch bump");
+        assert_eq!(fx.app.t3_bridge.as_ref().unwrap().active_ws_count(&owner_sid), 0);
+
+        up_task.abort();
+        front_task.abort();
     }
 }

@@ -312,8 +312,12 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     } else {
         None
     };
-    let t3_bridge_ending = if parts.method == "DELETE"
-        && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX)
+    let t3_bridge_ending = if (parts.method == "DELETE"
+        && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX))
+        || (parts.method == "PUT"
+            && path.starts_with("/api/admin/users/")
+            && path.ends_with("/disabled"))
+        || (parts.method == "POST" && path == "/api/auth/recovery/complete")
     {
         crate::t3_bridge::before_sessions_ended(app)
     } else {

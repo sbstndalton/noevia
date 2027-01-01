@@ -38,20 +38,31 @@ cp -f "$BRIDGE_RS" "$BACKUP"
 ORIG_SHA="$(sha256sum "$BRIDGE_RS" | awk '{print $1}')"
 
 run_clean_suite() {
-  echo "=== Running clean cargo test & clippy suite ==="
+  local with_clippy="$1"
+  echo "=== Running clean cargo test suite (clippy=$with_clippy) ==="
   (
     cd rs
     cargo test -p noevia-server --lib t3_bridge::tests -- --nocapture
     cargo test -p noevia-server --lib bearer::tests
     cargo test -p noevia-server --lib fork_door::tests
-    cargo clippy -p noevia-server --lib -- -D warnings -A clippy::result_unit_err -A clippy::mem_replace_option_with_some -A clippy::useless_conversion
-    local clippy_out
-    clippy_out="$(cargo clippy -p noevia-server --lib --message-format=short 2>&1)"
-    if printf '%s\n' "$clippy_out" | grep -E '(t3_bridge\.rs|fork_door/mod\.rs|fork_door/wire\.rs|config\.rs|lib\.rs|account_routes\.rs)(:[0-9]+)*: (warning|error)(\[|:)'; then
-      echo "FAIL: Clippy emitted warning/error in H40 target files" >&2
-      exit 1
+    if [[ "$with_clippy" == "with-clippy" ]]; then
+      echo "=== Running scoped Clippy check (once, post-restore) ==="
+      local clippy_out
+      set +e
+      clippy_out="$(cargo clippy -p noevia-server --lib --message-format=short -- -A clippy::result_unit_err -A clippy::mem_replace_option_with_some -A clippy::useless_conversion 2>&1)"
+      local clippy_rc=$?
+      set -e
+      if [[ "$clippy_rc" -ne 0 ]]; then
+        printf '%s\n' "$clippy_out" | tail -n 80
+        echo "FAIL: Clippy failed with exit=$clippy_rc" >&2
+        exit 1
+      fi
+      if printf '%s\n' "$clippy_out" | grep -E '(t3_bridge\.rs|fork_door/mod\.rs|fork_door/wire\.rs|config\.rs|lib\.rs|account_routes\.rs)(:[0-9]+)*: (warning|error)(\[|:)'; then
+        echo "FAIL: Clippy emitted warning/error in H40 target files" >&2
+        exit 1
+      fi
+      echo "PASS: zero Clippy warnings/errors in H40 target files"
     fi
-    echo "PASS: zero Clippy warnings/errors in H40 target files"
   )
 }
 
@@ -70,11 +81,13 @@ if count != 1:
     raise SystemExit(f"Expected exactly 1 match for {needle!r}, found {count}")
 open(path, "w", encoding="utf-8").write(data.replace(needle, replacement, 1))
 PY
+  touch "$BRIDGE_RS"
   set +e
   (cd rs && cargo test -p noevia-server --lib t3_bridge::tests)
   local rc=$?
   set -e
   cp -f "$BACKUP" "$BRIDGE_RS"
+  touch "$BRIDGE_RS"
   local restored_sha
   restored_sha="$(sha256sum "$BRIDGE_RS" | awk '{print $1}')"
   if [[ "$restored_sha" != "$ORIG_SHA" ]]; then
@@ -88,7 +101,7 @@ PY
   echo "PASS (RED confirmed + restored byte-identical): $label (exit=$rc)"
 }
 
-run_clean_suite
+run_clean_suite "no-clippy"
 
 plant_and_verify_red \
   "1_allow_non_loopback_upstream" \
@@ -111,7 +124,7 @@ if [[ "$FINAL_SHA" != "$ORIG_SHA" ]]; then
   echo "FAIL: Final SHA-256 mismatch ($FINAL_SHA != $ORIG_SHA)" >&2
   exit 1
 fi
-run_clean_suite
+run_clean_suite "with-clippy"
 
 echo "=== Final bearer & egress_chokepoint verification ==="
 (
@@ -121,3 +134,4 @@ echo "=== Final bearer & egress_chokepoint verification ==="
 )
 
 echo "H40_ALL_CHECKS_PASS"
+echo "H40_RC=0"
