@@ -2304,6 +2304,7 @@ mod tests {
                 title: None,
                 added_by: None,
                 token_env: None,
+                file_access: None,
             },
             egress,
             hold,

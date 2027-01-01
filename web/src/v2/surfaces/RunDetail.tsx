@@ -3,8 +3,10 @@ import {
   Archive,
   ArchiveRestore,
   ArrowLeft,
+  ArrowUpRight,
   CheckCircle2,
   Circle,
+  Code2,
   Download,
   Eye,
   FilePlus2,
@@ -35,6 +37,7 @@ import {
   fetchRunOutputText,
   steerAgentRun,
   type ApprovalState,
+  type RunDetailWithCode,
 } from '../data/agents-api';
 import type { AgentTask, TaskLink, TaskState } from '../data/agents-types';
 import {
@@ -42,7 +45,6 @@ import {
   MAX_STEER_CHARS,
   runOutputDownloadUrl,
   stepProgressSummary,
-  type RunDetailPayload,
   type RunOutputArtifact,
 } from '../lib/run-detail-model';
 import { bytesText } from '../lib/spaces-model';
@@ -196,7 +198,7 @@ export function RunDetail({
   const run = runs.find((r) => r.id === id) ?? null;
   const items = feedItems.filter((f) => f.runId === id || f.id === id);
 
-  const [detail, setDetail] = useState<RunDetailPayload | null>(null);
+  const [detail, setDetail] = useState<RunDetailWithCode | null>(null);
   const [detailSettledId, setDetailSettledId] = useState<string | null>(null);
   const runEpochRef = useRef(0);
   const detailSeqRef = useRef(0);
@@ -300,7 +302,17 @@ export function RunDetail({
   const channel = detail?.channel || run?.channel || '';
   const isCustomChannel = Boolean(channel && channel !== 'tasks' && channel !== 'brief');
   const isActive = effectiveState === 'queued' || effectiveState === 'running' || effectiveState === 'needs-input';
+  const hasLinkedCodeTask = Boolean(detail?.codeTask);
   const progress = useMemo(() => stepProgressSummary(detail?.steps ?? []), [detail?.steps]);
+
+  // Keep watched Code-agent runs refreshing live inside Tasks until terminal.
+  useEffect(() => {
+    if (!isActive || !hasLinkedCodeTask || typeof window === 'undefined') return undefined;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadDetail();
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [isActive, hasLinkedCodeTask, loadDetail]);
 
   const openOutputPreview = async (artifact: RunOutputArtifact) => {
     if (previewName === artifact.name && previewBody !== null && !previewError) {
@@ -509,6 +521,83 @@ export function RunDetail({
               </p>
             )}
           </header>
+
+          {/* 1a. Linked Code Agent live progress & result watched inline in Tasks */}
+          {detail?.codeTask && (
+            <section
+              aria-label={t('agents.code.title')}
+              data-run-detail-code-task={detail.codeTask.id}
+              className="flex min-w-0 flex-col gap-3 rounded-xl bg-surface p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <Code2 className="size-4 shrink-0 text-brand" aria-hidden />
+                  <h3 className="text-xs font-medium text-fg">{t('agents.code.title')}</h3>
+                  {detail.codeTask.status && (
+                    <Badge variant={detail.codeTask.status === 'failed' || detail.codeTask.status === 'stuck' ? 'destructive' : 'outline'}>
+                      {detail.codeTask.status}
+                    </Badge>
+                  )}
+                  {detail.codeTask.stage && (
+                    <span className="truncate text-xs text-fg-subtle">{detail.codeTask.stage}</span>
+                  )}
+                  {detail.codeTask.branch && (
+                    <span className="truncate font-mono text-xs text-fg-subtle">{detail.codeTask.branch}</span>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  data-run-detail-open-code={detail.codeTask.id}
+                  className="phone:min-h-touch"
+                  onClick={() => goPath('code', detail.codeTask!.projectId, detail.codeTask!.id)}
+                >
+                  <ArrowUpRight className="size-3.5" aria-hidden /> {t('agents.code.title')}
+                </Button>
+              </div>
+
+              {detail.codeTask.approvalDetail && (
+                <p
+                  data-run-detail-code-approval=""
+                  className="rounded-lg bg-elevated px-3 py-2 text-xs text-warning"
+                >
+                  {detail.codeTask.approvalDetail}
+                </p>
+              )}
+
+              {detail.codeTask.diffSummary && (detail.codeTask.diffSummary.filesChanged > 0 || detail.codeTask.diffSummary.linesChanged > 0 || detail.codeTask.diffSummary.changedFiles.length > 0) && (
+                <div data-run-detail-code-diff="" className="flex flex-col gap-1.5 rounded-lg bg-elevated px-3 py-2 text-xs text-fg-muted">
+                  <span className="tabular-nums">
+                    {detail.codeTask.diffSummary.filesChanged} files · {detail.codeTask.diffSummary.linesChanged} lines
+                  </span>
+                  {detail.codeTask.diffSummary.changedFiles.length > 0 && (
+                    <ul className="flex flex-wrap gap-1.5">
+                      {detail.codeTask.diffSummary.changedFiles.map((filePath) => (
+                        <li key={filePath} className="max-w-full truncate rounded-md bg-surface px-2 py-0.5 font-mono text-fg">
+                          {filePath}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
+              {(detail.resultSummary || detail.codeTask.resultSummary) && (
+                <div data-run-detail-code-result="" className="rounded-lg bg-elevated px-3 py-2.5 text-sm text-fg">
+                  <p className="whitespace-pre-wrap break-words">
+                    {detail.resultSummary || detail.codeTask.resultSummary}
+                  </p>
+                </div>
+              )}
+
+              {detail.codeTask.error && detail.codeTask.error !== (detail.resultSummary || detail.codeTask.resultSummary) && (
+                <p role="alert" data-run-detail-code-error="" className="rounded-lg bg-elevated px-3 py-2 text-xs text-danger">
+                  {detail.codeTask.error}
+                </p>
+              )}
+            </section>
+          )}
 
           {/* 1. Live step progress strip */}
           {detail && detail.steps.length > 0 && (

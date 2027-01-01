@@ -13,7 +13,7 @@ import '../i18n/common';
 import '../i18n/chat';
 import '../i18n/settings';
 import '../i18n/shell';
-import { NOTICES, T3_MIT_TEXT, T3_NOTICE } from '../lib/licenses';
+import { D3_EASE_BSD_TEXT, NOTICES, T3_MIT_TEXT, T3_NOTICE } from '../lib/licenses';
 import { LanguageSection, PreferencesSection } from './SettingsPanes';
 import { PhoneNoticeSection } from './PhoneNoticeSection';
 import { Row, Section } from './settings-ui';
@@ -138,6 +138,10 @@ export function AboutPane() {
         <details className="rounded-lg bg-surface p-3">
           <summary className="cursor-pointer text-sm text-fg">{t('settings.about.showText')}: {T3_NOTICE.name}</summary>
           <pre data-t3-licence="" className="mt-2 overflow-x-auto whitespace-pre-wrap text-xs text-fg-muted">{T3_MIT_TEXT}</pre>
+        </details>
+        <details className="rounded-lg bg-surface p-3">
+          <summary className="cursor-pointer text-sm text-fg">{t('settings.about.showText')}: d3-ease</summary>
+          <pre data-d3-ease-licence="" className="mt-2 overflow-x-auto whitespace-pre-wrap text-xs text-fg-muted">{D3_EASE_BSD_TEXT}</pre>
         </details>
       </Section>
     </div>

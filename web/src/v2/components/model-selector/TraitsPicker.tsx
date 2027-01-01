@@ -61,9 +61,10 @@ export interface TraitsPickerProps {
   effort: string | null;
   onEffortChange: (effort: string) => void;
   disabled?: boolean;
+  effortLabel?: string;
 }
 
-export function TraitsPicker({ model, effort, onEffortChange, disabled }: TraitsPickerProps) {
+export function TraitsPicker({ model, effort, onEffortChange, disabled, effortLabel = 'Thinking effort' }: TraitsPickerProps) {
   const name = useId();
   const choices = model.efforts ?? [];
   return (
@@ -72,7 +73,7 @@ export function TraitsPicker({ model, effort, onEffortChange, disabled }: Traits
       <ModelBadges model={model} />
       {choices.length > 0 && (
         <fieldset disabled={disabled || !model.available}>
-          <legend>Thinking effort</legend>
+          <legend>{effortLabel}</legend>
           {choices.map(option => (
             <label key={option.id} style={{ display: 'block' }}>
               <input type="radio" name={name} data-effort-level="" value={option.id}

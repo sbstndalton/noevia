@@ -10,6 +10,74 @@ use std::time::Duration;
 /// How long in-flight requests (a streaming chat) get after SIGTERM before the process exits.
 const DRAIN: Duration = Duration::from_secs(5);
 
+/// Maximum wall time for all post-drain cleanup workers running concurrently after `DRAIN`.
+/// Keeps `DRAIN` (5 s) + `POST_DRAIN_CLEANUP` (1.5 s) = 6.5 s strictly inside the supervisor's
+/// 7 s `FRONT_STOP_DEADLINE` (leaving Core its 2 s shutdown-hook budget inside Docker's 10 s).
+const POST_DRAIN_CLEANUP: Duration = Duration::from_millis(1_500);
+
+struct PostDrainCleanup<T, E, S> {
+    turn_log_flush: T,
+    budget_watch: Option<tokio::task::JoinHandle<()>>,
+    dav: Option<tokio::task::JoinHandle<()>>,
+    embedding_shutdown: E,
+    storage_shutdown: S,
+    diary_backup: tokio::task::JoinHandle<()>,
+    provider_status_poller: Option<tokio::task::JoinHandle<()>>,
+}
+
+async fn await_handle_bounded(handle: Option<tokio::task::JoinHandle<()>>, budget: Duration) {
+    if let Some(mut handle) = handle {
+        if tokio::time::timeout(budget, &mut handle).await.is_err() {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+}
+
+async fn run_post_drain_cleanup<T, E, S>(workers: PostDrainCleanup<T, E, S>, budget: Duration)
+where
+    T: std::future::Future<Output = ()>,
+    E: std::future::Future<Output = ()>,
+    S: std::future::Future<Output = ()>,
+{
+    let turn_log_budget = budget.min(Duration::from_millis(250));
+    let turn_log_fut = async {
+        let _ = tokio::time::timeout(turn_log_budget, workers.turn_log_flush).await;
+    };
+    let budget_fut = await_handle_bounded(workers.budget_watch, budget);
+    let dav_fut = async {
+        if let Some(worker) = workers.dav {
+            worker.abort();
+            let _ = tokio::time::timeout(budget, worker).await;
+        }
+    };
+    let embed_fut = async {
+        let _ = tokio::time::timeout(budget, workers.embedding_shutdown).await;
+    };
+    let storage_fut = async {
+        let _ = tokio::time::timeout(budget, workers.storage_shutdown).await;
+    };
+    let diary_fut = await_handle_bounded(Some(workers.diary_backup), budget);
+    let poller_fut = await_handle_bounded(workers.provider_status_poller, budget);
+    tokio::join!(
+        turn_log_fut,
+        budget_fut,
+        dav_fut,
+        embed_fut,
+        storage_fut,
+        diary_fut,
+        poller_fut,
+    );
+}
+
+async fn wait_for_server_and_detach<S, D>(server: S, detach: D)
+where
+    S: std::future::Future<Output = ()>,
+    D: std::future::Future<Output = ()>,
+{
+    tokio::join!(server, detach);
+}
+
 /// A capability probe succeeds only after every line reaches its writer.
 fn write_features(writer: &mut impl Write) -> io::Result<()> {
     for feature in noevia_server::FEATURES {
@@ -820,63 +888,61 @@ async fn server_main(
         let _ = rx.wait_for(|s| *s).await;
     });
     let worker_stop = stop_tx.clone();
+    let backup_stop_on_term = backup_stop.clone();
     tokio::spawn(async move {
         terminated().await;
         // Council p22-1 (p17-1 CONTINUE 2d): at the stop signal, before the drain, an adopt still
         // waiting ends and takes no hold.
         noevia_server::sweep_host::stop();
         let _ = stop_tx.send(true);
+        let _ = backup_stop_on_term.send(true);
     });
     let drained = async {
         let _ = stop_wait.wait_for(|s| *s).await;
         tokio::time::sleep(DRAIN).await;
     };
-    // noevia-rs#918 review m2: a detached chat turn whose client has gone is no connection the server counts; the
-    // shutdown waits for it to end and keep its reply too, within the same drain.
-    let server = async {
-        server.await;
-        noevia_server::chat_detach::idle().await;
-    };
+    // noevia-rs#918 review m2: wait on HTTP drain and detached chat turns concurrently so a
+    // lingering SSE stream never starves chat_detach::idle() from saving partial replies.
+    let server = wait_for_server_and_detach(server, noevia_server::chat_detach::idle());
     let exit = tokio::select! {
         () = server => ExitCode::SUCCESS,
         _ = drained => ExitCode::SUCCESS,
     };
     let _ = worker_stop.send(true);
-    let _ = tokio::time::timeout(
-        Duration::from_millis(250),
-        tokio::task::spawn_blocking(move || turn_log.flush_timeout(Duration::from_millis(250))),
+    // Fallback in case the server exited without receiving SIGTERM.
+    let _ = backup_stop.send(true);
+    #[cfg(not(feature = "rust-storage-reads"))]
+    let provider_status_poller: Option<tokio::task::JoinHandle<()>> = None;
+    let turn_log_flush = async move {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = turn_log.flush_timeout(Duration::from_millis(250));
+        })
+        .await;
+    };
+    let embedding_shutdown = async move {
+        if let Some(worker) = embedding_background {
+            worker.shutdown().await;
+        }
+    };
+    let storage_shutdown = async move {
+        #[cfg(feature = "rust-storage-reads")]
+        {
+            let _ = storage_metadata.shutdown().await;
+        }
+    };
+    run_post_drain_cleanup(
+        PostDrainCleanup {
+            turn_log_flush,
+            budget_watch,
+            dav,
+            embedding_shutdown,
+            storage_shutdown,
+            diary_backup,
+            provider_status_poller,
+        },
+        POST_DRAIN_CLEANUP,
     )
     .await;
-    if let Some(mut watch) = budget_watch {
-        if tokio::time::timeout(Duration::from_secs(2), &mut watch)
-            .await
-            .is_err()
-        {
-            watch.abort();
-            let _ = watch.await;
-        }
-    }
-    if let Some(worker) = dav {
-        worker.abort();
-        let _ = worker.await;
-    }
-    if let Some(worker) = embedding_background {
-        worker.shutdown().await;
-    }
-    #[cfg(feature = "rust-storage-reads")]
-    let _ = storage_metadata.shutdown().await;
-    let _ = backup_stop.send(true);
-    let _ = diary_backup.await;
-    #[cfg(feature = "rust-storage-reads")]
-    if let Some(mut poller) = provider_status_poller {
-        if tokio::time::timeout(Duration::from_secs(2), &mut poller)
-            .await
-            .is_err()
-        {
-            poller.abort();
-            let _ = poller.await;
-        }
-    }
     exit
 }
 
@@ -1123,5 +1189,117 @@ mod tests {
         let mut writer = ProbeWriter::default();
         assert_eq!(feature_probe(&mut writer), ExitCode::FAILURE);
         assert!(!writer.flushed);
+    }
+
+    #[test]
+    fn shutdown_budget_fits_inside_supervisor_deadline() {
+        assert!(DRAIN + POST_DRAIN_CLEANUP < Duration::from_secs(7));
+    }
+
+    #[tokio::test]
+    async fn concurrent_drain_does_not_starve_detach_and_cuts_wall_time() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        use std::time::Instant;
+
+        for run in 1..=3 {
+            let t0 = Instant::now();
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let before_ms = t0.elapsed().as_millis();
+
+            let t1 = Instant::now();
+            wait_for_server_and_detach(
+                tokio::time::sleep(Duration::from_millis(120)),
+                tokio::time::sleep(Duration::from_millis(100)),
+            )
+            .await;
+            let after_ms = t1.elapsed().as_millis();
+
+            println!("DRAIN_BEFORE_MS_RUN{run}={before_ms}");
+            println!("DRAIN_AFTER_MS_RUN{run}={after_ms}");
+            assert!(
+                after_ms + 40 < before_ms,
+                "run {run}: concurrent drain ({after_ms} ms) should beat serial ({before_ms} ms)"
+            );
+        }
+
+        // Under a lingering SSE stream past the 150 ms drain, serial starves detach (saved=false)
+        // whereas concurrent wait_for_server_and_detach lets detach finish and save (saved=true).
+        let serial_saved = Arc::new(AtomicBool::new(false));
+        let serial_saved_flag = Arc::clone(&serial_saved);
+        let serial_race = async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            serial_saved_flag.store(true, Ordering::Release);
+        };
+        tokio::select! {
+            () = serial_race => {}
+            () = tokio::time::sleep(Duration::from_millis(150)) => {}
+        }
+        assert!(
+            !serial_saved.load(Ordering::Acquire),
+            "serial drain unexpectedly completed detach under lingering SSE"
+        );
+
+        let concurrent_saved = Arc::new(AtomicBool::new(false));
+        let concurrent_saved_flag = Arc::clone(&concurrent_saved);
+        let concurrent_detach = async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            concurrent_saved_flag.store(true, Ordering::Release);
+        };
+        tokio::select! {
+            () = wait_for_server_and_detach(std::future::pending::<()>(), concurrent_detach) => {}
+            () = tokio::time::sleep(Duration::from_millis(150)) => {}
+        }
+        let saved = concurrent_saved.load(Ordering::Acquire);
+        println!("DETACH_SAVED_UNDER_SSE_LINGER={saved}");
+        assert!(saved, "concurrent drain starved detach under lingering SSE");
+    }
+
+    #[tokio::test]
+    async fn concurrent_post_drain_cleanup_bounds_stalled_workers() {
+        use std::time::Instant;
+
+        let budget = Duration::from_millis(200);
+        for run in 1..=3 {
+            let t0 = Instant::now();
+            let _ = tokio::time::timeout(budget, std::future::pending::<()>()).await;
+            let _ = tokio::time::timeout(budget, std::future::pending::<()>()).await;
+            let _ = tokio::time::timeout(budget, std::future::pending::<()>()).await;
+            let seq_ms = t0.elapsed().as_millis();
+
+            let t1 = Instant::now();
+            let diary_backup = tokio::spawn(std::future::pending::<()>());
+            run_post_drain_cleanup(
+                PostDrainCleanup {
+                    turn_log_flush: async {},
+                    budget_watch: None,
+                    dav: None,
+                    embedding_shutdown: std::future::pending::<()>(),
+                    storage_shutdown: std::future::pending::<()>(),
+                    diary_backup,
+                    provider_status_poller: None,
+                },
+                budget,
+            )
+            .await;
+            let par_ms = t1.elapsed().as_millis();
+            let speedup = (seq_ms as f64) / (par_ms.max(1) as f64);
+
+            println!("CLEANUP_SEQ_MS_RUN{run}={seq_ms}");
+            println!("CLEANUP_PAR_MS_RUN{run}={par_ms}");
+            println!("CLEANUP_SPEEDUP_RUN{run}={speedup:.2}x");
+            assert!(
+                par_ms < 400,
+                "run {run}: bounded concurrent cleanup took too long ({par_ms} ms)"
+            );
+            assert!(
+                speedup >= 2.0,
+                "run {run}: expected >=2.0x speedup, got {speedup:.2}x (seq={seq_ms} ms, par={par_ms} ms)"
+            );
+        }
     }
 }
