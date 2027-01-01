@@ -57,6 +57,7 @@ impl Backend for Provider {
             title: None,
             added_by: None,
             token_env: None,
+            file_access: None,
         }]
     }
     async fn key_headers(&self, _: &str, _: &str) -> Credential<Vec<(String, String)>> {
