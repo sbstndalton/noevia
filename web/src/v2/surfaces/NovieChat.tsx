@@ -48,6 +48,7 @@ import { FreshTalk, TalkMoved, TalksButton, useTalkPlace } from './NovieTalks';
 import { NovieMadeCards, NovieMadeOpen } from './NovieMade';
 import { AddThisDevice, HerKeys, useKeys } from './NovieKeys';
 import { NovieLogButton, NovieLogPane, useLogPlace } from './NovieLog';
+import { NovieLiveLine } from '../next/chat/NovieLiveLine';
 import { HerPassword, Notices, UsePassword, canPasskey, mayType, usePassword } from './NoviePassword';
 import { NovieThingCards, NovieThingClosedNotice, NovieThingHost, useThingSideLayout } from './NovieThings';
 import { useNovieThings, type NovieThingsStore } from '../data/novie-things';
@@ -172,7 +173,7 @@ export function NovieChat({ tab: given }: { tab?: NovieTab }) {
         <section className="nt" data-novie-tab={at} data-asks={state.card ? '' : undefined} data-log-over={beneath ? '' : undefined} aria-label="Novie">
           {isMobile || framed ? <h1 className="sr-only">Novie</h1> : <header className="nt-bar"><h1>Novie</h1>{how}{logButton}</header>}
           {/* The quiet place under her name. What she is doing stands in it, so nothing moves when that comes and goes. */}
-          <div className="nt-sky">{up?.more && !logPane && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}{until && <p className="nt-up" data-next-until="">{until}</p>}</div>
+          <div className="nt-sky">{up?.more && !logPane && <p className="nt-up" data-novie-doing={state.doing?.kind}>{up.more}</p>}{until && <p className="nt-up" data-next-until="">{until}</p>}{!logPane && <NovieLiveLine state={state} tab={tab} />}</div>
           {moving && at === 'open' && <OnlyForTheEye><Suspense fallback={null}><NovieDots state={state} tab={tab} asks={behind === 'question' ? state.card!.request : null} /></Suspense></OnlyForTheEye>}
           <p role="status" className="sr-only">{line}</p>
           {at === 'open' && !state.card && !covered && !beneath && <Notices tab={tab} />}

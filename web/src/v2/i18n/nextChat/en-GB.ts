@@ -38,5 +38,9 @@ export const EN_GB_NEXTCHAT = {
   "nextChat.moreOptions": "Attachments and tools",
   "nextChat.toolsActive": "tools changed",
   "nextChat.replyPlaceholder": "Message",
+  "nextChat.live.workingSince": "Novie is working, since {time}",
+  "nextChat.live.working": "Novie is working",
+  "nextChat.live.lastFinishedAt": "Last finished {time}: {words}",
+  "nextChat.live.lastFinished": "Last finished: {words}",
 };
 export type NextChatKey = keyof typeof EN_GB_NEXTCHAT;
