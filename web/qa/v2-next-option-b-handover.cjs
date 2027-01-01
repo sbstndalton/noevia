@@ -144,7 +144,7 @@ async function run() {
             origin: TARGET_ORIGIN,
             handoverPath: HANDOVER_PATH,
             authMode: 'noevia-handover',
-            modes: [],
+            modes: ['code', 'chat', 'settings', 'tasks'],
           }),
         });
       });
@@ -291,7 +291,7 @@ async function run() {
             origin: TARGET_ORIGIN,
             handoverPath: HANDOVER_PATH,
             authMode: 'noevia-handover',
-            modes: [],
+            modes: ['code', 'chat', 'settings', 'tasks'],
           }),
         });
       });
@@ -315,10 +315,13 @@ async function run() {
       await page.goto(`${base}/next#/tasks`, { waitUntil: 'domcontentloaded' });
       const retryBtn = page.locator('[data-next-toplevel-handover-retry]');
       await retryBtn.waitFor({ timeout: 20000 });
+      await wait(WAIT_MS);
       const errCardText = await page.locator('[data-next-toplevel-handover="error"]').innerText();
       const box = await retryBtn.boundingBox();
+      const iframeCount = await page.locator('[data-t3-code-frame], [data-t3-chat-frame], [data-t3-settings-frame], [data-t3-tasks-frame]').count();
       check(/Couldn't open Noevia right now\./.test(errCardText), '503 recovery: honest fallback copy', errCardText);
       check(!!box && box.height >= 43.5 && box.width >= 43.5, '503 recovery: Retry target >= 44px', box);
+      check(iframeCount === 0, '503 recovery: 0 competing legacy T3 iframes mounted', iframeCount);
       check(attempts === 1, '503 recovery: no auto-retry loop', attempts);
       await retryBtn.click();
       await page.locator('[data-opt-b-retry-landed="1"]').waitFor({ timeout: 20000 });

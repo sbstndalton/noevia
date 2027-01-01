@@ -581,7 +581,7 @@ test('an export the server refuses for now says why in every language, as the pa
 /** Files whose text is fully routed through t(). A new phase adds its files here when they are converted (and `node scripts/v2-i18n-todo.cjs` shows 0 for them).
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
-  { file: 'next/chat/Locked.tsx' }, { file: 'next/chat/HerFoot.tsx' }, { file: 'next/chat/TaskOfferCard.tsx' }, { file: 'next/chat/NovieContextMeter.tsx' }, { file: 'next/code/lights-ui.tsx' }, { file: 'next/menu/opens/OpensHer.tsx' },
+  { file: 'next/chat/Locked.tsx' }, { file: 'next/chat/HerFoot.tsx' }, { file: 'next/chat/TaskOfferCard.tsx' }, { file: 'next/chat/NovieContextMeter.tsx' }, { file: 'next/code/lights-ui.tsx' }, { file: 'next/menu/opens/OpensHer.tsx' }, { file: 'next/NextTopLevelHandover.tsx' },
   { file: 'next/menu/channels/index.tsx' }, { file: 'next/menu/code/index.tsx' }, { file: 'next/menu/code/T3CodeHost.tsx' }, { file: 'next/menu/earlier/index.tsx' }, { file: 'next/menu/made/index.tsx' }, { file: 'next/menu/made/AllSheMade.tsx' }, { file: 'next/menu/place/index.tsx' }, { file: 'next/menu/screen/index.tsx' }, { file: 'next/menu/search/index.tsx' },
   { file: 'shell/MailPane.tsx' }, { file: 'lib/mail-model.ts' },
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },

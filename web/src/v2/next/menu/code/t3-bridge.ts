@@ -223,6 +223,8 @@ export function parseT3StatusForMode(
   if (!raw || typeof raw !== 'object') return { status: 'off' };
   const record = raw as Record<string, unknown>;
   if (record.enabled !== true) return { status: 'off' };
+  // Option B top-level handover owns navigation when topLevel === true; legacy iframe hosts stay OFF.
+  if (record.topLevel === true) return { status: 'off' };
 
   const basePath = record.basePath === undefined ? CANONICAL_T3_BASE_PATH : safeT3BasePath(record.basePath);
   if (!basePath) return { status: 'error' };
@@ -258,11 +260,9 @@ export function parseT3StatusForMode(
   }
 
   const authMode = typeof record.authMode === 'string' && record.authMode.length > 0 ? record.authMode : undefined;
-  const topLevel = record.topLevel === true ? true : undefined;
   const extras = {
     ...(origin !== undefined ? { origin } : {}),
     ...(handoverPath !== undefined ? { handoverPath } : {}),
-    ...(topLevel === true ? { topLevel: true } : {}),
   };
   if (record.ready === true) {
     return { status: 'ready', basePath, authMode, modes, ...extras };

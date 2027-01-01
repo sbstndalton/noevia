@@ -1,6 +1,8 @@
 // Option B `/next` 1-hop top-level handover (OFF by default behind GET /api/t3/status -> topLevel: true).
 // Hard Diary wall: when on Diary (by prop or live hash), makes zero network requests and never navigates.
 import { useEffect, useRef, useState } from 'react';
+import { useT } from '../i18n';
+import '../i18n/next';
 import {
   T3_STATUS_ENDPOINT,
   isOnDiaryOrForbiddenHash,
@@ -19,6 +21,7 @@ type HandoverPhase = 'idle' | 'handing-over' | 'error';
 
 /** Performs a single fail-closed 1-hop top-level handover when `/api/t3/status` opts into `topLevel: true`. */
 export function NextTopLevelHandover({ surface, onNavigate }: NextTopLevelHandoverProps) {
+  const t = useT();
   const [phase, setPhase] = useState<HandoverPhase>('idle');
   const [retryNonce, setRetryNonce] = useState(0);
   const surfaceRef = useRef(surface);
@@ -139,7 +142,7 @@ export function NextTopLevelHandover({ surface, onNavigate }: NextTopLevelHandov
         data-next-toplevel-handover="handing-over"
       >
         <div className="nx-toplevel-handover-card">
-          <p className="nx-toplevel-handover-title">Opening Noevia…</p>
+          <p className="nx-toplevel-handover-title">{t('next.handover.opening')}</p>
         </div>
       </div>
     );
@@ -152,14 +155,14 @@ export function NextTopLevelHandover({ surface, onNavigate }: NextTopLevelHandov
       data-next-toplevel-handover="error"
     >
       <div className="nx-toplevel-handover-card">
-        <p className="nx-toplevel-handover-title">Couldn&apos;t open Noevia right now.</p>
+        <p className="nx-toplevel-handover-title">{t('next.handover.error')}</p>
         <button
           type="button"
           className="nx-toplevel-handover-retry"
           data-next-toplevel-handover-retry=""
           onClick={() => setRetryNonce((n) => n + 1)}
         >
-          Retry
+          {t('next.handover.retry')}
         </button>
       </div>
     </div>

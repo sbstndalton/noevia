@@ -30,7 +30,7 @@ const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), {
   headers: { 'content-type': 'application/json' },
 });
 
-test('option-b: parseT3StatusForMode preserves default OFF and sets topLevel strictly when true', async () => {
+test('option-b: parseT3StatusForMode preserves default OFF and shuts off legacy iframe hosts when topLevel is true', async () => {
   const { parseT3StatusForMode } = await server.ssrLoadModule('/src/v2/next/menu/code/t3-bridge.ts');
 
   const withoutFlag = parseT3StatusForMode({
@@ -42,22 +42,22 @@ test('option-b: parseT3StatusForMode preserves default OFF and sets topLevel str
     authMode: 'noevia-handover',
     modes: ['code'],
   }, 'code');
+  assert.equal(withoutFlag.status, 'ready');
   assert.equal(withoutFlag.topLevel, undefined);
   assert.equal('topLevel' in withoutFlag, false);
 
   for (const falsy of [false, 1, 'true', null, {}]) {
     const res = parseT3StatusForMode({ ...TOP_LEVEL_ON, topLevel: falsy }, 'code');
+    assert.equal(res.status, 'ready');
     assert.equal(res.topLevel, undefined);
     assert.equal('topLevel' in res, false);
   }
 
-  const readyOn = parseT3StatusForMode(TOP_LEVEL_ON, 'code');
-  assert.equal(readyOn.status, 'ready');
-  assert.equal(readyOn.topLevel, true);
-
-  const notReadyOn = parseT3StatusForMode({ ...TOP_LEVEL_ON, ready: false }, 'code');
-  assert.equal(notReadyOn.status, 'not-ready');
-  assert.equal(notReadyOn.topLevel, true);
+  // Coexistence guard: when topLevel === true, ALL 4 legacy iframe modes return off even with full modes list!
+  for (const mode of ['code', 'chat', 'settings', 'tasks']) {
+    assert.deepEqual(parseT3StatusForMode(TOP_LEVEL_ON, mode), { status: 'off' });
+    assert.deepEqual(parseT3StatusForMode({ ...TOP_LEVEL_ON, ready: false }, mode), { status: 'off' });
+  }
 });
 
 test('option-b: parseT3TopLevelStatus fails closed on OFF, not-ready, same-origin, and invalid fields', async () => {

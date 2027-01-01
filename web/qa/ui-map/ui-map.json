@@ -698,6 +698,9 @@
   },
   "next/WaitingChip.tsx": {
    "place": "Header, at its end"
+  },
+  "next/NextTopLevelHandover.tsx": {
+   "place": "Full-page Option B top-level handover fallback overlay"
   }
  },
  "parts": {
