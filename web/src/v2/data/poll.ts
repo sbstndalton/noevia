@@ -51,6 +51,7 @@ export function usePolled<T>(load: () => Promise<T>, pollMs: number, keepPolling
     let timer = 0;
     let waiting = false; // a next read is scheduled: only then does coming back to the tab read early
     let failures = 0;
+    let lastOkAt = 0;
     const later = (ms: number) => { window.clearTimeout(timer); waiting = true; timer = window.setTimeout(run, ms); };
     const run = (): void => {
       waiting = false;
@@ -60,6 +61,7 @@ export function usePolled<T>(load: () => Promise<T>, pollMs: number, keepPolling
       latest.current.load().then((v) => {
         if (!live) return;
         failures = 0;
+        lastOkAt = Date.now();
         setData(v); setError(''); setStatus(undefined);
         if (latest.current.keepPolling(v)) later(pollMs);
       }).catch((e: unknown) => {
@@ -74,7 +76,7 @@ export function usePolled<T>(load: () => Promise<T>, pollMs: number, keepPolling
       });
     };
     let started = false;
-    const onShow = () => { if (document.visibilityState === 'visible' && waiting) { window.clearTimeout(timer); run(); } };
+    const onShow = () => { if (document.visibilityState === 'visible' && waiting && (lastOkAt === 0 || Date.now() - lastOkAt >= Math.min(pollMs, 10_000))) { window.clearTimeout(timer); run(); } };
     document.addEventListener('visibilitychange', onShow);
     run();
     return () => { live = false; window.clearTimeout(timer); document.removeEventListener('visibilitychange', onShow); };

@@ -1250,6 +1250,8 @@ export function cancelChatStream(chatId: string): void {
   const entry = entries.get(chatId);
   const hadSnapshot = snapshots.has(chatId);
   if (entry) {
+    cancelPendingEmit(entry);
+    lastEmitAt.delete(entry);
     entry.runToken = null;
     entry.streaming = false;
     entries.delete(chatId);

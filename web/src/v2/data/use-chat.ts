@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { onDeviceCleared } from '../../shared/account-device-state';
 import { rememberServerCopy } from './server-copy';
 import { chatTurnRunning, decideRoute, decideToolApproval, fetchChatHistoryRevision, stopChatTurn } from '../../shared/api';
 import { storablePin } from '../../shared/skill-pin-store';
@@ -108,6 +109,9 @@ export type UiAnswerResult = 'sent' | 'locked' | 'invalid' | 'failed';
 
 /** noevia#4499: how many of each chat's oldest messages the server has archived, as last read. */
 const archivedCounts = new Map<string, number>();
+/** Forget cached archive counts (used on sign-out, 401 and tests). */
+export function resetArchivedCounts(): void { archivedCounts.clear(); }
+onDeviceCleared(() => { resetArchivedCounts(); });
 
 /** `modelChoice` (#223) is the model chosen for this chat (a free chat, `perChatModel` on): every turn sends it and the chat's saved record keeps it. Null sends and saves nothing. */
 export function useChat(chatId: string, chat: ChatRow | null, existing: boolean, projectId: string | null, modelChoice: ChatModelChoice | null = null) {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { onDeviceCleared } from '../../shared/account-device-state';
 import { syncProjectSources } from '../../shared/api';
 import { sourceRefresher } from '../../shared/source-refresh';
 import { dismissSkippedToast, resolveSkippedToast, skippedToastDismissed, type SkippedSource } from '../../shared/source-status';
@@ -34,6 +35,7 @@ export function resetSourceSyncState(): void {
   for (const k of Object.keys(shownSkipped)) delete shownSkipped[k];
   inFlight.clear();
 }
+onDeviceCleared(() => { resetSourceSyncState(); });
 
 export interface SourceSyncNote { kind: 'skipped' | 'failed'; text: string; count?: number }
 
