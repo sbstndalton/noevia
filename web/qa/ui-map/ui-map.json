@@ -630,6 +630,9 @@
   "next/menu/code/index.tsx": {
    "place": "Code"
   },
+  "next/menu/code/T3CodeHost.tsx": {
+   "place": "Code"
+  },
   "next/code/lights-ui.tsx": {
    "place": "Menu > Search"
   },
