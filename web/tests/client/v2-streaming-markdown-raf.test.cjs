@@ -235,7 +235,10 @@ test('MATHSPAN_CACHE: repeated/remounted MathSpan renders synchronously with 0 e
     try {
       const { MathSpan } = await ssr('/src/shared/MathSpan.tsx');
       await mount(React.createElement(MathSpan, { tex: 'x^2 + y^2 = z^2', display: true }));
-      await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+      const deadline = Date.now() + 2000;
+      while (q('[data-math="rendered"]') === null && Date.now() < deadline) {
+        await act(async () => { await new Promise((r) => setTimeout(r, 10)); });
+      }
       assert.equal(q('[data-math="rendered"]') !== null, true, 'first mount renders KaTeX');
       assert.equal(calls, 1, `expected 1 renderToString call on first render, got ${calls}`);
       await mount(null);
