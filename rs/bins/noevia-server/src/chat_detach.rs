@@ -76,8 +76,13 @@ const EARLY_STOP_TTL: Duration = Duration::from_secs(120);
 /// How long a Stop waits for the stopped reply's save. Longer than a save waits for the account's transcript lock
 /// (3 s, server-projects lock.rs), shorter than the shutdown's drain and the web client's limit for a steer (5 s).
 const STOP_SAVE_WAIT: Duration = Duration::from_secs(4);
-/// Frames held for a client that is still there but slow (the wire's own queue is behind this one).
-const CLIENT_FRAMES: usize = 16;
+/// Frames held in the client channel for a client that is still there but slow (the wire's own queue is behind this one).
+const CLIENT_FRAMES: usize = 64;
+/// Extra bounded ring held when a kept turn's client channel is full so upstream draining never stalls
+/// waiting on a slow or half-open mobile TCP peer.
+const CLIENT_RING_FRAMES: usize = 256;
+/// Byte ceiling for the per-drain bounded pending ring (`256 KiB`).
+const CLIENT_RING_BYTES: usize = 256 * 1024;
 /// How long a kept turn (or one stopped after `done`) waits for a frame to be taken from the
 /// `CLIENT_FRAMES` buffer once it is full (buffer drain, not bytes reaching the phone). Long enough
 /// for a momentary pause or retransmit backoff, short enough to let go of a stalled client so the
@@ -606,14 +611,33 @@ pub async fn idle() {
     }
 }
 
-async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Arc<AtomicBool>) {
+async fn run(body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Arc<AtomicBool>) {
     let _counted = Counted;
     let mut state = d.state.subscribe();
+    let mut body = Some(body);
     let mut client = Some(tx);
+    let mut pending: VecDeque<Item> = VecDeque::new();
+    let mut pending_bytes: usize = 0;
+    let mut stall: Option<Pin<Box<tokio::time::Sleep>>> = None;
+    let mut close_client_after_pending = false;
+    let bound = |s: State, done: bool| s == State::Kept || (s == State::Stopped && done);
+    let detach_client = |client: &mut Option<mpsc::Sender<Item>>,
+                         pending: &mut VecDeque<Item>,
+                         pending_bytes: &mut usize,
+                         stall: &mut Option<Pin<Box<tokio::time::Sleep>>>,
+                         d: &Detach| {
+        pending.clear();
+        *pending_bytes = 0;
+        *stall = None;
+        *client = None;
+        d.gone.send_replace(true);
+    };
+
     loop {
         let now = *state.borrow_and_update();
+        let is_done = d.done();
         // A Stop after the turn's `done` or terminal `error` went out comes too late.
-        if now == State::Stopped && !d.done() && !errored.load(Ordering::Acquire) {
+        if now == State::Stopped && !is_done && !errored.load(Ordering::Acquire) {
             break;
         }
         // Not (or not yet) the front's turn: its client leaving ends it, as before. A named turn not yet settled
@@ -626,79 +650,199 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
         {
             break;
         }
-        let frame = tokio::select! {
-            f = body.frame() => f,
-            _ = state.changed() => continue,
-            () = gone(client.as_ref()) => {
-                client = None;
-                d.gone.send_replace(true);
-                continue;
+        // Upstream EOF reached: stop once there is nothing left to hand to the client.
+        if body.is_none() && (client.is_none() || pending.is_empty()) {
+            break;
+        }
+        if !bound(now, is_done) && pending.is_empty() {
+            stall = None;
+        }
+
+        let has_pending = !pending.is_empty();
+        enum Event {
+            Frame(Option<Item>),
+            Writable(bool),
+            Stall,
+            StateChanged,
+            Gone,
+        }
+        let ev = {
+            // Poll `reserve` only while `pending` is non-empty; `gone` watches `closed()` while empty.
+            tokio::select! {
+                f = next_frame(body.as_mut()) => Event::Frame(f),
+                ok = wait_writable(client.as_ref(), has_pending) => Event::Writable(ok),
+                () = wait_stall(stall.as_mut()) => Event::Stall,
+                _ = state.changed() => Event::StateChanged,
+                () = gone(client.as_ref(), has_pending) => Event::Gone,
             }
         };
-        let Some(frame) = frame else { break };
-        let mut lost = false;
-        if let Some(c) = &client {
-            match c.try_send(frame) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    lost = true;
+        match ev {
+            Event::StateChanged => {
+                let next = *state.borrow_and_update();
+                if bound(next, d.done()) && !pending.is_empty() && stall.is_none() {
+                    stall = Some(Box::pin(tokio::time::sleep(CLIENT_SEND_WAIT)));
+                } else if !bound(next, d.done()) && pending.is_empty() {
+                    stall = None;
                 }
-                Err(mpsc::error::TrySendError::Full(frame)) => {
-                    let cur = *state.borrow_and_update();
-                    if cur != State::Stopped || d.done() {
-                        let bound =
-                            |s: State| s == State::Kept || (s == State::Stopped && d.done());
-                        // The frame is sent whole whatever else changes (the turn kept or disowned
-                        // meanwhile); a Stop before `done` lets it go with the answer, and a kept
-                        // turn (or one stopped after `done`) lets go of a client that does not
-                        // take a frame from `CLIENT_FRAMES` within `CLIENT_SEND_WAIT` so the turn
-                        // keeps draining and frees the model.
-                        let send = c.send(frame);
-                        tokio::pin!(send);
-                        let mut stall =
-                            bound(cur).then(|| Box::pin(tokio::time::sleep(CLIENT_SEND_WAIT)));
-                        loop {
-                            tokio::select! {
-                                sent = &mut send => {
-                                    lost = sent.is_err();
-                                    break;
+                continue;
+            }
+            Event::Gone | Event::Stall => {
+                detach_client(&mut client, &mut pending, &mut pending_bytes, &mut stall, &d);
+                continue;
+            }
+            Event::Writable(ok) => {
+                if !ok {
+                    detach_client(&mut client, &mut pending, &mut pending_bytes, &mut stall, &d);
+                    continue;
+                }
+                // Hand as many buffered frames as fit in `tx` right now; reset stall timer when progress occurs.
+                let mut progressed = false;
+                let mut lost = false;
+                if let Some(c) = &client {
+                    while let Some(front) = pending.pop_front() {
+                        let len = item_len(&front);
+                        match c.try_send(front) {
+                            Ok(()) => {
+                                pending_bytes = pending_bytes.saturating_sub(len);
+                                progressed = true;
+                            }
+                            Err(mpsc::error::TrySendError::Full(front)) => {
+                                pending.push_front(front);
+                                break;
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                lost = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if lost {
+                    detach_client(&mut client, &mut pending, &mut pending_bytes, &mut stall, &d);
+                } else if pending.is_empty() {
+                    pending_bytes = 0;
+                    stall = None;
+                    if close_client_after_pending {
+                        client = None;
+                        close_client_after_pending = false;
+                    }
+                } else if progressed && bound(*state.borrow_and_update(), d.done()) {
+                    stall = Some(Box::pin(tokio::time::sleep(CLIENT_SEND_WAIT)));
+                }
+                continue;
+            }
+            Event::Frame(None) => {
+                // Release upstream body (and model admission lease / Wire(rx)) immediately at EOF;
+                // do not wait for a slow client to finish reading `pending`.
+                body = None;
+                continue;
+            }
+            Event::Frame(Some(frame)) => {
+                let is_err = errored.load(Ordering::Acquire);
+                let mut lost = false;
+                if let Some(c) = &client {
+                    if !pending.is_empty() {
+                        // Keep FIFO order by appending to the bounded ring without stalling upstream.
+                        if !push_pending(&mut pending, &mut pending_bytes, frame) {
+                            lost = true;
+                        } else if is_err {
+                            close_client_after_pending = true;
+                        }
+                    } else {
+                        match c.try_send(frame) {
+                            Ok(()) => {
+                                if is_err {
+                                    client = None;
+                                    stall = None;
                                 }
-                                () = wait_stall(stall.as_mut()) => {
-                                    lost = true;
-                                    break;
-                                }
-                                _ = state.changed() => {
-                                    let next = *state.borrow_and_update();
-                                    if next == State::Stopped && !d.done() {
-                                        break;
-                                    }
-                                    if bound(next) {
-                                        if stall.is_none() {
-                                            stall = Some(Box::pin(tokio::time::sleep(
-                                                CLIENT_SEND_WAIT,
-                                            )));
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => {
+                                lost = true;
+                            }
+                            Err(mpsc::error::TrySendError::Full(frame)) => {
+                                let cur = *state.borrow_and_update();
+                                if cur != State::Stopped || d.done() {
+                                    if bound(cur, d.done()) {
+                                        // Kept (or Stopped after done): never block upstream `body.frame()`
+                                        // polling; queue into the bounded ring and arm the stall deadline.
+                                        if !push_pending(&mut pending, &mut pending_bytes, frame) {
+                                            lost = true;
+                                        } else {
+                                            if stall.is_none() {
+                                                stall = Some(Box::pin(tokio::time::sleep(
+                                                    CLIENT_SEND_WAIT,
+                                                )));
+                                            }
+                                            if is_err {
+                                                close_client_after_pending = true;
+                                            }
                                         }
                                     } else {
-                                        stall = None;
+                                        // Non-kept turn (Pending / Disowned / Held / Released): keep the
+                                        // existing blocking send until settled. Using `reserve()` keeps
+                                        // `frame` owned if the turn transitions to Kept mid-wait so it
+                                        // moves straight into the bounded ring without stalling upstream.
+                                        let mut frame = Some(frame);
+                                        loop {
+                                            tokio::select! {
+                                                permit = c.reserve() => {
+                                                    match permit {
+                                                        Ok(permit) => {
+                                                            if let Some(f) = frame.take() {
+                                                                permit.send(f);
+                                                            }
+                                                        }
+                                                        Err(_) => {
+                                                            lost = true;
+                                                        }
+                                                    }
+                                                    break;
+                                                }
+                                                _ = state.changed() => {
+                                                    let next = *state.borrow_and_update();
+                                                    if next == State::Stopped && !d.done() {
+                                                        break;
+                                                    }
+                                                    if bound(next, d.done()) {
+                                                        if let Some(f) = frame.take() {
+                                                            if !push_pending(&mut pending, &mut pending_bytes, f) {
+                                                                lost = true;
+                                                            } else {
+                                                                if stall.is_none() {
+                                                                    stall = Some(Box::pin(tokio::time::sleep(
+                                                                        CLIENT_SEND_WAIT,
+                                                                    )));
+                                                                }
+                                                                if is_err {
+                                                                    close_client_after_pending = true;
+                                                                }
+                                                            }
+                                                        }
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                if lost {
+                    detach_client(&mut client, &mut pending, &mut pending_bytes, &mut stall, &d);
+                } else if is_err && pending.is_empty() {
+                    // #3627: close the client HTTP response immediately after the terminal error frame;
+                    // keep draining `body` (holding DRAINS + admission lease + Wire(rx)) until upstream EOF.
+                    client = None;
+                    stall = None;
+                }
             }
-        }
-        if lost {
-            client = None;
-            d.gone.send_replace(true);
-        } else if errored.load(Ordering::Acquire) {
-            // #3627: close the client HTTP response immediately after the terminal error frame;
-            // keep draining `body` (holding DRAINS + admission lease + Wire(rx)) until upstream EOF.
-            client = None;
         }
     }
     // Dropping the answer ends the turn as a client leaving did (chat_native.rs), and gives the lease back.
     drop(body);
+    drop(pending);
     drop(client);
     // noevia#4497: a stopped turn saves its reply only now, with no stream left for the shutdown to see, so this
     // drain counts until that is done. The turn is let go first: one that ends without a save ends the wait.
@@ -710,6 +854,49 @@ async fn run(mut body: Body, tx: mpsc::Sender<Item>, d: Arc<Detach>, errored: Ar
     }
 }
 
+#[inline]
+fn item_len(item: &Item) -> usize {
+    item.as_ref()
+        .ok()
+        .and_then(Frame::data_ref)
+        .map_or(0, Bytes::len)
+}
+
+/// Append a frame to the per-drain bounded ring. Returns `false` if the frame count or byte cap would be exceeded.
+#[inline]
+fn push_pending(pending: &mut VecDeque<Item>, pending_bytes: &mut usize, frame: Item) -> bool {
+    let len = item_len(&frame);
+    if pending.len() >= CLIENT_RING_FRAMES {
+        return false;
+    }
+    let Some(next_bytes) = pending_bytes.checked_add(len) else {
+        return false;
+    };
+    if next_bytes > CLIENT_RING_BYTES {
+        return false;
+    }
+    pending.push_back(frame);
+    *pending_bytes = next_bytes;
+    true
+}
+
+/// Resolves with the next upstream frame while `body` is still open.
+async fn next_frame(body: Option<&mut Body>) -> Option<Item> {
+    match body {
+        Some(b) => b.frame().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Resolves `true` once the client channel has at least one free slot, or `false` if the client closed.
+/// Stays pending while `has_pending` is false.
+async fn wait_writable(client: Option<&mpsc::Sender<Item>>, has_pending: bool) -> bool {
+    match (client, has_pending) {
+        (Some(c), true) => c.reserve().await.is_ok(),
+        _ => std::future::pending().await,
+    }
+}
+
 /// Resolves once a stalled kept client's send wait runs out (never when there is no bound).
 async fn wait_stall(stall: Option<&mut Pin<Box<tokio::time::Sleep>>>) {
     match stall {
@@ -718,11 +905,11 @@ async fn wait_stall(stall: Option<&mut Pin<Box<tokio::time::Sleep>>>) {
     }
 }
 
-/// Resolves once the client has gone (never while there is none to watch: the loop has already seen it go).
-async fn gone(client: Option<&mpsc::Sender<Item>>) {
-    match client {
-        Some(c) => c.closed().await,
-        None => std::future::pending().await,
+/// Resolves once the client has gone (never while there is none to watch, or while `wait_writable` is watching it).
+async fn gone(client: Option<&mpsc::Sender<Item>>, has_pending: bool) {
+    match (client, has_pending) {
+        (Some(c), false) => c.closed().await,
+        _ => std::future::pending().await,
     }
 }
 
@@ -1519,5 +1706,127 @@ mod tests {
             .unwrap()
             .unwrap();
         drop(feed);
+    }
+
+    /// A stalled/half-open mobile SSE client must not stall upstream turn draining or hold the
+    /// upstream body/admission lease open for `CLIENT_SEND_WAIT` (`15 s`).
+    #[tokio::test]
+    async fn stalled_kept_client_does_not_block_upstream_drain_or_lease_release() {
+        let d = kept_turn("qa-user-nonblock", "qa-chat-nonblock");
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        // Hold `_client` open without reading a single frame.
+        let _client = res.into_body();
+
+        let began = tokio::time::Instant::now();
+        for i in 0..200 {
+            feed.send(Bytes::from(format!("tok-{i}\n"))).unwrap();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        drop(feed);
+
+        let deadline = Duration::from_secs(2);
+        let mut released = false;
+        while began.elapsed() < deadline {
+            if dropped.load(Ordering::SeqCst) {
+                released = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            released,
+            "upstream body must drain and drop well under 2 s (not stall for 15 s)"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "upstream drain took {:?}",
+            began.elapsed()
+        );
+    }
+
+    /// A transient burst larger than `CLIENT_FRAMES` delivers every frame in FIFO order when the
+    /// client resumes reading within `CLIENT_SEND_WAIT`.
+    #[tokio::test]
+    async fn burst_larger_than_channel_delivers_all_frames_when_client_recovers() {
+        let d = kept_turn("qa-user-burst-ok", "qa-chat-burst-ok");
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        let mut client = res.into_body();
+
+        let total = CLIENT_FRAMES + 40;
+        for i in 0..total {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        drop(feed);
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "upstream body releases at EOF even while client paused on the burst ring"
+        );
+        assert!(!d.is_client_gone());
+
+        let body = tokio::time::timeout(Duration::from_secs(2), client.collect())
+            .await
+            .unwrap()
+            .unwrap()
+            .to_bytes();
+        let want: String = (0..total).map(|i| format!("{i}\n")).collect();
+        assert_eq!(body, Bytes::from(want));
+        assert!(!d.is_client_gone());
+    }
+
+    /// Exceeding the bounded pending ring frame or byte cap immediately detaches a stalled kept
+    /// client while keeping upstream draining until EOF.
+    #[tokio::test(start_paused = true)]
+    async fn ring_caps_detach_stalled_kept_client_immediately_and_keep_draining() {
+        // Case 1: frame cap overflow.
+        let d = kept_turn("qa-user-ring-frames", "qa-chat-ring-frames");
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        let mut client = res.into_body();
+        for i in 0..(CLIENT_FRAMES + CLIENT_RING_FRAMES + 1) {
+            feed.send(Bytes::from(format!("{i}\n"))).unwrap();
+        }
+        yield_all().await;
+        assert!(
+            d.is_client_gone(),
+            "overflowing CLIENT_RING_FRAMES must detach immediately without waiting 15 s"
+        );
+        assert!(
+            !dropped.load(Ordering::SeqCst),
+            "upstream body must keep draining after ring overflow detach"
+        );
+        let mut buffered = 0;
+        while let Ok(Some(Ok(_))) =
+            tokio::time::timeout(Duration::from_millis(100), client.frame()).await
+        {
+            buffered += 1;
+        }
+        assert_eq!(buffered, CLIENT_FRAMES);
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
+
+        // Case 2: byte cap overflow.
+        let d = kept_turn("qa-user-ring-bytes", "qa-chat-ring-bytes");
+        let (res, feed, dropped) = scripted();
+        let res = drain(res, Arc::clone(&d), not_done());
+        let _client = res.into_body();
+        let chunk = Bytes::from(vec![b'x'; 64 * 1024]);
+        // Fill channel (`CLIENT_FRAMES` chunks) + overflow `CLIENT_RING_BYTES` (256 KiB -> 5 chunks).
+        for _ in 0..(CLIENT_FRAMES + 5) {
+            feed.send(chunk.clone()).unwrap();
+        }
+        yield_all().await;
+        assert!(
+            d.is_client_gone(),
+            "overflowing CLIENT_RING_BYTES must detach immediately without waiting 15 s"
+        );
+        assert!(!dropped.load(Ordering::SeqCst));
+        drop(feed);
+        settle().await;
+        assert!(dropped.load(Ordering::SeqCst));
     }
 }
