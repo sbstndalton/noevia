@@ -515,16 +515,19 @@ async fn put_publishes_said_before_needs_you_commits() {
     };
     for i in 0..100 {
         let tid = format!("t-{i}");
+        let own = format!("k-{i}");
+        let mid = format!("m-{i}");
+        let run = format!("r-{i}");
         let tid_ins = tid.clone();
         tasks
             .with(move |c| {
                 c.execute(
-                    "INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at,touched) VALUES(?1,'u1','k','x','waiting',1,1,1,1)",
-                    [&tid_ins],
+                    "INSERT INTO tasks(id,user_id,own,request,state,since,created_at,updated_at,touched) VALUES(?1,'u1',?2,'x','waiting',1,1,1,1)",
+                    params![&tid_ins, &own],
                 )?;
                 c.execute(
-                    "INSERT INTO turns(task_id,n,message_id,run,at) VALUES(?1,1,'m1','r_1',1)",
-                    [&tid_ins],
+                    "INSERT INTO turns(task_id,n,message_id,run,at) VALUES(?1,1,?2,?3,1)",
+                    params![&tid_ins, &mid, &run],
                 )?;
                 Ok(())
             })
