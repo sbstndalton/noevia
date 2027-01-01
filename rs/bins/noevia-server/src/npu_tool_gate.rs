@@ -427,6 +427,22 @@ fn has_diary_tool_offered(p: &Prepared) -> bool {
     false
 }
 
+/// noevia A131: a turn whose tools must really come off the list: a Diary turn, a message that locks itself local,
+/// or one that names the Diary or Nextcloud.
+pub(crate) async fn is_private_turn(user_dir: Option<&Path>, frame: &JValue, p: &Prepared) -> bool {
+    let features = extract_features(&p.message);
+    is_diary_turn(user_dir, frame, p, &features).await
+        || is_privacy_locked_message(&p.message)
+        || frame
+            .get("turn")
+            .get("message")
+            .as_str()
+            .is_some_and(is_privacy_locked_message)
+        || chat_prepare::tools_mode::automatic_boxes_for(&p.message)
+            .iter()
+            .any(|id| *id == "diary" || id.starts_with("nextcloud-"))
+}
+
 /// Canonical privacy/Diary fence check across `Prepared`, raw `frame`, offered tools,
 /// prior message history, sticky `diary-touched` mark, and message cues.
 /// Temporary flags (`record: false`, `temporary: true`) NEVER cancel a Diary fence.
@@ -928,6 +944,7 @@ mod tests {
             once_tools: vec![],
             provenance: false,
             genui: false,
+            closed: Vec::new(),
             widen: None,
             supervise: false,
             gate_tool: None,

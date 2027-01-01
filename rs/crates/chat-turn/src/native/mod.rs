@@ -379,7 +379,8 @@ struct Rounds {
     tool_loop_breaker: Option<crate::tool_loop::ToolLoopBreaker>,
     /// Set once the tool-call loop breaker triggers in this turn.
     loop_broken: Option<crate::tool_loop::LoopBreak>,
-    /// Search/extract tool names kept in the prompt prefix after prefetch when `stable_tool_schema` is ON.
+    /// Names kept in the prompt prefix whose calls are not run: the search and extract tools after a prefetch when
+    /// `stable_tool_schema` is ON, and the turn's `closed` tools.
     suppressed_search_tools: HashSet<String>,
     /// #740 chat.cjs `reasonerTrace`: the trace of a packet the reasoner handed on, and when (`handedAt`).
     reasoner_trace: Option<(JValue, f64)>,
@@ -764,22 +765,51 @@ impl<H: Host> Turn<'_, H> {
             && !s.tools_off
             && !s.echo_retried
             && round == 0
+            && !self.p.closed.iter().any(|c| c == tool)
             && s.tools
                 .iter()
                 .any(|t| t.get("function").get("name").as_str() == Some(tool)))
         .then(|| tool.to_string())
     }
 
-    /// The round's request body (chat.cjs 2025), narrowed to the gate's required tool when forced (#3567).
+    /// Whether `tool_choice` is held by the engine with the whole list kept: only with the stable list on, and only
+    /// for llama.cpp. Other providers keep the one-tool list on a forced round (#3567). A choice alone is not enough
+    /// for the home model (it answered past a named choice, and wrote calls as text under `none`), so these rounds
+    /// also ask for the engine's `prompt_hints`, which it appends to the last user message (the prefix stays).
+    fn holds_choice(&self, s: &Rounds) -> bool {
+        s.stable_tool_schema
+            && self.p.provider.local_engine
+            && self.p.provider.capabilities.get("jsonSchemaParam") == &JValue::Bool(true)
+    }
+
+    /// A tool this turn can run: not one that is listed only to hold the prompt prefix.
+    fn is_open(&self, t: &JValue) -> bool {
+        t.get("function")
+            .get("name")
+            .as_str()
+            .is_none_or(|n| !self.p.closed.iter().any(|c| c == n))
+    }
+
+    /// The round's request body (chat.cjs 2025), forced to the gate's required tool when it decided one (#3567).
     fn body_for(&self, s: &Rounds, fit: &Fit, round: i32) -> JValue {
         let mut body = self.body(s, fit);
         if !s.final_pass {
             if let Some(tool) = self.forced(s, round) {
-                narrow_to_forced(&s.tools, &tool, &mut body);
-                if s.stable_tool_schema {
-                    if let JValue::Arr(narrowed) = body.get("tools") {
-                        let stabilized = crate::prompt_prefix::stabilize_tools(narrowed);
-                        js::set(&mut body, "tools", JValue::Arr(stabilized));
+                if self.holds_choice(s) {
+                    // noevia A131: `body` already carries the whole list; only the choice changes, so the
+                    // prompt prefix (the engine renders every listed tool) stays.
+                    if force_by_name(&s.tools, &tool, &mut body) {
+                        hold_choice(&mut body);
+                        // With the whole list shown, the model repeated a named call up to 22 times in one round.
+                        js::set(&mut body, "parallel_tool_calls", JValue::Bool(false));
+                    }
+                } else {
+                    narrow_to_forced(&s.tools, &tool, &mut body);
+                    if s.stable_tool_schema {
+                        if let JValue::Arr(narrowed) = body.get("tools") {
+                            let stabilized = crate::prompt_prefix::stabilize_tools(narrowed);
+                            js::set(&mut body, "tools", JValue::Arr(stabilized));
+                        }
                     }
                 }
             }
@@ -825,6 +855,9 @@ impl<H: Host> Turn<'_, H> {
             js::set(&mut body, "tools", JValue::Arr(rt.outgoing_tools));
             if rt.tool_choice_none {
                 js::set(&mut body, "tool_choice", js::s("none"));
+                if self.holds_choice(s) {
+                    hold_choice(&mut body);
+                }
             }
         }
         crate::identity::sync_capability_in_body(&mut body);
@@ -833,7 +866,7 @@ impl<H: Host> Turn<'_, H> {
 
     /// #3570: a write or action tool is on offer (the project's writes and edits among the offered tools).
     fn offers_writes(&self, s: &Rounds) -> bool {
-        s.tools.iter().any(|t| {
+        s.tools.iter().filter(|t| self.is_open(t)).any(|t| {
             t.get("function").get("name").as_str().is_some_and(|n| {
                 self.p.writes.iter().any(|w| w == n) || self.p.edit_tools.iter().any(|w| w == n)
             })
@@ -848,7 +881,10 @@ impl<H: Host> Turn<'_, H> {
     /// Whether a tool that does something is on offer: the card only draws in the reply, so a turn that has nothing else
     /// is answered as one without tools.
     fn offers_actions(&self, s: &Rounds) -> bool {
-        self.offers_tools(s) && s.tools.iter().any(|t| !(self.p.genui && is_card_tool(t)))
+        self.offers_tools(s)
+            && s.tools
+                .iter()
+                .any(|t| self.is_open(t) && !(self.p.genui && is_card_tool(t)))
     }
 
     /// Enforce the combined depth/node budget across the current turn state (`messages`, `tools`,
@@ -961,7 +997,7 @@ impl<H: Host> Turn<'_, H> {
             stable_tool_schema,
             tool_loop_breaker,
             loop_broken: None,
-            suppressed_search_tools: HashSet::new(),
+            suppressed_search_tools: p.closed.iter().cloned().collect(),
             reasoner_trace: None,
             next_routes: None,
             changed: false,
@@ -1030,6 +1066,7 @@ impl<H: Host> Turn<'_, H> {
         if p.widen.is_some() && allowed.last().map(String::as_str) == Some("more_tools") {
             allowed.pop();
         }
+        allowed.retain(|n| !p.closed.contains(n));
         let mut gate = Tools::new(
             allowed,
             names(&p.writes),
@@ -1089,7 +1126,12 @@ impl<H: Host> Turn<'_, H> {
         };
         gate.web_dedup = enable_web_dedup.then(crate::web_dedup::WebDedupGuard::new);
         // The tool gate's prefetch: the decided read runs before the model; when it cannot, the tool is required instead.
-        if let (Some(tool), Some(args)) = (p.gate_tool.as_deref(), p.gate_prefetch.as_ref()) {
+        if let (Some(tool), Some(args)) = (
+            p.gate_tool
+                .as_deref()
+                .filter(|t| !p.closed.iter().any(|c| c == t)),
+            p.gate_prefetch.as_ref(),
+        ) {
             if self.prefetch(&mut s, &mut gate, tool, args).await {
                 s.prefetched = true;
             } else {
@@ -1473,13 +1515,14 @@ impl<H: Host> Turn<'_, H> {
                 if !s.final_pass && fallback_tools.is_some() {
                     self.markup = None;
                 }
+                let holds = self.holds_choice(&s);
                 if self
                     .fallback(
                         &body,
                         cap,
                         fallback_tools,
                         fb_rt.tool_choice_none,
-                        fb_rt.forced_tool.as_deref(),
+                        (fb_rt.forced_tool.as_deref(), holds),
                         &mut current,
                     )
                     .await
@@ -1645,7 +1688,7 @@ impl<H: Host> Turn<'_, H> {
                             vec![
                                 ("index", js::n(self.exchange.tool_offset + i)),
                                 ("name", js::s(slot.name.clone())),
-                                ("text", js::s("Not run: search already ran for this turn.")),
+                                ("text", js::s(not_run_short(&self.p.closed, &slot.name))),
                                 ("notRun", JValue::Bool(true)),
                             ],
                         ));
@@ -1671,7 +1714,6 @@ impl<H: Host> Turn<'_, H> {
                             vec![("text", js::s(current.content.clone()))],
                         ));
                     }
-                    let refusal_note = "Not run: search already ran for this turn. Answer using the prefetch result or proceed with write tools.";
                     let suppressed_tcs: Vec<JValue> = suppressed_entries
                         .iter()
                         .map(|(_, c)| {
@@ -1698,7 +1740,7 @@ impl<H: Host> Turn<'_, H> {
                         s.messages.push(js::obj([
                             ("role", js::s("tool")),
                             ("tool_call_id", c.id.clone()),
-                            ("content", js::s(refusal_note)),
+                            ("content", js::s(not_run_note(&self.p.closed, &c.name))),
                         ]));
                     }
                     s.changed = true;
@@ -2049,12 +2091,11 @@ impl<H: Host> Turn<'_, H> {
             ("tool_calls", JValue::Arr(calls)),
         ]));
         if !suppressed.is_empty() {
-            let refusal_note = "Not run: search already ran for this turn. Answer using the prefetch result or proceed with write tools.";
             for (_, c) in suppressed {
                 s.messages.push(js::obj([
                     ("role", js::s("tool")),
                     ("tool_call_id", c.id.clone()),
-                    ("content", js::s(refusal_note)),
+                    ("content", js::s(not_run_note(&self.p.closed, &c.name))),
                 ]));
             }
         }
@@ -3165,6 +3206,47 @@ pub(super) fn apply_loop(p: &Prepared, body: &mut JValue) {
             js::set(body, "loop_cd_omega", js::n(omega));
         }
     }
+}
+
+/// What the model is told about a call that was not run.
+fn not_run_note(closed: &[String], name: &str) -> &'static str {
+    if closed.iter().any(|c| c == name) {
+        "Not run: this tool is not available for this message. Answer without it, and say so if the answer needs it."
+    } else {
+        "Not run: search already ran for this turn. Answer using the prefetch result or proceed with write tools."
+    }
+}
+
+/// The person's line for the same.
+fn not_run_short(closed: &[String], name: &str) -> &'static str {
+    if closed.iter().any(|c| c == name) {
+        "Not run: not available for this message."
+    } else {
+        "Not run: search already ran for this turn."
+    }
+}
+
+/// Ask the engine to say the request's `tool_choice` to the model too.
+pub(super) fn hold_choice(body: &mut JValue) {
+    js::set(body, "prompt_hints", JValue::Bool(true));
+}
+
+/// Set the named `tool_choice` for `tool` and leave `tools` as they are. Returns `false`, setting nothing, when the
+/// list does not carry `tool`.
+pub(super) fn force_by_name(tools: &[JValue], tool: &str, body: &mut JValue) -> bool {
+    if !tools
+        .iter()
+        .any(|t| t.get("function").get("name").as_str() == Some(tool))
+    {
+        return false;
+    }
+    let function = js::obj([("name", js::s(tool))]);
+    js::set(
+        body,
+        "tool_choice",
+        js::obj([("type", js::s("function")), ("function", function)]),
+    );
+    true
 }
 
 /// Narrow a request body's `tools` to only the gate-required tool and set `tool_choice: "required"`.
