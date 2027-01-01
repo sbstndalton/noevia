@@ -12,7 +12,7 @@ pub(crate) fn clean(text: &str) -> Result<String, Error> {
             let space = rx::SPACE;
             Regex::new(&format!(
                 r"\*\*{space}*(?:{}){space}*:{space}*\*\*",
-                rx::alternatives(&["Me", "Assistant", "Claude", "Companion", "User"])
+                rx::alternatives(&["Me", "Assistant", "Claude", "Novie", "Companion", "User"])
             ))
             .map_err(|_| Error::Internal)
         })
