@@ -1,0 +1,165 @@
+{
+ "read": [
+  {
+   "name": "one day with all of them",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** words only\n\n<!-- xid:aa-1 -->\n\n**Me:** the home model\n\n**Assistant:** one\n\n<!-- xid:aa-2 -->\n\n**Me:** an old day\n\n**Claude:** two\n\n<!-- xid:aa-3 -->\n\n**Me:** she\n\n**Novie:** three\nlines\n\n<!-- xid:aa-4 -->\n",
+   "exchanges": [
+    [
+     "words only",
+     "",
+     "aa-1",
+     ""
+    ],
+    [
+     "the home model",
+     "one",
+     "aa-2",
+     "Assistant"
+    ],
+    [
+     "an old day",
+     "two",
+     "aa-3",
+     "Claude"
+    ],
+    [
+     "she",
+     "three\nlines",
+     "aa-4",
+     "Novie"
+    ]
+   ],
+   "chunks": [
+    "[2026-12-26] ## Saturday, December 26, 2026\n### 09:00\n**Me:** words only\n**Me:** the home model\n\n**Assistant:** one\n**Me:** an old day\n\n**Assistant:** two\n**Me:** she\n\n**Novie:** three\nlines"
+   ]
+  },
+  {
+   "name": "his own lines, escaped",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** Novie: she said\n\\*\\*Novie:** typed\n\n**Novie:** yes\n\n<!-- xid:aa-5 -->\n",
+   "exchanges": [
+    [
+     "Novie: she said\n\\*\\*Novie:** typed",
+     "yes",
+     "aa-5",
+     "Novie"
+    ]
+   ],
+   "chunks": [
+    "[2026-12-26] ## Saturday, December 26, 2026\n### 09:00\n**Me:** Novie: she said\n\\*\\*Novie:** typed\n\n**Novie:** yes"
+   ]
+  },
+  {
+   "name": "an older release did not escape her label in his words",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** I pasted\n**Novie:** hello\nthere\n\n**Assistant:** I see\n\n<!-- xid:aa-6 -->\n",
+   "exchanges": [
+    [
+     "I pasted\n**Novie:** hello\nthere",
+     "I see",
+     "aa-6",
+     "Assistant"
+    ]
+   ],
+   "chunks": [
+    "[2026-12-26] ## Saturday, December 26, 2026\n### 09:00\n**Me:** I pasted\n**Novie:** hello\nthere\n\n**Assistant:** I see"
+   ]
+  },
+  {
+   "name": "her answer quotes the others, escaped",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** a\n\n**Novie:** \\*\\*Assistant:** said\n\\*\\*Me:** too\n\n<!-- xid:aa-7 -->\n",
+   "exchanges": [
+    [
+     "a",
+     "\\*\\*Assistant:** said\n\\*\\*Me:** too",
+     "aa-7",
+     "Novie"
+    ]
+   ],
+   "chunks": [
+    "[2026-12-26] ## Saturday, December 26, 2026\n### 09:00\n**Me:** a\n\n**Novie:** \\*\\*Assistant:** said\n\\*\\*Me:** too"
+   ]
+  },
+  {
+   "name": "a word that only begins like it",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** a\n**Novies:** b\n**novie:** c\n **Novie:** d\n\n<!-- xid:aa-8 -->\n",
+   "exchanges": [
+    [
+     "a\n**Novies:** b\n**novie:** c\n **Novie:** d",
+     "",
+     "aa-8",
+     ""
+    ]
+   ],
+   "chunks": [
+    "[2026-12-26] ## Saturday, December 26, 2026\n### 09:00\n**Me:** a\n**Novies:** b\n**novie:** c\n **Novie:** d"
+   ]
+  }
+ ],
+ "edit": [
+  {
+   "name": "hers stays hers",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** old\n\n**Novie:** answer\n\n<!-- xid:aa-9 -->\n",
+   "xid": "aa-9",
+   "me": "new",
+   "claude": "better",
+   "result": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** new\n\n**Novie:** better\n\n<!-- xid:aa-9 -->\n"
+  },
+  {
+   "name": "an old label stays",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** old\n\n**Claude:** answer\n\n<!-- xid:aa-9 -->\n",
+   "xid": "aa-9",
+   "me": "new",
+   "claude": "better",
+   "result": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** new\n\n**Claude:** better\n\n<!-- xid:aa-9 -->\n"
+  },
+  {
+   "name": "the home model's",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** old\n\n**Assistant:** answer\n\n<!-- xid:aa-9 -->\n",
+   "xid": "aa-9",
+   "me": "new",
+   "claude": "better",
+   "result": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** new\n\n**Assistant:** better\n\n<!-- xid:aa-9 -->\n"
+  },
+  {
+   "name": "none yet",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** old\n\n<!-- xid:aa-9 -->\n",
+   "xid": "aa-9",
+   "me": "new",
+   "claude": "better",
+   "result": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** new\n\n**Assistant:** better\n\n<!-- xid:aa-9 -->\n"
+  },
+  {
+   "name": "the answer taken out",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** old\n\n**Novie:** answer\n\n<!-- xid:aa-9 -->\n",
+   "xid": "aa-9",
+   "me": "new",
+   "claude": "",
+   "result": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** new\n\n<!-- xid:aa-9 -->\n"
+  },
+  {
+   "name": "his unescaped line is not the label",
+   "text": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** x\n**Novie:** y\n\n**Assistant:** z\n\n<!-- xid:aa-9 -->\n",
+   "xid": "aa-9",
+   "me": "new",
+   "claude": "z2",
+   "result": "## Saturday, December 26, 2026\n\n### 09:00\n\n**Me:** new\n\n**Assistant:** z2\n\n<!-- xid:aa-9 -->\n"
+  }
+ ],
+ "escape": [
+  [
+   "Novie: hi",
+   "Novie: hi"
+  ],
+  [
+   "**Novie:** hi",
+   "\\*\\*Novie:** hi"
+  ],
+  [
+   "a\n**Novie:** b\n**Claude:** c",
+   "a\n\\*\\*Novie:** b\n\\*\\*Claude:** c"
+  ],
+  [
+   "**Novie** hi",
+   "**Novie** hi"
+  ]
+ ]
+}

@@ -38,5 +38,18 @@ export const EN_GB_NEXTCHAT = {
   "nextChat.moreOptions": "Attachments and tools",
   "nextChat.toolsActive": "tools changed",
   "nextChat.replyPlaceholder": "Message",
+  "nextChat.live.workingSince": "Novie is working, since {time}",
+  "nextChat.live.working": "Novie is working",
+  "nextChat.live.lastFinishedAt": "Last finished {time}: {words}",
+  "nextChat.live.lastFinished": "Last finished: {words}",
+  "nextChat.t3.title": "Chat",
+  "nextChat.t3.frameTitle": "Chat workspace",
+  "nextChat.t3.openFullScreen": "Open full screen",
+  "nextChat.t3.todayTitle": "Chat as today",
+  "nextChat.t3.todayNote": "Open Noevia’s built-in chat view",
+  "nextChat.t3.starting": "Chat is starting up. Try again in a moment.",
+  "nextChat.t3.unavailable": "Chat can’t be reached right now.",
+  "nextChat.t3.authRequired": "Sign in again to open Chat.",
+  "nextChat.t3.retry": "Try again",
 };
 export type NextChatKey = keyof typeof EN_GB_NEXTCHAT;

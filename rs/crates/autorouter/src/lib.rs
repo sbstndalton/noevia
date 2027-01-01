@@ -14,23 +14,31 @@
 //!    and model IDs, with a measured-p95 deadline.
 //! 6. Telemetry and audit records are strictly counts & enum codes — never raw turn text.
 
+pub mod action_events;
 pub mod agent_picker;
 pub mod attention;
 pub mod cost_model;
 pub mod decide_speak;
 pub mod decider;
+pub mod duet_task_contract;
 pub mod gate_adapter;
 pub mod handover;
+pub mod harness_swap;
 pub mod memory_identity;
 pub mod mind;
 pub mod mode_switch;
 pub mod npu_tool_gate;
+pub mod quiet_room_guard;
 pub mod route_table;
 pub mod shadow;
+pub mod t3_bridge_allowlist;
 pub mod task_offer;
 pub mod telemetry;
 pub mod tick;
+pub mod two_stage;
 pub mod types;
+pub mod unattended_queue;
+pub mod usage_router;
 pub mod video_split;
 pub mod watchdog;
 

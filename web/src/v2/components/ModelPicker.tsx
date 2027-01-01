@@ -4,6 +4,7 @@ import { cn } from '../lib/utils';
 import { useKeyboardOpen } from '../lib/use-keyboard-open';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip';
 import { ModelMenu } from './ModelMenu';
+import { ChatScreenModelSelector, useT3ModelSelectorFlag } from './ScreenModelSelector';
 import { StepSlider } from './StepSlider';
 import { apiFetch, fetchAutoRoles, fetchInstalledModels, fetchProviders, fetchReasoningSettings, saveProjectConfig } from '../../shared/api';
 import { useModelsChanged } from '../../shared/models-changed';
@@ -1586,8 +1587,10 @@ function PickerList({ project, chatModel, isMobile, onDone }: { project: Project
 }
 
 /** Flat 3-column model & thinking-level picker on desktop/tablet, stacked bottom sheet on mobile. */
-export function ModelPicker({ project = null, chatModel, className, statusText, headerLine = false }: { project?: Project | null; /** The chat's own choice (#223 + #4074); without it a free chat follows the routing default and a project chat the project's setting. */ chatModel?: ChatModelProp; className?: string; /** Optional live status shown in place of the model name (e.g. header second line in /next Chat); pressing still opens the model picker. */ statusText?: string; headerLine?: boolean }) {
+export function ModelPicker({ project = null, chatModel, className, statusText, headerLine = false, useT3Picker }: { project?: Project | null; /** The chat's own choice (#223 + #4074); without it a free chat follows the routing default and a project chat the project's setting. */ chatModel?: ChatModelProp; className?: string; /** Optional live status shown in place of the model name (e.g. header second line in /next Chat); pressing still opens the model picker. */ statusText?: string; headerLine?: boolean; /** Explicitly use H15's stateless ProviderModelPicker instead of the legacy 3-column menu. */ useT3Picker?: boolean }) {
   const t = useT();
+  const t3Flag = useT3ModelSelectorFlag();
+  const useT3 = useT3Picker ?? t3Flag;
   const perChat = !project && !!chatModel;
   const held = chatModel?.choice ?? null;
   const [installedNames, setInstalledNames] = useState<string[] | null>(null);
@@ -1637,6 +1640,9 @@ export function ModelPicker({ project = null, chatModel, className, statusText, 
   const shownTag = statusText ? undefined : tag;
   const shownLevel = headerLine ? effort : (statusText ? '' : effort);
   const shownLabel = statusText ? `${statusText} — ${label}` : label;
+  if (useT3) {
+    return <ChatScreenModelSelector project={project} chatModel={chatModel} className={className} statusText={statusText} headerLine={headerLine} />;
+  }
   return (
     <ModelMenu label={shownLabel} name={shownName} tag={shownTag} level={shownLevel} statusText={headerLine ? statusText : undefined} title={t('chat.model.title')} hint={t('chat.model.drawerHint')} className={className} headerLine={headerLine}>
       {(isMobile, done) => <PickerList project={project} chatModel={chatModel} isMobile={isMobile} onDone={done} />}

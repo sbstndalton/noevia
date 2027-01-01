@@ -150,7 +150,22 @@ he has read it, in each of his browsers. The count tells neither when it was nor
 one that came back stands in the list like any other. The notice says that it may be closed or open, and no more. A device he closed with
 "That wasn't me" is counted as answered only when `status` has said that the password is gone; after a reload before that it is told again.
 
-**What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and the password itself. The page
+**Every opening.** A door whose `password` in `status` has `"seen_names": true` keeps each opening with the password past its end, up to 100, with
+his answer (`openings`). Then the page tells of every one that nobody has answered for, open or over: from what, when, from where and how it ended;
+three at first, all of them at a press. An answer goes by name, 50 at a time, and only for what stands there; the door keeps it, so no other device
+asks again. "That wasn't me" also counts for one that is over. The list is fetched when `opened` in `status` (every opening there ever was)
+is another number than before, higher or lower. Where the number is missing (a door that doesn't count them, or can't read its file), that never
+means "nobody was here": then the list is fetched once a minute. A page the password has opened can't answer; there "OK, I know" only ends the
+telling in that browser. Its own openings are no news in a browser (`noevia.v2.novieTab.openings.`: their ids, those he has read there, and how
+many had to go). When older ones weren't kept (`openings_dropped`), the notice says how many until he has read it, also when there is no opening to show, and "What opens Novie" says
+it always. The count above is then left with what was there before the door kept any of this.
+
+Such a door also lets a page that the password has opened remove it, never set it. That closes everything the password had opened, this page too,
+and the lock screen says so.
+
+When another tab of the same browser has answered or counted, the others fetch the list again.
+
+**What needs a passkey.** Her door answers `need_passkey` for the Diary, for new keys and for setting the password. The page
 doesn't offer them then, and says why, with the button for the passkey. Her live log is none of them: a password gets all of it, as a passkey does, so the page says nothing about it. "Allow once" is one of them too, except while `status` says
 `"once_touch": false`: then a page opened with the password allows as any other does. Whoever adds the Diary to her page asks `password.mayDiary()` and
 shows `NeedsPasskey` with `diary`. When he changes over on the same page, the session before that is closed. His talks (a new one, an older one) and how much she thinks

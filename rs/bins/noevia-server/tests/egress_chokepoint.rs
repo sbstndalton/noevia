@@ -1359,6 +1359,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
+            "crates/autorouter/src/t3_bridge_allowlist.rs",
+            (
+                &["TcpStream::connect", "TcpStream::connect_timeout"][..],
+                "Loopback-only T3 MCP bridge allowlist proxy (`LoopbackUpstream` enforces numeric 127.0.0.1 or ::1 only; zero DNS, zero external egress, zero subprocesses; CLI off by default via NOEVIA_T3_BRIDGE_ALLOWLIST_ENABLED=1)",
+            ),
+        ),
+        (
             "crates/backend-runtime/src/transport.rs",
             (
                 &[
@@ -1719,6 +1726,32 @@ fn only_the_servers_own_names_are_looked_up_past_the_diary_lock() {
         .collect();
     users.sort();
     let want = ["code_net.rs", "code_relay.rs", "egress.rs"].map(|f| (f.to_string(), 1));
+    assert_eq!(users, want);
+}
+
+/// `NoticePush` doesn't ask the Diary lock either, and it is the notices' alone.
+#[test]
+fn only_the_notices_use_their_own_way_out() {
+    let src_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect_rs_files(&src_dir, &mut files);
+    let mut users: Vec<String> = files
+        .iter()
+        .filter(|p| {
+            let source = fs::read_to_string(p).unwrap();
+            tokenize_rust(&source)
+                .iter()
+                .any(|t| t.text == "NoticePush" || t.text == "SealedNotice")
+        })
+        .map(|p| p.strip_prefix(&src_dir).unwrap().display().to_string())
+        .collect();
+    users.sort();
+    let want = [
+        "egress.rs",
+        "notices.rs",
+        "notices/sealed.rs",
+        "notices/tests.rs",
+    ];
     assert_eq!(users, want);
 }
 

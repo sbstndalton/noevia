@@ -629,4 +629,6 @@ export const NL_NL_CHAT: Record<ChatKey, string> = {
   "chat.model.gone": "{name} is hier niet meer beschikbaar. Kies een ander model.",
   "chat.model.accountsOff": "Je accounts kunnen nu niet antwoorden in chats: dat staat uit op deze server, of de server geeft er geen antwoord over.",
   "chat.model.accountsNoChoice": "Op deze server kan een chat geen eigen model kiezen, dus je accounts kunnen alleen in een project antwoorden.",
+  "chat.model.saveSettingFailed": "De modelinstelling kon niet worden opgeslagen.",
+  "chat.model.saveEffortFailed": "De denkinspanning kon niet worden opgeslagen.",
 };

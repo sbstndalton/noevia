@@ -138,6 +138,10 @@ pub struct Facts<'a> {
     /// cloud route's frame needs it to name the frame's row; any other egress frame is refused when it names that row
     /// (R2).
     pub cloud_provider: Option<&'a str>,
+    /// Server-derived sticky per-chat Diary taint (`chat_graph::used_diary`: sticky disk mark,
+    /// stored transcript, or archived turns — fail-closed if unreadable). Once true for a chat,
+    /// switching modes/providers or resuming may never cut an off-box provider row for it.
+    pub used_diary: bool,
 }
 
 /// How chat_native.rs runs a frame.
@@ -174,10 +178,15 @@ pub fn plan(p: &Prepared, f: &Facts<'_>) -> Plan {
     let Some(row) = f.row else {
         return Plan::Refuse(ROW_MISSING);
     };
-    // noevia#4176: a Diary turn (a `diary…` space or chat, the Diary's projects) goes only to the built-in router or an Inference
-    // machine, and neither is this front's row: any row that gets here is refused for it, whatever its address (a loopback
-    // address says where the first hop is, not where the text ends up). Core refuses these first; this is the front's own check.
-    if crate::chat_graph::diary_frame(p) {
+    // noevia#4176 + Fault-2 sticky taint: a Diary turn (a `diary…` space/chat, the Diary's projects,
+    // a Diary recovery journal, inline Diary tool calls in `messages`, or any chat with sticky
+    // `used_diary` taint on disk/transcript/archive) goes only to the built-in router or an Inference
+    // machine, never a provider row cut here — whatever its address or mode/provider switch.
+    if f.used_diary
+        || p.diary_journal.is_some()
+        || crate::chat_graph::diary_frame(p)
+        || p.messages.iter().any(crate::chat_graph::diary_tool_in)
+    {
         return Plan::Refuse(DIARY_ROW);
     }
     if p.manager_enabled || p.model_lease || p.title.enabled {
@@ -545,20 +554,24 @@ pub async fn setup(
         default_id.clone(),
     );
     let read_cloud = egress_offered && p.egress.is_some();
+    let chat_id_for_diary = p.chat_id.clone().filter(|s| !s.is_empty());
     let read = tokio::task::spawn_blocking(move || {
         let accounts = AppAccounts(app2);
         let (account, row) = read_facts(&accounts, &dir, &who, &id, &def, ai_providers);
         let keys = row.is_some().then(|| load_keys(&dir)).flatten();
+        let used_diary = chat_id_for_diary
+            .as_deref()
+            .is_some_and(|cid| crate::chat_graph::used_diary(&dir, &who, cid));
         // #844 PR-B, R2: the account's routing cloud provider, for every frame with egress facts.
         let cloud_provider = if read_cloud {
             once_more_if_busy(|| routing_cloud_provider(&dir, &who), BUSY_PAUSE)
         } else {
             Ok(None)
         };
-        (account, row, keys, cloud_provider)
+        (account, row, keys, cloud_provider, used_diary)
     })
     .await;
-    let Ok((account, row, keys, cloud_provider)) = read else {
+    let Ok((account, row, keys, cloud_provider, used_diary)) = read else {
         eprintln!("chat native: provider turn not run: its facts could not be read");
         return Setup::Refused;
     };
@@ -579,6 +592,7 @@ pub async fn setup(
         now_ms,
         egress_offered,
         cloud_provider: cloud_provider.as_deref(),
+        used_diary,
     };
     let (cut, gate) = match plan(p, &facts) {
         Plan::Plain => return Setup::Plain,
@@ -622,7 +636,8 @@ pub async fn setup(
         default_id.clone(),
         keys,
         ai_providers,
-    );
+    )
+    .with_chat_id(p.chat_id.clone());
     Setup::Provider(Box::new(ProviderTurn {
         cut: *cut,
         rows,
@@ -737,6 +752,7 @@ pub struct FrontRows<A> {
     default_id: String,
     keys: Option<SecretKeys>,
     ai_providers: bool,
+    chat_id: Option<String>,
 }
 
 impl<A: Accounts> FrontRows<A> {
@@ -757,23 +773,42 @@ impl<A: Accounts> FrontRows<A> {
             default_id,
             keys,
             ai_providers,
+            chat_id: None,
         }
+    }
+
+    /// Binds the active chat id so per-round re-checks also fail closed if the chat becomes
+    /// Diary-tainted mid-turn.
+    #[must_use]
+    pub fn with_chat_id(mut self, chat_id: Option<String>) -> Self {
+        self.chat_id = chat_id;
+        self
     }
 }
 
 impl<A: Accounts> chat_upstream::host::Rows for FrontRows<A> {
     fn now(&self, binding: &chat_upstream::binding::Binding) -> chat_upstream::host::RowsNow {
         let user = self.accounts.active(&self.user);
-        // The row only for an active account (an inactive one fails the re-check on the user anyway).
-        let row = user.as_ref().and_then(|_| {
-            row_of(
-                &self.data_dir,
-                &self.user,
-                &binding.provider_id,
-                &self.default_id,
-                self.ai_providers,
-            )
-        });
+        let chat_tainted = self
+            .chat_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| binding.chat_key.as_deref().filter(|s| !s.is_empty()))
+            .is_some_and(|cid| crate::chat_graph::used_diary(&self.data_dir, &self.user, cid));
+        // The row only for an active account whose chat has never used the Diary.
+        let row = if chat_tainted {
+            None
+        } else {
+            user.as_ref().and_then(|_| {
+                row_of(
+                    &self.data_dir,
+                    &self.user,
+                    &binding.provider_id,
+                    &self.default_id,
+                    self.ai_providers,
+                )
+            })
+        };
         cut::rows_now(
             user.as_ref(),
             user.is_some(),

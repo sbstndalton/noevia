@@ -18,38 +18,40 @@ pub use handover::{
 };
 pub use headers::{
     apply_plain_security_headers, apply_response_security_headers, classify_upstream_set_cookie,
-    is_immutable_t3_asset, is_safe_relative_location, sanitize_request_headers,
-    sanitize_response_headers, strictest_x_frame_options, strip_csp_report_directives,
-    UpstreamCookieAction, ALLOWED_REQUEST_HEADERS, ALLOWED_RESPONSE_HEADERS,
+    has_duplicate_noevia_auth_cookie, is_immutable_t3_asset, is_safe_relative_location,
+    sanitize_request_headers, sanitize_response_headers, single_header, strictest_x_frame_options,
+    strip_csp_report_directives, UpstreamCookieAction, ALLOWED_REQUEST_HEADERS,
+    ALLOWED_RESPONSE_HEADERS,
 };
 pub use settings::{
     build_door_csp, check_route_mode, classify_host, decode_canonical_b64url_32,
     generate_signing_key_file, is_home_ip, normalize_host, sign_door_assertion, HostRoute,
     RouteMode, Settings, SignedOutMode, ACCOUNT_ENV, ASSERTION_MAX_BYTES, ASSERTION_PREFIX,
-    ASSERTION_TTL_S, AUD_ENV, CLIENT_IP_HEADER_ENV, CONTINUE_HASH_PATH, CSP_FRAMES_ENV,
-    CSP_SCRIPT_HASHES_ENV, CSP_WASM_ENV, CUT_MS_ENV,
+    ASSERTION_TTL_S, AUD_ENV, CLIENT_IP_HEADER_ENV, CONNECT_TIMEOUT, CONTINUE_HASH_PATH,
+    CSP_FRAMES_ENV, CSP_SCRIPT_HASHES_ENV, CSP_WASM_ENV, CUT_MS_ENV,
     DESKTOP_EXCHANGE_PATH,
     DESKTOP_TICKET_HASH_PREFIX, DESKTOP_TICKET_PATH, DESKTOP_TICKET_PURPOSE, DESKTOP_TICKET_TTL_MS,
     DOOR_AUTH_FIRST_RETRY_MS, DOOR_AUTH_RETRY_MS,
     DOOR_COOKIE, ENABLE_ENV, EXCHANGE_CONTINUE_HTML, EXCHANGE_PAGE_CSP, EXCHANGE_PATH, HOST_ALIAS,
     HOST_ENV, HOST_KEY_FILE_ENV, GLOBAL_POOL_MAX_IDLE, HTTP_MAX_ADMITTED, HTTP_MAX_OPEN,
     HTTP_MAX_QUEUE, KEY_FILE_ENV,
-    LOGOUT_PATH, MAIN_ORIGIN_ENV, NONCE_COOKIE,
+    LOGOUT_PATH, MAIN_ORIGIN_ENV, MAX_REQ_BODY, MAX_WS_FRAME_BYTES, NONCE_COOKIE,
     NONCE_COOKIE_MAX_AGE_S, ORIGIN_ENV,
     RATE_EXCHANGE_TOTAL_PER_MIN, RATE_SIGNED_OUT_TOTAL_PER_MIN, RATE_START_TOTAL_PER_MIN,
-    RATE_WINDOW_MS, RECHECK_MS_ENV, ROUTE_MODE_ENV, SIGNED_OUT_ENV, SIGNING_KEY_FILE_ENV,
-    SESSIONS_END_PREFIX, SIGN_OUT_PATH, SSE_MAX_OPEN, SSH_ENV, START_PATH, T3_DOOR_SESSION_PATH,
-    TICKET_PATH, TICKET_TTL_MS,
+    RATE_WINDOW_MS, RECHECK_MS_ENV, RESPONSE_IDLE_TIMEOUT, ROUTE_MODE_ENV, SIGNED_OUT_ENV,
+    SIGNING_KEY_FILE_ENV, SESSIONS_END_PREFIX, SIGN_OUT_PATH, SSE_MAX_OPEN, SSH_ENV, START_PATH,
+    T3_DOOR_SESSION_PATH, TICKET_PATH, TICKET_TTL_MS,
     TOO_MANY_RETRY_AFTER, TRUSTED_PROXY_ENV, ALLOWED_WS_PATHS, VOICE_WS_PATH, MAX_URI_LEN, WS_MAX_OPEN,
 };
-pub use session::vault_or_delete_t3_cookie;
+pub use session::{account_session_ids, vault_or_delete_t3_cookie};
+pub use wire::is_ws_handshake;
 #[cfg(test)]
 use {
     handover::start_origin_ok,
     headers::is_t3_session_cookie_name,
     session::{run_guard_loop, CutOnGuardExit, DoorAuthClock, DoorSession, LiveSet},
     settings::{decode_canonical_b64url_64, UPSTREAM_HOST},
-    wire::{acquire_http_slot, is_ws_handshake, ws_origin_ok, HttpSlotReject},
+    wire::{acquire_http_slot, ws_origin_ok, HttpSlotReject},
 };
 
 use crate::{identity, novie_tab, reply, serve, App};

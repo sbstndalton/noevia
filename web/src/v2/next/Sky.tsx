@@ -19,6 +19,10 @@ export interface SkyProps {
   done?: readonly string[];
   known?: boolean;
   asks?: boolean;
+  /** Optional target key for agent-pushed outline pictures (e.g. a task id). */
+  outlineKey?: string | null;
+  /** Suppress thinking pictures, agent outlines, and animation (private round, sleep hour, Stop, locked, Diary). */
+  suppressed?: boolean;
 }
 
 const SkyBehind = lazy(() => import('./SkyBehind'));

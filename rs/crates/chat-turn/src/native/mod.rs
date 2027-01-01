@@ -222,13 +222,13 @@ pub async fn run_gated<H: Host>(
         markup: None,
         prefix_lineage: None,
     };
-    let ended = match t.prepare().await {
+    let ended = match Box::pin(t.prepare()).await {
         // chat.cjs: a compaction-only turn ends after its meter, with no round and no title.
         Ok(_) if p.compact_only => {
             host.emit(&event("done", vec![("model", js::s(p.model.clone()))]));
             Ended::Done
         }
-        Ok(fit) => t.rounds(fit).await,
+        Ok(fit) => Box::pin(t.rounds(fit)).await,
         Err(ended) => ended,
     };
     if let Some(first) = t.exchange.first_token_ms {
@@ -1213,9 +1213,15 @@ impl<H: Host> Turn<'_, H> {
                     )],
                 )
             };
-            let mut answer = match self
-                .request_round(&body, &p.effort, cap, true, None, self.first_byte_ms())
-                .await
+            let mut answer = match Box::pin(self.request_round(
+                &body,
+                &p.effort,
+                cap,
+                true,
+                None,
+                self.first_byte_ms(),
+            ))
+            .await
             {
                 Ok(a) => a,
                 Err(e) => {
@@ -1250,9 +1256,15 @@ impl<H: Host> Turn<'_, H> {
                 s.messages = with_system_note(&stripped_route, TOOLS_OFF_MODEL_NOTE);
                 s.changed = true;
                 body = self.body(&s, &fit);
-                answer = match self
-                    .request_round(&body, &p.effort, cap, true, None, self.first_byte_ms())
-                    .await
+                answer = match Box::pin(self.request_round(
+                    &body,
+                    &p.effort,
+                    cap,
+                    true,
+                    None,
+                    self.first_byte_ms(),
+                ))
+                .await
                 {
                     Ok(a) => a,
                     Err(e) => {
@@ -1294,16 +1306,15 @@ impl<H: Host> Turn<'_, H> {
                     js::remove(&mut legacy_body, "tools");
                     js::remove(&mut legacy_body, "tool_choice");
                     crate::identity::sync_capability_in_body(&mut legacy_body);
-                    let retry = match self
-                        .request_round(
-                            &legacy_body,
-                            &p.effort,
-                            cap,
-                            true,
-                            None,
-                            self.first_byte_ms(),
-                        )
-                        .await
+                    let retry = match Box::pin(self.request_round(
+                        &legacy_body,
+                        &p.effort,
+                        cap,
+                        true,
+                        None,
+                        self.first_byte_ms(),
+                    ))
+                    .await
                     {
                         Ok(a) => a,
                         Err(e) => {
@@ -1357,15 +1368,14 @@ impl<H: Host> Turn<'_, H> {
                 return Ended::Error;
             };
             let mut current = Round::new(started);
-            match self
-                .read_stream(
-                    stream_body,
-                    &answer.built,
-                    &mut current,
-                    &mut s.markers,
-                    s.markup_retried,
-                )
-                .await
+            match Box::pin(self.read_stream(
+                stream_body,
+                &answer.built,
+                &mut current,
+                &mut s.markers,
+                s.markup_retried,
+            ))
+            .await
             {
                 StreamEnd::Done => {}
                 // A skills bridge without an answer: the turn ends there (skills.rs).
@@ -1473,16 +1483,15 @@ impl<H: Host> Turn<'_, H> {
                 if !s.final_pass && fallback_tools.is_some() {
                     self.markup = None;
                 }
-                if self
-                    .fallback(
-                        &body,
-                        cap,
-                        fallback_tools,
-                        fb_rt.tool_choice_none,
-                        fb_rt.forced_tool.as_deref(),
-                        &mut current,
-                    )
-                    .await
+                if Box::pin(self.fallback(
+                    &body,
+                    cap,
+                    fallback_tools,
+                    fb_rt.tool_choice_none,
+                    fb_rt.forced_tool.as_deref(),
+                    &mut current,
+                ))
+                .await
                 {
                     return Ended::Error;
                 }
@@ -1745,13 +1754,13 @@ impl<H: Host> Turn<'_, H> {
             }
             let calls = current.tool_calls.len();
             if calls > 0 {
-                self.run_calls(
+                Box::pin(self.run_calls(
                     &mut gate,
                     &mut current,
                     &mut s,
                     &suppressed_entries,
                     tool_ids_assigned,
-                )
+                ))
                 .await;
                 let offset_step = match round_max_index {
                     Some(prev) => prev.max(next_offset(&current.tool_calls) - 1.0) + 1.0,
@@ -1907,9 +1916,9 @@ impl<H: Host> Turn<'_, H> {
             }
         }
         if s.overflow_pending_compaction && !host.left() {
-            self.run_post_step_compaction(&mut s, &fit).await;
+            Box::pin(self.run_post_step_compaction(&mut s, &fit)).await;
         }
-        self.close(&s).await
+        Box::pin(self.close(&s)).await
     }
 
     /// #948: the round's checked answer text ends: what was held and is no call goes out, and a round that wrote a

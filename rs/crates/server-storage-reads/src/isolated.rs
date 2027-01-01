@@ -522,10 +522,18 @@ pub fn linux_setup() -> Result<(), Error> {
         .ok_or(Error::Setup)?
         .parse::<u64>()
         .map_err(|_| Error::Setup)?;
+    // Unoptimized debug binaries linking `noevia-server` exceed 128 MiB in mapped ELF segments
+    // alone (`LOAD_MEMSIZ` = 125.02 MiB for `native-backend-candidate`, 118.48 MiB for
+    // `noevia-server`). Keep the strict 128 MiB baseline in release builds and keep
+    // kernel-enforced `RLIMIT_AS` (256 MiB) unchanged in both profiles.
+    #[cfg(not(debug_assertions))]
+    const BASELINE_VM_CAP: u64 = 128 * 1024 * 1024;
+    #[cfg(debug_assertions)]
+    const BASELINE_VM_CAP: u64 = 192 * 1024 * 1024;
     let page_size = u64::try_from(rustix::param::page_size()).map_err(|_| Error::Setup)?;
     if pages
         .checked_mul(page_size)
-        .is_none_or(|v| v > 128 * 1024 * 1024)
+        .is_none_or(|v| v > BASELINE_VM_CAP)
     {
         return Err(Error::Setup);
     }
