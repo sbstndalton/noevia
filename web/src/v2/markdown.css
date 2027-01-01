@@ -77,4 +77,5 @@
   .md-table th { background: var(--surface); color: var(--text-muted); font-weight: var(--font-weight-medium); }
   .md-table tr:last-child td { border-bottom: 0; }
   .md-math-display { display: block; overflow-x: auto; margin: 0.6em 0; }
+  .nv-chat-row-settled { content-visibility: auto; contain-intrinsic-size: auto 120px; }
 }
