@@ -1,6 +1,4 @@
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use project_retrieval::hybrid::{
@@ -8,38 +6,6 @@ use project_retrieval::hybrid::{
     LexicalHit, BM25_B, BM25_K1, MAX_DOC_CHARS, MAX_DOC_TOKENS, MAX_QUERY_CHARS,
 };
 use rusqlite::Connection;
-
-struct CountingAlloc;
-
-static COUNTING: AtomicBool = AtomicBool::new(false);
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNTING.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-        }
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[global_allocator]
-static GLOBAL: CountingAlloc = CountingAlloc;
-
-fn count_allocs<T, F: FnOnce() -> T>(f: F) -> (T, usize, f64) {
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    COUNTING.store(true, Ordering::SeqCst);
-    let t0 = Instant::now();
-    let out = f();
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    COUNTING.store(false, Ordering::SeqCst);
-    let allocs = ALLOC_COUNT.load(Ordering::SeqCst);
-    (out, allocs, ms)
-}
 
 fn normalize_ws_lower_baseline(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
@@ -274,9 +240,9 @@ fn build_synthetic_corpus(n: usize) -> Vec<(i64, String, String)> {
     };
 
     for i in 0..n {
-        let file = if i % 47 == 0 {
+        let file = if i.is_multiple_of(47) {
             format!("docs/SKU-9942-B-release-{i}.md")
-        } else if i % 61 == 0 {
+        } else if i.is_multiple_of(61) {
             format!("notes/v2.4.1-err-epipe-{i}.rs")
         } else {
             format!("src/module_{}/part_{}.md", i % 24, i)
@@ -284,20 +250,21 @@ fn build_synthetic_corpus(n: usize) -> Vec<(i64, String, String)> {
         let mut body = String::with_capacity(1600);
         while body.len() < 1450 {
             let r = next_u64() as usize;
-            let w = words[r % words.len()];
-            body.push_str(w);
-            body.push(' ');
-            if r % 37 == 0 {
+            if let Some(&w) = words.get(r % words.len()) {
+                body.push_str(w);
+                body.push(' ');
+            }
+            if r.is_multiple_of(37) {
                 body.push_str("CFG_MODE_99 ");
             }
         }
-        if i % 19 == 0 {
+        if i.is_multiple_of(19) {
             body.push_str("ERR_EPIPE_7741 pipe closed during v2.4.1 rollover ");
         }
-        if i % 29 == 0 {
+        if i.is_multiple_of(29) {
             body.push_str("SKU-9942-B fallback timeout scheduler ");
         }
-        if i % 73 == 0 {
+        if i.is_multiple_of(73) {
             body.push_str("ERR_EPIPE_7741 SKU-9942-B v2.4.1 fallback timeout ");
         }
         out.push((i as i64 + 1, file, body));
@@ -306,7 +273,7 @@ fn build_synthetic_corpus(n: usize) -> Vec<(i64, String, String)> {
 }
 
 #[test]
-fn lexical_parity_alloc_cut_and_speedup() {
+fn lexical_parity_and_speedup() {
     let owned = build_synthetic_corpus(4_000);
     let docs: Vec<Doc<'_>> = owned
         .iter()
@@ -326,28 +293,24 @@ fn lexical_parity_alloc_cut_and_speedup() {
 
     let mut speedups = Vec::with_capacity(3);
     for rep in 1..=3 {
-        let (base_hits, base_allocs, base_ms) =
-            count_allocs(|| score_lexical_baseline(query, &docs, limit));
-        let (opt_hits, opt_allocs, opt_ms) = count_allocs(|| score_lexical(query, &docs, limit));
+        let t0 = Instant::now();
+        let base_hits = score_lexical_baseline(query, &docs, limit);
+        let base_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        let opt_hits = score_lexical(query, &docs, limit);
+        let opt_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
         assert_hits_bit_exact(&base_hits, &opt_hits);
-        let alloc_cut_pct = if base_allocs > 0 {
-            (1.0 - (opt_allocs as f64 / base_allocs as f64)) * 100.0
-        } else {
-            0.0
-        };
         let speedup = base_ms / opt_ms.max(1e-9);
         speedups.push(speedup);
         println!(
-            "LEXICAL_BENCH rep={rep} base_ms={base_ms:.3} opt_ms={opt_ms:.3} speedup={speedup:.2}x base_allocs={base_allocs} opt_allocs={opt_allocs} alloc_cut_pct={alloc_cut_pct:.2}%"
-        );
-        assert!(
-            opt_allocs * 20 <= base_allocs,
-            "expected >=95% alloc cut: base={base_allocs} opt={opt_allocs}"
+            "LEXICAL_BENCH rep={rep} base_ms={base_ms:.3} opt_ms={opt_ms:.3} speedup={speedup:.2}x alloc_note=global_allocator_forbidden_by_workspace_unsafe_code_forbid"
         );
     }
 
     speedups.sort_by(f64::total_cmp);
-    let median_speedup = speedups[1];
+    let median_speedup = speedups.get(1).copied().unwrap_or(0.0);
     if !cfg!(debug_assertions) {
         assert!(
             median_speedup >= 4.0,
@@ -403,7 +366,7 @@ fn make_target_cosine_vec(q: &[f32], target_cos: f64, seed: u64) -> Vec<f32> {
 }
 
 #[test]
-fn cosine_single_eval_bench_selectivities() {
+fn cosine_single_eval_bench_selectivities() -> Result<(), Box<dyn std::error::Error>> {
     let n = 4_000usize;
     let dim = 768usize;
     let limit = 24i64;
@@ -411,27 +374,24 @@ fn cosine_single_eval_bench_selectivities() {
     let q_blob = f32_blob(&q);
 
     for sel_pct in [5usize, 35usize, 75usize] {
-        let conn = Connection::open_in_memory().expect("open mem db");
-        sqlite_vec_loader::register().expect("register sqlite-vec");
+        let conn = Connection::open_in_memory()?;
+        sqlite_vec_loader::register()?;
         conn.execute_batch(
             "CREATE TABLE chunks (id INTEGER PRIMARY KEY, file TEXT NOT NULL, body TEXT NOT NULL, version TEXT, kind TEXT, content_hash TEXT NOT NULL);
              CREATE TABLE vecmap_0001 (chunk_id INTEGER PRIMARY KEY, content_hash TEXT NOT NULL);
              CREATE VIRTUAL TABLE vec_0001 USING vec0(chunk_id INTEGER PRIMARY KEY, embedding float[768] distance_metric=cosine);",
-        )
-        .expect("create schema");
+        )?;
 
         let pass_count = n * sel_pct / 100;
-        let tx = conn.unchecked_transaction().expect("begin tx");
+        let tx = conn.unchecked_transaction()?;
         {
-            let mut ins_chunk = tx
-                .prepare("INSERT INTO chunks (id, file, body, version, kind, content_hash) VALUES (?1, ?2, ?3, 'v1', 'text', ?4)")
-                .expect("prep chunk");
-            let mut ins_map = tx
-                .prepare("INSERT INTO vecmap_0001 (chunk_id, content_hash) VALUES (?1, ?2)")
-                .expect("prep map");
-            let mut ins_vec = tx
-                .prepare("INSERT INTO vec_0001 (chunk_id, embedding) VALUES (?1, ?2)")
-                .expect("prep vec");
+            let mut ins_chunk = tx.prepare(
+                "INSERT INTO chunks (id, file, body, version, kind, content_hash) VALUES (?1, ?2, ?3, 'v1', 'text', ?4)",
+            )?;
+            let mut ins_map =
+                tx.prepare("INSERT INTO vecmap_0001 (chunk_id, content_hash) VALUES (?1, ?2)")?;
+            let mut ins_vec =
+                tx.prepare("INSERT INTO vec_0001 (chunk_id, embedding) VALUES (?1, ?2)")?;
 
             for i in 0..n {
                 let id = i as i64 + 1;
@@ -445,18 +405,12 @@ fn cosine_single_eval_bench_selectivities() {
                 };
                 let v = make_target_cosine_vec(&q, target_cos, 10_000 + i as u64);
                 let blob = f32_blob(&v);
-                ins_chunk
-                    .execute(rusqlite::params![id, file, body, hash])
-                    .expect("ins chunk");
-                ins_map
-                    .execute(rusqlite::params![id, hash])
-                    .expect("ins map");
-                ins_vec
-                    .execute(rusqlite::params![id, blob])
-                    .expect("ins vec");
+                ins_chunk.execute(rusqlite::params![id, file, body, hash])?;
+                ins_map.execute(rusqlite::params![id, hash])?;
+                ins_vec.execute(rusqlite::params![id, blob])?;
             }
         }
-        tx.commit().expect("commit");
+        tx.commit()?;
 
         let old_sql = "SELECT c.file, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?1) AS score
                        FROM vec_0001 v
@@ -478,29 +432,28 @@ fn cosine_single_eval_bench_selectivities() {
                        )
                        WHERE score >= ?2";
 
-        let run_sql = |sql: &str| -> Vec<(String, String, Option<String>, u64)> {
-            let mut stmt = conn.prepare_cached(sql).expect("prep");
-            stmt.query_map(rusqlite::params![q_blob, 0.3_f64, limit], |r| {
+        let run_sql =
+            |sql: &str| -> Result<Vec<(String, String, Option<String>, u64)>, rusqlite::Error> {
+            let mut stmt = conn.prepare_cached(sql)?;
+            let rows = stmt.query_map(rusqlite::params![q_blob, 0.3_f64, limit], |r| {
                 let score: f64 = r.get(3)?;
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, score.to_bits()))
-            })
-            .expect("query")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("collect")
+            })?;
+            rows.collect()
         };
 
         // Warmup & parity check.
-        let old_warm = run_sql(old_sql);
-        let new_warm = run_sql(new_sql);
+        let old_warm = run_sql(old_sql)?;
+        let new_warm = run_sql(new_sql)?;
         assert_eq!(old_warm, new_warm, "parity mismatch at sel={sel_pct}%");
 
         for rep in 1..=3 {
             let t0 = Instant::now();
-            let old_res = run_sql(old_sql);
+            let old_res = run_sql(old_sql)?;
             let old_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
             let t1 = Instant::now();
-            let new_res = run_sql(new_sql);
+            let new_res = run_sql(new_sql)?;
             let new_ms = t1.elapsed().as_secs_f64() * 1000.0;
 
             assert_eq!(
@@ -514,4 +467,5 @@ fn cosine_single_eval_bench_selectivities() {
             );
         }
     }
+    Ok(())
 }

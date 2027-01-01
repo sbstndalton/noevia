@@ -1056,37 +1056,41 @@ mod tests {
         assert_eq!(round3(1.0), 1.0);
     }
 
-    fn count_cosine_opcodes(conn: &rusqlite::Connection, sql: &str) -> usize {
+    fn count_cosine_opcodes(
+        conn: &rusqlite::Connection,
+        sql: &str,
+    ) -> Result<usize, rusqlite::Error> {
         let explain = format!("EXPLAIN {sql}");
-        let mut stmt = conn.prepare(&explain).expect("prepare EXPLAIN");
-        let rows = stmt
-            .query_map([], |r| {
-                let opcode: String = r.get(1)?;
-                let p4: Option<String> = r.get(6)?;
-                Ok((opcode, p4))
-            })
-            .expect("run EXPLAIN");
-        rows.map(|r| r.expect("explain row"))
-            .filter(|(op, p4)| {
-                op == "Function"
-                    && p4
-                        .as_deref()
-                        .is_some_and(|s| s.contains("vec_distance_cosine"))
-            })
-            .count()
+        let mut stmt = conn.prepare(&explain)?;
+        let rows = stmt.query_map([], |r| {
+            let opcode: String = r.get(1)?;
+            let p4: Option<String> = r.get(6)?;
+            Ok((opcode, p4))
+        })?;
+        let mut count = 0usize;
+        for row in rows {
+            let (op, p4) = row?;
+            if op == "Function"
+                && p4
+                    .as_deref()
+                    .is_some_and(|s| s.contains("vec_distance_cosine"))
+            {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     #[test]
-    fn explain_single_eval_cosine_opcode_is_exactly_one() {
-        sqlite_vec_loader::register().expect("register sqlite-vec");
-        let conn = rusqlite::Connection::open_in_memory().expect("open mem db");
+    fn explain_single_eval_cosine_opcode_is_exactly_one() -> Result<(), Box<dyn std::error::Error>> {
+        sqlite_vec_loader::register()?;
+        let conn = rusqlite::Connection::open_in_memory()?;
         conn.execute_batch(
             "CREATE TABLE chunks (id INTEGER PRIMARY KEY, file TEXT, body TEXT, version TEXT, kind TEXT, content_hash TEXT, meta TEXT);
              CREATE TABLE vec_items (chunk_id INTEGER, embedding BLOB);
              CREATE TABLE vec_0123456789abcdef (chunk_id INTEGER, embedding BLOB);
              CREATE TABLE vecmap_0123456789abcdef (chunk_id INTEGER, content_hash TEXT);",
-        )
-        .expect("create schema");
+        )?;
 
         let legacy_slot = super::Slot {
             table: "vec_items".into(),
@@ -1102,28 +1106,29 @@ mod tests {
         for (label, slot) in [("legacy", &legacy_slot), ("mapped", &mapped_slot)] {
             for cut in [VersionCut::AfterLimit, VersionCut::InSql] {
                 let t_sql = super::text_hits_sql(slot, "c.version", "c.kind", cut);
-                let t_cnt = count_cosine_opcodes(&conn, &t_sql);
+                let t_cnt = count_cosine_opcodes(&conn, &t_sql)?;
                 assert_eq!(t_cnt, 1, "text_hits_sql {label} {cut:?}: got {t_cnt}");
 
                 let d_sql = super::dense_text_hits_sql(slot, "c.version", "c.kind", cut);
-                let d_cnt = count_cosine_opcodes(&conn, &d_sql);
+                let d_cnt = count_cosine_opcodes(&conn, &d_sql)?;
                 assert_eq!(d_cnt, 1, "dense_text_hits_sql {label} {cut:?}: got {d_cnt}");
             }
             let i_sql = super::image_hits_sql(slot);
-            let i_cnt = count_cosine_opcodes(&conn, &i_sql);
+            let i_cnt = count_cosine_opcodes(&conn, &i_sql)?;
             assert_eq!(i_cnt, 1, "image_hits_sql {label}: got {i_cnt}");
         }
+        Ok(())
     }
 
     #[test]
-    fn single_eval_sql_matches_legacy_double_eval_edge_cases() {
-        sqlite_vec_loader::register().expect("register sqlite-vec");
-        let conn = rusqlite::Connection::open_in_memory().expect("open mem db");
+    fn single_eval_sql_matches_legacy_double_eval_edge_cases(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        sqlite_vec_loader::register()?;
+        let conn = rusqlite::Connection::open_in_memory()?;
         conn.execute_batch(
             "CREATE TABLE chunks (id INTEGER PRIMARY KEY, file TEXT, body TEXT, version TEXT, kind TEXT, content_hash TEXT, meta TEXT);
              CREATE TABLE vec_items (chunk_id INTEGER, embedding BLOB);",
-        )
-        .expect("create schema");
+        )?;
 
         let slot = super::Slot {
             table: "vec_items".into(),
@@ -1136,7 +1141,12 @@ mod tests {
             b.extend_from_slice(&y.to_le_bytes());
             b
         };
-        let insert_row = |id: i64, file: &str, kind: &str, ver: &str, vec: Option<(f32, f32)>| {
+        let insert_row = |id: i64,
+                          file: &str,
+                          kind: &str,
+                          ver: &str,
+                          vec: Option<(f32, f32)>|
+         -> Result<(), rusqlite::Error> {
             conn.execute(
                 "INSERT INTO chunks (id, file, body, version, kind, content_hash, meta) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 rusqlite::params![
@@ -1148,14 +1158,13 @@ mod tests {
                     format!("h-{id}"),
                     r#"{"w":1}"#
                 ],
-            )
-            .expect("insert chunk");
+            )?;
             let blob = vec.map(|(x, y)| blob_2d(x, y));
             conn.execute(
                 "INSERT INTO vec_items (chunk_id, embedding) VALUES (?1, ?2)",
                 rusqlite::params![id, blob],
-            )
-            .expect("insert vec");
+            )?;
+            Ok(())
         };
 
         let q = blob_2d(1.0, 0.0);
@@ -1169,38 +1178,38 @@ mod tests {
         );
         let new_text_sql =
             super::text_hits_sql(&slot, "c.version", "c.kind", VersionCut::AfterLimit);
-        let run_text =
-            |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, Option<String>, u64)> {
-                let mut stmt = conn.prepare(sql).expect("prepare");
-                stmt.query_map(rusqlite::params![q, floor, limit], |r| {
-                    let s: f64 = r.get(3)?;
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
-                })
-                .expect("query")
-                .collect::<Result<Vec<_>, _>>()
-                .expect("collect")
-            };
+        let run_text = |sql: &str,
+                        floor: f64,
+                        limit: i64|
+         -> Result<Vec<(String, String, Option<String>, u64)>, rusqlite::Error> {
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt.query_map(rusqlite::params![q, floor, limit], |r| {
+                let s: f64 = r.get(3)?;
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
+            })?;
+            rows.collect()
+        };
         // Empty table check.
         assert_eq!(
-            run_text(&old_text_sql, 0.3, 10),
-            run_text(&new_text_sql, 0.3, 10)
+            run_text(&old_text_sql, 0.3, 10)?,
+            run_text(&new_text_sql, 0.3, 10)?
         );
 
         // Populate edge cases: ties, stale version, NULL embedding, negative cosine, image rows.
-        insert_row(1, "a.md", "text", "v1", Some((0.6, 0.8))); // cos = 0.6
-        insert_row(2, "b.md", "text", "v1", Some((0.6, 0.8))); // cos = 0.6 (tie)
-        insert_row(3, "c.md", "text", "v2", Some((1.0, 0.0))); // cos = 1.0 (stale when v1 wanted)
-        insert_row(4, "d.md", "text", "v1", None); // NULL score
-        insert_row(5, "e.md", "text", "v1", Some((-0.5, 0.866))); // cos = -0.5 (negative)
-        insert_row(6, "f.png", "image", "v1", Some((-0.4, 0.916))); // image negative cos
-        insert_row(7, "g.png", "image", "v1", Some((0.8, 0.6))); // image cos = 0.8
-        insert_row(8, "h.png", "image", "v1", None); // image NULL score
+        insert_row(1, "a.md", "text", "v1", Some((0.6, 0.8)))?; // cos = 0.6
+        insert_row(2, "b.md", "text", "v1", Some((0.6, 0.8)))?; // cos = 0.6 (tie)
+        insert_row(3, "c.md", "text", "v2", Some((1.0, 0.0)))?; // cos = 1.0 (stale when v1 wanted)
+        insert_row(4, "d.md", "text", "v1", None)?; // NULL score
+        insert_row(5, "e.md", "text", "v1", Some((-0.5, 0.866)))?; // cos = -0.5 (negative)
+        insert_row(6, "f.png", "image", "v1", Some((-0.4, 0.916)))?; // image negative cos
+        insert_row(7, "g.png", "image", "v1", Some((0.8, 0.6)))?; // image cos = 0.8
+        insert_row(8, "h.png", "image", "v1", None)?; // image NULL score
 
         for floor in [-0.6, 0.0, 0.3, 0.6, 0.95] {
             for limit in [1, 2, 3, 10] {
                 assert_eq!(
-                    run_text(&old_text_sql, floor, limit),
-                    run_text(&new_text_sql, floor, limit),
+                    run_text(&old_text_sql, floor, limit)?,
+                    run_text(&new_text_sql, floor, limit)?,
                     "text mismatch floor={floor} limit={limit}"
                 );
             }
@@ -1217,22 +1226,22 @@ mod tests {
             super::CURRENT_SQL
         );
         let new_insql = super::text_hits_sql(&slot, "c.version", "c.kind", VersionCut::InSql);
-        let run_insql =
-            |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, Option<String>, u64)> {
-                let mut stmt = conn.prepare(sql).expect("prepare");
-                stmt.query_map(rusqlite::params![q, floor, limit, versions_json], |r| {
-                    let s: f64 = r.get(3)?;
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
-                })
-                .expect("query")
-                .collect::<Result<Vec<_>, _>>()
-                .expect("collect")
-            };
+        let run_insql = |sql: &str,
+                         floor: f64,
+                         limit: i64|
+         -> Result<Vec<(String, String, Option<String>, u64)>, rusqlite::Error> {
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt.query_map(rusqlite::params![q, floor, limit, versions_json], |r| {
+                let s: f64 = r.get(3)?;
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
+            })?;
+            rows.collect()
+        };
         for floor in [-0.6, 0.3, 0.6] {
             for limit in [1, 2, 10] {
                 assert_eq!(
-                    run_insql(&old_insql, floor, limit),
-                    run_insql(&new_insql, floor, limit),
+                    run_insql(&old_insql, floor, limit)?,
+                    run_insql(&new_insql, floor, limit)?,
                     "text InSql mismatch floor={floor} limit={limit}"
                 );
             }
@@ -1247,24 +1256,26 @@ mod tests {
             super::join_sql(&slot)
         );
         let new_img_sql = super::image_hits_sql(&slot);
-        let run_img = |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, u64)> {
-            let mut stmt = conn.prepare(sql).expect("prepare");
-            stmt.query_map(rusqlite::params![q, floor, limit], |r| {
+        let run_img = |sql: &str,
+                       floor: f64,
+                       limit: i64|
+         -> Result<Vec<(String, String, u64)>, rusqlite::Error> {
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt.query_map(rusqlite::params![q, floor, limit], |r| {
                 let s: f64 = r.get(4)?;
                 Ok((r.get(0)?, r.get(1)?, s.to_bits()))
-            })
-            .expect("query")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("collect")
+            })?;
+            rows.collect()
         };
         for floor in [-0.6, -0.4, 0.3, 0.9] {
             for limit in [1, 2, 5] {
                 assert_eq!(
-                    run_img(&old_img_sql, floor, limit),
-                    run_img(&new_img_sql, floor, limit),
+                    run_img(&old_img_sql, floor, limit)?,
+                    run_img(&new_img_sql, floor, limit)?,
                     "image mismatch floor={floor} limit={limit}"
                 );
             }
         }
+        Ok(())
     }
 }
