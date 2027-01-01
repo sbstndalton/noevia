@@ -582,7 +582,7 @@ test('an export the server refuses for now says why in every language, as the pa
  *  `only` limits the check to named top-level functions of a file converted one pane at a time. `allow` are sentences that are meant to stay English, with why. */
 const CONVERTED = [
   { file: 'next/chat/Locked.tsx' }, { file: 'next/chat/HerFoot.tsx' }, { file: 'next/chat/TaskOfferCard.tsx' }, { file: 'next/code/lights-ui.tsx' }, { file: 'next/menu/opens/OpensHer.tsx' },
-  { file: 'next/menu/channels/index.tsx' }, { file: 'next/menu/code/index.tsx' }, { file: 'next/menu/earlier/index.tsx' }, { file: 'next/menu/made/index.tsx' }, { file: 'next/menu/made/AllSheMade.tsx' }, { file: 'next/menu/place/index.tsx' }, { file: 'next/menu/screen/index.tsx' }, { file: 'next/menu/search/index.tsx' },
+  { file: 'next/menu/channels/index.tsx' }, { file: 'next/menu/code/index.tsx' }, { file: 'next/menu/code/T3CodeHost.tsx' }, { file: 'next/menu/earlier/index.tsx' }, { file: 'next/menu/made/index.tsx' }, { file: 'next/menu/made/AllSheMade.tsx' }, { file: 'next/menu/place/index.tsx' }, { file: 'next/menu/screen/index.tsx' }, { file: 'next/menu/search/index.tsx' },
   { file: 'shell/MailPane.tsx' }, { file: 'lib/mail-model.ts' },
   { file: 'shell/MfaSection.tsx' }, { file: 'shell/MfaChallenge.tsx' },
   { file: 'shell/SignIn.tsx' }, { file: 'shell/AppearancePage.tsx' }, { file: 'shell/MovingBackgroundRow.tsx' }, { file: 'shell/TryNew.tsx' }, { file: 'shell/SafeColors.tsx' }, { file: 'shell/AgentPane.tsx' }, { file: 'shell/AgentProvidersCard.tsx' }, { file: 'shell/MorePanes.tsx' }, { file: 'shell/settings-ui.tsx' }, { file: 'shell/EnvironmentsPane.tsx' }, { file: 'shell/GetIn.tsx' }, { file: 'lib/get-in-model.ts' }, { file: 'data/session.tsx' },
