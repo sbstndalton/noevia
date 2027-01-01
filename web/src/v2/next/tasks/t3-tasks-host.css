@@ -75,6 +75,7 @@
 }
 
 .nx-t3-tasks-frame {
+  display: block;
   flex: 1 1 0;
   width: 100%;
   max-width: 100%;
@@ -125,6 +126,8 @@
   width: 100%;
   max-width: 640px;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
   margin-inline: auto;
   padding: calc(var(--bar-top, 0px) + var(--sp-4)) var(--sp-3) calc(var(--bar-bottom, 0px) + var(--sp-4));
 }

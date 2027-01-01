@@ -7,11 +7,13 @@ import {
   backToTaskHash,
   isCrossOriginT3,
   parseBackToTaskMessage,
+  parseWatchInCodeMessage,
   safeT3HandoverPath,
   safeT3Origin,
   t3TasksFrameUrl,
   useT3BridgeStatus,
   useT3FrameSrc,
+  watchInCodeHash,
 } from '../menu/code/t3-bridge';
 import './t3-tasks-host.css';
 
@@ -20,9 +22,10 @@ export interface T3TasksHostProps {
   taskId?: string;
   fallback: ReactNode;
   onBackToTask?: (taskId: string) => void;
+  onWatchInCode?: (target: { threadId: string; taskId?: string }) => void;
 }
 
-export function T3TasksHost({ active, taskId, fallback, onBackToTask }: T3TasksHostProps) {
+export function T3TasksHost({ active, taskId, fallback, onBackToTask, onWatchInCode }: T3TasksHostProps) {
   const t = useT();
   const [bridge, retry] = useT3BridgeStatus('tasks', active);
   const [useFallback, setUseFallback] = useState(false);
@@ -58,16 +61,26 @@ export function T3TasksHost({ active, taskId, fallback, onBackToTask }: T3TasksH
       const frameWin = frameRef.current?.contentWindow;
       if (!frameWin || ev.source !== frameWin) return;
       const backTaskId = parseBackToTaskMessage(ev, expectedOrigin);
-      if (!backTaskId) return;
-      if (onBackToTask) {
-        onBackToTask(backTaskId);
+      if (backTaskId) {
+        if (onBackToTask) {
+          onBackToTask(backTaskId);
+        } else {
+          window.location.hash = backToTaskHash(backTaskId);
+        }
+        return;
+      }
+      const watchTarget = parseWatchInCodeMessage(ev, expectedOrigin);
+      if (!watchTarget) return;
+      if (onWatchInCode) {
+        onWatchInCode(watchTarget);
       } else {
-        window.location.hash = backToTaskHash(backTaskId);
+        const nextHash = watchInCodeHash(watchTarget.threadId, watchTarget.taskId);
+        if (nextHash) window.location.hash = nextHash;
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [expectedOrigin, onBackToTask]);
+  }, [expectedOrigin, onBackToTask, onWatchInCode]);
 
   if (!active || bridge.status === 'off') {
     return <>{fallback}</>;

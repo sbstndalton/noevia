@@ -6,6 +6,7 @@ import { postT3Handover } from '../../../../shared/api';
 export const CANONICAL_T3_BASE_PATH = '/t3';
 export const T3_STATUS_ENDPOINT = '/api/t3/status';
 export const BACK_TO_TASK_MESSAGE_TYPE = 'noevia:back-to-task';
+export const WATCH_IN_CODE_MESSAGE_TYPE = 'noevia:watch-in-code';
 export const MAX_LINK_ID_LENGTH = 128;
 export const MAX_HANDOVER_TARGET_BYTES = 1024;
 export const MAX_HANDOVER_REQUEST_BYTES = 2048;
@@ -510,6 +511,49 @@ export function backToTaskHash(taskId: string): string {
   return `#/agents/our-tasks/${encodeURIComponent(taskId)}`;
 }
 
+/** Validates a `noevia:watch-in-code` postMessage payload strictly fail-closed against `expectedOrigin`, allowlist IDs, and Diary/traversal needles. */
+export function parseWatchInCodeMessage(
+  ev: { origin: string; data: unknown },
+  expectedOrigin: string,
+): { threadId: string; taskId?: string } | null {
+  if (
+    typeof expectedOrigin !== 'string'
+    || expectedOrigin.length === 0
+    || expectedOrigin === 'null'
+    || expectedOrigin === '*'
+  ) {
+    return null;
+  }
+  if (ev.origin !== expectedOrigin) return null;
+  if (!ev.data || typeof ev.data !== 'object') return null;
+  const data = ev.data as Record<string, unknown>;
+  if (data.type !== WATCH_IN_CODE_MESSAGE_TYPE) return null;
+  if (typeof data.threadId !== 'string') return null;
+  const threadId = safeLinkId(data.threadId);
+  if (!threadId || hasForbiddenDecodedContent(data.threadId)) return null;
+  if (data.taskId !== undefined && data.taskId !== null && data.taskId !== '') {
+    if (typeof data.taskId !== 'string') return null;
+    const taskId = safeLinkId(data.taskId);
+    if (!taskId || hasForbiddenDecodedContent(data.taskId)) return null;
+    return { threadId, taskId };
+  }
+  return { threadId };
+}
+
+/** Builds a strictly validated `#/agents/more/code/<threadId>[?fromTask=<taskId>]` route hash, or `null` if invalid/forbidden. */
+export function watchInCodeHash(threadId: string, taskId?: string | null): string | null {
+  if (typeof threadId !== 'string') return null;
+  const safeThread = safeLinkId(threadId);
+  if (!safeThread || hasForbiddenDecodedContent(threadId)) return null;
+  if (taskId !== undefined && taskId !== null && taskId !== '') {
+    if (typeof taskId !== 'string') return null;
+    const safeTask = safeLinkId(taskId);
+    if (!safeTask || hasForbiddenDecodedContent(taskId)) return null;
+    return `#/agents/more/code/${encodeURIComponent(safeThread)}?fromTask=${encodeURIComponent(safeTask)}`;
+  }
+  return `#/agents/more/code/${encodeURIComponent(safeThread)}`;
+}
+
 /** Safely extracts optional `threadId` and `fromTaskId` deep-link parameters from `#/agents/more/code...`. */
 export function readCodeLinkParams(hash: string): { threadId?: string; fromTaskId?: string } {
   const clean = hash.replace(/^#/, '');
@@ -521,8 +565,9 @@ export function readCodeLinkParams(hash: string): { threadId?: string; fromTaskI
   const match = /^\/agents\/more\/code\/([^/]+)$/.exec(pathPart);
   if (match) {
     try {
-      const id = safeLinkId(decodeURIComponent(match[1]));
-      if (id) result.threadId = id;
+      const decoded = decodeURIComponent(match[1]);
+      const id = safeLinkId(decoded);
+      if (id && !hasForbiddenDecodedContent(decoded)) result.threadId = id;
     } catch {
       // Ignore malformed percent-encoding.
     }
@@ -530,10 +575,16 @@ export function readCodeLinkParams(hash: string): { threadId?: string; fromTaskI
 
   if (searchPart) {
     const params = new URLSearchParams(searchPart);
-    const threadParam = safeLinkId(params.get('thread'));
-    if (!result.threadId && threadParam) result.threadId = threadParam;
-    const fromTaskParam = safeLinkId(params.get('fromTask'));
-    if (fromTaskParam) result.fromTaskId = fromTaskParam;
+    const rawThread = params.get('thread');
+    const threadParam = rawThread ? safeLinkId(rawThread) : null;
+    if (!result.threadId && threadParam && rawThread && !hasForbiddenDecodedContent(rawThread)) {
+      result.threadId = threadParam;
+    }
+    const rawFromTask = params.get('fromTask');
+    const fromTaskParam = rawFromTask ? safeLinkId(rawFromTask) : null;
+    if (fromTaskParam && rawFromTask && !hasForbiddenDecodedContent(rawFromTask)) {
+      result.fromTaskId = fromTaskParam;
+    }
   }
   return result;
 }
