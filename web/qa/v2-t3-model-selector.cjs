@@ -4,7 +4,7 @@
 //   - Chat (?t3ModelSelector=1): verifies active theme/preset, opens native popover, Home listed #1 before Auto/Cloud,
 //     selects model, Escape closes.
 //   - Diary (#/diary): verifies ZERO cloud model picker / ZERO [data-model-selector-scope] controls and ZERO /api/providers* fetches.
-//   - Zero page errors, zero horizontal overflow, >=44px touch targets at 390x844.
+//   - Zero page errors, zero horizontal overflow, >=44px target heights at 390x844 and 1440x900, >=6.5:1 disabled contrast.
 // Usage: npm run build && QA_SHOTS=<dir> node qa/v2-t3-model-selector.cjs
 'use strict';
 const path = require('node:path');
@@ -135,16 +135,14 @@ async function runCase(browser, base, vp, theme) {
     check(appliedTheme.theme === theme.themeValue, `${tag} theme applied (${appliedTheme.theme})`);
     check((appliedTheme.preset || 'burgundy') === theme.preset, `${tag} preset applied (${appliedTheme.preset || 'burgundy'})`);
 
-    // Touch target & overflow check on closed Chat screen.
+    // Target height & overflow check on closed Chat screen (mobile and desktop >= 44px).
     const preMetrics = await page.evaluate(() => {
       const btn = document.querySelector('[data-model-selector-scope="chat"] [data-chat-provider-model-picker="true"]');
       const rect = btn ? btn.getBoundingClientRect() : { height: 0 };
       return { overflow: document.documentElement.scrollWidth - window.innerWidth, btnHeight: rect.height };
     });
     check(preMetrics.overflow <= 0, `${tag} chat: zero horizontal overflow (${preMetrics.overflow})`);
-    if (vp.phone) {
-      check(preMetrics.btnHeight >= 44, `${tag} chat: mobile trigger height >= 44px (${preMetrics.btnHeight})`);
-    }
+    check(preMetrics.btnHeight >= 44, `${tag} chat: trigger height >= 44px (${preMetrics.btnHeight})`);
 
     // Open H15 native popover and verify Home #1 ordering.
     await trigger.click();
@@ -153,21 +151,88 @@ async function runCase(browser, base, vp, theme) {
     await page.waitForTimeout(250);
 
     const ordering = await page.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1;
+      canvas.height = 1;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const parseRgba = (cssColor) => {
+        if (!ctx || !cssColor || cssColor === 'transparent') return [0, 0, 0, 0];
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0)';
+        ctx.fillStyle = cssColor;
+        ctx.fillRect(0, 0, 1, 1);
+        const d = ctx.getImageData(0, 0, 1, 1).data;
+        return [d[0], d[1], d[2], d[3] / 255];
+      };
+      const over = (fg, bg) => {
+        const a = fg[3] + bg[3] * (1 - fg[3]);
+        if (a <= 0) return [255, 255, 255, 1];
+        return [
+          (fg[0] * fg[3] + bg[0] * bg[3] * (1 - fg[3])) / a,
+          (fg[1] * fg[3] + bg[1] * bg[3] * (1 - fg[3])) / a,
+          (fg[2] * fg[3] + bg[2] * bg[3] * (1 - fg[3])) / a,
+          a,
+        ];
+      };
+      const relLum = (rgb) => {
+        const ch = (v) => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+      };
+      const contrastRatio = (fg, bg) => {
+        const l1 = relLum(fg);
+        const l2 = relLum(bg);
+        return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+      };
+      const effectiveBg = (el) => {
+        const stack = [];
+        let cur = el;
+        while (cur && cur.nodeType === 1) {
+          stack.push(parseRgba(getComputedStyle(cur).backgroundColor));
+          cur = cur.parentElement;
+        }
+        let acc = [255, 255, 255, 1];
+        for (let i = stack.length - 1; i >= 0; i -= 1) {
+          if (stack[i][3] > 0) acc = over(stack[i], acc);
+        }
+        return acc;
+      };
+      const measureContrast = (el) => {
+        const bg = effectiveBg(el);
+        const fgRaw = parseRgba(getComputedStyle(el).color);
+        const fg = over(fgRaw, bg);
+        return Number(contrastRatio(fg, bg).toFixed(2));
+      };
+
       const c = document.querySelector('[data-model-selector-scope="chat"] [data-model-picker-content]');
-      if (!c) return { groups: [], buttons: [] };
+      if (!c) return { groups: [], buttons: [], effortHeights: [], disabledContrasts: [] };
       const groups = [...c.querySelectorAll(':scope > [role="group"]')].map((g) => g.getAttribute('aria-label'));
       const buttons = [...c.querySelectorAll('button')].map((b) => ({
         text: (b.textContent || '').trim(),
         disabled: b.disabled,
         rectH: b.getBoundingClientRect().height,
+        contrast: b.disabled ? measureContrast(b) : null,
       }));
-      return { groups, buttons };
+      const pop = document.querySelector('[data-model-selector-scope="chat"] [popover]');
+      const effortHeights = pop
+        ? [...pop.querySelectorAll('[data-model-picker-effort] label')].map((l) => l.getBoundingClientRect().height)
+        : [];
+      const disabledContrasts = buttons.filter((b) => b.disabled).map((b) => ({ text: b.text, contrast: b.contrast }));
+      return { groups, buttons, effortHeights, disabledContrasts };
     });
     check(ordering.groups[0] === 'Home', `${tag} chat: Home group is #1 (${JSON.stringify(ordering.groups)})`);
     check(ordering.buttons.length >= 2, `${tag} chat: model options rendered (${ordering.buttons.length})`);
-    if (vp.phone) {
-      const minH = Math.min(...ordering.buttons.map((b) => b.rectH));
-      check(minH >= 44, `${tag} chat: mobile option buttons >= 44px (${minH})`);
+    const minH = Math.min(...ordering.buttons.map((b) => b.rectH));
+    check(minH >= 44, `${tag} chat: option buttons >= 44px (${minH})`);
+    if (ordering.effortHeights.length > 0) {
+      const minEffortH = Math.min(...ordering.effortHeights);
+      check(minEffortH >= 44, `${tag} chat: effort labels >= 44px (${minEffortH})`);
+    }
+    if (ordering.disabledContrasts.length > 0) {
+      const minContrast = Math.min(...ordering.disabledContrasts.map((d) => d.contrast));
+      check(minContrast >= 6.5, `${tag} chat: disabled option contrast >= 6.5:1 (${JSON.stringify(ordering.disabledContrasts)})`);
     }
     await shot(page, `s4-chat-open-${tag}`);
 
@@ -175,6 +240,15 @@ async function runCase(browser, base, vp, theme) {
     const firstHome = page.locator('[data-model-selector-scope="chat"] [role="group"][aria-label="Home"] button:not([disabled])').first();
     await firstHome.click();
     await page.waitForTimeout(250);
+    const postEffortHeights = await page.evaluate(() => {
+      const pop = document.querySelector('[data-model-selector-scope="chat"] [popover]');
+      if (!pop || !pop.matches(':popover-open')) return [];
+      return [...pop.querySelectorAll('[data-model-picker-effort] label')].map((l) => l.getBoundingClientRect().height);
+    });
+    if (postEffortHeights.length > 0) {
+      const minPostEffortH = Math.min(...postEffortHeights);
+      check(minPostEffortH >= 44, `${tag} chat: post-select effort labels >= 44px (${minPostEffortH})`);
+    }
     await shot(page, `s4-chat-selected-${tag}`);
 
     // Press Escape to close popover.

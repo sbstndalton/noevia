@@ -3,7 +3,10 @@
 .nd-ground { position: relative; isolation: isolate; display: flex; flex: 1 1 0%; flex-direction: column; min-width: 0; min-height: 0 }
 .nd-title { text-wrap: balance; overflow-wrap: anywhere }
 .nd-top > .nx-actions { margin-block: 0 var(--sp-2) }
-:is(.nd-top, .nd-under) [aria-current] { background: var(--nx-on2); color: var(--text) }
+.nd-top .nx-subtitle { color: var(--nx-placeholder) }
+:is(.nd-top, .nd-under) [aria-current] { background: var(--nx-on2); box-shadow: var(--nx-edge); color: var(--text) }
+:is(.nd-top, .nd-under) .nx-btn { min-width: var(--tap); min-height: var(--tap); max-width: 100%; overflow-wrap: anywhere }
+:is(.nd-top, .nd-under) .nx-btn:focus-visible { outline: 2px solid var(--text); outline-offset: -2px }
 /* The word stays there to be measured (DiaryTop.tsx). */
 .nd-ways [data-diary-find] { position: relative }
 .nd-ways [data-diary-find="sign"] > span { position: absolute; visibility: hidden; pointer-events: none }
@@ -12,21 +15,23 @@
   html[data-front="next"] .nd-ways > .nx-btn { padding-inline: 7px; font-size: 0.875rem }
 }
 .nd-under { display: flex; flex-direction: column; gap: var(--sp-4) }
+.nd-turn { transition: transform var(--nx-dur-turn) var(--nx-ease-in) }
 .nd-turn[data-open] { transform: rotate(90deg) }
 /* The foot has no ground of its own (tokens.css). So the talk ends above it and never runs on beneath, where nothing would cover it. */
 [data-front="next"] [data-diary-talk] > .run-foot { margin-top: 0 }
 [data-front="next"] [data-diary-talk] > * { --foot-h: 0px }
 [data-front="next"] [data-diary-talk] > :not(.run-foot) { --bar-bottom: 0px }
-.nd-date { margin-top: var(--sp-1); font-weight: 500 }
+.nd-date { margin-top: var(--sp-1); font-weight: 500; color: var(--text) }
 .nd-date + .nx-subtitle { margin-top: 0 }
 /* The box: Chat's panel (../look.css) and Chat's row in it. One row until his words need more, then they have the whole width and the buttons stand below. */
 [data-front="next"] [data-diary-talk] .dock { padding-inline: 0; padding-bottom: 0 }
 [data-front="next"] [data-diary-talk] .dt-go-on { width: calc(100% - 20px); max-width: 700px }
-[data-front="next"] .nd-box > .composer { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 0; border: 0; border-radius: 0 }
-[data-front="next"] .nd-box > .composer > textarea { flex: 1 1 8.5rem; width: auto; min-width: 8.5rem; min-height: var(--tap); max-height: min(9lh + 20px, var(--visible-viewport-height, 100dvh) * .4); overflow-y: auto; padding: 10px; font-size: 1rem; line-height: 1.5 }
+[data-front="next"] .nd-box > .composer { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none }
+[data-front="next"] .nd-box > .composer > textarea { flex: 1 1 8.5rem; width: auto; min-width: 8.5rem; min-height: var(--tap); max-height: min(9lh + 20px, var(--visible-viewport-height, 100dvh) * .4); overflow-y: auto; padding: 10px; background: transparent; color: var(--text); font-size: 1rem; line-height: 1.5 }
 [data-front="next"] .nd-box > .composer > textarea::placeholder { overflow: hidden; color: var(--nx-placeholder); opacity: 1; text-overflow: ellipsis; white-space: nowrap }
 [data-front="next"] .nd-box > .composer[data-tall] > textarea { flex: 1 0 100% }
 [data-front="next"] .nd-box > .composer > .comp-row { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 100%; margin: 0; margin-inline-start: auto }
+[data-front="next"] .nd-box > .composer > .comp-row :is(.nx-chip, .nx-btn) { min-width: var(--tap); min-height: var(--tap) }
 /* The words begin right under the moon, where every page's words begin (--start, ../frame.css): the room above them is a row of its own, and the gap after it is not added to it. */
 [data-front="next"] [data-sky-on] :is(.thread, [data-column]) > [data-sky-stage] { margin-bottom: calc(-1 * var(--sp-6)) }
 [data-front="next"] [data-sky-on] [data-shell="desktop"] .thread > [data-sky-stage], [data-front="next"] [data-shell="desktop"] [data-sky-on] .thread > [data-sky-stage] { margin-bottom: calc(-1 * var(--sp-5)) }
@@ -34,6 +39,399 @@
 /* A past day's way back to writing is the box it stands for. */
 [data-front="next"] .nx-box.dt-go-on { justify-content: center; min-height: 58px; color: var(--text) }
 /* As strong as the shared look's own rule for a card (../look.css), or that one wins. */
-html[data-front="next"] .nx-card.nd-yesterday { display: flex; flex-direction: column; gap: 2px; width: calc(100% + 8px); margin: calc(-1 * var(--sp-6)) -4px 0; text-align: start; cursor: pointer }
-.nd-yesterday > b { font-weight: 600 }
-.nd-yesterday > small { display: -webkit-box; overflow: hidden; font-size: 0.875rem; line-height: 1.45; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+html[data-front="next"] .nx-card.nd-yesterday { display: flex; flex-direction: column; gap: 2px; width: calc(100% + 8px); margin: calc(-1 * var(--sp-6)) -4px 0; text-align: start; cursor: pointer; color: var(--text) }
+html[data-front="next"] .nx-card.nd-yesterday:focus-visible { outline: 2px solid var(--text); outline-offset: -2px }
+.nd-yesterday > b { font-weight: 600; color: var(--text) }
+.nd-yesterday > small { display: -webkit-box; overflow: hidden; font-size: 0.875rem; line-height: 1.45; overflow-wrap: anywhere; color: var(--nx-placeholder); -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+
+/* On This Day cards: tinted burgundy glass, soft edge light, zero harsh outlines, zero glow in Paper light, >= 7:1 text contrast. */
+html[data-front="next"] [data-diary-on-this-day] { min-width: 0 }
+html[data-front="next"] [data-diary-on-this-day] > h2 {
+  font-family: var(--nx-font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-diary-on-this-day] > [role="status"],
+html[data-front="next"] [data-diary-on-this-day] > div:not([role="alert"]) p {
+  color: var(--nx-placeholder);
+}
+html[data-front="next"] [data-diary-on-this-day] > div {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+html[data-front="next"] [data-diary-on-this-day] > [role="alert"] {
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-on-this-day] > [role="alert"] button {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-on-this-day] [data-otd-card] {
+  min-width: 0;
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+html[data-front="next"] [data-diary-on-this-day] [data-otd-year] {
+  font-family: var(--nx-font-display);
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-diary-on-this-day] [data-otd-card] p,
+html[data-front="next"] [data-diary-on-this-day] [data-otd-card] > div > span:last-child {
+  color: var(--nx-placeholder);
+  overflow-wrap: anywhere;
+}
+html[data-front="next"] [data-diary-on-this-day] [data-otd-card] a {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  max-width: 100%;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  transition: background-color var(--nx-dur-chip);
+}
+@media (hover: hover) {
+  html[data-front="next"] [data-diary-on-this-day] [data-otd-card] a:hover {
+    background: var(--nx-on2);
+  }
+}
+html[data-front="next"] [data-diary-on-this-day] [data-otd-card] a:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+/* List / search screen and journal writing offers under the next front. */
+html[data-front="next"] [data-diary-writing] [role="note"],
+html[data-front="next"] [data-diary-writing] [data-diary-old] {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  padding: 12px 14px;
+}
+html[data-front="next"] [data-diary-writing] [role="note"] button {
+  min-width: var(--tap);
+  min-height: var(--tap);
+}
+html[data-front="next"] [data-diary-section="journal"] form:has(#diary-other-day) {
+  min-width: 0;
+  color: var(--nx-placeholder);
+}
+html[data-front="next"] [data-diary-section="journal"] #diary-other-day {
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-section="journal"] form:has(#diary-other-day) button {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  max-width: 100%;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-section="journal"] > .border-t {
+  border-top-color: var(--nx-line);
+  min-width: 0;
+}
+html[data-front="next"] [data-diary-section="journal"] > .border-t > h2 {
+  font-family: var(--nx-font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+  text-shadow: var(--nx-text-glow);
+}
+html[data-front="next"] [data-diary-section="journal"] [role="radiogroup"] [role="radio"] {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  max-width: 100%;
+  padding-inline: 14px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  transition: background-color var(--nx-dur-chip);
+}
+html[data-front="next"] [data-diary-section="journal"] [role="radiogroup"] [role="radio"][aria-checked="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-focus-ring), var(--nx-edge);
+  font-weight: 600;
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-section="journal"] [role="radiogroup"] [role="radio"]:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+html[data-front="next"] [data-diary-search] {
+  min-width: 0;
+}
+html[data-front="next"] [data-diary-search] > div {
+  flex-wrap: wrap;
+}
+html[data-front="next"] [data-diary-search] [role="searchbox"] {
+  min-width: 0;
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-search] [role="searchbox"]::placeholder {
+  color: var(--nx-placeholder);
+  opacity: 1;
+}
+html[data-front="next"] [data-diary-search] [role="searchbox"]:focus-visible {
+  outline: none;
+  box-shadow: var(--nx-focus-ring);
+}
+html[data-front="next"] [data-diary-search] button {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-search] p {
+  color: var(--nx-placeholder);
+}
+html[data-front="next"] [data-diary-section="journal"] > .border-t > p:not([role="alert"]) {
+  color: var(--nx-placeholder);
+}
+html[data-front="next"] [data-diary-section="journal"] article {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+html[data-front="next"] [data-diary-section="journal"] article > div:first-child {
+  flex-wrap: wrap;
+}
+html[data-front="next"] [data-diary-section="journal"] article h3 {
+  font-family: var(--nx-font-display);
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+html[data-front="next"] [data-diary-section="journal"] article button {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-section="journal"] article button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+
+/* Files screen: tinted burgundy glass navigation, search inputs, filter card, and rows. */
+html[data-front="next"] [data-diary-section="files"] {
+  min-width: 0;
+}
+html[data-front="next"] [data-diary-section="files"] nav {
+  padding: 14px;
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-section="files"] nav > div:first-child button {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  max-width: 100%;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+html[data-front="next"] [data-diary-section="files"] nav > div:first-child button:first-child {
+  background: var(--nx-btn-main);
+  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+}
+html[data-front="next"] [data-diary-section="files"] #diary-file-filter,
+html[data-front="next"] [data-diary-section="files"] #diary-file-tag,
+html[data-front="next"] [data-diary-section="files"] #diary-file-from,
+html[data-front="next"] [data-diary-section="files"] #diary-file-to {
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on-pane);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-section="files"] :is(#diary-file-filter, #diary-file-tag)::placeholder {
+  color: var(--nx-placeholder);
+  opacity: 1;
+}
+html[data-front="next"] [data-diary-section="files"] :is(#diary-file-filter, #diary-file-tag, #diary-file-from, #diary-file-to):focus-visible {
+  outline: none;
+  box-shadow: var(--nx-focus-ring);
+}
+html[data-front="next"] [data-diary-section="files"] [data-diary-filters],
+html[data-front="next"] [data-diary-section="files"] [data-diary-content-search],
+html[data-front="next"] [data-diary-section="files"] [data-diary-clear-filters] {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-section="files"] #diary-file-filters > div,
+html[data-front="next"] [data-diary-section="files"] [data-diary-content-results],
+html[data-front="next"] [data-diary-section="files"] .bg-surface {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+html[data-front="next"] [data-diary-section="files"] #diary-file-filters label,
+html[data-front="next"] [data-diary-section="files"] #diary-file-filters p,
+html[data-front="next"] [data-diary-section="files"] nav > p:not([role="alert"]),
+html[data-front="next"] [data-diary-section="files"] .bg-surface p,
+html[data-front="next"] [data-diary-section="files"] [data-diary-content-results] p {
+  color: var(--nx-placeholder);
+}
+html[data-front="next"] [data-diary-section="files"] nav ul li button {
+  min-height: var(--tap);
+  min-width: 0;
+  max-width: 100%;
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--text);
+  transition: background-color var(--nx-dur-chip);
+}
+html[data-front="next"] [data-diary-section="files"] nav ul li button span {
+  color: inherit;
+}
+html[data-front="next"] [data-diary-section="files"] nav ul li button[aria-current="page"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  font-weight: 600;
+  color: var(--text);
+}
+html[data-front="next"] [data-diary-section="files"] nav ul li button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+html[data-front="next"] [data-diary-section="files"] nav ul li {
+  color: var(--nx-placeholder);
+}
+html[data-front="next"] [data-diary-section="files"] nav ul li > button + ul {
+  border-top: 0;
+}
+@media (hover: hover) {
+  html[data-front="next"] [data-diary-section="files"] nav ul li button:hover {
+    background: var(--nx-on);
+  }
+}
+
+/* Narrow phones (320 px, including large text): keep cards flush and wrap cleanly without horizontal overflow. */
+@media (max-width: 359px) {
+  html[data-front="next"] [data-diary-section="files"] nav { padding: 12px; margin-inline: -8px }
+  html[data-front="next"] [data-diary-section="journal"] article { padding: 12px }
+  html[data-front="next"] [data-diary-on-this-day] [data-otd-card] { padding: 12px }
+  html[data-front="next"] .nd-ways > .nx-btn { max-width: 100%; overflow-wrap: anywhere }
+}
+
+/* Paper light: strictly zero glow (and zero reading halo) on Diary headings, subtitles, cards, controls, and prose. */
+html[data-front="next"][data-theme="light"] [data-diary-ground] :is(.nd-title, .nd-date, .nx-subtitle, .nx-heading, .nx-reply, .nx-prose, [data-diary-on-this-day] > h2, [data-diary-on-this-day] [data-otd-year], [data-diary-section="journal"] > .border-t > h2, [data-diary-section="journal"] article h3) {
+  text-shadow: none;
+}
+html[data-front="next"][data-theme="light"] [data-diary-section="files"] nav > div:first-child button:first-child {
+  box-shadow: var(--nx-edge);
+}
+
+/* Forced colors: clear system borders and focus rings on every Diary glass surface. */
+@media (forced-colors: active) {
+  html[data-front="next"] :is(.nd-yesterday, .nd-box, .dt-go-on, [data-diary-on-this-day] [data-otd-card], [data-diary-on-this-day] > div, [data-diary-section="journal"] article, [data-diary-section="files"] nav, [data-diary-section="files"] #diary-file-filters > div, [data-diary-section="files"] [data-diary-content-results], [data-diary-section="files"] .bg-surface) {
+    background-color: Canvas;
+    background-image: none;
+    color: CanvasText;
+    box-shadow: none;
+    border: 1px solid CanvasText;
+  }
+  html[data-front="next"] :is(.nd-top [aria-current], .nd-under [aria-current], [data-diary-section="journal"] [role="radiogroup"] [role="radio"][aria-checked="true"], [data-diary-section="files"] nav ul li button[aria-current="page"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  html[data-front="next"] :is([data-diary-search] [role="searchbox"], [data-diary-section="journal"] #diary-other-day, [data-diary-section="files"] :is(#diary-file-filter, #diary-file-tag, #diary-file-from, #diary-file-to)) {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+    background-color: Field;
+    color: FieldText;
+  }
+  html[data-front="next"] :is([data-diary-on-this-day] [data-otd-card] a, [data-diary-section="journal"] article button, [data-diary-section="journal"] [role="radiogroup"] [role="radio"], [data-diary-section="files"] nav > div:first-child button) {
+    border: 1px solid ButtonText;
+    box-shadow: none;
+    background-color: ButtonFace;
+    color: ButtonText;
+  }
+}
+
+/* Reduced motion: disable rotations and colour transitions in the Diary. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] :is(.nd-turn, [data-diary-on-this-day] [data-otd-card] a, [data-diary-section="journal"] [role="radiogroup"] [role="radio"], [data-diary-section="files"] nav ul li button) {
+    transition: none;
+    animation: none;
+  }
+}
+html[data-front="next"][data-motion="reduce"] :is(.nd-turn, [data-diary-on-this-day] [data-otd-card] a, [data-diary-section="journal"] [role="radiogroup"] [role="radio"], [data-diary-section="files"] nav ul li button) {
+  transition: none;
+  animation: none;
+}

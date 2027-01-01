@@ -43,7 +43,7 @@ const KINDS = {
       await cdp.send('WebAuthn.addCredential', { authenticatorId, credential: { credentialId: Buffer.from(key.id, 'base64url').toString('base64'), isResidentCredential: false, rpId: 'localhost', privateKey: key.privateKey, signCount: 0 } });
       await p.locator('[data-novie-unlock], .nt-scroll .nt-her').first().waitFor({ timeout: 15000 }); if (await p.locator('[data-novie-unlock]').count()) await p.locator('[data-novie-unlock]').tap({ timeout: 3000 }).catch(() => undefined); // it opens by itself where it can
       await p.locator('.nt-scroll .nt-her').first().waitFor({ timeout: 15000 });
-      return async () => { await door({ begins: [`The last lines are here.\n\n${text(3, 3)}`] }); /* one that fits: a longer one is met at its beginning */ await p.evaluate(() => { window.qaHold = true; document.dispatchEvent(new Event('visibilitychange')); }); };
+      return async () => { await door({ begins: [`The last lines are here.\n\n${text(3, 2)}`] }); /* one that fits: a longer one is met at its beginning */ await p.evaluate(() => { window.qaHold = true; document.dispatchEvent(new Event('visibilitychange')); }); };
     } },
   code: { hash: '#/code/garden/g2', box: '.code-scroll', held: '/api/projects/garden/code/g2/changes', skip: 0, env: { QA_CODE: '1' },
     async set(p, seed) {

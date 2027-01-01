@@ -1,0 +1,115 @@
+/* Drop-from-trigger menu motion for /next (Round 1 L21).
+ * Scope: composer `+` menu popover ([data-next-plus-pop]) and row/dropdown menus
+ * ([data-slot="dropdown-menu-content"].nv-dropdown).
+ * Intentionally excludes ModelPicker ([data-model-picker]), approval/permission cards
+ * ([data-approval], [data-novie-ask], [data-action-end]), and armed buttons ([data-armed]).
+ * Zero literal colours, zero blur, zero z-index, zero !important, zero overshoot.
+ */
+
+html[data-front="next"] {
+  --nx-dur-drop: 160ms;
+  --nx-ease-drop: cubic-bezier(0.16, 1, 0.3, 1);
+  --nx-drop-shift: 4px;
+}
+
+/* Anchor origin to the touched trigger edge (Radix supplies exact edge coordinates when available). */
+html[data-front="next"] [data-next-plus-pop]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end]) {
+  transform-origin: var(--radix-popover-content-transform-origin, bottom left);
+}
+html[data-front="next"] [data-next-plus-pop][data-side="bottom"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end]) {
+  transform-origin: var(--radix-popover-content-transform-origin, top left);
+}
+html[data-front="next"] [data-next-plus-pop][data-side="bottom"][data-align="end"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end]) {
+  transform-origin: var(--radix-popover-content-transform-origin, top right);
+}
+html[data-front="next"] [data-next-plus-pop][data-side="top"][data-align="end"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end]) {
+  transform-origin: var(--radix-popover-content-transform-origin, bottom right);
+}
+
+html[data-front="next"] .nv-dropdown[data-slot="dropdown-menu-content"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end]) {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, top right);
+}
+html[data-front="next"] .nv-dropdown[data-slot="dropdown-menu-content"][data-side="bottom"][data-align="start"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end]) {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, top left);
+}
+html[data-front="next"] .nv-dropdown[data-slot="dropdown-menu-content"][data-side="top"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end]) {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, bottom right);
+}
+html[data-front="next"] .nv-dropdown[data-slot="dropdown-menu-content"][data-side="top"][data-align="start"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end]) {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, bottom left);
+}
+
+/* 160 ms drop-out-of-trigger entrance (default downward drop when data-side is omitted or "bottom"). */
+html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="open"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end], :has([data-approval], [data-novie-ask], [data-armed], [data-action-end])) {
+  animation: nx-drop-down var(--nx-dur-drop) var(--nx-ease-drop) backwards;
+}
+html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="open"][data-side="top"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end], :has([data-approval], [data-novie-ask], [data-armed], [data-action-end])) {
+  animation: nx-drop-up var(--nx-dur-drop) var(--nx-ease-drop) backwards;
+}
+html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="open"][data-side="left"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end], :has([data-approval], [data-novie-ask], [data-armed], [data-action-end])) {
+  animation: nx-drop-left var(--nx-dur-drop) var(--nx-ease-drop) backwards;
+}
+html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="open"][data-side="right"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end], :has([data-approval], [data-novie-ask], [data-armed], [data-action-end])) {
+  animation: nx-drop-right var(--nx-dur-drop) var(--nx-ease-drop) backwards;
+}
+
+/* Crisp exit strictly shorter than entry (--dur-exit-sm = 110ms, 0ms under reduced motion). */
+html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="closed"]:not([data-model-picker], [data-approval], [data-novie-ask], [data-armed], [data-action-end], :has([data-approval], [data-novie-ask], [data-armed], [data-action-end])) {
+  animation: nx-drop-out var(--dur-exit-sm) var(--ease-exit) both;
+}
+
+/* Hard safety rule: never animate or move any menu that is or contains an approval/armed surface. */
+html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"]):is([data-approval], [data-novie-ask], [data-armed], [data-action-end], :has([data-approval], [data-novie-ask], [data-armed], [data-action-end])) {
+  animation: none;
+  transition: none;
+  transform: none;
+}
+
+@keyframes nx-drop-down {
+  from { opacity: 0; transform: translateY(calc(-1 * var(--nx-drop-shift))) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes nx-drop-up {
+  from { opacity: 0; transform: translateY(var(--nx-drop-shift)) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes nx-drop-left {
+  from { opacity: 0; transform: translateX(var(--nx-drop-shift)) scale(0.96); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes nx-drop-right {
+  from { opacity: 0; transform: translateX(calc(-1 * var(--nx-drop-shift))) scale(0.96); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes nx-drop-out {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.97); }
+}
+
+/* Reduced motion (OS setting OR app setting): zero movement and zero duration. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] {
+    --nx-dur-drop: 0ms;
+  }
+  html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"]),
+  html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="open"],
+  html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="open"]:is([data-side="top"], [data-side="bottom"], [data-side="left"], [data-side="right"]),
+  html[data-front="next"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="closed"] {
+    animation: none;
+    animation-duration: 0ms;
+    transition: none;
+    transform: none;
+  }
+}
+html[data-front="next"][data-motion="reduce"] {
+  --nx-dur-drop: 0ms;
+}
+html[data-front="next"][data-motion="reduce"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"]),
+html[data-front="next"][data-motion="reduce"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="open"],
+html[data-front="next"][data-motion="reduce"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="open"]:is([data-side="top"], [data-side="bottom"], [data-side="left"], [data-side="right"]),
+html[data-front="next"][data-motion="reduce"] :is([data-next-plus-pop], .nv-dropdown[data-slot="dropdown-menu-content"])[data-state="closed"] {
+  animation: none;
+  animation-duration: 0ms;
+  transition: none;
+  transform: none;
+}

@@ -20,6 +20,8 @@ import { useWorkspace } from '../data/workspace';
 import { AUTO_CHOICE, sourceChoice, type ChatEffort, type ChatModelChoice } from '../lib/chat-model-choice';
 import { activeProviderId, modelSource } from '../lib/model-pick';
 import { plainError } from '../lib/errors';
+import '../i18n/chat';
+import { t } from '../i18n';
 import { ProviderModelPicker, type ModelSelection } from './model-selector';
 import {
   chatChoiceFromSelectedId,
@@ -401,7 +403,7 @@ export function ChatScreenModelSelector({
       );
       void saveProjectConfig(project.id, patch)
         .then(() => refresh())
-        .catch((err) => setSaveError(plainError(err, 'Could not save model setting.')))
+        .catch((err) => setSaveError(plainError(err, t('chat.model.saveSettingFailed'))))
         .finally(() => setSaving(false));
     }
   }, [adapter, chatModel, currentEffort, project, providers, readOnlyFree, refresh, saving]);
@@ -436,7 +438,7 @@ export function ChatScreenModelSelector({
       setSaving(true);
       void saveProjectConfig(project.id, { reasoningEffort: level === 'default' ? null : level })
         .then(() => refresh())
-        .catch((err) => setSaveError(plainError(err, 'Could not save thinking effort.')))
+        .catch((err) => setSaveError(plainError(err, t('chat.model.saveEffortFailed'))))
         .finally(() => setSaving(false));
       return;
     }
@@ -445,9 +447,9 @@ export function ChatScreenModelSelector({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ default: level }),
     }).then((r) => {
-      if (!r.ok) throw new Error('Could not save thinking effort.');
+      if (!r.ok) throw new Error(t('chat.model.saveEffortFailed'));
       invalidateReasoningSettings();
-    }).catch((err) => setSaveError(plainError(err, 'Could not save thinking effort.')));
+    }).catch((err) => setSaveError(plainError(err, t('chat.model.saveEffortFailed'))));
   }, [chatModel, project, providerStatus, providers, readOnlyFree, refresh, saving]);
 
   return (
