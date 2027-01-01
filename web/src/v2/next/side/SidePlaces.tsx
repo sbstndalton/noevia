@@ -611,6 +611,7 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
           icon="screen"
           to={workspaceHash('novie-computer')}
           lit={app === 'novie-computer'}
+          trailing={!locked ? <span className="nx-side-live-dot" aria-hidden="true" /> : null}
           onGo={onGo}
         >
           {t('next.menu.screen')}

@@ -224,6 +224,7 @@ export function NextSideBar({
           {id === 'novie' ? <NextLogo size={24} /> : id === 'settings' ? <Settings size={19} /> : <NextIcon name={PLACE_ICON[id] ?? 'chat'} />}
         </span>
         <span className="v-lbl">{label}</span>
+        {id === 'screen' && hers && !locked && <span className="nx-side-live-dot" aria-hidden="true" />}
         {id === 'tasks' && needs > 0 && <em data-side-wait="tasks">{formatCount(needs)}</em>}
         {id === 'code' && codeCountVal !== null && <em data-side-wait="code">{formatCount(codeCountVal)}</em>}
         {id === 'code' && codeIsUnknown && <em data-side-wait="code" data-unknown="true">?</em>}
@@ -241,7 +242,7 @@ export function NextSideBar({
     >
       {!phone && <nav className="vrail" aria-label={t('shell.nav.main')} data-inside={inside || undefined}>
         <div key={String(inside)} className="vrail-main">{main.map(railButton)}</div>
-        <div className="vrail-foot">{slim && fold}{!inside && settings && railButton(settings)}</div>
+        <div className="vrail-foot">{slim && fold}{inside && hers && <span className="vrail-logo" aria-hidden="true"><NextLogo size={24} /></span>}{!inside && settings && railButton(settings)}</div>
       </nav>}
       {!slim && <div className="vlist">
       <div className="nx-side-head">

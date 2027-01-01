@@ -69,7 +69,7 @@ async function inspect(page) {
   return page.evaluate(() => {
     const bar = document.querySelector('.nx-bar[data-next-bar]');
     const side = document.querySelector('.nx-bar.nx-side[data-next-side]');
-    const places = side?.querySelector('.nx-side-places');
+    const places = side?.querySelector('.vrail');
     const brand = side?.querySelector('.nx-side-brand-row');
     const search = side?.querySelector('.nx-side-search');
     const run = document.querySelector('.phone-page main .run');
@@ -198,29 +198,28 @@ async function main() {
       await ctx.close();
     }
 
-    // --- 3. Tablet 820 x 1180: Side bar under strip ---
+    // --- 3. Compact tablet 820 x 1180: v67 uses bottom bar below 900px ---
     {
       const ctx = await browser.newContext({ viewport: { width: 820, height: 1180 }, deviceScaleFactor: 2 });
       await loginStub(ctx, base);
       const page = await ctx.newPage();
       attach(page);
       await page.goto(`${base}/next#/chat`);
-      await waitReady(page, '.nx-bar.nx-side[data-next-side]');
+      await waitReady(page, '.nx-bar[data-next-bar]');
 
       const browser820 = await inspect(page);
-      check(browser820.sideExists && browser820.placesVisible && browser820.brandVisible && browser820.sidePaddingTop === '8px', '820 #/chat without mark shows side brand and navigation with normal padding', browser820);
+      check(browser820.barExists && !browser820.barIsHers && browser820.barVisible, '820 #/chat without mark shows compact bottom bar', browser820);
       await page.screenshot({ path: path.join(OUT, '820-chat-without-mark.png') });
 
       await page.evaluate(() => document.documentElement.setAttribute('data-noevia-app-bar', 'strip'));
       await page.waitForTimeout(120);
       const strip820 = await inspect(page);
-      check(!strip820.placesVisible, '820 #/chat strip hides duplicate navigation in side bar', strip820);
-      check(strip820.brandVisible && strip820.sidePaddingTop === browser820.sidePaddingTop, '820 #/chat strip keeps brand row and normal top padding', strip820);
+      check(!strip820.barVisible && strip820.nxBarVar === '0px' && strip820.barBottomVar === '0px', '820 #/chat strip hides compact bar and returns bottom space', strip820);
       await page.screenshot({ path: path.join(OUT, '820-chat-with-strip.png') });
       await ctx.close();
     }
 
-    // --- 4. Desktop 1440 x 900: Side bar under side ---
+    // --- 4. Desktop 1440 x 900: Side bar under strip & side ---
     {
       const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
       await loginStub(ctx, base);
@@ -230,13 +229,18 @@ async function main() {
       await waitReady(page, '.nx-bar.nx-side[data-next-side]');
 
       const browser1440 = await inspect(page);
-      check(browser1440.sideExists && browser1440.placesVisible && browser1440.brandVisible && browser1440.sidePaddingTop === '8px', '1440 #/chat without mark shows side brand and navigation with normal padding', browser1440);
+      check(browser1440.sideExists && browser1440.placesVisible && browser1440.brandVisible && browser1440.sidePaddingTop === '0px', '1440 #/chat without mark shows side brand and vertical rail with normal padding', browser1440);
       await page.screenshot({ path: path.join(OUT, '1440-chat-without-mark.png') });
+
+      await page.evaluate(() => document.documentElement.setAttribute('data-noevia-app-bar', 'strip'));
+      await page.waitForTimeout(120);
+      const strip1440 = await inspect(page);
+      check(!strip1440.placesVisible && strip1440.brandVisible && strip1440.sidePaddingTop === browser1440.sidePaddingTop, '1440 #/chat strip hides vertical rail while keeping brand row and normal padding', strip1440);
 
       await page.evaluate(() => document.documentElement.setAttribute('data-noevia-app-bar', 'side'));
       await page.waitForTimeout(120);
       const side1440 = await inspect(page);
-      check(!side1440.placesVisible && !side1440.brandVisible, '1440 #/chat side hides both brand row and navigation', side1440);
+      check(!side1440.placesVisible && !side1440.brandVisible, '1440 #/chat side hides both brand row and vertical rail', side1440);
       check(side1440.sidePaddingTop === '116px', '1440 #/chat side leaves 116px free at top', side1440);
       check(side1440.searchTop >= 116, '1440 #/chat side starts search field at or below y=116px', side1440.searchTop);
       await page.screenshot({ path: path.join(OUT, '1440-chat-with-side.png') });

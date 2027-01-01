@@ -21,7 +21,7 @@
 /* With a finger: a row of its own under the message, for one tap. */
 @media not all and (hover: hover) and (pointer: fine) {
   .nt-msg[data-who="him"] { flex-direction: column }
-  .nt-msg[data-who] > .nt-row { flex: none; width: auto; height: var(--tap); align-items: center; margin-block-end: calc(var(--sp-3) * -1); margin-inline-end: 0 }
+  .nt-msg[data-who] > .nt-row { flex: none; width: auto; height: var(--tap); align-items: center; margin-block-end: 0; margin-inline-end: 0 }
   .nt-row button { width: var(--tap); height: var(--tap) }
   .nt-msg:not([data-open]) > .nt-row:not(:has(:focus-visible), [data-told]) { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%) }
 }
