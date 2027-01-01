@@ -171,6 +171,8 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     let mut viewer_may_see_next_page = false;
     // Who may connect Gmail: the same account when NOEVIA_MAIL_SOCKET is set.
     let mut viewer_may_connect_mail = false;
+    // Who may read title-free Code-box lights when NOEVIA_CODE_LIGHTS is enabled.
+    let mut viewer_may_read_code_lights = false;
     if framing || features {
         let layer = Arc::clone(&app.identity);
         let creds = crate::identity::creds_of(&parts);
@@ -201,6 +203,10 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                     && identity.account_role == server_auth::Role::Admin
                     && (app.config.mail_connect.as_ref())
                         .is_some_and(|s| s.is_for(&identity.user.id));
+                viewer_may_read_code_lights = viewer_may_open_workspaces
+                    && identity.account_role == server_auth::Role::Admin
+                    && (app.config.code_lights.as_ref())
+                        .is_some_and(|s| s.permits_account(&identity.user.id));
                 viewer_id = Some(identity.user.id.clone());
                 if features
                     && path != "/api/features"
@@ -415,6 +421,13 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 app.config.fork_door.as_ref(),
                 &request.method,
                 &request.path,
+                r,
+            );
+            let r = crate::chat_model::with_flag_named(
+                viewer_may_read_code_lights,
+                &request.method,
+                &request.path,
+                crate::code_lights::FLAG,
                 r,
             );
             let r = crate::chat_model::with_flag_named(
