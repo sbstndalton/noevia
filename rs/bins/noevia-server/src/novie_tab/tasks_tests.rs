@@ -537,7 +537,7 @@ async fn put_publishes_said_before_needs_you_commits() {
         let rt = Arc::clone(&tasks);
         let rs = Arc::clone(&stop);
         let rtid = tid.clone();
-        let reader = tokio::spawn(async move {
+        let reader = crate::egress::spawn_in_context(async move {
             while !rs.load(Ordering::Relaxed) {
                 if let Ok(Some(t)) = rt.one("u1", &rtid).await {
                     let view = told(&rt, &t);
