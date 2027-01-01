@@ -741,7 +741,7 @@ async fn the_auto_tunes_long_prompt_stream_ends_when_its_hold_is_lost() {
     Arc::get_mut(&mut m).unwrap().authority =
         Authority::with_timing(Duration::from_secs(16), lease::HARD, lease::MAX);
     let read_facts: ReadFacts = Arc::new(|| Box::pin(async { (0.0, None) }));
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
     let deps = FrontDeps::new(
         Arc::clone(&m),
         d.path().join("native-autotune-qa.json"),
@@ -860,7 +860,7 @@ async fn a_preempted_auto_tune_refuses_its_next_step_and_its_results() {
     let (node_port, _) = engine(latch(Arc::clone(&calls), GRANT, 201)).await;
     let (m, d) = maint(node_port).await;
     let read_facts: ReadFacts = Arc::new(|| Box::pin(async { (0.0, None) }));
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
     let deps = FrontDeps::new(
         Arc::clone(&m),
         d.path().join("native-autotune-qa.json"),

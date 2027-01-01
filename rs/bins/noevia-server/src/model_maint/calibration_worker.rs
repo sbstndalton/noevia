@@ -6827,7 +6827,7 @@ mod tests {
         let ended = Arc::new(AtomicBool::new(false));
         let (lease, _) = lease_stub(None, Arc::clone(&ended)).await;
         let w = worker_with(d.path(), port, Some(lease));
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let facts: super::super::autotune_deps::ReadFacts =
             Arc::new(|| Box::pin(async { (0.0, None) }));
         let deps = super::super::autotune_deps::FrontDeps::new(
@@ -6885,7 +6885,7 @@ mod tests {
         let (lease, _) =
             lease_stub_options(None, Arc::new(AtomicBool::new(false)), None, None, 10_000).await;
         let w = worker_with(d.path(), port, Some(lease));
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let facts: super::super::autotune_deps::ReadFacts =
             Arc::new(|| Box::pin(async { (0.0, None) }));
         let deps = super::super::autotune_deps::FrontDeps::new(
@@ -6922,7 +6922,7 @@ mod tests {
         let (port, seen) = synthetic_engine(ini.clone(), false).await;
         let (lease, _) = lease_stub(None, Arc::new(AtomicBool::new(false))).await;
         let w = worker_with(d.path(), port, Some(lease));
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
         let facts: super::super::autotune_deps::ReadFacts =
             Arc::new(|| Box::pin(async { (0.0, None) }));
         let deps = super::super::autotune_deps::FrontDeps::new(
@@ -7041,7 +7041,7 @@ mod tests {
         let (port, _seen) = synthetic_engine(ini.clone(), false).await;
         let (lease, _) = lease_stub(None, Arc::new(AtomicBool::new(false))).await;
         let w = worker_with(d.path(), port, Some(lease));
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
         let facts: super::super::autotune_deps::ReadFacts =
             Arc::new(|| Box::pin(async { (0.0, None) }));
         let deps = super::super::autotune_deps::FrontDeps::new(

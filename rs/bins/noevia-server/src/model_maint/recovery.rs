@@ -668,7 +668,7 @@ mod tests {
         for switch in [true, false] {
             let m = test_maint(port, switch);
             let d = tempfile::tempdir().unwrap();
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, _rx) = tokio::sync::mpsc::channel(64);
             let facts: super::super::autotune_deps::ReadFacts =
                 Arc::new(|| Box::pin(async { (0.0, None) }));
             let deps = super::super::autotune_deps::FrontDeps::new(
@@ -689,6 +689,44 @@ mod tests {
             deps.settle_owed("settle");
             assert!(!m.maintenance_held());
         }
+    }
+
+    #[tokio::test]
+    async fn saturated_recovery_channel_tracks_and_drains_overflow_without_permanent_fence() {
+        use autotune_runner::Deps;
+        let port = node_stub().await;
+        let m = test_maint(port, true);
+        let d = tempfile::tempdir().unwrap();
+        let cap = crate::autotune_runner::RECOVERY_CHANNEL_CAPACITY;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(cap);
+        let facts: super::super::autotune_deps::ReadFacts =
+            Arc::new(|| Box::pin(async { (0.0, None) }));
+        let deps = super::super::autotune_deps::FrontDeps::new(
+            Arc::clone(&m),
+            d.path().join("native-autotune-qa.json"),
+            facts,
+            tx,
+            &|_: &str| None,
+        );
+        for i in 0..cap {
+            deps.require_recovery(&format!("repair-{i}"), "");
+        }
+        // 65th distinct key hits Full: must stay fenced and be claimed via `take_unqueued_recovery`.
+        deps.require_recovery("repair-overflow", "");
+        assert!(m.maintenance_held());
+        assert_eq!(
+            deps.take_unqueued_recovery().as_deref(),
+            Some("repair-overflow")
+        );
+        assert_eq!(deps.take_unqueued_recovery(), None);
+        // Drain channel and settle all 65 repairs; maintenance fence opens cleanly.
+        for _ in 0..cap {
+            let key = rx.try_recv().unwrap();
+            deps.settle_owed(&key);
+        }
+        assert!(m.maintenance_held(), "overflow key still owed");
+        deps.settle_owed("repair-overflow");
+        assert!(!m.maintenance_held(), "all owed repairs settled");
     }
 
     #[test]

@@ -104,34 +104,41 @@ impl Current {
     }
 }
 
-/// Each owed repair's fences, by key: the lease authority's recovery ticket and this process's
-/// admission fence.
-type Owed = Mutex<std::collections::HashMap<String, (String, Option<super::gate::AdmissionFence>)>>;
+/// Each owed repair's fences, by key: the lease authority's recovery ticket, this process's
+/// admission fence, and whether the key was enqueued onto the bounded recovery channel.
+type Owed =
+    Mutex<std::collections::HashMap<String, (String, Option<super::gate::AdmissionFence>, bool)>>;
 
 /// `maintenance.requireRecovery(key, …)`: chat and new maintenance close at once (the authority's
 /// recovery flag and this process's own admission), and the repair worker is asked to run `key`
-/// under a fresh hold. A key already owed is not owed twice.
+/// under a fresh hold. A key already owed is not owed twice; if a previous enqueue hit `Full`,
+/// retrying `owe` re-attempts enqueueing. When `enqueue_recovery` returns `false`, `queued` stays
+/// `false` so the repair worker drains the key from `owed` once it finishes its current item.
 fn owe(
     maint: &Maint,
     owed: &Owed,
-    recoveries: &tokio::sync::mpsc::UnboundedSender<String>,
+    recoveries: &tokio::sync::mpsc::Sender<String>,
     key: &str,
 ) {
     let Ok(mut owed) = owed.lock() else {
         return;
     };
-    if owed.contains_key(key) {
+    if let Some((_, _, queued)) = owed.get_mut(key) {
+        if !*queued {
+            *queued = crate::autotune_runner::enqueue_recovery(recoveries, key);
+        }
         return;
     }
     let ticket = maint.authority.require_recovery();
     let fence = super::gate::AdmissionFence::reserve(Arc::clone(&maint.local));
-    owed.insert(key.to_owned(), (ticket, fence));
     // #2641: the settle driver leaves the recovery to this repair worker meanwhile.
     maint
         .repairs_owed
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    drop(owed);
-    let _ = recoveries.send(key.to_owned());
+    // Hold `owed` across non-blocking `try_send` so the worker never sees `queued == false` for
+    // a key that is already in the channel.
+    let queued = crate::autotune_runner::enqueue_recovery(recoveries, key);
+    owed.insert(key.to_owned(), (ticket, fence, queued));
 }
 
 /// Reads Core's inference budget (0 when it cannot be read) and its sidecars' model names.
@@ -154,7 +161,7 @@ pub struct FrontDeps {
     /// Reads those facts from Core.
     read_facts: ReadFacts,
     /// The repairs `requireRecovery` asks for, run by the wiring under a fresh hold.
-    recoveries: tokio::sync::mpsc::UnboundedSender<String>,
+    recoveries: tokio::sync::mpsc::Sender<String>,
     /// Each owed repair's fences, kept until it has run (Node's gate keeps chat and new maintenance
     /// closed meanwhile): the lease authority's recovery ticket and this process's admission fence.
     owed: Arc<Owed>,
@@ -178,7 +185,7 @@ impl FrontDeps {
         maint: Arc<Maint>,
         state_file: PathBuf,
         read_facts: ReadFacts,
-        recoveries: tokio::sync::mpsc::UnboundedSender<String>,
+        recoveries: tokio::sync::mpsc::Sender<String>,
         get: &impl Fn(&str) -> Option<String>,
     ) -> Self {
         let cards_dir = get("NOEVIA_RUST_AUTOENGINE_CARDS_DIR")
@@ -288,10 +295,19 @@ impl FrontDeps {
     /// still had local admission when it was asked for.
     pub(crate) fn fence_owed(&self, key: &str) {
         if let Ok(mut owed) = self.owed.lock() {
-            if let Some((_, fence @ None)) = owed.get_mut(key) {
+            if let Some((_, fence @ None, _)) = owed.get_mut(key) {
                 *fence = super::gate::AdmissionFence::reserve(Arc::clone(&self.maint.local));
             }
         }
+    }
+
+    /// Claims one owed repair key whose initial bounded-channel enqueue hit `Full` (so it can
+    /// never stay permanently fenced without running). Marks it `queued` before releasing the lock.
+    pub(crate) fn take_unqueued_recovery(&self) -> Option<String> {
+        let mut owed = self.owed.lock().ok()?;
+        let (key, (_, _, queued)) = owed.iter_mut().find(|(_, (_, _, q))| !*q)?;
+        *queued = true;
+        Some(key.clone())
     }
 
     /// A repair ran: its fences open again.
@@ -300,7 +316,7 @@ impl FrontDeps {
             restores.remove(key);
         }
         let entry = self.owed.lock().ok().and_then(|mut o| o.remove(key));
-        if let Some((ticket, fence)) = entry {
+        if let Some((ticket, fence, _)) = entry {
             self.maint.authority.complete_recovery(&ticket);
             if let Some(fence) = fence {
                 fence.release();

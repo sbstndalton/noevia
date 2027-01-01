@@ -606,16 +606,20 @@ async fn server_main(
     server_projects::journal::set_start_id(app.config.start_id.as_deref().unwrap_or(""));
     app.statics.warm();
     // Rust owns sign-in (#1071): a schema newer than this build stops the front (identity.rs).
+    // Build the Argon2 decoy, check identity schema, and open the cowork.db writer concurrently.
     let layer = std::sync::Arc::clone(&app.identity);
-    // The Argon2 decoy is built once; build it before the first request can time it.
-    match tokio::task::spawn_blocking(move || {
-        if !server_auth::password::warm() {
-            eprintln!("noevia-server: warning: Argon2 decoy unavailable");
-        }
-        layer.status()
-    })
-    .await
-    {
+    let writes = std::sync::Arc::clone(&app.writes);
+    let (password_warm_res, identity_res, writer_res) = tokio::join!(
+        tokio::task::spawn_blocking(server_auth::password::warm),
+        tokio::task::spawn_blocking(move || layer.status()),
+        tokio::task::spawn_blocking(move || writes.writer().map(|_| ())),
+    );
+    match password_warm_res {
+        Ok(true) => {}
+        Ok(false) => eprintln!("noevia-server: warning: Argon2 decoy unavailable"),
+        Err(_) => eprintln!("noevia-server: warning: Argon2 decoy warm did not run"),
+    }
+    match identity_res {
         Ok(noevia_server::identity::Status::Ready) => {
             println!("noevia-server: identity ready (read-only cowork.db)")
         }
@@ -628,35 +632,42 @@ async fn server_main(
         }
         Err(_) => eprintln!("noevia-server: warning: identity check did not run"),
     }
-    let writes = std::sync::Arc::clone(&app.writes);
-    match tokio::task::spawn_blocking(move || writes.writer().map(|_| ())).await {
+    match writer_res {
         Ok(Ok(())) => println!("noevia-server: Rust owns sign-in and the account tables"),
         Ok(Err(e)) => println!("noevia-server: cowork.db writer not open yet: {e}"),
         Err(_) => eprintln!("noevia-server: warning: writer check did not run"),
     }
-    // sbstndalton/noevia#2191 round 9 (review L5): an account folder with no account row is named in the log
-    // (count and ids), never removed: a database restored from an older copy would make live data look orphaned.
-    noevia_server::admin_user_routes::report_orphan_folders(&app).await;
-    // Stored sources and tasks are brought in order before the first request.
+    // Stored sources and tasks are brought in order before post-boot sweeps and the first request.
     noevia_server::before_serving(&app).await;
 
-    // sbstndalton/noevia#2190 round 5: the token broker removes the rows of deleted accounts.
-    #[cfg(feature = "rust-chatgpt-status")]
-    if let Some(broker) = app.chatgpt_oauth.as_ref() {
-        broker.sweep_once(&app).await;
-    }
-    // sbstndalton/noevia#2202: the MCP credential broker removes the credentials of deleted accounts
-    // and servers and publishes who is ready (Node re-reads the file's signal).
-    #[cfg(feature = "rust-storage-reads")]
-    if let Some(mcp) = app.mcp.as_ref() {
-        mcp.sweep_once(&app).await;
-    }
-    // sbstndalton/noevia#2190 round 7: Google Drive's state file is brought up to date with the disk,
-    // and the off-site backup's nightly schedule starts.
-    if let Some(drive) = app.drive.as_ref() {
-        let drive = std::sync::Arc::clone(drive);
-        let _ = tokio::task::spawn_blocking(move || drive.publish_startup()).await;
-    }
+    // Independent post-before_serving sweeps run concurrently (read-only orphan check,
+    // ChatGPT OAuth broker sweep, MCP credential broker sweep, and Google Drive state publish).
+    let orphan_fut = noevia_server::admin_user_routes::report_orphan_folders(&app);
+    let chatgpt_sweep_fut = async {
+        #[cfg(feature = "rust-chatgpt-status")]
+        if let Some(broker) = app.chatgpt_oauth.as_ref() {
+            broker.sweep_once(&app).await;
+        }
+    };
+    let mcp_sweep_fut = async {
+        #[cfg(feature = "rust-storage-reads")]
+        if let Some(mcp) = app.mcp.as_ref() {
+            mcp.sweep_once(&app).await;
+        }
+    };
+    let drive_publish_fut = async {
+        if let Some(drive) = app.drive.as_ref() {
+            let drive = std::sync::Arc::clone(drive);
+            let _ = tokio::task::spawn_blocking(move || drive.publish_startup()).await;
+        }
+    };
+    run_post_before_serving_sweeps(
+        orphan_fut,
+        chatgpt_sweep_fut,
+        mcp_sweep_fut,
+        drive_publish_fut,
+    )
+    .await;
     if let Some(drive) = app.drive.as_ref() {
         // The orphan sweep (accounts deleted while this process was down) and the state file's check.
         drive.spawn_background(&app);
@@ -790,17 +801,26 @@ async fn server_main(
     // noevia#2987, #3240: bind noevia's own internal MCP listener (127.0.0.1:MCP_INTERNAL_PORT)
     // BEFORE exposing the project store or warming discovery so neither Node's initial
     // POST /v1/mcp/discovery nor the front's warm pass can race ahead of the loopback bind.
-    #[cfg(feature = "rust-storage-reads")]
-    let _mcp_internal = noevia_server::mcp_internal_server::start(&app, stop_rx.clone()).await;
-    let _hermes_diary_internal =
-        match noevia_server::hermes_diary_bridge::start_internal(&app, stop_rx.clone()).await {
-            Ok(handle) => handle,
-            Err(e) => {
-                eprintln!("noevia-server: {e}");
-                return ExitCode::from(1);
-            }
-        };
-    let _novie_door = match noevia_server::novie_door::start(&app, stop_rx.clone()).await {
+    // Independent loopback listeners start concurrently while completing strictly before project_store.
+    let mcp_internal_fut = async {
+        #[cfg(feature = "rust-storage-reads")]
+        {
+            noevia_server::mcp_internal_server::start(&app, stop_rx.clone()).await
+        }
+    };
+    let (_mcp_internal, hermes_diary_res, novie_door_res) = tokio::join!(
+        mcp_internal_fut,
+        noevia_server::hermes_diary_bridge::start_internal(&app, stop_rx.clone()),
+        noevia_server::novie_door::start(&app, stop_rx.clone()),
+    );
+    let _hermes_diary_internal = match hermes_diary_res {
+        Ok(handle) => handle,
+        Err(e) => {
+            eprintln!("noevia-server: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let _novie_door = match novie_door_res {
         Ok(handle) => handle,
         Err(e) => {
             eprintln!("noevia-server: {e}");
@@ -944,6 +964,16 @@ async fn server_main(
     )
     .await;
     exit
+}
+
+async fn run_post_before_serving_sweeps<F1, F2, F3, F4>(f1: F1, f2: F2, f3: F3, f4: F4)
+where
+    F1: std::future::Future,
+    F2: std::future::Future,
+    F3: std::future::Future,
+    F4: std::future::Future,
+{
+    let _ = tokio::join!(f1, f2, f3, f4);
 }
 
 #[cfg(test)]
@@ -1301,5 +1331,45 @@ mod tests {
                 "run {run}: expected >=2.0x speedup, got {speedup:.2}x (seq={seq_ms} ms, par={par_ms} ms)"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn parallel_boot_sweeps_run_concurrently_after_barrier() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let barrier_done = Arc::new(AtomicBool::new(false));
+        let start_barrier = Arc::clone(&barrier_done);
+        let before_serving = async move {
+            tokio::task::yield_now().await;
+            start_barrier.store(true, Ordering::Release);
+        };
+        // All 4 sweeps wait on the same 4-party barrier: serial execution would deadlock and time out.
+        let sync = Arc::new(tokio::sync::Barrier::new(4));
+        let sweep = |flag: Arc<AtomicBool>, b: Arc<tokio::sync::Barrier>| async move {
+            assert!(
+                flag.load(Ordering::Acquire),
+                "post-before_serving sweep ran before barrier completed"
+            );
+            b.wait().await;
+        };
+
+        before_serving.await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                run_post_before_serving_sweeps(
+                    sweep(Arc::clone(&barrier_done), Arc::clone(&sync)),
+                    sweep(Arc::clone(&barrier_done), Arc::clone(&sync)),
+                    sweep(Arc::clone(&barrier_done), Arc::clone(&sync)),
+                    sweep(Arc::clone(&barrier_done), Arc::clone(&sync)),
+                ),
+            )
+            .await
+            .is_ok(),
+            "all 4 post-before_serving sweeps must run concurrently"
+        );
     }
 }

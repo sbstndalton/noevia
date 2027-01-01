@@ -25,11 +25,29 @@ const RECOVERY_LEASE: Duration = Duration::from_secs(15 * 60);
 /// Between attempts of a recovery that did not succeed (inference-maintenance.cjs retries).
 const RECOVERY_RETRY: Duration = Duration::from_secs(30);
 
+/// Bounded capacity for autotune recovery notifications.
+pub const RECOVERY_CHANNEL_CAPACITY: usize = 64;
+
+/// Non-blocking enqueue into the bounded recovery channel. Returns `false` when full or closed
+/// without panicking or blocking (the caller keeps the repair key fenced in `owed`).
+pub(crate) fn enqueue_recovery(tx: &tokio::sync::mpsc::Sender<String>, key: &str) -> bool {
+    match tx.try_send(key.to_owned()) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            eprintln!(
+                "[autotune] recovery queue full (capacity {RECOVERY_CHANNEL_CAPACITY}); {key} remains owed and fenced"
+            );
+            false
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
 /// The native actor and what its boot needs.
 pub struct Native {
     pub runner: Runner<FrontDeps>,
     maint: Arc<Maint>,
-    recoveries: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
+    recoveries: Mutex<Option<tokio::sync::mpsc::Receiver<String>>>,
 }
 
 impl std::fmt::Debug for Native {
@@ -56,7 +74,7 @@ pub fn build(
     let dir = maint.data_dir.clone()?;
     let state_file = dir.join(format!("native-autotune-{}.json", maint.suffix));
     let text = std::fs::read_to_string(&state_file).ok();
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = tokio::sync::mpsc::channel(RECOVERY_CHANNEL_CAPACITY);
     let research = Arc::clone(research);
     let budget_source = maint.inference_budget.clone();
     let read_facts: ReadFacts = Arc::new(move || {
@@ -98,6 +116,10 @@ impl Native {
         tokio::spawn(async move {
             while let Some(key) = rx.recv().await {
                 me.repair(&key).await;
+                // Drain any owed repair keys whose initial bounded-channel enqueue hit `Full`.
+                while let Some(overflow_key) = me.runner.deps().take_unqueued_recovery() {
+                    me.repair(&overflow_key).await;
+                }
             }
         });
     }
@@ -755,5 +777,18 @@ mod tests {
 
         router_srv.abort();
         node_srv.abort();
+    }
+
+    #[test]
+    fn bounded_recovery_channel_handles_normal_and_full_saturation_without_panic() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(RECOVERY_CHANNEL_CAPACITY);
+        for i in 0..RECOVERY_CHANNEL_CAPACITY {
+            assert!(enqueue_recovery(&tx, &format!("repair-{i}")));
+        }
+        assert!(!enqueue_recovery(&tx, "repair-overflow"));
+        assert_eq!(rx.try_recv().ok().as_deref(), Some("repair-0"));
+        assert!(enqueue_recovery(&tx, "repair-after-drain"));
+        drop(rx);
+        assert!(!enqueue_recovery(&tx, "repair-after-close"));
     }
 }
