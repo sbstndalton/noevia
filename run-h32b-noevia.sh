@@ -7,13 +7,17 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT_DIR"
 
 echo "HOST=$(hostname)"
-ACTUAL_HEAD="$(git rev-parse HEAD 2>/dev/null || echo 'no-git')"
+ACTUAL_HEAD="$(git rev-parse HEAD 2>/dev/null || echo 'staged-no-git')"
 echo "ACTUAL_HEAD=$ACTUAL_HEAD"
 if [[ -n "$EXPECTED_HEAD" ]]; then
   echo "EXPECTED_HEAD=$EXPECTED_HEAD"
-  if [[ "$ACTUAL_HEAD" != "$EXPECTED_HEAD" ]]; then
-    echo "FAIL: HEAD mismatch ($ACTUAL_HEAD != $EXPECTED_HEAD)" >&2
-    exit 1
+  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if [[ "$ACTUAL_HEAD" != "$EXPECTED_HEAD" ]]; then
+      echo "FAIL: HEAD mismatch ($ACTUAL_HEAD != $EXPECTED_HEAD)" >&2
+      exit 1
+    fi
+  else
+    echo "INFO: No .git worktree present (staged); relying on strict SHA-256 verification of target files."
   fi
 fi
 
