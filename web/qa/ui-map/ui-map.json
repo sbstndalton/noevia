@@ -102,6 +102,9 @@
   "surfaces/NovieNotes.tsx": {
    "place": "Menu > Her notes"
   },
+  "surfaces/NovieNotesMap.tsx": {
+   "place": "Menu > Her notes"
+  },
   "shell/WorkspaceBar.tsx": {
    "place": "Menu > Her place"
   },

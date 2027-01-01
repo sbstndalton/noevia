@@ -141,10 +141,11 @@ export interface NotesState {
   openNote: NoteDetail | null;
   openLoading: boolean;
   openError: Code | null;
+  laidIds: string[];
 }
 export const EMPTY_NOTES: NotesState = {
   available: null, loading: false, error: null, reason: null, mark: null, notes: [], leftOut: 0,
-  openId: null, openNote: null, openLoading: false, openError: null,
+  openId: null, openNote: null, openLoading: false, openError: null, laidIds: [],
 };
 
 export interface Card { run: string; request: string; generation: number; command: string; reason: string; choices: ('once' | 'deny')[]; expires: string; /** The task in whose talk she asks. Without it, it is this one. An answer counts there and nowhere else. */ task?: string }
@@ -735,10 +736,20 @@ export class NovieTab {
       const older = fresh ? this.join(fresh) : null;
       this.looked = answered;
       if (status.laid !== undefined) this.laidLatest = statusLaid;
+      const nextLaidIds = this.laidLatest ? this.laidLatest.ids : [];
+      const curLaidIds = this.state.notes.laidIds;
+      const laidChanged = nextLaidIds.length !== curLaidIds.length || nextLaidIds.some((id, idx) => id !== curLaidIds[idx]);
       const nextLines = fresh
         ? this.withLaid(this.marked(this.withMine(this.withUnnamed(this.withOwed(this.known, !!older, mood !== 'away', waitingOnReturn)))))
         : this.withLaid(this.state.lines);
-      this.set({ at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null, screenShown: isScreenCardShown(status.screen), memoryPercent: memoryPercentOf(status.memory_percent), takesFiles: status.files === true, steers: status.steer === true, byTap: status.once_touch === false, ...(quiet || this.state.note?.cameBack ? {} : { note: null }), ...(fresh ? { opening: false, lines: nextLines, older, begins: !older && this.deep } : nextLines !== this.state.lines ? { lines: nextLines } : {}) });
+      this.set({
+        at: 'open', why: null, mood, wakes, awayUntil, doing: status.doing ?? null,
+        screenShown: isScreenCardShown(status.screen), memoryPercent: memoryPercentOf(status.memory_percent),
+        takesFiles: status.files === true, steers: status.steer === true, byTap: status.once_touch === false,
+        ...(quiet || this.state.note?.cameBack ? {} : { note: null }),
+        ...(fresh ? { opening: false, lines: nextLines, older, begins: !older && this.deep } : nextLines !== this.state.lines ? { lines: nextLines } : {}),
+        ...(laidChanged ? { notes: { ...this.state.notes, laidIds: [...nextLaidIds] } } : {}),
+      });
       this.drawn = `${!!this.doing()} ${this.sure()} ${!!this.awayUntil()}`;
       if (fresh) { this.gap = false; this.settle(before, !!run); this.sortHints(status, this.known); }
       if (fresh && this.state.moved && !this.state.moved.went && this.wentHere()) this.set({ moved: { ...this.state.moved, went: true } });
