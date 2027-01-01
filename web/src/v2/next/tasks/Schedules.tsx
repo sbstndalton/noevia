@@ -66,7 +66,7 @@ export function Schedules({ here }: { /** Told whether one can be added here. */
           </form>
         ))}
       <p role="status">{ran && t('nextTasks.s.started')}</p>
-      <p role="alert">{why}</p>
+      <p role={why ? 'alert' : undefined}>{why}</p>
     </section>
   );
 }

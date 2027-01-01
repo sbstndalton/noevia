@@ -46,6 +46,7 @@ export function NextCodePage(props: NextCodePageProps = {}) {
   if (t3.status === 'ready') {
     return (
       <SurfaceLayout bare title={t('nextMenu.code.title')} ownHeading>
+        <h1 className="sr-only">{t('nextMenu.code.title')}</h1>
         <T3CodeHost
           basePath={t3.basePath}
           threadId={threadId}

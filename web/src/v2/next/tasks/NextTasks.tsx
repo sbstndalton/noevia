@@ -615,7 +615,7 @@ function NextTaskBox({ tab, store, state, name, mode, placeholder, asks = null, 
         <div ref={trayRef} className="nxtf-tray" data-task-tray="">
           {mayHear && (
             <>
-              <p role="alert" className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
+              <p role={hearWhy ? 'alert' : undefined} className="nxtf-note" data-task-hear-why={hearWhy ?? undefined}>
                 {hearWhy ? filesText(HEAR_WHY_KEY[hearWhy], undefined, locale) : ''}
               </p>
               {hearStatus && (
