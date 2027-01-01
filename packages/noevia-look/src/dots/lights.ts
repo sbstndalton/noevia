@@ -103,18 +103,24 @@ export function arrange(list: readonly TaskLight[], box: SkyBox, taken: readonly
     const one = k.state !== 'working', own = taskSpot(k.place, k.state, one, box), far = reach(k.state);
     k.behind = !one && own[2]; k.hidden = k.aside = false;
     const apart = ([x, y]: [number, number], more: number): boolean => there.every(([a, b, r]) => Math.hypot(x - a, y - b) >= far + r + more);
-    if (planet) { // round the planet each has its own already; when words push waiting/ready lights to the edge, keep them EDGE apart so none stacks or merges on another
+    if (planet) { // round the planet each has its own already; when words push waiting/ready lights to the edge, keep them EDGE apart and out of words so none stacks, merges, or turns into dust
       let x = one ? words.beside(own[0], own[1], s.x, right) : own[0];
       let y = own[1];
       let aside = x !== own[0];
+      const isBehind = (px: number, py: number) => typeof words.behind === 'function' && words.behind(px, py);
       // Vertical aside meteors have a 26 px upward tail; keep >= 44 px between heads so two lights never merge into one cluster.
       const clearEdge = (px: number, py: number) => there.every(([a, b]) => Math.hypot(px - a, py - b) >= Math.max(EDGE, 44));
-      if (one && !clearEdge(x, y)) {
+      if (one && (!clearEdge(x, y) || isBehind(x, y))) {
+        let fallback: [number, number, boolean] | null = null;
         for (let step = 0; step < MAX_TASKS * 2; step++) {
           const cy = Math.min(H - 24, s.y + 26 + 44 * step);
           const cx = words.beside(Math.max(own[0], s.x + 16), cy, s.x, right);
-          if (clearEdge(cx, cy)) { x = cx; y = cy; aside = cx !== own[0] || aside; break; }
+          if (!clearEdge(cx, cy)) continue;
+          const isAside = cx !== own[0] || aside;
+          if (!isBehind(cx, cy)) { x = cx; y = cy; aside = isAside; fallback = null; break; }
+          if (!fallback) fallback = [cx, cy, isAside];
         }
+        if (fallback) [x, y, aside] = fallback;
       }
       k.slot = 0; k.aside = aside; k.spot = [x, y];
       if (one) there.push([x, y, far]);
