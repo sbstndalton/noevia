@@ -278,6 +278,9 @@ pub struct Config {
     /// `NOEVIA_FORK_DOOR=1` and its settings: isolated second-host door to the fork workspace
     /// (fork_door.rs). Default off.
     pub fork_door: Option<crate::fork_door::Settings>,
+    /// `NOEVIA_T3_UNIFIED_BRIDGE=1` and its settings: same-origin single-sign-in `/t3/*` bridge
+    /// (t3_bridge.rs). Default off.
+    pub t3_bridge: Option<crate::t3_bridge::Settings>,
     /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
     /// (mail_connect.rs). Default off.
     pub mail_connect: Option<crate::mail_connect::Settings>,
@@ -1440,6 +1443,7 @@ impl Config {
             crate::next_page::Account::parse(get(crate::next_page::ACCOUNT_ENV).as_deref())?;
         let novie_door = crate::novie_door::Settings::read(&get)?;
         let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
+        let t3_bridge = crate::t3_bridge::Settings::read(&get)?;
         let mail_connect = crate::mail_connect::Settings::read(&get)?;
         let live_status =
             crate::live_state::parse_switch(get(crate::live_state::SWITCH).as_deref())?;
@@ -1509,6 +1513,7 @@ impl Config {
             next_page,
             novie_door,
             fork_door,
+            t3_bridge,
             mail_connect,
             live_status,
             draw_blocks,
