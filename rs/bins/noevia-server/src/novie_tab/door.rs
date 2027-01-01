@@ -105,6 +105,12 @@ impl Time {
             .map(|t| t.timestamp() - now_ms.div_euclid(1000))
             .unwrap_or(0)
     }
+
+    pub fn timestamp_ms(&self) -> Option<i64> {
+        chrono::DateTime::parse_from_rfc3339(&self.0)
+            .ok()
+            .map(|t| t.timestamp_millis())
+    }
 }
 
 /// Which message of hers is newer: 13 digits, and a later one is always larger.
@@ -1442,6 +1448,21 @@ pub enum Event {
     KeyNoted {
         ask: Id,
     },
+    /// Notice signal: she began a message herself (`{"do":"news"}`). Never sent to a browser directly.
+    News {
+        #[serde(default, deserialize_with = "if_good")]
+        mark: Option<Id>,
+        #[serde(default, deserialize_with = "if_good")]
+        at: Option<Time>,
+        /// Bare numbers that only rise, each left out while it is 0: how often a new device has opened her with the password (FORMAT 18),
+        /// how often the password was changed or removed, and how often too many wrong ones have shut it. No door says the last two yet.
+        #[serde(default, deserialize_with = "if_good")]
+        signins: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        changed: Option<u32>,
+        #[serde(default, deserialize_with = "if_good")]
+        shut: Option<u32>,
+    },
     /// He has seen what she began, up to here. It only goes forward, so it can be more than was asked for.
     Seen {
         mark: Mark,
@@ -1564,6 +1585,7 @@ impl Event {
             | Event::Entry { .. }
             | Event::MadeAll { .. }
             | Event::State { .. }
+            | Event::News { .. }
             | Event::Seen { .. }
             | Event::KeyAsked { .. }
             | Event::KeyState { .. }
@@ -1904,6 +1926,77 @@ pub async fn once_within(
         }
     };
     timeout(wait, all).await.unwrap_or(Err(Refusal::Lost))
+}
+
+/// Answer to `{"do":"news"}`: the current mark and time when she began a message herself.
+#[derive(Clone)]
+pub struct News {
+    pub mark: Option<Id>,
+    pub at: Option<Time>,
+    /// In the order of `notices::ALARMS`. `None`: the door doesn't say, which is not 0.
+    pub counts: [Option<u32>; 3],
+}
+
+impl News {
+    pub fn of(event: Event) -> Option<News> {
+        let Event::News {
+            mark,
+            at,
+            signins,
+            changed,
+            shut,
+        } = event
+        else {
+            return None;
+        };
+        Some(News {
+            mark,
+            at,
+            counts: [signins, changed, shut],
+        })
+    }
+}
+
+/// Ask her door for `news`. Without `after`, the door answers at once with the present state; with
+/// `after`, it may hold the line open up to 50 s before returning the same or a newer mark.
+/// A door that does not know `news` yet yields a [`Refusal`] and is harmless.
+pub async fn news(
+    settings: &Settings,
+    after: Option<&Id>,
+    wait: Duration,
+) -> Result<News, Refusal> {
+    let fields = match after {
+        Some(m) => json!({"after": m}),
+        None => json!({}),
+    };
+    let all = async {
+        let mut answer = open(settings, Ask::new("news", fields)).await?;
+        let mut got: Option<News> = None;
+        loop {
+            match answer.next(wait).await? {
+                event @ Event::News { .. } if got.is_none() => got = News::of(event),
+                Event::End => return got.ok_or(Refusal::Odd),
+                Event::Error {
+                    code,
+                    retry_after,
+                    run,
+                    left,
+                    why,
+                } => {
+                    return Err(Refusal::Door {
+                        code: code.because(why),
+                        retry_after,
+                        run,
+                        left,
+                    });
+                }
+                _ => return Err(Refusal::Odd),
+            }
+        }
+    };
+    timeout(wait.saturating_add(SHORT), all)
+        .await
+        .unwrap_or(Err(Refusal::Lost))
 }
 
 #[derive(Deserialize)]

@@ -164,6 +164,73 @@ test('what the file escapes is taken away again, exactly that, at every kind of 
   });
 });
 
+test('readDay keeps an unescaped **Novie:** line inside **Me:** when an older label follows, and splits on **Novie:** when none does', async () => {
+  await onPage({ handler: () => undefined }, async (t) => {
+    const { readDay } = await t.ssr('/src/v2/lib/diary-talk.ts');
+    const id1 = '00000000-0000-4000-8000-000000000001';
+    const id2 = '00000000-0000-4000-8000-000000000002';
+    const id3 = '00000000-0000-4000-8000-000000000003';
+    const text = [
+      '## Tuesday, December 29, 2026',
+      '',
+      '### 09:00',
+      '',
+      '**Me:** Before the quote.',
+      '**Novie:** Not the answer label.',
+      '',
+      '**Assistant:** The real summary.',
+      '',
+      `<!-- xid:${id1} -->`,
+      '',
+      '### 09:05',
+      '',
+      '**Me:** Asking Novie directly.',
+      '',
+      '**Novie:** Her real summary.',
+      '',
+      `<!-- xid:${id2} -->`,
+      '',
+      '### 09:10',
+      '',
+      '**Me:** Older day quote.',
+      '**Novie:** Quoted line.',
+      '',
+      '**Claude:** Legacy summary.',
+      '',
+      `<!-- xid:${id3} -->`,
+    ].join('\n');
+    const entries = readDay(text);
+    assert.equal(entries.length, 3);
+    assert.deepEqual(
+      { xid: entries[0].xid, words: entries[0].words, summary: entries[0].summary, block: entries[0].block },
+      {
+        xid: id1,
+        words: 'Before the quote.\n**Novie:** Not the answer label.',
+        summary: 'The real summary.',
+        block: '**Me:** Before the quote.\n**Novie:** Not the answer label.\n\n**Assistant:** The real summary.',
+      },
+    );
+    assert.deepEqual(
+      { xid: entries[1].xid, words: entries[1].words, summary: entries[1].summary, block: entries[1].block },
+      {
+        xid: id2,
+        words: 'Asking Novie directly.',
+        summary: 'Her real summary.',
+        block: '**Me:** Asking Novie directly.\n\n**Novie:** Her real summary.',
+      },
+    );
+    assert.deepEqual(
+      { xid: entries[2].xid, words: entries[2].words, summary: entries[2].summary, block: entries[2].block },
+      {
+        xid: id3,
+        words: 'Older day quote.\n**Novie:** Quoted line.',
+        summary: 'Legacy summary.',
+        block: '',
+      },
+    );
+  });
+});
+
 for (const step of [{ wordsFail: 'entryGone' }, { fail: { code: 'entryGone' } }]) test(`he deleted the entry meanwhile (${Object.keys(step)[0]}): let go with a quiet sentence, no Try again, no question on closing, not sent again`, async () => {
   const p = play(), today = localDay();
   p.st.next.push({ cut: 'words' }, step); const h = p.handle;

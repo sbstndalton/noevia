@@ -102,6 +102,7 @@ fn facts<'a>(user: Option<&'a User>, row: Option<&'a JValue>, origins: &'a str) 
         now_ms: 1_000.0,
         egress_offered: false,
         cloud_provider: None,
+        used_diary: false,
     }
 }
 
@@ -250,6 +251,71 @@ fn a_diary_frame_is_never_cut_for_a_row_off_this_box() {
     let mut local = scoped(&|p| p.space_id = Some("diary".into()));
     local.provider.id = "default".into();
     assert_eq!(plan(&local, &f), Plan::Plain);
+}
+
+#[test]
+fn sticky_used_diary_and_inline_diary_markers_refuse_provider_rows() {
+    let u = member();
+    let cloud = row(&own_row("", "https://qa-provider.example/v1", ""));
+    let clean_facts = facts(Some(&u), Some(&cloud), "https://qa-provider.example");
+    let clean_frame = frame(HOSTED);
+    assert!(
+        matches!(plan(&clean_frame, &clean_facts), Plan::Provider(_)),
+        "clean control frame cuts provider row"
+    );
+
+    // 1. Sticky `used_diary = true` refuses cloud/external AND loopback rows even when the frame
+    //    is in an ordinary free space with an ordinary chat id and empty messages.
+    let mut tainted_facts = facts(Some(&u), Some(&cloud), "https://qa-provider.example");
+    tainted_facts.used_diary = true;
+    assert_eq!(plan(&clean_frame, &tainted_facts), Plan::Refuse(DIARY_ROW));
+
+    let loopback = row(&own_row("", "http://127.0.0.1:11434/v1", ""));
+    let mut loopback_tainted = facts(Some(&u), Some(&loopback), "http://127.0.0.1:11434");
+    loopback_tainted.used_diary = true;
+    assert_eq!(
+        plan(&clean_frame, &loopback_tainted),
+        Plan::Refuse(DIARY_ROW)
+    );
+
+    // 2. A frame carrying a Diary recovery journal or inline Diary tool call in `messages`
+    //    is refused even if `used_diary` is false and `space_id` is ordinary.
+    let mut with_journal = frame(HOSTED);
+    with_journal.diary_journal = Some("qa-journal-handle".into());
+    assert_eq!(plan(&with_journal, &clean_facts), Plan::Refuse(DIARY_ROW));
+
+    let mut with_diary_msg = frame(HOSTED);
+    with_diary_msg.messages.push(
+        js_json::parse(
+            r#"{"role":"assistant","content":"","tool_calls":[{"function":{"name":"diary_read"}}]}"#,
+        )
+        .unwrap(),
+    );
+    assert_eq!(plan(&with_diary_msg, &clean_facts), Plan::Refuse(DIARY_ROW));
+
+    // 3. Mid-turn sticky disk mark (`tool_runner::mark_diary`) causes `FrontRows::now` to fail
+    //    the per-round binding re-check (`Recheck::RowGone`) before any subsequent round.
+    let dir = tempfile::tempdir().unwrap();
+    let k = keys();
+    write_rows(
+        dir.path(),
+        false,
+        &own_row(&sealed(&k, "qa-key-1"), "https://qa-provider.example/v1", ""),
+    );
+    let script = Script::admin();
+    let admin = script.0.lock().unwrap().clone().unwrap();
+    let found = row_of(dir.path(), USER, "qa-provider", "default", true).expect("own row");
+    let Plan::Provider(c) = plan(&frame(HOSTED), &facts(Some(&admin), Some(&found), "")) else {
+        panic!("not cut")
+    };
+    let rows = front_rows(&script, dir.path(), Some(keys())).with_chat_id(Some("qa-chat".into()));
+    assert_eq!(rechecked(&rows, &c.binding), Recheck::Ok);
+    crate::tool_runner::mark_diary(&dir.path().join("users").join(USER), "qa-chat").unwrap();
+    assert_eq!(
+        rechecked(&rows, &c.binding),
+        Recheck::RowGone,
+        "mid-turn sticky Diary mark must abort subsequent provider rounds"
+    );
 }
 
 #[test]

@@ -49,6 +49,9 @@ pub enum Scope {
     /// The gateway's allow-swap grant (default off): a `local:` pin may name a model that is not loaded, which makes
     /// the engine swap (and flush its cache). Held beside `inference` or `inference:local`.
     InferenceSwap,
+    /// Read-only Code-box thread lights summary (`GET /api/code/threads/lights`, title-free compact
+    /// `{ source, id, state, since, seq }` rows). Held alone by an active administrator account.
+    OrchestrationRead,
     /// Read-only web search and page fetch (`/api/web/search`, `/api/web/fetch`), held alone so an
     /// isolated assistant (e.g. Hermes) can look up public pages under its account's web policy and
     /// Noevia's Diary egress gate without reaching chat, brain, diary or admin routes.
@@ -64,7 +67,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    pub const ALL: [Scope; 10] = [
+    pub const ALL: [Scope; 11] = [
         Scope::Agent,
         Scope::BrainRead,
         Scope::Chat,
@@ -72,6 +75,7 @@ impl Scope {
         Scope::InferenceLocal,
         Scope::InferenceOwner,
         Scope::InferenceSwap,
+        Scope::OrchestrationRead,
         Scope::WebSearch,
         Scope::WorkspaceHermes,
         Scope::WorkspaceNovie,
@@ -86,6 +90,7 @@ impl Scope {
             Scope::InferenceLocal => "inference:local",
             Scope::InferenceOwner => "inference:owner",
             Scope::InferenceSwap => "inference:swap",
+            Scope::OrchestrationRead => "orchestration:read",
             Scope::WebSearch => "web_search",
             Scope::WorkspaceHermes => "workspace:hermes",
             Scope::WorkspaceNovie => "workspace:novie",
@@ -137,6 +142,7 @@ pub fn parse_client_name(name: &str) -> Option<ServiceName> {
     // Standalone scopes are a whole token of their own: a name that holds one beside anything else
     // holds nothing.
     let alone = [
+        Scope::OrchestrationRead,
         Scope::WorkspaceHermes,
         Scope::WorkspaceNovie,
         Scope::WebSearch,
@@ -166,6 +172,8 @@ pub fn route_scope(method: &str, pathname: &str) -> Option<Scope> {
         "GET" => match pathname {
             // The gate queue as global counts: agents poll it to yield to people.
             "/api/inference/queue" => Some(Scope::Agent),
+            // Read-only title-free Code-box thread lights summary.
+            "/api/code/threads/lights" => Some(Scope::OrchestrationRead),
             _ => pathname
                 .strip_prefix("/api/brain/pages/")
                 .filter(|name| brain_page_ok(name))
@@ -367,8 +375,9 @@ pub fn verify_service_bearer(
             if !holds {
                 return Ok(Err(ServiceTokenDenied::WrongScope));
             }
-            // Owner-class gateway and workspace tokens are valid only while their account is an admin.
+            // Owner-class gateway, orchestration-read and workspace tokens are valid only while their account is an admin.
             if (parsed.scopes.contains(&Scope::InferenceOwner)
+                || parsed.scopes.contains(&Scope::OrchestrationRead)
                 || parsed.scopes.contains(&Scope::WorkspaceHermes)
                 || parsed.scopes.contains(&Scope::WorkspaceNovie))
                 && account_role != Role::Admin
