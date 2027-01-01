@@ -4,71 +4,96 @@
 // while preserving auth boundaries and Diary isolation.
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const net = require('node:net');
+const { once } = require('node:events');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { test, before, after } = require('node:test');
 
 const STUB_PATH = path.resolve(__dirname, '..', '..', 'qa', 'v2-stub-server.cjs');
+const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+const ENV_KEYS = ['QA_DIST', 'AGENTS_BACKEND', 'QA_AGENT_STATES', 'QA_STUB_KEEP'];
 
-function pickFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const addr = srv.address();
-      const port = addr && typeof addr === 'object' ? addr.port : 0;
-      srv.close((err) => (err ? reject(err) : resolve(port)));
-    });
-  });
-}
-
-async function waitForReady(baseUrl, timeoutMs = 10000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${baseUrl}/api/ready`);
-      if (res.status < 500) return;
-    } catch {
-      // Server still starting.
-    }
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(`QA stub server did not become ready at ${baseUrl}`);
-}
-
-let child;
+let server;
 let baseUrl;
 let authCookie = '';
+let savedEnv;
+let savedSignalListeners;
+let cleaned = false;
+
+async function cleanupStub() {
+  if (cleaned) return;
+  cleaned = true;
+  if (server && server.listening) {
+    const closed = once(server, 'close');
+    server.close();
+    server.closeAllConnections?.();
+    await closed;
+  }
+  server = undefined;
+  if (savedEnv) {
+    for (const [key, value] of Object.entries(savedEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    savedEnv = undefined;
+  }
+  if (savedSignalListeners) {
+    SIGNALS.forEach((sig, i) => {
+      for (const fn of process.listeners(sig)) {
+        if (!savedSignalListeners[i].includes(fn)) process.removeListener(sig, fn);
+      }
+    });
+    savedSignalListeners = undefined;
+  }
+  delete require.cache[STUB_PATH];
+}
 
 before(async () => {
-  const port = await pickFreePort();
-  baseUrl = `http://127.0.0.1:${port}`;
-  child = spawn(process.execPath, [STUB_PATH, String(port)], {
-    env: {
-      ...process.env,
-      QA_DIST: os.tmpdir(),
-      AGENTS_BACKEND: '1',
-      QA_AGENT_STATES: '1',
-    },
-    stdio: ['ignore', 'ignore', 'pipe'],
+  // Run v2-stub-server in-process on an OS-assigned ephemeral loopback port so
+  // tests/hermetic-network.cjs registers the exact listener port in fixturePorts
+  // (matching qa-stub-agent-states.test.cjs). A spawned child process bypasses
+  // the parent worker's net.Server.prototype.listen hook and its connections are
+  // refused by the hermetic network guard.
+  cleaned = false;
+  savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
+  Object.assign(process.env, {
+    QA_DIST: os.tmpdir(),
+    AGENTS_BACKEND: '1',
+    QA_AGENT_STATES: '1',
+    QA_STUB_KEEP: '1',
   });
-  let stderr = '';
-  child.stderr.on('data', (chunk) => {
-    stderr += chunk.toString('utf8');
-  });
-  child.on('exit', (code, signal) => {
-    if (code && code !== 0 && !signal) {
-      throw new Error(`v2-stub-server exited early (code=${code}): ${stderr}`);
-    }
-  });
-  await waitForReady(baseUrl);
+  savedSignalListeners = SIGNALS.map((sig) => process.listeners(sig));
+  const realCreateServer = http.createServer;
+  const savedArgv2 = process.argv[2];
+  const savedLog = console.log;
+  http.createServer = (...args) => {
+    server = realCreateServer(...args);
+    return server;
+  };
+  process.argv[2] = '0';
+  console.log = () => {};
+  try {
+    delete require.cache[STUB_PATH];
+    require(STUB_PATH);
+  } catch (err) {
+    await cleanupStub();
+    throw err;
+  } finally {
+    http.createServer = realCreateServer;
+    process.argv[2] = savedArgv2;
+    console.log = savedLog;
+  }
+  assert.ok(server, 'v2-stub-server must create an HTTP server');
+  if (!server.listening) await once(server, 'listening');
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object' && addr.port > 0, 'v2-stub-server must bind an ephemeral loopback port');
+  baseUrl = `http://127.0.0.1:${addr.port}`;
   const login = await fetch(`${baseUrl}/api/auth/login/password`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ username: 'qa-v2', password: 'qa-v2-password' }),
+    signal: AbortSignal.timeout(5000),
   });
   assert.equal(login.status, 200, 'synthetic admin sign-in must succeed');
   const setCookie = login.headers.get('set-cookie');
@@ -76,15 +101,13 @@ before(async () => {
 });
 
 after(async () => {
-  if (!child || child.exitCode !== null) return;
-  const exited = new Promise((resolve) => child.once('exit', resolve));
-  child.kill('SIGTERM');
-  await Promise.race([exited, new Promise((r) => setTimeout(r, 3000))]);
+  await cleanupStub();
 });
 
 function authedGet(route) {
   return fetch(`${baseUrl}${route}`, {
     headers: authCookie ? { cookie: authCookie } : {},
+    signal: AbortSignal.timeout(5000),
   });
 }
 
