@@ -227,6 +227,112 @@ fn columns(conn: &Connection) -> Result<Vec<String>, Fault> {
     rows.collect::<Result<_, _>>().map_err(|_| Fault::Query)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ChunkCols {
+    has_version: bool,
+    has_kind: bool,
+    has_direct: bool,
+    has_meta: bool,
+}
+
+impl ChunkCols {
+    fn detect(conn: &Connection) -> Result<Self, Fault> {
+        let cols = columns(conn)?;
+        let has = |c: &str| cols.iter().any(|n| n == c);
+        Ok(Self {
+            has_version: has("version"),
+            has_kind: has("kind"),
+            has_direct: has("direct"),
+            has_meta: has("meta"),
+        })
+    }
+
+    fn version_expr(self) -> &'static str {
+        if self.has_version {
+            "c.version"
+        } else {
+            "NULL"
+        }
+    }
+
+    fn kind_expr(self) -> &'static str {
+        if self.has_kind {
+            "c.kind"
+        } else {
+            "NULL"
+        }
+    }
+
+    fn direct_expr(self) -> &'static str {
+        if self.has_direct {
+            "c.direct"
+        } else {
+            "NULL"
+        }
+    }
+}
+
+pub(crate) fn text_hits_sql(slot: &Slot, version: &str, kind: &str, cut: VersionCut) -> String {
+    let current = match cut {
+        VersionCut::AfterLimit => String::new(),
+        VersionCut::InSql => CURRENT_SQL.replace("c.version", version),
+    };
+    format!(
+        "SELECT file, body, version, score
+         FROM (
+             SELECT c.id, c.file, c.body, {version} AS version,
+                    1.0 - vec_distance_cosine(v.embedding, ?1) AS score
+             FROM {}
+             WHERE COALESCE({kind}, 'text') = 'text'{current}
+             ORDER BY score DESC, c.id ASC
+             LIMIT ?3
+         )
+         WHERE score >= ?2",
+        join_sql(slot)
+    )
+}
+
+pub(crate) fn dense_text_hits_sql(
+    slot: &Slot,
+    version: &str,
+    kind: &str,
+    cut: VersionCut,
+) -> String {
+    let current = match cut {
+        VersionCut::AfterLimit => String::new(),
+        VersionCut::InSql => CURRENT_SQL.replace("c.version", version),
+    };
+    format!(
+        "SELECT id, file, body, version, score
+         FROM (
+             SELECT c.id, c.file, c.body, {version} AS version,
+                    1.0 - vec_distance_cosine(v.embedding, ?1) AS score
+             FROM {}
+             WHERE COALESCE({kind}, 'text') = 'text'{current}
+             ORDER BY score DESC, c.id ASC
+             LIMIT ?3
+         )
+         WHERE score >= ?2",
+        join_sql(slot)
+    )
+}
+
+pub(crate) fn image_hits_sql(slot: &Slot) -> String {
+    format!(
+        "SELECT file, body, content_hash, meta, score
+         FROM (
+             SELECT c.id, c.file, c.body, c.content_hash, c.meta,
+                    1.0 - vec_distance_cosine(v.embedding, ?1) AS score
+             FROM {}
+             WHERE c.kind = 'image'
+             ORDER BY score DESC, c.id ASC
+             LIMIT ?3
+         )
+         WHERE score >= ?2",
+        join_sql(slot)
+    )
+}
+
 /// Little-endian `float32` bytes, as `serializeF32` (`Buffer.from(new Float32Array(vec).buffer)`).
 fn f32_blob(vector: &[f32]) -> Vec<u8> {
     vector.iter().flat_map(|x| x.to_le_bytes()).collect()
@@ -264,23 +370,9 @@ fn text_hits(
     versions: &Versions,
     cut: VersionCut,
 ) -> Result<Vec<Hit>, Fault> {
-    let cols = columns(conn)?;
-    let has = |c: &str| cols.iter().any(|n| n == c);
+    let cols = ChunkCols::detect(conn)?;
     // Node adds these columns (NULL) before it reads; a missing one reads as NULL here.
-    let version = if has("version") { "c.version" } else { "NULL" };
-    let kind = if has("kind") { "c.kind" } else { "NULL" };
-    let current = match cut {
-        VersionCut::AfterLimit => String::new(),
-        VersionCut::InSql => CURRENT_SQL.replace("c.version", version),
-    };
-    let sql = format!(
-        "SELECT c.file, c.body, {version}, 1.0 - vec_distance_cosine(v.embedding, ?1) AS score
-         FROM {}
-         WHERE 1.0 - vec_distance_cosine(v.embedding, ?1) >= ?2 AND COALESCE({kind}, 'text') = 'text'{current}
-         ORDER BY score DESC, c.id ASC
-         LIMIT ?3",
-        join_sql(slot)
-    );
+    let sql = text_hits_sql(slot, cols.version_expr(), cols.kind_expr(), cut);
     let limit = i64::try_from(pool.saturating_mul(4)).unwrap_or(i64::MAX);
     let mut stmt = conn.prepare(&sql).map_err(|_| Fault::Query)?;
     let blob = f32_blob(query);
@@ -337,27 +429,13 @@ fn dense_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DenseRow> {
 fn dense_text_hits(
     conn: &Connection,
     slot: &Slot,
+    cols: ChunkCols,
     query: &[f32],
     pool: usize,
     versions: &Versions,
     cut: VersionCut,
 ) -> Result<Vec<DenseHit>, Fault> {
-    let cols = columns(conn)?;
-    let has = |c: &str| cols.iter().any(|n| n == c);
-    let version = if has("version") { "c.version" } else { "NULL" };
-    let kind = if has("kind") { "c.kind" } else { "NULL" };
-    let current = match cut {
-        VersionCut::AfterLimit => String::new(),
-        VersionCut::InSql => CURRENT_SQL.replace("c.version", version),
-    };
-    let sql = format!(
-        "SELECT c.id, c.file, c.body, {version}, 1.0 - vec_distance_cosine(v.embedding, ?1) AS score
-         FROM {}
-         WHERE 1.0 - vec_distance_cosine(v.embedding, ?1) >= ?2 AND COALESCE({kind}, 'text') = 'text'{current}
-         ORDER BY score DESC, c.id ASC
-         LIMIT ?3",
-        join_sql(slot)
-    );
+    let sql = dense_text_hits_sql(slot, cols.version_expr(), cols.kind_expr(), cut);
     let limit = i64::try_from(pool.saturating_mul(4)).unwrap_or(i64::MAX);
     let mut stmt = conn.prepare(&sql).map_err(|_| Fault::Query)?;
     let blob = f32_blob(query);
@@ -395,13 +473,12 @@ fn dense_text_hits(
 fn lexical_scan_docs(
     conn: &Connection,
     slot: &Slot,
+    cols: ChunkCols,
     versions: &Versions,
 ) -> Result<Vec<(i64, String, String)>, Fault> {
-    let cols = columns(conn)?;
-    let has = |c: &str| cols.iter().any(|n| n == c);
-    let version = if has("version") { "c.version" } else { "NULL" };
-    let kind = if has("kind") { "c.kind" } else { "NULL" };
-    let direct = if has("direct") { "c.direct" } else { "NULL" };
+    let version = cols.version_expr();
+    let kind = cols.kind_expr();
+    let direct = cols.direct_expr();
     let current = CURRENT_SQL
         .replace("c.version", version)
         .replace("?4", "?1");
@@ -459,11 +536,12 @@ fn text_hits_hybrid(
     versions: &Versions,
     cut: VersionCut,
 ) -> Result<Vec<Hit>, Fault> {
-    let dense = dense_text_hits(conn, slot, query, pool, versions, cut)?;
+    let cols = ChunkCols::detect(conn)?;
+    let dense = dense_text_hits(conn, slot, cols, query, pool, versions, cut)?;
     let lexical = if query_terms(query_text).is_empty() {
         Vec::new()
     } else {
-        let raw_docs = lexical_scan_docs(conn, slot, versions)?;
+        let raw_docs = lexical_scan_docs(conn, slot, cols, versions)?;
         let docs: Vec<Doc<'_>> = raw_docs
             .iter()
             .map(|(id, file, body)| Doc {
@@ -699,8 +777,8 @@ pub fn image_hits(
     query: &[f32],
     settings: ImageSettings,
 ) -> Result<(Vec<ImageHit>, Vec<ImageRow>), Fault> {
-    let cols = columns(conn)?;
-    if !(cols.iter().any(|c| c == "kind") && cols.iter().any(|c| c == "meta")) {
+    let cols = ChunkCols::detect(conn)?;
+    if !(cols.has_kind && cols.has_meta) {
         // An index from before #1726 holds no image rows.
         return Ok((Vec::new(), Vec::new()));
     }
@@ -723,15 +801,7 @@ pub fn image_hits(
         .into_iter()
         .filter_map(|(file, meta)| media_row(file, meta))
         .collect();
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT c.file, c.body, c.content_hash, c.meta, 1.0 - vec_distance_cosine(v.embedding, ?1) AS score
-             FROM {join}
-             WHERE c.kind = 'image' AND 1.0 - vec_distance_cosine(v.embedding, ?1) >= ?2
-             ORDER BY score DESC, c.id ASC
-             LIMIT ?3"
-        ))
-        .map_err(|_| Fault::Query)?;
+    let mut stmt = conn.prepare(&image_hits_sql(slot)).map_err(|_| Fault::Query)?;
     let limit = i64::try_from(settings.top_k).unwrap_or(0);
     let images = stmt
         .query_map(
@@ -982,5 +1052,214 @@ mod tests {
         assert_eq!(super::js_round(-0.4), 0.0);
         assert_eq!(round3(0.4445), (0.4445f64 * 1000.0).round() / 1000.0);
         assert_eq!(round3(1.0), 1.0);
+    }
+
+    fn count_cosine_opcodes(conn: &Connection, sql: &str) -> usize {
+        let explain = format!("EXPLAIN {sql}");
+        let mut stmt = conn.prepare(&explain).expect("prepare EXPLAIN");
+        let rows = stmt
+            .query_map([], |r| {
+                let opcode: String = r.get(1)?;
+                let p4: Option<String> = r.get(6)?;
+                Ok((opcode, p4))
+            })
+            .expect("run EXPLAIN");
+        rows.map(|r| r.expect("explain row"))
+            .filter(|(op, p4)| {
+                op == "Function"
+                    && p4
+                        .as_deref()
+                        .is_some_and(|s| s.contains("vec_distance_cosine"))
+            })
+            .count()
+    }
+
+    #[test]
+    fn explain_single_eval_cosine_opcode_is_exactly_one() {
+        let conn = Connection::open_in_memory().expect("open mem db");
+        conn.execute_batch(
+            "CREATE TABLE chunks (id INTEGER PRIMARY KEY, file TEXT, body TEXT, version TEXT, kind TEXT, content_hash TEXT, meta TEXT);
+             CREATE TABLE vec_items (chunk_id INTEGER, embedding BLOB);
+             CREATE TABLE vec_0123456789abcdef (chunk_id INTEGER, embedding BLOB);
+             CREATE TABLE vecmap_0123456789abcdef (chunk_id INTEGER, content_hash TEXT);",
+        )
+        .expect("create schema");
+        conn.create_scalar_function(
+            "vec_distance_cosine",
+            2,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |_ctx| Ok(0.25_f64),
+        )
+        .expect("register fake cosine");
+
+        let legacy_slot = Slot {
+            table: "vec_items".into(),
+            map: None,
+            dim: 4,
+        };
+        let mapped_slot = Slot {
+            table: "vec_0123456789abcdef".into(),
+            map: Some("vecmap_0123456789abcdef".into()),
+            dim: 4,
+        };
+
+        for (label, slot) in [("legacy", &legacy_slot), ("mapped", &mapped_slot)] {
+            for cut in [VersionCut::AfterLimit, VersionCut::InSql] {
+                let t_sql = text_hits_sql(slot, "c.version", "c.kind", cut);
+                let t_cnt = count_cosine_opcodes(&conn, &t_sql);
+                assert_eq!(t_cnt, 1, "text_hits_sql {label} {cut:?}: got {t_cnt}");
+
+                let d_sql = dense_text_hits_sql(slot, "c.version", "c.kind", cut);
+                let d_cnt = count_cosine_opcodes(&conn, &d_sql);
+                assert_eq!(d_cnt, 1, "dense_text_hits_sql {label} {cut:?}: got {d_cnt}");
+            }
+            let i_sql = image_hits_sql(slot);
+            let i_cnt = count_cosine_opcodes(&conn, &i_sql);
+            assert_eq!(i_cnt, 1, "image_hits_sql {label}: got {i_cnt}");
+        }
+    }
+
+    #[test]
+    fn single_eval_sql_matches_legacy_double_eval_edge_cases() {
+        let conn = Connection::open_in_memory().expect("open mem db");
+        conn.execute_batch(
+            "CREATE TABLE chunks (id INTEGER PRIMARY KEY, file TEXT, body TEXT, version TEXT, kind TEXT, content_hash TEXT, meta TEXT);
+             CREATE TABLE vec_items (chunk_id INTEGER, embedding BLOB);",
+        )
+        .expect("create schema");
+        // Deterministic fake distance encoded directly in the embedding blob as little-endian f64.
+        conn.create_scalar_function(
+            "vec_distance_cosine",
+            2,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let v: Option<Vec<u8>> = ctx.get(0)?;
+                Ok(v.and_then(|b| b.try_into().ok()).map(f64::from_le_bytes))
+            },
+        )
+        .expect("register fake cosine");
+
+        let slot = Slot {
+            table: "vec_items".into(),
+            map: None,
+            dim: 2,
+        };
+        let insert_row = |id: i64, file: &str, kind: &str, ver: &str, dist: Option<f64>| {
+            conn.execute(
+                "INSERT INTO chunks (id, file, body, version, kind, content_hash, meta) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![id, file, format!("body-{id}"), ver, kind, format!("h-{id}"), r#"{"w":1}"#],
+            )
+            .expect("insert chunk");
+            let blob = dist.map(|d| d.to_le_bytes().to_vec());
+            conn.execute(
+                "INSERT INTO vec_items (chunk_id, embedding) VALUES (?1, ?2)",
+                rusqlite::params![id, blob],
+            )
+            .expect("insert vec");
+        };
+
+        // Empty table check first.
+        let q = vec![0u8; 8];
+        let old_text_sql = format!(
+            "SELECT c.file, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?1) AS score
+             FROM {}
+             WHERE 1.0 - vec_distance_cosine(v.embedding, ?1) >= ?2 AND COALESCE(c.kind, 'text') = 'text'
+             ORDER BY score DESC, c.id ASC
+             LIMIT ?3",
+            join_sql(&slot)
+        );
+        let new_text_sql = text_hits_sql(&slot, "c.version", "c.kind", VersionCut::AfterLimit);
+        let run_text = |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, Option<String>, u64)> {
+            let mut stmt = conn.prepare(sql).expect("prepare");
+            stmt.query_map(rusqlite::params![q, floor, limit], |r| {
+                let s: f64 = r.get(3)?;
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
+            })
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect")
+        };
+        assert_eq!(run_text(&old_text_sql, 0.3, 10), run_text(&new_text_sql, 0.3, 10));
+
+        // Populate edge cases: NULL score, negative score, ties, stale version, image row.
+        insert_row(1, "a.md", "text", "v1", Some(0.5)); // score 0.5
+        insert_row(2, "b.md", "text", "v1", Some(0.5)); // score 0.5 (tie)
+        insert_row(3, "c.md", "text", "v2", Some(0.1)); // score 0.9 (stale when v1 wanted)
+        insert_row(4, "d.md", "text", "v1", None); // NULL score
+        insert_row(5, "e.md", "text", "v1", Some(1.4)); // score -0.4 (negative)
+        insert_row(6, "f.png", "image", "v1", Some(1.3)); // score -0.3 (negative image)
+        insert_row(7, "g.png", "image", "v1", Some(0.2)); // score 0.8 (image)
+        insert_row(8, "h.png", "image", "v1", None); // NULL image score
+
+        for floor in [-0.5, 0.0, 0.3, 0.5, 0.95] {
+            for limit in [1, 2, 3, 10] {
+                assert_eq!(
+                    run_text(&old_text_sql, floor, limit),
+                    run_text(&new_text_sql, floor, limit),
+                    "text mismatch floor={floor} limit={limit}"
+                );
+            }
+        }
+
+        let versions_json = r#"{"c.md":"v1"}"#;
+        let old_insql = format!(
+            "SELECT c.file, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?1) AS score
+             FROM {}
+             WHERE 1.0 - vec_distance_cosine(v.embedding, ?1) >= ?2 AND COALESCE(c.kind, 'text') = 'text'{CURRENT_SQL}
+             ORDER BY score DESC, c.id ASC
+             LIMIT ?3",
+            join_sql(&slot)
+        );
+        let new_insql = text_hits_sql(&slot, "c.version", "c.kind", VersionCut::InSql);
+        let run_insql = |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, Option<String>, u64)> {
+            let mut stmt = conn.prepare(sql).expect("prepare");
+            stmt.query_map(rusqlite::params![q, floor, limit, versions_json], |r| {
+                let s: f64 = r.get(3)?;
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, s.to_bits()))
+            })
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect")
+        };
+        for floor in [-0.5, 0.3, 0.5] {
+            for limit in [1, 2, 10] {
+                assert_eq!(
+                    run_insql(&old_insql, floor, limit),
+                    run_insql(&new_insql, floor, limit),
+                    "text InSql mismatch floor={floor} limit={limit}"
+                );
+            }
+        }
+
+        let old_img_sql = format!(
+            "SELECT c.file, c.body, c.content_hash, c.meta, 1.0 - vec_distance_cosine(v.embedding, ?1) AS score
+             FROM {}
+             WHERE c.kind = 'image' AND 1.0 - vec_distance_cosine(v.embedding, ?1) >= ?2
+             ORDER BY score DESC, c.id ASC
+             LIMIT ?3",
+            join_sql(&slot)
+        );
+        let new_img_sql = image_hits_sql(&slot);
+        let run_img = |sql: &str, floor: f64, limit: i64| -> Vec<(String, String, u64)> {
+            let mut stmt = conn.prepare(sql).expect("prepare");
+            stmt.query_map(rusqlite::params![q, floor, limit], |r| {
+                let s: f64 = r.get(4)?;
+                Ok((r.get(0)?, r.get(1)?, s.to_bits()))
+            })
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("collect")
+        };
+        for floor in [-0.5, -0.3, 0.3, 0.9] {
+            for limit in [1, 2, 5] {
+                assert_eq!(
+                    run_img(&old_img_sql, floor, limit),
+                    run_img(&new_img_sql, floor, limit),
+                    "image mismatch floor={floor} limit={limit}"
+                );
+            }
+        }
     }
 }

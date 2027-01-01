@@ -67,27 +67,41 @@ pub fn is_identifier_token(token: &str) -> bool {
     token.chars().any(|c| is_connector(c) || c.is_ascii_digit())
 }
 
-fn push_span(span: &str, out: &mut Vec<String>, max_tokens: usize) {
-    if out.len() >= max_tokens {
+fn emit_span<F: FnMut(&str)>(
+    span: &str,
+    emitted: &mut usize,
+    max_tokens: usize,
+    lower_buf: &mut String,
+    on_token: &mut F,
+) {
+    if *emitted >= max_tokens {
         return;
     }
     let trimmed = span.trim_matches(is_connector);
     if trimmed.is_empty() {
         return;
     }
-    let lowered_raw: String = trimmed
-        .to_lowercase()
-        .chars()
-        .take(MAX_TOKEN_CHARS)
-        .collect();
-    let lowered = lowered_raw.trim_matches(is_connector);
+    lower_buf.clear();
+    if trimmed.is_ascii() {
+        for &b in trimmed.as_bytes().iter().take(MAX_TOKEN_CHARS) {
+            lower_buf.push(b.to_ascii_lowercase() as char);
+        }
+    } else {
+        // Use str::to_lowercase on non-ASCII spans to preserve context-sensitive rules (e.g. Greek final sigma).
+        let lowered_full = trimmed.to_lowercase();
+        for ch in lowered_full.chars().take(MAX_TOKEN_CHARS) {
+            lower_buf.push(ch);
+        }
+    }
+    let lowered = lower_buf.trim_matches(is_connector);
     if lowered.is_empty() {
         return;
     }
     let has_conn = lowered.chars().any(is_connector);
     if !has_conn {
         if lowered.chars().count() >= 2 && !is_stopword(lowered) {
-            out.push(lowered.to_owned());
+            on_token(lowered);
+            *emitted += 1;
         }
         return;
     }
@@ -95,15 +109,60 @@ fn push_span(span: &str, out: &mut Vec<String>, max_tokens: usize) {
         && lowered.chars().any(char::is_alphanumeric)
         && !is_stopword(lowered)
     {
-        out.push(lowered.to_owned());
+        on_token(lowered);
+        *emitted += 1;
     }
     for part in lowered.split(is_connector) {
-        if out.len() >= max_tokens {
+        if *emitted >= max_tokens {
             break;
         }
         if part.chars().count() >= 2 && !is_stopword(part) {
-            out.push(part.to_owned());
+            on_token(part);
+            *emitted += 1;
         }
+    }
+}
+
+fn for_each_token_with_limit<F: FnMut(&str)>(
+    text: &str,
+    max_chars: usize,
+    max_tokens: usize,
+    span_buf: &mut String,
+    lower_buf: &mut String,
+    mut on_token: F,
+) -> usize {
+    if max_tokens == 0 {
+        return 0;
+    }
+    let mut emitted = 0usize;
+    span_buf.clear();
+    for ch in text.chars().take(max_chars) {
+        if ch.is_alphanumeric() || is_connector(ch) {
+            span_buf.push(ch);
+        } else if !span_buf.is_empty() {
+            emit_span(span_buf, &mut emitted, max_tokens, lower_buf, &mut on_token);
+            span_buf.clear();
+            if emitted >= max_tokens {
+                break;
+            }
+        }
+    }
+    if !span_buf.is_empty() && emitted < max_tokens {
+        emit_span(span_buf, &mut emitted, max_tokens, lower_buf, &mut on_token);
+        span_buf.clear();
+    }
+    emitted
+}
+
+fn for_each_filename_token<F: FnMut(&str)>(
+    file: &str,
+    span_buf: &mut String,
+    lower_buf: &mut String,
+    mut on_token: F,
+) {
+    for_each_token_with_limit(file, 512, 128, span_buf, lower_buf, &mut on_token);
+    if let Some(stem) = stem_of(file) {
+        for_each_token_with_limit(stem, 512, 128, span_buf, lower_buf, &mut on_token);
     }
 }
 
@@ -111,21 +170,16 @@ fn push_span(span: &str, out: &mut Vec<String>, max_tokens: usize) {
 /// `SKU-9942-B`, `v2.4.1`, `foo_bar`) alongside their sub-parts and normal lowercase words.
 pub fn tokenize_with_limit(text: &str, max_chars: usize, max_tokens: usize) -> Vec<String> {
     let mut out = Vec::new();
-    let mut cur = String::new();
-    for ch in text.chars().take(max_chars) {
-        if ch.is_alphanumeric() || is_connector(ch) {
-            cur.push(ch);
-        } else if !cur.is_empty() {
-            push_span(&cur, &mut out, max_tokens);
-            cur.clear();
-            if out.len() >= max_tokens {
-                break;
-            }
-        }
-    }
-    if !cur.is_empty() && out.len() < max_tokens {
-        push_span(&cur, &mut out, max_tokens);
-    }
+    let mut span_buf = String::new();
+    let mut lower_buf = String::new();
+    for_each_token_with_limit(
+        text,
+        max_chars,
+        max_tokens,
+        &mut span_buf,
+        &mut lower_buf,
+        |tok| out.push(tok.to_owned()),
+    );
     out
 }
 
@@ -182,8 +236,8 @@ pub fn query_terms(query: &str) -> Vec<String> {
     unique
 }
 
-fn normalize_ws_lower(text: &str, max_chars: usize) -> String {
-    let mut out = String::new();
+fn normalize_ws_lower_into(text: &str, max_chars: usize, out: &mut String) {
+    out.clear();
     let mut prev_ws = true;
     for ch in text.chars().take(max_chars) {
         if ch.is_whitespace() {
@@ -201,6 +255,12 @@ fn normalize_ws_lower(text: &str, max_chars: usize) -> String {
     if out.ends_with(' ') {
         out.pop();
     }
+}
+
+#[cfg(test)]
+fn normalize_ws_lower(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    normalize_ws_lower_into(text, max_chars, &mut out);
     out
 }
 
@@ -266,7 +326,16 @@ pub struct LexicalHit {
 /// Score live current-version chunks with Okapi BM25 + exact-identifier + exact-phrase + filename
 /// exact-token boosts. Returns at most `limit` chunks strictly having `score > 0.0`, ordered by
 /// `score DESC, id ASC`.
+struct DocMatch {
+    doc_idx: usize,
+    dl: u32,
+    tf_start: u32,
+    tf_len: u8,
+    file_mask: u64,
+}
+
 pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<LexicalHit> {
+    debug_assert!(MAX_QUERY_TOKENS <= 64);
     if docs.is_empty() || limit == 0 {
         return Vec::new();
     }
@@ -274,59 +343,105 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
     if q_terms.is_empty() {
         return Vec::new();
     }
-    let q_term_set: HashSet<&str> = q_terms.iter().map(String::as_str).collect();
-    let q_ident_set: HashSet<&str> = q_terms
-        .iter()
-        .filter(|t| is_identifier_token(t))
-        .map(String::as_str)
-        .collect();
-    let q_phrase = normalize_ws_lower(query, MAX_QUERY_CHARS);
-    let phrase_active =
-        q_terms.len() >= 2 && q_phrase.contains(' ') && q_phrase.chars().count() >= 4;
+    let q_count = q_terms.len();
+    let mut q_index: HashMap<&str, usize> = HashMap::with_capacity(q_count);
+    let mut q_ident_mask = 0u64;
+    for (idx, qt) in q_terms.iter().enumerate() {
+        q_index.insert(qt.as_str(), idx);
+        if is_identifier_token(qt) {
+            q_ident_mask |= 1u64 << idx;
+        }
+    }
+    let mut q_phrase = String::new();
+    normalize_ws_lower_into(query, MAX_QUERY_CHARS, &mut q_phrase);
+    let phrase_active = q_count >= 2 && q_phrase.contains(' ') && q_phrase.chars().count() >= 4;
 
-    let mut doc_stats: Vec<(usize, HashMap<String, usize>, HashSet<String>)> =
-        Vec::with_capacity(docs.len());
+    let mut span_buf = String::with_capacity(MAX_TOKEN_CHARS);
+    let mut lower_buf = String::with_capacity(MAX_TOKEN_CHARS);
+    let mut doc_tf = [0u32; MAX_QUERY_TOKENS];
+    let mut df = [0usize; MAX_QUERY_TOKENS];
+    let mut tf_arena: Vec<(u8, u32)> = Vec::new();
+    let mut matches: Vec<DocMatch> = Vec::new();
     let mut total_dl: usize = 0;
-    let mut df: HashMap<&str, usize> = HashMap::with_capacity(q_terms.len());
 
-    for doc in docs {
-        let body_tokens = tokenize_with_limit(doc.body, MAX_DOC_CHARS, MAX_DOC_TOKENS);
-        let dl = body_tokens.len();
+    for (doc_idx, doc) in docs.iter().enumerate() {
+        let mut body_mask = 0u64;
+        let dl = for_each_token_with_limit(
+            doc.body,
+            MAX_DOC_CHARS,
+            MAX_DOC_TOKENS,
+            &mut span_buf,
+            &mut lower_buf,
+            |tok| {
+                if let Some(&idx) = q_index.get(tok) {
+                    body_mask |= 1u64 << idx;
+                    doc_tf[idx] += 1;
+                }
+            },
+        );
         total_dl = total_dl.saturating_add(dl);
-        let mut tf_body: HashMap<String, usize> = HashMap::new();
-        for tok in body_tokens {
-            if q_term_set.contains(tok.as_str()) {
-                *tf_body.entry(tok).or_insert(0) += 1;
+
+        let mut file_mask = 0u64;
+        for_each_filename_token(doc.file, &mut span_buf, &mut lower_buf, |tok| {
+            if let Some(&idx) = q_index.get(tok) {
+                file_mask |= 1u64 << idx;
             }
+        });
+
+        let mut any_mask = body_mask | file_mask;
+        if any_mask == 0 {
+            continue;
         }
-        let file_hits: HashSet<String> = tokenize_filename(doc.file)
-            .into_iter()
-            .filter(|tok| q_term_set.contains(tok.as_str()))
-            .collect();
-        for qt in &q_terms {
-            if tf_body.contains_key(qt.as_str()) || file_hits.contains(qt.as_str()) {
-                *df.entry(qt.as_str()).or_insert(0) += 1;
-            }
+        while any_mask != 0 {
+            let idx = any_mask.trailing_zeros() as usize;
+            df[idx] += 1;
+            any_mask &= any_mask - 1;
         }
-        doc_stats.push((dl, tf_body, file_hits));
+
+        let tf_start = tf_arena.len() as u32;
+        let mut tf_len = 0u8;
+        let mut bm = body_mask;
+        while bm != 0 {
+            let idx = bm.trailing_zeros() as usize;
+            let tf = doc_tf[idx];
+            doc_tf[idx] = 0;
+            tf_arena.push((idx as u8, tf));
+            tf_len += 1;
+            bm &= bm - 1;
+        }
+
+        matches.push(DocMatch {
+            doc_idx,
+            dl: dl as u32,
+            tf_start,
+            tf_len,
+            file_mask,
+        });
+    }
+
+    if matches.is_empty() {
+        return Vec::new();
     }
 
     let n = docs.len() as f64;
     let avg_dl = (total_dl as f64 / n).max(1.0);
-    let idf_by_term: Vec<f64> = q_terms
-        .iter()
-        .map(|qt| {
-            let doc_freq = *df.get(qt.as_str()).unwrap_or(&0) as f64;
-            ((n - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln()
-        })
-        .collect();
+    let mut idf_by_term = [0.0_f64; MAX_QUERY_TOKENS];
+    for (idx, idf) in idf_by_term.iter_mut().take(q_count).enumerate() {
+        let doc_freq = df[idx] as f64;
+        *idf = ((n - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0).ln();
+    }
 
+    let mut norm_buf = String::new();
     let mut scored: Vec<LexicalHit> = Vec::new();
-    for (doc, (dl, tf_body, file_hits)) in docs.iter().zip(doc_stats.iter()) {
-        if tf_body.is_empty() && file_hits.is_empty() {
-            continue;
+    for m in &matches {
+        let doc = &docs[m.doc_idx];
+        let tf_start = m.tf_start as usize;
+        let tf_slice = &tf_arena[tf_start..tf_start + m.tf_len as usize];
+        for &(idx, tf) in tf_slice {
+            doc_tf[idx as usize] = tf;
         }
-        let dl_f = *dl as f64;
+
+        let dl_f = m.dl as f64;
         let denom_base = BM25_K1 * (1.0 - BM25_B + BM25_B * dl_f / avg_dl);
         let mut bm25_body = 0.0_f64;
         let mut file_boost = 0.0_f64;
@@ -334,10 +449,11 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
         let mut exact_ident = false;
         let mut matched_terms: usize = 0;
 
-        for (qt, idf) in q_terms.iter().zip(idf_by_term.iter()) {
-            let tf = *tf_body.get(qt.as_str()).unwrap_or(&0) as f64;
-            let in_file = file_hits.contains(qt.as_str());
-            let is_ident = q_ident_set.contains(qt.as_str());
+        for (idx, &idf) in idf_by_term.iter().take(q_count).enumerate() {
+            let bit = 1u64 << idx;
+            let tf = doc_tf[idx] as f64;
+            let in_file = (m.file_mask & bit) != 0;
+            let is_ident = (q_ident_mask & bit) != 0;
             if tf > 0.0 || in_file {
                 matched_terms += 1;
             }
@@ -353,8 +469,16 @@ pub fn score_lexical(query: &str, docs: &[Doc<'_>], limit: usize) -> Vec<Lexical
             }
         }
 
-        let exact_phrase = phrase_active
-            && contains_whole_phrase(&normalize_ws_lower(doc.body, MAX_DOC_CHARS), &q_phrase);
+        for &(idx, _) in tf_slice {
+            doc_tf[idx as usize] = 0;
+        }
+
+        let exact_phrase = if phrase_active {
+            normalize_ws_lower_into(doc.body, MAX_DOC_CHARS, &mut norm_buf);
+            contains_whole_phrase(&norm_buf, &q_phrase)
+        } else {
+            false
+        };
         let phrase_boost = if exact_phrase { 2.0 } else { 0.0 };
 
         let total = bm25_body + file_boost + ident_boost + phrase_boost;
