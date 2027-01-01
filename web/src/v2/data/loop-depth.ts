@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { fetchInstalledModels } from "../../shared/api";
+import { onDeviceCleared } from "../../shared/account-device-state";
 import { readLoopAdapter, type LoopAdapter } from "../../shared/loop-adapter";
 
 // The composer's Deep Loop switch (Looped Depth). It is offered only for a chat whose active model advertises a loop adapter, starts at Off (depth 1),
@@ -30,6 +31,7 @@ export function resetLoopDepths(): void {
   offered.clear();
   emit();
 }
+onDeviceCleared(() => { resetLoopDepths(); });
 
 /** The depth the next turn of this chat asks for: undefined when its composer shows no switch, else the chosen depth (Off is 1), within the adapter's range. */
 export function loopDepthForTurn(chatId: string): number | undefined {

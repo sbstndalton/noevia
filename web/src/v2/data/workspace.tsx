@@ -107,11 +107,33 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const hiddenAt = useRef<number | null>(null);
   useEffect(() => {
     void refresh();
     const changed = () => void refresh();
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt.current = Date.now();
+      } else if (document.visibilityState === 'visible' && hiddenAt.current !== null) {
+        const awayMs = Date.now() - hiddenAt.current;
+        hiddenAt.current = null;
+        if (awayMs >= 30_000) void refresh();
+      }
+    };
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) {
+        hiddenAt.current = null;
+        void refresh();
+      }
+    };
     window.addEventListener('noevia:workspace-changed', changed);
-    return () => window.removeEventListener('noevia:workspace-changed', changed);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('noevia:workspace-changed', changed);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+    };
   }, [refresh]);
 
   const listOf = (projectId: string | null): ChatMeta[] | undefined =>

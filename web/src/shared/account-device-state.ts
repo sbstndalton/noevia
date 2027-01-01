@@ -68,6 +68,33 @@ function claimFeatureFlags(userId: string): void {
   safeLocal.set(FEATURE_FLAGS_OWNER_KEY, userId);
 }
 
+/** Per-chat web search pins (v2/data/chat-tools.ts) in this tab's sessionStorage. */
+export const CHAT_WEB_MODES_KEY = 'noevia:chat-web-modes';
+const CHAT_WEB_MODES_OWNER_KEY = 'noevia:chat-web-modes-owner';
+function claimChatWebModes(userId: string): void {
+  if (safeSession.get(CHAT_WEB_MODES_OWNER_KEY) === userId) return;
+  safeSession.remove(CHAT_WEB_MODES_KEY);
+  safeSession.remove(CHAT_WEB_MODES_OWNER_KEY);
+  safeSession.set(CHAT_WEB_MODES_OWNER_KEY, userId);
+}
+
+/** Last selected Code project (v2/data/code-last-project.ts via v2/lib/persist.ts `noevia.v2.` prefix). */
+export const CODE_PROJECT_KEY = 'noevia.v2.codeProject';
+const CODE_PROJECT_OWNER_KEY = 'noevia:code-project-owner';
+function claimCodeProject(userId: string): void {
+  if (safeLocal.get(CODE_PROJECT_OWNER_KEY) === userId) return;
+  safeLocal.remove(CODE_PROJECT_KEY);
+  safeLocal.remove(CODE_PROJECT_OWNER_KEY);
+  safeLocal.set(CODE_PROJECT_OWNER_KEY, userId);
+}
+
+/** Kept Code task starts per account (v2/data/code-kept-starts.ts via v2/lib/persist.ts `noevia.v2.` prefix). */
+export const CODE_SENT_PREFIX = 'noevia.v2.codeSent.';
+function clearCodeSent(keepUser?: string): void {
+  const mine = keepUser ? `${CODE_SENT_PREFIX}${keepUser}` : null;
+  try { for (const key of safeLocal.keys()) if (key.startsWith(CODE_SENT_PREFIX) && key !== mine) safeLocal.remove(key); } catch { /* nothing to clear */ }
+}
+
 /** The way back from Google (v2/lib/mail-return.ts). `by` is the account that pressed Connect in this tab: only that account keeps it. A window that never saw the
  *  press (a phone's browser beside the installed app) can only bring back "not signed in here", which says nothing about a mailbox: it goes to the one who signs
  *  in next, and is theirs from then on. Everything else without a name on it goes. */
@@ -136,6 +163,9 @@ export function claimDeviceState(userId: string): void {
   claimNovieHints(userId);
   claimNewChatFiles(userId);
   claimMailReturn(userId);
+  claimChatWebModes(userId);
+  claimCodeProject(userId);
+  clearCodeSent(userId);
   claimPhoneNotice(userId);
 }
 
@@ -168,4 +198,9 @@ export function clearDeviceState({ keepDiary = false }: { keepDiary?: boolean } 
   safeLocal.remove(CARD_TICKS_OWNER_KEY);
   safeLocal.remove(FEATURE_FLAGS_KEY);
   safeLocal.remove(FEATURE_FLAGS_OWNER_KEY);
+  safeSession.remove(CHAT_WEB_MODES_KEY);
+  safeSession.remove(CHAT_WEB_MODES_OWNER_KEY);
+  safeLocal.remove(CODE_PROJECT_KEY);
+  safeLocal.remove(CODE_PROJECT_OWNER_KEY);
+  clearCodeSent();
 }
