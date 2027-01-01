@@ -324,9 +324,11 @@ async function walk(browser, size) {
     // And no empty room is left where the picture was.
     const room = await page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('[data-sky-stage]')].filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().height)))); check(room === 0, `${at}: nor an empty room for the picture`, room); await shot(page, '9-tasks-no-dots');
     await page.evaluate(() => { localStorage.removeItem('noevia.v2.movingBackgroundNext'); window.dispatchEvent(new StorageEvent('storage', { key: 'noevia.v2.movingBackgroundNext' })); });
-    // Back to today's (now inside Settings), and here again.
+    // Verify no "Today's Noevia" switch-back button exists in /next Settings, then open classic / directly and return via TryNext.
     await openSettings(); await page.waitForTimeout(450);
-    await menu(page); await page.locator('[data-next-line="today"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="today"]');
+    await menu(page);
+    check(await page.locator('[data-next-line="today"], [data-today-front]').count() === 0, `${at}: no Today's Noevia switch-back button in /next Settings`);
+    await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
     await page.locator(size.phone ? 'nav.tabbar' : '[data-slim-menu]').first().waitFor({ timeout: 15000 });
     check(await page.evaluate(() => location.pathname === '/' && !document.documentElement.dataset.front && !document.querySelector('.nx-bar, .nx-name, [data-nav="next"]')), `${at}: today's Noevia is today's`); await page.waitForTimeout(700); await shot(page, '7-today');
     if (size.phone) await press(page, 'main [data-menu-button]:visible'); else if (!(await page.locator('.second-menu[data-open]').count())) await press(page, '[data-slim-menu] [aria-expanded]');
