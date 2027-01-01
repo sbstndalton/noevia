@@ -967,13 +967,17 @@ async function textHitsConfigured(index,qbuf,projectId,query,userId,rerank) {
   if (!hybridLexicalEnabled()) {
     const rows = index.db
       .prepare(
-        `SELECT c.file, c.chunk_no, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
-         FROM ${slots.joinSql(index.slot)}
-         WHERE 1.0 - vec_distance_cosine(v.embedding, ?) >= ? AND COALESCE(c.kind, 'text') = 'text'${inSql ? CURRENT_SQL : ''}
-         ORDER BY score DESC
-         LIMIT ?`
+        `SELECT file, chunk_no, body, version, score
+         FROM (
+           SELECT c.file, c.chunk_no, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
+           FROM ${slots.joinSql(index.slot)}
+           WHERE COALESCE(c.kind, 'text') = 'text'${inSql ? CURRENT_SQL : ''}
+           ORDER BY score DESC
+           LIMIT ?
+         )
+         WHERE score >= ?`
       )
-      .all(...(inSql ? [qbuf, qbuf, MIN_SCORE, JSON.stringify(wantedVersions(projectId, userId)), limit] : [qbuf, qbuf, MIN_SCORE, limit]));
+      .all(...(inSql ? [qbuf, JSON.stringify(wantedVersions(projectId, userId)), limit, MIN_SCORE] : [qbuf, limit, MIN_SCORE]));
     // Under the switch every row is already current: the filter below is then a no-op.
     const hits = rows.filter((r) => isCurrentVersion(projectId, r.file, userId, r.version)).slice(0, pool).map((r) => ({ file: r.file, body: r.body, score: Math.round(r.score * 1000) / 1000 }));
     if (!rerank) return hits;
@@ -982,13 +986,17 @@ async function textHitsConfigured(index,qbuf,projectId,query,userId,rerank) {
   const versionsJson = JSON.stringify(wantedVersions(projectId, userId));
   const denseRows = index.db
     .prepare(
-      `SELECT c.id, c.file, c.chunk_no, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
-       FROM ${slots.joinSql(index.slot)}
-       WHERE 1.0 - vec_distance_cosine(v.embedding, ?) >= ? AND COALESCE(c.kind, 'text') = 'text'${inSql ? CURRENT_SQL : ''}
-       ORDER BY score DESC, c.id ASC
-       LIMIT ?`
+      `SELECT id, file, chunk_no, body, version, score
+       FROM (
+         SELECT c.id, c.file, c.chunk_no, c.body, c.version, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
+         FROM ${slots.joinSql(index.slot)}
+         WHERE COALESCE(c.kind, 'text') = 'text'${inSql ? CURRENT_SQL : ''}
+         ORDER BY score DESC, c.id ASC
+         LIMIT ?
+       )
+       WHERE score >= ?`
     )
-    .all(...(inSql ? [qbuf, qbuf, MIN_SCORE, versionsJson, limit] : [qbuf, qbuf, MIN_SCORE, limit]));
+    .all(...(inSql ? [qbuf, versionsJson, limit, MIN_SCORE] : [qbuf, limit, MIN_SCORE]));
   const dense = denseRows
     .filter((r) => isCurrentVersion(projectId, r.file, userId, r.version))
     .map((r) => ({ id: r.id, file: r.file, body: r.body, score: r.score }));
@@ -1051,13 +1059,17 @@ async function searchProjectWithImagesLocal(projectId, query, userId) {
     const indexed = index.db.prepare(`SELECT c.file, c.meta FROM ${join} WHERE c.kind = 'image'`).all().map(mediaRow).filter(Boolean);
     const images = index.db
       .prepare(
-        `SELECT c.file, c.body, c.content_hash, c.meta, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
-         FROM ${join}
-         WHERE c.kind = 'image' AND 1.0 - vec_distance_cosine(v.embedding, ?) >= ?
-         ORDER BY score DESC
-         LIMIT ?`
+        `SELECT file, body, content_hash, meta, score
+         FROM (
+           SELECT c.file, c.body, c.content_hash, c.meta, 1.0 - vec_distance_cosine(v.embedding, ?) AS score
+           FROM ${join}
+           WHERE c.kind = 'image'
+           ORDER BY score DESC
+           LIMIT ?
+         )
+         WHERE score >= ?`
       )
-      .all(qbuf, qbuf, IMAGE_MIN_SCORE, IMAGE_TOP_K)
+      .all(qbuf, IMAGE_TOP_K, IMAGE_MIN_SCORE)
       .map((r) => { const m = mediaRow(r); return m && { ...m, label: r.body, hash: r.content_hash, score: Math.round(r.score * 1000) / 1000 }; })
       .filter(Boolean);
     return { text, images, indexed };
