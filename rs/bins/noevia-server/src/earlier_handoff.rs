@@ -44,14 +44,12 @@ const MAX_BODY_BYTES: usize = 4 * 1024;
 const DIARY_EXTRAS: &str = "cowork-diary-extras";
 const CHAT_CONTEXT_PREFIX: &str = "cowork-chat-context-";
 
-static SIGNING_KEY: LazyLock<[u8; 32]> = LazyLock::new(|| {
+static SIGNING_KEY: LazyLock<Option<[u8; 32]>> = LazyLock::new(|| {
     let mut key = [0u8; 32];
     if rand_core::OsRng.try_fill_bytes(&mut key).is_err() {
-        // Fallback deterministic derivation only if OS RNG is unavailable.
-        let digest = Sha256::digest(b"noevia:earlier-handoff:fallback-key");
-        key.copy_from_slice(digest.as_slice());
+        return None;
     }
-    key
+    Some(key)
 });
 
 /// One sanitized user/assistant turn in a proven-clean handoff payload.
@@ -115,27 +113,77 @@ fn extract_chat_id(path: &str) -> Option<&str> {
     Some(chat_id)
 }
 
+fn push_len_prefixed(buf: &mut String, field: &str) {
+    buf.push_str(&field.len().to_string());
+    buf.push(':');
+    buf.push_str(field);
+    buf.push('|');
+}
+
+#[allow(clippy::too_many_arguments)]
 fn signing_input(
     account_id: &str,
     chat_id: &str,
+    title: &str,
+    project_id: Option<&str>,
     transcript_hash: &str,
     issued_at_ms: i64,
     expires_at_ms: i64,
     turn_count: usize,
     archived_turn_count: usize,
 ) -> String {
-    format!(
-        "noevia:earlier-handoff:v{CONTRACT_VERSION}|{account_id}|{chat_id}|{transcript_hash}|{issued_at_ms}|{expires_at_ms}|{turn_count}|{archived_turn_count}"
+    let mut out = format!("noevia:earlier-handoff:v{CONTRACT_VERSION}|");
+    push_len_prefixed(&mut out, account_id);
+    push_len_prefixed(&mut out, chat_id);
+    push_len_prefixed(&mut out, title);
+    match project_id {
+        Some(pid) => {
+            out.push_str("1:");
+            push_len_prefixed(&mut out, pid);
+        }
+        None => {
+            out.push_str("0:|");
+        }
+    }
+    push_len_prefixed(&mut out, transcript_hash);
+    out.push_str(&format!(
+        "{issued_at_ms}|{expires_at_ms}|{turn_count}|{archived_turn_count}"
+    ));
+    out
+}
+
+fn compute_transcript_hash(turns: &[CleanTurn]) -> Option<String> {
+    let turns_json = serde_json::to_vec(turns).ok()?;
+    Some(
+        Sha256::digest(&turns_json)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
     )
 }
 
-fn sign_with_key(key: &[u8; 32], message: &str) -> Option<String> {
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn sign_with_key(key: Option<&[u8; 32]>, message: &str) -> Option<String> {
+    let key = key?;
     let mut mac = HmacSha256::new_from_slice(key).ok()?;
     mac.update(message.as_bytes());
     Some(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
 }
 
-fn verify_with_key(key: &[u8; 32], message: &str, signature: &str) -> bool {
+fn verify_with_key(key: Option<&[u8; 32]>, message: &str, signature: &str) -> bool {
+    let Some(key) = key else {
+        return false;
+    };
     let Ok(sig_bytes) = URL_SAFE_NO_PAD.decode(signature.as_bytes()) else {
         return false;
     };
@@ -146,26 +194,48 @@ fn verify_with_key(key: &[u8; 32], message: &str, signature: &str) -> bool {
     mac.verify_slice(&sig_bytes).is_ok()
 }
 
-/// Verifies a signed [`ApprovedHandoffPayload`] against this server's signing key.
-pub fn verify_handoff_signature(payload: &ApprovedHandoffPayload) -> bool {
+fn verify_handoff_signature_with_key(
+    key: Option<&[u8; 32]>,
+    payload: &ApprovedHandoffPayload,
+) -> bool {
     if payload.version != CONTRACT_VERSION
         || !payload.approved
         || payload.classification != "clean"
         || payload.diary_tainted
         || payload.issuer != ISSUER
+        || payload.turns.is_empty()
+        || payload.turn_count != payload.turns.len()
+        || payload.archived_turn_count > payload.turn_count
+        || !payload
+            .turns
+            .iter()
+            .all(|t| matches!(t.role.as_str(), "user" | "assistant"))
     {
+        return false;
+    }
+    let Some(computed_hash) = compute_transcript_hash(&payload.turns) else {
+        return false;
+    };
+    if !ct_eq_bytes(computed_hash.as_bytes(), payload.transcript_hash.as_bytes()) {
         return false;
     }
     let msg = signing_input(
         &payload.account_id,
         &payload.chat_id,
-        &payload.transcript_hash,
+        &payload.title,
+        payload.project_id.as_deref(),
+        &computed_hash,
         payload.issued_at_ms,
         payload.expires_at_ms,
         payload.turn_count,
         payload.archived_turn_count,
     );
-    verify_with_key(&SIGNING_KEY, &msg, &payload.signature)
+    verify_with_key(key, &msg, &payload.signature)
+}
+
+/// Verifies a signed [`ApprovedHandoffPayload`] against this server's signing key.
+pub fn verify_handoff_signature(payload: &ApprovedHandoffPayload) -> bool {
+    verify_handoff_signature_with_key(SIGNING_KEY.as_ref(), payload)
 }
 
 struct ChatListing {
@@ -511,35 +581,32 @@ pub fn evaluate_earlier_handoff(
         return Err(HandoffRefusal::DiaryTainted);
     }
 
-    let Ok(turns_json) = serde_json::to_vec(&clean_turns) else {
+    let Some(transcript_hash) = compute_transcript_hash(&clean_turns) else {
         return Err(HandoffRefusal::DiaryTainted);
     };
-    let transcript_hash: String = Sha256::digest(&turns_json)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let issued_at_ms = now_ms;
-    let expires_at_ms = now_ms.saturating_add(HANDOFF_TTL_MS);
-    let turn_count = clean_turns.len();
-    let msg = signing_input(
-        user_id,
-        &safe_id,
-        &transcript_hash,
-        issued_at_ms,
-        expires_at_ms,
-        turn_count,
-        archived_clean_count,
-    );
-    let Some(signature) = sign_with_key(&SIGNING_KEY, &msg) else {
-        return Err(HandoffRefusal::DiaryTainted);
-    };
-
     let title = listing
         .meta
         .get("title")
         .as_str()
         .unwrap_or("")
         .to_owned();
+    let issued_at_ms = now_ms;
+    let expires_at_ms = now_ms.saturating_add(HANDOFF_TTL_MS);
+    let turn_count = clean_turns.len();
+    let msg = signing_input(
+        user_id,
+        &safe_id,
+        &title,
+        listing.project_id.as_deref(),
+        &transcript_hash,
+        issued_at_ms,
+        expires_at_ms,
+        turn_count,
+        archived_clean_count,
+    );
+    let Some(signature) = sign_with_key(SIGNING_KEY.as_ref(), &msg) else {
+        return Err(HandoffRefusal::DiaryTainted);
+    };
 
     Ok(ApprovedHandoffPayload {
         version: CONTRACT_VERSION,
@@ -802,5 +869,98 @@ mod tests {
         );
         assert_eq!(sink.writes.load(Ordering::SeqCst), 0);
         assert_eq!(sink.bytes.load(Ordering::SeqCst), 0);
+    }
+
+    fn signed_fixture() -> ApprovedHandoffPayload {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = setup_user(tmp.path());
+        std::fs::write(
+            dir.join("free-chats.json"),
+            r#"[{"id":"clean-sig","title":"Tomatoes"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("history-clean-sig.archive.jsonl"),
+            "{\"role\":\"user\",\"content\":\"First question\"}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("history-clean-sig.json"),
+            r#"{"history":[{"role":"assistant","content":"Clean reply"}]}"#,
+        )
+        .unwrap();
+        evaluate_earlier_handoff(tmp.path(), USER, "clean-sig", NOW).unwrap()
+    }
+
+    #[test]
+    fn tampered_turns_fail_verification() {
+        let base = signed_fixture();
+        assert!(verify_handoff_signature(&base));
+
+        let mut mutated_content = base.clone();
+        mutated_content.turns[0].content = "Injected transcript".to_owned();
+        assert!(!verify_handoff_signature(&mutated_content));
+
+        let mut bad_role = base.clone();
+        bad_role.turns[0].role = "tool".to_owned();
+        assert!(!verify_handoff_signature(&bad_role));
+
+        let mut empty_turns = base.clone();
+        empty_turns.turns.clear();
+        empty_turns.turn_count = 0;
+        empty_turns.archived_turn_count = 0;
+        assert!(!verify_handoff_signature(&empty_turns));
+
+        let mut replaced_with_rehash = base;
+        replaced_with_rehash.turns[1].content = "Swapped reply".to_owned();
+        replaced_with_rehash.transcript_hash =
+            compute_transcript_hash(&replaced_with_rehash.turns).unwrap();
+        assert!(!verify_handoff_signature(&replaced_with_rehash));
+    }
+
+    #[test]
+    fn tampered_turn_count_and_archived_count_fail_verification() {
+        let base = signed_fixture();
+
+        let mut wrong_turn_count = base.clone();
+        wrong_turn_count.turn_count += 1;
+        assert!(!verify_handoff_signature(&wrong_turn_count));
+
+        let mut archived_gt_total = base;
+        archived_gt_total.archived_turn_count = archived_gt_total.turn_count + 1;
+        assert!(!verify_handoff_signature(&archived_gt_total));
+    }
+
+    #[test]
+    fn tampered_title_and_project_id_fail_verification() {
+        let base = signed_fixture();
+
+        let mut bad_title = base.clone();
+        bad_title.title = "Spoofed title".to_owned();
+        assert!(!verify_handoff_signature(&bad_title));
+
+        let mut added_project = base.clone();
+        added_project.project_id = Some("proj-evil".to_owned());
+        assert!(!verify_handoff_signature(&added_project));
+
+        let mut empty_project = base;
+        empty_project.project_id = Some(String::new());
+        assert!(!verify_handoff_signature(&empty_project));
+
+        let a = signing_input("acct", "c|1", "t", None, "hash", 1, 2, 1, 0);
+        let b = signing_input("acct", "c", "1|t", None, "hash", 1, 2, 1, 0);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn missing_signing_key_fails_closed() {
+        let base = signed_fixture();
+        assert_eq!(sign_with_key(None, "noevia:earlier-handoff:v1|test"), None);
+        assert!(!verify_with_key(
+            None,
+            "noevia:earlier-handoff:v1|test",
+            &base.signature
+        ));
+        assert!(!verify_handoff_signature_with_key(None, &base));
     }
 }

@@ -19,6 +19,27 @@ date -u
 echo "ROOT=$ROOT"
 echo "H08_NOEVIA_BRANCH=r1h/h08-earlier-files-wall"
 echo "H08_NOEVIA_BASE=f509e60f3617be09dde445bc0be920f67ec745eb"
+ACTUAL_HEAD="$(git rev-parse HEAD 2>/dev/null || echo "unavailable")"
+echo "H08_NOEVIA_HEAD=$ACTUAL_HEAD"
+echo "H08_NOEVIA_EXPECTED_HEAD=${EXPECTED_HEAD:-unset}"
+if [[ -n "${EXPECTED_HEAD:-}" && "$ACTUAL_HEAD" != "unavailable" && "$ACTUAL_HEAD" != "$EXPECTED_HEAD" ]]; then
+  echo "ERROR: H08_NOEVIA_HEAD ($ACTUAL_HEAD) != EXPECTED_HEAD ($EXPECTED_HEAD)" >&2
+  exit 1
+fi
+
+INPUT_FILES=(
+  "rs/bins/noevia-server/src/brain_path_deny.rs"
+  "rs/bins/noevia-server/src/earlier_handoff.rs"
+  "rs/bins/noevia-server/src/lib.rs"
+  "rs/bins/noevia-server/tests/files_wall_e2e.rs"
+  "rs/crates/server-projects/src/assets.rs"
+  "rs/crates/server-projects/src/upload.rs"
+  "rs/crates/server-projects/src/uploads_ingest.rs"
+  "rs/crates/upload-sniff/src/lib.rs"
+)
+
+echo "=== PRE-FAULT INPUT SHA-256 ==="
+sha256sum "${INPUT_FILES[@]}"
 
 EARLIER_FILE="rs/bins/noevia-server/src/earlier_handoff.rs"
 ASSETS_FILE="rs/crates/server-projects/src/assets.rs"
