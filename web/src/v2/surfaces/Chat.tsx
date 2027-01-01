@@ -417,7 +417,7 @@ export function AssistantMessage({ m, prev, last, arrive, chat, project, resetMo
     setActsOpen((v) => !v);
   } : undefined;
   return (
-    <div onClick={onReplyTap} className={cn('msg-a group flex min-w-0 flex-col gap-2', arrive && 'nv-msg-in', !last && 'nv-chat-row-settled')} data-role="assistant" data-open={next && actsOpen ? '' : undefined} data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
+    <div onClick={onReplyTap} className={cn('msg-a group flex min-w-0 flex-col gap-2', arrive && 'nv-msg-in', last ? undefined : 'nv-chat-row-settled')} data-role="assistant" data-open={next && actsOpen ? '' : undefined} data-arrive={arrive ? 'true' : undefined} data-streaming={live ? 'true' : undefined}>
       {account ? <AccountBy by={account} /> : !isMobile && <div className="msg-by" aria-hidden="true"><NoeviaMark className="logo" />noevia</div>}
       {engineSaid && <EngineLine view={m.engine!} said={engineSaid} since={m.at} />}
       {!(live && !m.content && waitsForEngine) && <LiveSteps steps={steps} live={live} last={last} alone={!live && !m.content && !!m.reasoning} running={stepping} parts={callParts}
@@ -1159,7 +1159,7 @@ function ChatScreen() {
                   const turns = messages.map((m, i) => {
                     const isLast = i === messages.length - 1;
                     return m.role === 'user' ? (
-                      <div key={m.id} className={cn('@container flex min-w-0 flex-col gap-3', !isLast && 'nv-chat-row-settled')}>
+                      <div key={m.id} className={cn('@container flex min-w-0 flex-col gap-3', isLast ? undefined : 'nv-chat-row-settled')}>
                         <UserRow m={m} arrive={arrivedIds.has(m.id)} chat={chat} />
                       </div>
                     ) : (

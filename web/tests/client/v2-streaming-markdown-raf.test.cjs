@@ -357,6 +357,6 @@ test('CSS_CONTAINMENT: settled non-last chat rows carry .nv-chat-row-settled wit
   assert.match(css, /\.nv-chat-row-settled\s*\{\s*content-visibility:\s*auto;\s*contain-intrinsic-size:\s*auto 120px;\s*\}/);
 
   const chatSrc = fs.readFileSync(path.join(ROOT, 'src/v2/surfaces/Chat.tsx'), 'utf8');
-  assert.match(chatSrc, /!last && 'nv-chat-row-settled'/, 'AssistantMessage applies containment only when !last');
-  assert.match(chatSrc, /!isLast && 'nv-chat-row-settled'/, 'User row wrapper applies containment only when !isLast');
+  assert.match(chatSrc, /last \? undefined : 'nv-chat-row-settled'/, 'AssistantMessage applies containment only when !last');
+  assert.match(chatSrc, /isLast \? undefined : 'nv-chat-row-settled'/, 'User row wrapper applies containment only when !isLast');
 });
