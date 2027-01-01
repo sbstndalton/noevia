@@ -27,7 +27,7 @@ test('what she is doing stands under every page when known, never on Diary ("Pri
   assert.deepEqual(await said('#/code'), [], 'code keeps its own status line');
   assert.deepEqual(await said('#/agents/more/code'), [], 'menu code keeps its own status line');
   // Every other surface and menu page (outside WhileLocked) asks quietly; locked shows no line there.
-  const OTHERS = [...SURFACES.filter((x) => !['agents', 'diary', 'code'].includes(x)).map((x) => `#/${x}`), '#/settings/general', '#/agents/channels/ops', ...MENU_PAGES.filter((x) => !['code', 'made', 'opens'].includes(x)).map((x) => `#/agents/more/${x}`)];
+  const OTHERS = [...SURFACES.filter((x) => !['agents', 'diary', 'code'].includes(x)).map((x) => `#/${x}`), '#/settings/general', '#/agents/channels/ops', ...MENU_PAGES.filter((x) => !['code', 'made', 'opens', 'channels'].includes(x)).map((x) => `#/agents/more/${x}`)];
   for (const hash of OTHERS) assert.deepEqual(await said(hash, false), [], `${hash}, locked`);
 });
 

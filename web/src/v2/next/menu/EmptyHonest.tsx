@@ -6,7 +6,7 @@ import { cn } from '../../lib/utils';
 import './empty-honest.css';
 
 export type EmptyHonestKind = 'empty' | 'unreachable';
-export type EmptyHonestSurface = 'made' | 'made-old-agents' | 'place' | 'channels' | 'earlier';
+export type EmptyHonestSurface = 'tasks' | 'made' | 'made-old-agents' | 'place' | 'channels' | 'earlier';
 
 const SATURN_ANGLE_DEG = -20;
 const SATURN_RING_RATIO = 0.27;

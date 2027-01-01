@@ -7,7 +7,7 @@ export const SIDE_WIDTH_KEY = 'noevia.v2.sideWidth';
 export const SIDE_WIDTH_DEFAULT = 252;
 export const SIDE_WIDTH_MIN = 216;
 export const SIDE_WIDTH_MAX = 360;
-export const SIDE_SLIM_WIDTH = 60;
+export const SIDE_SLIM_WIDTH = 72;
 
 /** Clamp desktop sidebar width to safe drag-resize bounds (216–360 px, default 252 px). */
 export function clampSideWidth(px: number): number {

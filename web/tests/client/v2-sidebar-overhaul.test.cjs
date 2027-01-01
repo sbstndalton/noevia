@@ -102,7 +102,7 @@ test('SB-2 / SB-3: locked Novie renders 0 channel names, 0 channel groups, 0 moo
   assert.equal(guard(placesSrc), true, 'UnlockedChannels, foot, things, diary dates gated on !locked; no generic chat dump in Novie');
   // Planted faults must fail immediately.
   assert.equal(guard(placesSrc.replace('{!locked && <UnlockedChannels', '{<UnlockedChannels')), false);
-  assert.equal(guard(placesSrc.replace('{!locked && <UnlockedHerFoot />', '{<UnlockedHerFoot />')), false);
+  assert.equal(guard(placesSrc.replaceAll('{!locked && <UnlockedHerFoot />', '{<UnlockedHerFoot />')), false);
   assert.equal(guard(placesSrc.replace('groupChannelsByType(matched)', 'matched')), false);
 });
 
@@ -126,12 +126,12 @@ test('SB-1 / SB-2: side.css hygiene — 0 literal hex/rgb, 0 !important, 0 z-ind
   assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/, 'prefers-reduced-motion: reduce rule present');
   assert.match(css, /\[data-motion="reduce"\]/, 'in-app data-motion="reduce" rule present');
 
-  // 252 px default desktop sidebar width + 60 px slim rail defined cleanly.
+  // 252 px default desktop sidebar width + 72 px slim rail defined cleanly.
   assert.match(css, /--nx-side-w:\s*252px;/, 'desktop sidebar default width is 252px');
-  assert.match(css, /--nx-side-slim-w:\s*60px;/, 'desktop slim icon-rail width is 60px');
+  assert.match(css, /--nx-vrail-w:\s*72px;/, 'desktop slim icon-rail width is 72px');
 
-  // v44 mode toggle, vertical nav, flat channel accent bar, resizer, Settings modal & micro-press present.
-  assert.match(css, /\.nx-side-modes\b/, 'Novie | Code mode pill rule present');
+  // current mode chooser, flat channel accent bar, resizer, Settings modal & micro-press present.
+  assert.match(css, /\.nx-side-choice\b/, 'mode menu choice rule present');
   assert.match(css, /\.nx-side-places\b/, 'place nav rule present');
   assert.match(css, /\.nx-side-place-label\b/, 'place nav visible label rule present');
   assert.match(css, /\.nx-side-foot-utils\b/, 'compact desktop utility footer rule present');
@@ -139,17 +139,17 @@ test('SB-1 / SB-2: side.css hygiene — 0 literal hex/rgb, 0 !important, 0 z-ind
   assert.match(css, /\.nx-ch-group-list > \.nx-line\[aria-current="page"\]::before/, 'active channel 4x18px left accent bar rule present');
   assert.match(css, /width:\s*4px;\s*height:\s*18px;/, 'active channel accent bar is 4x18px');
   assert.match(css, /\.nx-side-resizer\b/, 'drag-resize handle rule present');
-  assert.match(css, /max-width:\s*900px;/, 'desktop Settings modal widens to 900px at >= 1300px');
+  assert.match(css, /max-width:\s*1040px;/, 'desktop Settings modal widens to 1040px at >= 1300px');
   assert.match(css, /scale\(0\.97\)/, 'tactile micro-press scale(0.97) present');
 });
 
-test('SB-1 / v44: clampSideWidth, slim rail toggle, mode pill, resizer, zero ghost gutters, Settings chevrons, and Today\'s Noevia preserved', () => {
+test('SB-1 / v44: clampSideWidth, slim rail toggle, mode chooser, resizer, zero ghost gutters, Settings chevrons, and Today\'s Noevia preserved', () => {
   const barSrc = readSide('NextSideBar.tsx');
   const placesSrc = readSide('SidePlaces.tsx');
 
   // Pure clampSideWidth bounds (216–360 px, default 252 px).
   assert.equal(model.SIDE_WIDTH_DEFAULT, 252);
-  assert.equal(model.SIDE_SLIM_WIDTH, 60);
+  assert.equal(model.SIDE_SLIM_WIDTH, 72);
   assert.equal(model.clampSideWidth(120), 216);
   assert.equal(model.clampSideWidth(500), 360);
   assert.equal(model.clampSideWidth(284.4), 284);
@@ -163,21 +163,22 @@ test('SB-1 / v44: clampSideWidth, slim rail toggle, mode pill, resizer, zero gho
   assert.match(placesSrc, /ChevronRight/, 'Settings rows include subtle trailing chevron');
   assert.match(placesSrc, /GROUP_SUB\[group\.id\]/, 'Settings groups show quiet muted subtitles');
 
-  // Brand row uses new beaded-Saturn NextLogo, fold toggle, Novie | Code mode pill, and resizer.
+  // Brand row uses new beaded-Saturn NextLogo, fold toggle, current mode chooser, and resizer.
   assert.match(barSrc, /<NextLogo size=\{24\}/, 'brand row renders new beaded-Saturn NextLogo (24px)');
   assert.match(barSrc, /data-side-fold=""/, 'collapse/fold sidebar button present');
   assert.match(barSrc, /aria-expanded=\{!slim\}/, 'fold button exposes aria-expanded');
-  assert.match(barSrc, /data-side-mode="novie"/, 'Novie mode pill button present');
-  assert.match(barSrc, /data-side-mode="code"/, 'Code mode pill button present');
+  assert.match(barSrc, /data-next-place=\{id\}/, 'rail targets');
+  assert.doesNotMatch(barSrc, /DropdownMenuTrigger/, 'no second place menu');
+  assert.doesNotMatch(barSrc, /nx-side-(nav|modes)"/, 'no permanent stack of modes');
   assert.match(barSrc, /data-side-resizer=""/, 'desktop drag-resize edge present');
 
   // Place nav stands above search box so nav Y never shifts across all 7 places.
-  const placesIdx = barSrc.indexOf('className="nx-side-places"');
+  const placesIdx = barSrc.indexOf('className="vrail"');
   const searchIdx = barSrc.indexOf('data-side-search=""');
   assert.ok(placesIdx > 0 && searchIdx > placesIdx, 'nav renders above search box for 0px shift');
 
   // Visible labels inside nav rows.
-  assert.match(barSrc, /className="nx-side-place-label"/, 'desktop vertical nav includes readable labels');
+  assert.match(barSrc, /className="v-lbl"/, 'desktop mode chooser includes readable labels');
 
   // Compact footer preserves all required selectors.
   for (const id of ['account', 'search', 'settings']) {

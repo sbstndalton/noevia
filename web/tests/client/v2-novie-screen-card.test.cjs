@@ -155,7 +155,7 @@ test('NovieScreenCard is absent when off, view-only when on, wipes canvas and st
     await d.waitFor(() => d.q('[data-novie-screen-card-open]') !== null, { what: 'frosted strip link', timeout: 3000 });
     const openLink = d.q('[data-novie-screen-card-open]');
     assert.equal(openLink.getAttribute('href'), '#/workspace/novie-computer');
-    assert.match(openLink.textContent, /Her screen.*Live.*Open/s);
+    assert.match(openLink.textContent, /Her computer.*Live.*Open/s);
     assert.ok(d.q('[data-novie-screen-card]').classList.contains('nx-shot'));
     assert.ok(openLink.classList.contains('nx-shot-cap'));
     await d.act(() => views[3].line.shut(1000));

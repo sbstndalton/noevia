@@ -1,9 +1,7 @@
-// Tasks in the new front end (concept port of noevia.html v61: `board`, `row`, `inside`):
-// concept markup, sizes, glass cards, state washes and multi-column desktop grid connected to the real store.
-// Logic for questions, cards, Stop and data stays untouched in data/novie-tasks.ts and surfaces/NovieTasks.tsx.
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import '../../i18n/agents';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Chip } from './Chip';
-import { asksNow, asksToRun, findTasks, groupOf, type NovieTasksStore, type Task, type TaskHelp, type TaskLineQueue, type TaskRow, type TasksState, type TaskStep, type TaskTold } from '../../data/novie-tasks';
+import { asksNow, asksToRun, findTasks, type NovieTasksStore, type Task, type TaskHelp, type TaskLineQueue, type TaskRow, type TasksState, type TaskStep, type TaskTold } from '../../data/novie-tasks';
 import { realFileDeps, type FileDeps } from '../../data/novie-files';
 import { useFeature } from '../../data/features';
 import type { HearDeps } from '../../data/hearing';
@@ -16,7 +14,7 @@ import { TASKS_SUB } from '../../shell/nav-tasks';
 import { activeLocale, useT, type Translate } from '../../i18n';
 import { NovieMadeOpen, useMade } from '../../surfaces/NovieMade';
 import { AskAboveBox } from '../../surfaces/NovieChat';
-import { Along, Known, lasts, nextOf, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
+import { Along, Known, lasts, plain, reason, standing, Talk, TaskBox, Unreached, useClock, useHers, Way } from '../../surfaces/NovieTasks';
 import { asButtons, HisAnswer } from '../HisAnswer';
 import { Sky } from '../Sky';
 import { skyOf } from './lights';
@@ -35,16 +33,15 @@ import '../../i18n/nextTasks';
 import './next-tasks.css';
 import './files.css';
 
-const GROUPS = ['needs_you', 'ready', 'working', 'waiting', 'put_off', 'unknown', 'failed', 'done'] as const;
-/** As on the page, from top to bottom: "3 of 7" and "Next" go by it. */
-export const inOrder = (rows: readonly TaskRow[]): TaskRow[] => GROUPS.flatMap((g) => rows.filter((r) => groupOf(r.state) === g));
+import { TaskList } from './TaskList';
+import { RunPage } from './RunPage';
+import { useTaskRuns } from './task-runs';
+import { groups, bucket, progress } from './task-model';
+
+export const inOrder = (rows: readonly TaskRow[]): TaskRow[] => groups.flatMap((g) => rows.filter((r) => bucket(r.state) === g));
 const open = (id: string): void => goPath('agents', TASKS_SUB, id);
 /** Where he was in the list when he opened a task. It lives as long as the page. */
 let left: { top: number; task: string } | null = null;
-
-/** An upright bar, never a round mark: yellow needs him, green is ready, white works. Beside a word that says the same. */
-const MARK: Partial<Record<TaskRow['state'], string>> = { needs_you: 'needs', ready: 'ready', working: 'working' };
-const Bar = ({ state }: { state: TaskRow['state'] }) => <span aria-hidden className="nx-mark nxt-seat" data-state={MARK[state] ?? 'waiting'} />;
 
 /** N5: keep waiting bags and version drafts alive across route changes away from Tasks (cleared on lock/sign-out). */
 const companionStores = new WeakMap<NovieTasksStore, { bags: TaskFileBags; versions: TaskVersionsStore; idRef: { current: string | undefined } }>();
@@ -140,7 +137,7 @@ export function NextTasks({ id, tab: given, fileDeps, hearDeps }: { id?: string;
           ? <>
             <div className={`nxt-ws${id ? ' is-open' : ''}`}>
               <Board state={state} store={store} tab={tab} at={id ?? null} />
-              {id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} versions={versions} />}
+              {id?.startsWith('run:') ? <RunPage key={id} id={id.slice(4)} /> : id && <Inside key={id} id={id} her={her} tab={tab} store={store} state={state} versions={versions} />}
             </div>
             {/* One box for the whole page: for a new task, or for the one that is open. What scrolls runs on under it. */}
             {(!id || it) && <div ref={foot} className="run-foot nt-foot-run" data-sky-floor={id && her.card?.task === id ? '' : undefined}>{/* Her command to allow: the card, the room and the guard of the talk (AskAboveBox), and only for the command of this very task. Nothing else stands below then. */}
@@ -195,14 +192,19 @@ function Closed({ her, tab, state }: { her: NovieState; tab: NovieTab; state: Ta
 }
 
 /** The list alone, beside the talk on a computer: no box and nothing for the sky, both are the talk's there. Nothing while nobody can say, or without tasks. */
-export function TasksBeside({ tab: given }: { tab?: NovieTab }) {
+export function TasksBeside({ tab: given, channel }: { tab?: NovieTab; channel?: string }) {
+  const { runs } = useTaskRuns();
   const { tab, open: isOpen, store, state } = useHers(given);
-  return isOpen && state.on ? <div className="nxt nxt-beside" data-next-beside=""><Board state={state} store={store} tab={tab} at={null} beside /></div> : null;
+  const visible = channel ? runs.some((r) => r.channel === channel) : !!(state.list?.rows.length || runs.length || state.line?.rows.length);
+  useEffect(() => isOpen && state.on ? store.watch() : undefined, [isOpen, state.on, store]);
+  return isOpen && state.on && visible ? <div id="side" className="nxt nxt-beside"  data-next-beside=""><Board state={state} store={store} tab={tab} at={null} channel={channel} beside /></div> : null;
 }
 
-function Board({ state, store, tab, at, beside = false }: { state: TasksState; store: NovieTasksStore; tab: NovieTab; at: string | null; beside?: boolean }) {
+function Board({ state, store, tab, at, channel, beside = false }: { channel?: string; state: TasksState; store: NovieTasksStore; tab: NovieTab; at: string | null; beside?: boolean }) {
   const t = useT(), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), { list, lost } = state, [words, setWords] = useState(''), scroll = useRef<HTMLDivElement>(null), [seeks, setSeeks] = useState(false), field = useRef<HTMLInputElement>(null), [plans, setPlans] = useState(false);
-  useEffect(() => store.watch(), [store]);
+  const { runs } = useTaskRuns();
+  const needs = (list?.needs ?? 0) + runs.filter((r) => r.state === 'needs-input').length;
+  useEffect(() => !beside ? store.watch() : undefined, [store, beside]);
   const rows = useMemo(() => findTasks(list?.rows ?? [], words, activeLocale()), [list, words]), ready = !!list;
   // Back from a task: the same place, with the focus on its row.
   useLayoutEffect(() => {
@@ -213,7 +215,7 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
   const go = (task: string) => { left = { top: scroll.current?.scrollTop ?? 0, task }; open(task); };
   // The chip leads into the field it opens.
   useEffect(() => { if (seeks) field.current?.focus(); }, [seeks]);
-  const working = list?.rows.filter((r) => r.state === 'working').length ?? 0;
+  const working = (list?.rows.filter((r) => r.state === 'working').length ?? 0) + runs.filter((r) => r.state === 'running').length;
   return (
     <section className="nxt-list" aria-label={t('nextTasks.title')}>
       {/* Scrollable board: the heading scrolls over the planet sky, matching concept `board()`. */}
@@ -221,42 +223,32 @@ function Board({ state, store, tab, at, beside = false }: { state: TasksState; s
         <div className="nxt-board-page">
           {!at && !beside && <div data-sky-stage="" aria-hidden="true" />}
           {/* The page's h1 is its name, and the frame gives it (SurfaceLayout). Beside the talk only its name: how many need him stands in the bar. That the list is old or can't be loaded is said below in both. */}
-          {beside ? <h2 className="nxt-beside-name">{t('nextTasks.title')}</h2> : (
+          {beside ? <header className="nx-tbar"><h2 className="nxt-beside-name">{t('nextTasks.title')}</h2><a href={`#/agents/${TASKS_SUB}`}>{t('next.task.all')} →</a></header> : (
             <header className="nxt-head">
-              <h2 className="nx-title nxt-big" data-next-count={lost ? undefined : list?.needs}>
-                {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : list.needs ? t.plural('nextTasks.needs', list.needs) : t('nextTasks.nothing')}
+              <h2 className="nx-title nxt-big" data-next-count={lost ? undefined : needs}>
+                {!list ? t('nextTasks.title') : lost ? t('nextTasks.cantTell') : needs ? t.plural('nextTasks.needs', needs) : t('nextTasks.nothing')}
               </h2>
               {list && !lost && <p className="nx-subtitle nxt-sub">{working ? t.plural('nextTasks.working', working) : t('nextTasks.idle')}</p>}
             </header>
           )}
           <Known state={state} />
           {!list && (lost ? <Unreached unloaded={state.unloaded} again={() => tab.open()} /> : <p role="status">{t('common.loading')}</p>)}
-          {!beside && (!!list?.rows.length || plans) && (
+          {!beside && (!!(list?.rows.length || runs.length) || plans) && (
             <div className="nx-actions nxt-chips">
-              {!!list?.rows.length && <Chip data-task-seeks="" aria-expanded={seeks} onClick={() => { setSeeks(!seeks); setWords(''); }}>{t('nextTasks.search')}</Chip>}
+              {!!(list?.rows.length || runs.length) && <Chip data-task-seeks="" aria-expanded={seeks} onClick={() => { setSeeks(!seeks); setWords(''); }}>{t('nextTasks.search')}</Chip>}
               {/* What repeats runs on Noevia's own agent; its group says so. This leads to the line that adds one. */}
               {plans && <Chip data-task-repeats="" onClick={() => { const line = scroll.current?.querySelector<HTMLElement>('[data-schedule-new]'); line?.scrollIntoView({ block: 'center' }); line?.focus({ preventScroll: true }); }}>{t('nextTasks.repeat')}</Chip>}
             </div>
           )}
-          {seeks && !!list?.rows.length && (
+          {seeks && !!(list?.rows.length || runs.length) && (
             <div className="nxt-find">
               <input ref={field} type="search" className="nxt-search" data-task-search="" value={words} placeholder={t('novie.task.search')} aria-label={t('novie.task.search')} onChange={(e) => setWords(e.target.value)} />
             </div>
           )}
-          {list && !lost && !list.rows.length && <p data-task-none="">{t('novie.task.none')}</p>}
-          {list && !!list.rows.length && <p role="status" className={rows.length ? 'sr-only' : undefined}>{rows.length ? '' : t('novie.task.noneFound')}</p>}
-          <div className="nxt-cols">
-            {GROUPS.filter((g) => g !== 'done').map((g) => (
-              <Fragment key={g}>
-                <Group name={g} rows={rows} line={state.line} at={at} now={lost ? null : now} go={go} />
-                {g === 'waiting' && state.line && state.line.rows.length > 0 && !beside && (
-                  <WaitingLineGroup line={state.line} store={store} lost={lost} />
-                )}
-              </Fragment>
-            ))}
-            {!words && !beside && <Schedules here={setPlans} />}
-            <Group name="done" rows={rows} line={state.line} at={at} now={lost ? null : now} go={go} />
-          </div>
+          <TaskList rows={rows} runs={runs.filter((r) => r.title.toLocaleLowerCase().includes(words.trim().toLocaleLowerCase()))}
+            channel={channel} state={state} store={store} at={at} go={go} now={lost ? null : now}
+            queue={state.line && state.line.rows.length > 0 && !words ? <WaitingLineGroup line={state.line} store={store} lost={lost} /> : null} />
+          {!words && !beside && <Schedules here={setPlans} />}
         </div>
       </div>
     </section>
@@ -270,7 +262,6 @@ function WaitingLineGroup({ line, store, lost }: { line: TaskLineQueue; store: N
   const whyKey = line.why === null ? 'nextTasks.line.why.soon' : `nextTasks.line.why.${line.why}` as const;
   return (
     <section className="nxt-col" data-task-line-group="" aria-label={t('nextTasks.line.title')}>
-      <h2 className="nx-heading nxt-h2">{t('nextTasks.line.title')}</h2>
       {anyFits && <p className="nxt-line-why" data-task-line-why={line.why ?? 'soon'}>{t(whyKey)}</p>}
       <ul data-sky-glass="" className="nx-group nxt-group">
         {line.rows.map((row, idx) => (
@@ -318,46 +309,17 @@ function WaitingLineGroup({ line, store, lost }: { line: TaskLineQueue; store: N
   );
 }
 
-function Group({ name, rows, line, at, now, go }: { name: (typeof GROUPS)[number]; rows: readonly TaskRow[]; line: TaskLineQueue | null; at: string | null; now: number | null; go: (task: string) => void }) {
-  const t = useT(), mine = rows.filter((r) => groupOf(r.state) === name);
-  if (!mine.length) return null;
-  // The dots go on softly behind every card, also behind her question: without the glass they would stand sharp behind its words.
-  const washClass = name === 'needs_you' ? ' nx-card-needs' : name === 'ready' ? ' nx-card-ready' : '';
-  return (
-    <section className="nxt-col" data-task-group={name} aria-label={t(`nextTasks.g.${name}`)}>
-      <h2 className="nx-heading nxt-h2">{t(`nextTasks.g.${name}`)}</h2>
-      <ul data-sky-glass="" className={`nx-group nxt-group${washClass}`}>
-        {mine.map((r) => (
-          <li key={r.task}>
-            <Row row={r} lineRow={line?.rows.find((lr) => lr.task === r.task) ?? null} here={r.task === at} now={now} t={t} go={go} />
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function Row({ row, lineRow, here, now, t, go }: { row: TaskRow; lineRow: TaskLineQueue['rows'][number] | null; here: boolean; now: number | null; t: Translate; go: (task: string) => void }) {
-  const next = lineRow ? t(lineRow.fits ? 'nextTasks.line.rowWaits' : 'nextTasks.line.noLongerFits') : nextOf(row, t, now !== null);
-  return (
-    <button type="button" data-row="" className="nx-row nxt-row" data-task={row.task} data-state={row.state} aria-current={here || undefined} onClick={() => go(row.task)}>
-      <Bar state={row.state} />
-      <b className="nx-row-title nxt-row-b" dir="auto">{plain(row.title)}</b>
-      <small className="nx-row-meta nxt-row-small">{standing(row, now, t)}</small>
-      {next && <small className="nx-row-meta nxt-row-small" dir="auto" data-whole={!lineRow && asksNow(row) ? '' : undefined}>{plain(next)}</small>}
-    </button>
-  );
-}
-
 /** One task from the inside: its question or result first, then what the two of them said about it, and nothing else. */
 function Inside({ id, her, tab, store, state, versions }: { id: string; her: NovieState; tab: NovieTab; store: NovieTasksStore; state: TasksState; versions: TaskVersionsStore }) {
   const t = useT(), { cards: madeCards } = useMade(tab.made), clock = useMemo(() => () => tab.clock(), [tab]), now = useClock(clock), one = state.tasks[id], it = one?.it ?? null, title = useRef<HTMLHeadingElement>(null), here = !!it;
   useEffect(() => store.watch(id), [store, id]);
   useEffect(() => { if (here) title.current?.focus({ preventScroll: true }); }, [here, id]);
   const all = inOrder(state.list?.rows ?? []), n = all.findIndex((r) => r.task === id), next = all.length > 1 && n >= 0 ? all[(n + 1) % all.length]! : null;
+  const step = it?.state === 'working' ? progress(it.steps) : null;
   const top = (
     <nav className="nxt-top" aria-label={t('nextTasks.title')}>
-      <Chip data-next-all="" onClick={() => goPath('agents', TASKS_SUB)}>{t('nextTasks.all')}</Chip>
+      <Chip data-next-all="" onClick={() => goPath('agents', TASKS_SUB)}>← {t('nextTasks.all')}</Chip>
+      {it && <span className="nx-tpill">{t(`nextTasks.g.${bucket(it.state)}`)}{step && ' · ' + t('next.task.step', step)}</span>}
       <span className="nxt-count">{n >= 0 && t('nextTasks.which', { n: String(n + 1), of: String(all.length) })}</span>
       {next ? <Chip data-next-next="" onClick={() => open(next.task)}>{t('nextTasks.next')}</Chip> : <span />}
     </nav>
@@ -379,7 +341,7 @@ function Inside({ id, her, tab, store, state, versions }: { id: string; her: Nov
   const queued = state.line?.rows.find((r) => r.task === id) ?? null;
   const at = state.lost || one!.how === 'lost' ? null : now, says = reason(it, t, at !== null), asks = !queued && asksNow(it), going = (act: 'stop' | 'done' | 'retry') => store.busy(act, id), works = isOn(it), /* While she asks to run something, Stop stands beside her question. */ stops = it.can.stop && her.card?.task !== id;
   return (
-    <section className="nxt-one" data-next-task="here" data-state={it.state} aria-label={plain(it.title)}>
+    <section className="nxt-one nx-tpage" data-next-task="here" data-state={it.state} aria-label={plain(it.title)}>
       <NovieMadeOpen store={tab.made} />
       {/* `nt-scroll`: what her question measures its room by (lib/question-room.ts). */}
       <div data-sky-scroll="" className={`nxt-scroll run-scroll${her.card?.task === id ? ' nt-scroll' : ''}`}>
@@ -387,7 +349,14 @@ function Inside({ id, her, tab, store, state, versions }: { id: string; her: Nov
           <div data-sky-stage="" aria-hidden="true" />
           {top}
           <h1 ref={title} tabIndex={-1} className="nxt-name" dir="auto">{plain(it.title)}</h1>
-          <p className="nxt-state" data-task-stands=""><em className="nxt-em" data-state={it.state}>{standing(it, at, t)}</em></p>
+          <section className="nx-tp-card"><h2>{t('next.task.asked')}</h2>
+            <p dir="auto">{plain((!it.older && it.talk?.find((line) => line.who === 'him')?.text) || it.title)}</p>
+          </section>
+          {bucket(it.state) === 'done' && it.result && <section className="nx-tp-card"><h2>{t('agents.run.result')}</h2>
+            <p dir="auto">{plain(it.result)}</p>
+            {it.talk?.some((line) => line.made.length) && <a className="nx-chip" href="#/agents/more/made">{t('next.bar.made')} →</a>}
+          </section>}
+          <p className="nxt-state"  data-task-stands=""><em className="nxt-em" data-state={it.state}>{standing(it, at, t)}</em></p>
           <p role="status" className="sr-only">{standing(it, null, t)}</p>
           <Known state={state} />
           {!state.lost && one!.how === 'lost' && <p role="status" data-task-stale="">{t('novie.task.stale')}</p>}
@@ -476,7 +445,7 @@ const STEP_LABEL = {
 
 /** Steps so far without words (Security: kind, state and times only). Collapsible as in the prototype ("Worked for" / "Show steps"). */
 function StepsSection({ task, now }: { task: Task; now: number | null }) {
-  const t = useT(), [open, setOpen] = useState(false), listId = useId(), steps = task.steps;
+  const t = useT(), [open, setOpen] = useState(true), listId = useId(), steps = task.steps;
   if (!steps || (!steps.list.length && !steps.more)) return null;
   const working = task.state === 'working';
   const doneCount = steps.list.filter((s) => s.state === 'done').length;
@@ -504,11 +473,12 @@ function StepsSection({ task, now }: { task: Task; now: number | null }) {
         <span>{t(open ? 'nextTasks.steps.hide' : 'nextTasks.steps.show')}</span>
       </button>
       {(open || shown.length > 0) && (
-        <ol id={listId} className="nxt-step-list" data-task-steps="">
+        <ol id={listId} className="nxt-step-list nx-step-rail" data-task-steps="">
           {open && steps.more && <li className="nxt-step-more" data-task-steps-more="">{t('nextTasks.steps.more')}</li>}
           {shown.map((s, i) => (
             <li key={`${s.kind}-${s.since}-${i}`} data-task-step={s.kind} data-step-state={s.state} className={working && s.state === 'started' ? 'is-now' : s.state === 'failed' ? 'is-failed' : undefined}>
               <span>{t(STEP_LABEL[s.kind])}</span>
+              {working && s.state === 'started' && <span className="nxt-step-state">{t('next.task.now')}</span>}
               {s.state === 'done' && <span className="nxt-step-state">{t('nextTasks.steps.stateDone')}</span>}
               {s.state === 'failed' && <span className="nxt-step-state">{t('nextTasks.steps.stateFailed')}</span>}
             </li>
@@ -564,6 +534,7 @@ function Asked({ task, store, lost }: { task: Task; store: NovieTasksStore; lost
   const t = useT(), busy = lost || store.busy('answer', task.task);
   return (
     <section data-sky-glass="" className="nx-group nx-card-needs nxt-ask" data-task-question={task.round} aria-label={t('nextTasks.g.needs_you')}>
+      <strong>{t('next.task.answer')}</strong>
       <h2 dir="auto">{task.question ? plain(task.question) : t('novie.task.asksInTalk')}</h2>
       {asButtons(task.choices) ? (
         <div className="nx-ask-acts">

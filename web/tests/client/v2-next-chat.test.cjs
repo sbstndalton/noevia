@@ -180,14 +180,14 @@ test('never for a permission: none of these buttons stands at an Allow, whether 
 
 test('on a computer her tasks stand beside the talk, once; on a phone, on today’s page and while a list of hers is open they don’t', async () => {
   for (const [wide, next, there] of [[true, true, true], [false, true, false], [true, false, false]]) await withDom(server, {}, async (d) => {
-    const was = d.w.matchMedia; d.w.matchMedia = (q) => ({ matches: q === '(min-width: 900px)' ? wide : false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+    const was = d.w.matchMedia; d.w.matchMedia = (q) => ({ matches: q === '(min-width: 1120px)' ? wide : false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
     try { await withRows(d, [asksRow({ state: 'working' })], { next }); if (there) await d.waitFor(() => d.q('.nxc-side [data-next-beside]'), { what: 'the tasks' }); else await d.settle(200); assert.equal(d.qa('[data-next-beside]').length, there ? 1 : 0); } finally { d.w.matchMedia = was; }
   });
 });
 
 test('while she asks for a permission the tasks don’t come in beside the talk and push her question aside; those that stand there stay', async () => {
   for (const first of ['asks', 'tasks']) await withDom(server, {}, async (d) => {
-    const was = d.w.matchMedia; d.w.matchMedia = (q) => ({ matches: /900px/.test(q), media: q, addEventListener() {}, removeEventListener() {} });
+    const was = d.w.matchMedia; d.w.matchMedia = (q) => ({ matches: /1120px/.test(q), media: q, addEventListener() {}, removeEventListener() {} });
     try {
       const card = { run: 'r_1', request: 'a_1', generation: 1, command: 'ls', reason: 'looks', choices: ['once', 'deny'], expires: new Date(Date.now() + 300000).toISOString() }, she = first === 'asks' ? { approval: card } : {}, side = () => d.qa('[data-next-beside]').length;
       const p = await withRows(d, [asksRow({ state: 'working' })], { runs: RUN, she });

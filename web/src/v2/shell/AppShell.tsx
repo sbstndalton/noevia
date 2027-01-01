@@ -48,6 +48,9 @@ import { useFeatureFlagState } from '../../shared/features/useFeatureFlags';
 import { NovieHomeContext, keepHome, lastHome, useAskNovieHome, useNovieHome } from './novie-home';
 import { TASKS_SUB, modeOf, navigation, type NavPlace, type NavWho } from './nav-list';
 import { navLook } from './nav-look';
+import { useAgentChannels } from '../data/agents-channels';
+import { isDiaryChannel } from '../next/side/model';
+import { TaskRuns } from '../next/tasks/task-runs';
 import { isNext } from '../front';
 import { frontSwitchDecision, isTasksEnabledOnToday, markFrontHop, markRootCutover, readFrontChoice, wasRecentFrontHop } from '../lib/front-switch';
 import { rememberNonSettingsHash } from '../next/side/model';
@@ -56,6 +59,7 @@ import { MORE_SUB, menuPageOf } from '../next/menu/pages';
 import { NextBar, NextSide } from '../next/Frame';
 import { backToDay, toHers, watchSteps } from '../next/steps';
 import '../i18n/next';
+import '../i18n/agents';
 import { HerMenu, type HerLinesProps } from '../next/HerMenu';
 import { useNextPrefetch, useSettledRoute } from '../next/alive/keep-page';
 import { useTrying } from '../data/try-new';
@@ -81,6 +85,7 @@ const OurTasks = lazyNamed(() => import('../surfaces/OurTasks'), 'OurTasks');
 // The same page as today's, which asks which front end it stands in (front.ts): one file, so a first visit has it listed (scripts/page-code.ts).
 const NextChat = lazyNamed(() => import('../surfaces/NovieChat'), 'NovieChat');
 const NextGround = lazyNamed(() => import('../next/NextGround'), 'NextGround');
+const TasksBeside = lazyNamed(() => import('../next/tasks/NextTasks'), 'TasksBeside');
 const NextTasks = lazyNamed(() => import('../next/tasks/NextTasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
@@ -146,6 +151,15 @@ function ToTalk() {
   return null;
 }
 
+function ChannelRoom({ slug }: { slug?: string }) {
+  const { loaded, channels } = useAgentChannels();
+  const novie = useNovieHome(), herAt = useHerAt();
+  const channel = loaded ? channels.find((item) => !isDiaryChannel(item) && item.name === slug) : undefined;
+  const open = novie.on && herAt === 'open';
+  if (!channel || !open) return <AgentsSurface />;
+  return <div className="nx-channel-room"><AgentsSurface /><TasksBeside channel={channel.name} /></div>;
+}
+
 /** Agents opens only where the server says it is on for this account; anywhere else, one plain panel says so (L38-063). Nothing is asked of the server until it has answered. */
 function AgentsRoute() {
   const t = useT();
@@ -163,6 +177,7 @@ function AgentsRoute() {
     // A page her menu doesn't have (any more): the talk.
     if (parts[0] === MORE_SUB && !page) return <ToTalk />;
     if (plain) return <NextChat />;
+    if (parts[0] === 'channels' && available) return <ChannelRoom slug={parts[1]} />;
     if (parts[0] === TASKS_SUB) return <Cover title={t('next.bar.tasks')}><NextTasks id={parts[1]} /></Cover>;
     if (page === 'made') return <Cover title={t('next.menu.made')}><NextMenuPage page={page} rest={parts.slice(2)} /></Cover>;
     if (page) return <NextMenuPage page={page} rest={parts.slice(2)} />;
@@ -703,6 +718,7 @@ function Shell() {
   return (
     <TooltipProvider delayDuration={300} disableHoverableContent>
       <ShellContext.Provider value={shell}>
+        <TaskRuns account={userId} enabled={next && novie.on && herAt === 'open' && who.tasks && (!!nav.hers || (hashParts[0] === MORE_SUB && hashParts[1] === 'code' && !!hashParts[2]))}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
         <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} data-nav={next ? 'next' : one ? 'one' : undefined} data-sky-ground={next ? '' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
           {phoneMenuOn && next && <HerMenu menu={phoneMenu} lines={herLines(() => showPhoneMenu(false))} />}
@@ -844,6 +860,7 @@ function Shell() {
         <CommandPalette />
 
         <ToastViewport />
+        </TaskRuns>
       </ShellContext.Provider>
     </TooltipProvider>
   );

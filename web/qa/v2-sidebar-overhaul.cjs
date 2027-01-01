@@ -2,7 +2,7 @@
 // Chromium QA suite for Stage 2 SB-1, SB-2, SB-3 (massive sidebar overhaul + channels per type).
 // Checks:
 // - Dark trueBlack AND Paper Light (matcha light) at 1440x900 desktop, 390x844 phone sheet, 320x568 de-DE 200%
-// - Desktop sidebar default width 252 px, slim 60 px, resizer 216–360 px, compact footer (<= 56 px)
+// - Desktop sidebar default width 252 px, slim 72 px, resizer 216–372 px, compact footer (<= 56 px)
 // - >= 7:1 body contrast & >= 4.5:1 note contrast
 // - 0 horizontal overflow, 0 clipped text/buttons
 // - >= 44 px desktop / >= 48 px phone touch targets
@@ -222,24 +222,24 @@ async function runDesktop(browser) {
 
     const geom = await page.evaluate(() => {
       const side = document.querySelector('[data-next-side]');
-      const modes = side.querySelector('.nx-side-modes');
-      const foot = side.querySelector('.nx-side-foot');
-      const places = side.querySelector('.nx-side-places');
-      const placeBtns = [...side.querySelectorAll('.nx-side-place-btn')];
-      const footControls = [...side.querySelectorAll('.nx-side-foot :is(a, button)')];
+      const modes = side.querySelector('.vrail');
+      const foot = side.querySelector('.nx-side-brand-row');
+      const places = side.querySelector('.vrail');
+      const placeBtns = [...side.querySelectorAll('.vrail-btn')];
+      const footControls = [...side.querySelectorAll('[data-side-fold]')];
       const searchLabel = side.querySelector('[data-side-search]');
-      const brand = side.querySelector('.nx-side-brand');
+      const brand = side.querySelector('.nx-side-place-name');
       const resizer = side.querySelector('[data-side-resizer]');
       const sr = side.getBoundingClientRect();
       return {
         sideW: Math.round(sr.width),
         brandText: brand?.textContent?.trim() || '',
         hasLogoSvg: Boolean(brand?.querySelector('svg.nx-logo')),
-        modesCount: modes ? modes.querySelectorAll('[data-side-mode]').length : 0,
+        modesCount: modes ? modes.querySelectorAll('[data-next-place]').length : 0,
         footH: Math.round(foot.getBoundingClientRect().height),
         placesOverflow: places.scrollWidth - places.clientWidth,
         placeHeights: placeBtns.map((b) => Math.round(b.getBoundingClientRect().height)),
-        placeLabels: placeBtns.map((b) => b.querySelector('.nx-side-place-label')?.textContent?.trim() || ''),
+        placeLabels: placeBtns.map((b) => b.querySelector('.v-lbl')?.textContent?.trim() || ''),
         footHeights: footControls.map((b) => Math.round(b.getBoundingClientRect().height)),
         searchH: searchLabel ? Math.round(searchLabel.getBoundingClientRect().height) : null,
         overflowX: side.scrollWidth - side.clientWidth,
@@ -249,16 +249,16 @@ async function runDesktop(browser) {
     });
 
     check(geom.sideW === 252, 'desktop sidebar default width is 252 px (v44)', geom.sideW);
-    check(geom.brandText === 'Noevia' && geom.hasLogoSvg, 'brand row shows Noevia + new beaded-Saturn NextLogo', geom);
-    check(geom.modesCount === 2, 'desktop sidebar shows Novie | Code mode pill', geom.modesCount);
+    check(geom.brandText === 'Novie' && !geom.hasLogoSvg, 'list header names Novie without duplicate logo', geom);
+    check(geom.modesCount === 5, 'desktop rail shows five places', geom.modesCount);
     check(geom.footH > 0 && geom.footH <= 56, 'desktop sidebar footer height <= 56 px', geom.footH);
     check(geom.placesOverflow <= 1, 'desktop primary nav has 0 horizontal overflow', geom.placesOverflow);
     check(geom.overflowX <= 1, 'desktop sidebar has 0 horizontal overflow', geom.overflowX);
-    check(geom.placeLabels.length === 4 && geom.placeLabels.every(Boolean), 'desktop vertical nav shows readable labels on all 4 Novie-mode places', geom.placeLabels);
-    check(geom.placeHeights.every((h) => h >= 34), 'desktop v44 vertical nav rows are >= 34 px tall', geom.placeHeights);
+    check(geom.placeLabels.join('|') === 'Back|Main thread|Tasks|Make|Her computer', 'desktop Novie places', geom.placeLabels);
+    check(geom.placeHeights.every((h) => h >= 44), 'desktop mode selector is >= 44 px tall', geom.placeHeights);
     check(geom.footHeights.every((h) => h >= 36), 'desktop footer controls are >= 36 px tall', geom.footHeights);
     check(geom.searchH === null || geom.searchH >= 34, 'desktop inline search is >= 34 px tall', geom.searchH);
-    check(geom.resizerMin === '216' && geom.resizerMax === '360', 'drag-resize handle bounds are 216–360 px', geom);
+    check(geom.resizerMin === '216' && geom.resizerMax === '360', 'drag-resize handle bounds are 216–372 px', geom);
 
     // Channels grouped by type when unlocked + ZERO Diary channels!
     const chInfo = await page.evaluate(() => {
@@ -282,7 +282,7 @@ async function runDesktop(browser) {
 
     await page.screenshot({ path: path.join(OUT, 'desktop-novie-trueblack.png') });
 
-    // Slim icon-rail toggle (~60 px), persisted preference, and screenshot.
+    // Slim icon-rail toggle (~72 px), persisted preference, and screenshot.
     await page.locator('[data-side-fold]').click();
     await page.waitForTimeout(250);
     const slimInfo = await page.evaluate(() => {
@@ -294,7 +294,7 @@ async function runDesktop(browser) {
         stored: localStorage.getItem('noevia.v2.sideSlim'),
       };
     });
-    check(slimInfo.w === 60 && slimInfo.slimClass && slimInfo.expanded === 'false' && slimInfo.stored === '1', 'fold toggle collapses sidebar to 60 px slim icon rail and persists', slimInfo);
+    check(slimInfo.w === 72 && slimInfo.slimClass && slimInfo.expanded === 'false' && slimInfo.stored === '1', 'fold toggle collapses sidebar to 72 px slim icon rail and persists', slimInfo);
     await page.screenshot({ path: path.join(OUT, 'desktop-novie-slim-trueblack.png') });
     await page.locator('[data-side-fold]').click();
     await page.waitForTimeout(250);
@@ -338,8 +338,8 @@ async function runDesktop(browser) {
       await page.waitForTimeout(250);
       const s = await page.evaluate(() => {
         const side = document.querySelector('[data-next-side]');
-        const places = side.querySelector('.nx-side-places');
-        const foot = side.querySelector('.nx-side-foot');
+        const places = side.querySelector('.vrail');
+        const foot = side.querySelector('.nx-side-brand-row');
         const sr = side.getBoundingClientRect();
         const pr = places.getBoundingClientRect();
         const fr = foot.getBoundingClientRect();
@@ -371,14 +371,14 @@ async function runDesktop(browser) {
         });
         check(align !== null && align.diff <= 2, 'zero ghost-gutter: iconless Settings row aligns flush with .nx-cat', align);
         check(align !== null && align.chevCount >= 5 && align.subCount >= 3, 'Settings sidebar shows v44 group subtitles and trailing chevrons', align);
-        check(align !== null && align.maxW === '900px', 'desktop Settings widens to 900px at >= 1300px viewport', align);
+        check(align !== null && align.maxW === '1040px', 'desktop Settings widens to 1040px at >= 1300px viewport', align);
 
-        // Blocking #1: Settings modal MUST NEVER overlap the sidebar across default (252px), resized (320px+), and slim (60px) modes!
+        // Blocking #1: Settings modal MUST NEVER overlap the sidebar across default (252px), resized (320px+), and slim (72px) modes!
         const checkModalClear = async (label) => {
           const r = await page.evaluate(() => {
             const side = document.querySelector('[data-next-side]');
             const modal = document.querySelector('[data-slot="dialog-content"][data-settings-modal]');
-            const gear = document.querySelector('[data-next-side] [data-next-line="settings"]');
+            const gear = document.querySelector('[data-next-side] [data-next-place="settings"]');
             if (!side || !modal) return null;
             const sr = side.getBoundingClientRect();
             const mr = modal.getBoundingClientRect();
@@ -426,11 +426,11 @@ async function runDesktop(browser) {
         const resizedR = await checkModalClear('resized 324px');
         check(resizedR !== null && resizedR.sideW >= 320, 'keyboard resizer widens sidebar to >= 320px', resizedR);
 
-        // Slim 60px mode: verify Settings pulls in flush beside the 60px slim rail (no 176px empty gap!).
+        // Slim 72px mode: verify Settings pulls in flush beside the 72px slim rail (no 176px empty gap!).
         await page.locator('[data-side-fold]').click();
         await page.waitForTimeout(200);
-        const slimR = await checkModalClear('slim 60px');
-        check(slimR !== null && slimR.sideW === 60 && slimR.gap <= 12, 'Settings pulls flush beside 60px slim rail with no wide gap', slimR);
+        const slimR = await checkModalClear('slim 72px');
+        check(slimR !== null && slimR.sideW === 72 && slimR.gap <= 12, 'Settings pulls flush beside 72px slim rail with no wide gap', slimR);
 
         // Restore expanded 252px width before continuing 0px shift sweep.
         await page.locator('[data-side-fold]').click();

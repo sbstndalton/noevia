@@ -8,7 +8,8 @@
 
 html[data-front="next"] {
   --nx-side-w: 252px;
-  --nx-side-slim-w: 60px;
+  --nx-vrail-w: 72px;
+  --nx-side-slim-w: var(--nx-vrail-w);
   --nx-side-alpha: 48%;
   --nx-side-dot-dim: 0.42;
   --nx-side-blur: blur(2px) saturate(1.4) brightness(0.42);
@@ -21,6 +22,7 @@ html[data-front="next"] {
   --nx-side-dur-in: 300ms;
   --nx-side-dur-out: 180ms;
   --nx-side-ease-in: cubic-bezier(0.16, 1, 0.3, 1);
+  --nx-vrail-edge: var(--nx-edge);
 }
 
 html[data-front="next"][data-theme="light"] {
@@ -33,6 +35,7 @@ html[data-front="next"][data-theme="light"] {
     color-mix(in srgb, color-mix(in srgb, var(--surface) 25%, var(--elevated)) var(--nx-side-alpha), transparent)
   );
   --nx-side-note: color-mix(in oklab, var(--text) 90%, var(--text-muted));
+  --nx-vrail-edge: none;
 }
 
 /* Transparency "More": still keeps the measured translucent floor so every line stays >= 7:1 over the brightest dot. */
@@ -61,19 +64,21 @@ html[data-front="next"] [data-shell="phone"]:is(:has(.nx-menu[data-next-menu][da
 }
 html[data-front="next"][data-motion="reduce"] [data-shell="phone"] > .phone-page { transition: none; }
 
-/* Computer: 252 px default (resizable 216–360 px, slim 60 px) beside the page, living frosted glass (backdrop-filter lives in tokens.css). */
+/* Computer: 252 px default (resizable 216–360 px, slim 72 px) beside the page, living frosted glass (backdrop-filter lives in tokens.css). */
 html[data-front="next"] .nx-bar.nx-side[data-next-side] {
   width: var(--nx-side-w, 252px);
   min-width: var(--nx-side-w, 252px);
-  padding: 8px 8px 8px;
+  padding: 0;
+  margin: 0;
+  border-radius: 0;
   background: var(--nx-side-bg);
   overflow: hidden;
   position: relative;
 }
 html[data-front="next"] .nx-bar.nx-side[data-next-side].nx-side-slim {
-  width: var(--nx-side-slim-w, 60px);
-  min-width: var(--nx-side-slim-w, 60px);
-  padding-inline: 6px;
+  width: var(--nx-side-slim-w, 72px);
+  min-width: var(--nx-side-slim-w, 72px);
+  padding-inline: 0;
 }
 
 /* Inside our Mac app (look only, set by the window once its own bar has answered).
@@ -82,6 +87,9 @@ html[data-front="next"] .nx-bar.nx-side[data-next-side].nx-side-slim {
  * Under "side" (>= 900 px), the app's 246 x 116 px head lies on the top left: hide both the brand
  * row and the 5-place row, and leave 116 px free at the top for the rest of the side list below it. */
 html[data-front="next"]:is([data-noevia-app-bar="strip"], [data-noevia-app-bar="side"]) .nx-bar.nx-side[data-next-side] .nx-side-places {
+  display: none;
+}
+html[data-front="next"]:is([data-noevia-app-bar="strip"], [data-noevia-app-bar="side"]) .nx-bar.nx-side[data-next-side] .vrail {
   display: none;
 }
 html[data-front="next"][data-noevia-app-bar="side"] .nx-bar.nx-side[data-next-side] {
@@ -118,12 +126,13 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   }
   html[data-front="next"] [data-settings-modal] .settings {
     grid-template-columns: minmax(0, 1fr);
-    max-width: 780px;
-    padding-inline: 24px;
+    width: 100%;
+    max-width: 860px;
+    padding-inline: clamp(16px, 3vw, 40px);
   }
   @media (min-width: 1300px) {
     html[data-front="next"] [data-settings-modal] .settings {
-      max-width: 900px;
+      max-width: 1040px;
     }
   }
   html[data-front="next"] [data-settings-modal] .settings :is(.srow, .set-row, .ap-row) {
@@ -138,7 +147,9 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   }
   html[data-front="next"] [data-settings-modal] .settings .scard {
     background: transparent;
-    border-color: var(--nx-line);
+    border: 0;
+    border-radius: 0;
+    border-block-start: 1px solid var(--nx-line);
     box-shadow: none;
   }
   /* Item 11: keep a visible Close button (>= 44 px) and quiet loading note over the glass. */
@@ -312,7 +323,7 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   opacity: 1;
 }
 
-/* Desktop v44 navigation: sleek dark-glass Novie | Code mode pill + calm vertical primary place rows. */
+/* Current place and its on-demand menu. */
 .nx-side-places {
   display: flex;
   flex: none;
@@ -321,100 +332,18 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   padding: 0 0 4px;
   border-bottom: 1px solid var(--nx-line);
 }
-.nx-side-modes {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: var(--nx-radius-chip);
-  background: color-mix(in srgb, var(--bg) 42%, transparent);
-}
-.nx-side-is-slim .nx-side-modes {
-  flex-direction: column;
-}
-.nx-side-mode-btn {
-  position: relative;
-  display: flex;
-  flex: 1 1 0;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 0;
-  min-height: 32px;
-  padding: 0 8px;
-  border-radius: var(--nx-radius-seg);
-  color: var(--nx-side-note);
-  font-size: 0.875rem;
-  font-weight: 500;
-  text-decoration: none;
-  transition: background-color var(--nx-side-dur-out) ease, color var(--nx-side-dur-out) ease, transform var(--nx-side-dur-out) ease;
-}
-.nx-side-is-slim .nx-side-mode-btn {
-  flex: none;
-  min-height: 38px;
-  padding: 0;
-}
-@media (hover: hover) and (pointer: fine) {
-  .nx-side-mode-btn:not([aria-current]):hover {
-    color: var(--text);
-  }
-}
-.nx-side-mode-btn[aria-current] {
-  background: var(--nx-on2);
-  color: var(--text);
-  font-weight: 600;
-}
-.nx-side-mode-btn > .nx-icon {
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
-.nx-side-mode-btn > .nx-place-logo {
-  display: grid;
-  place-items: center;
-  height: 16px;
-}
-.nx-side-mode-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.nx-side-mode-btn > em {
-  min-width: 16px;
-  padding: 0 4px;
-  border-radius: var(--radius-full);
-  background: var(--warning);
-  color: var(--bg);
-  font-size: 0.6875rem;
-  font-style: normal;
-  font-weight: 700;
-  line-height: 1rem;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.nx-side-is-slim .nx-side-mode-btn > em {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  min-width: 14px;
-  padding: 0 3px;
-  line-height: 0.875rem;
-}
-
-.nx-side-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
 .nx-side-place-btn {
   display: flex;
   flex: none;
   align-items: center;
   gap: 11px;
   min-width: 0;
-  min-height: 34px;
+  min-height: 44px;
   padding: 0 10px;
   border-radius: var(--nx-radius-seg);
-  color: var(--nx-side-note);
+  text-align: start;
+  background: var(--nx-on);
+  color: var(--text);
   font-size: 0.875rem;
   font-weight: 500;
   text-decoration: none;
@@ -427,12 +356,12 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   padding: 0;
 }
 @media (hover: hover) and (pointer: fine) {
-  .nx-side-place-btn:not([aria-current="page"]):hover {
-    background: var(--nx-on);
+  .nx-side-place-btn:hover {
+    background: var(--nx-on2);
     color: var(--text);
   }
 }
-.nx-side-place-btn[aria-current="page"] {
+.nx-side-place-btn[data-state="open"] {
   background: var(--nx-on2);
   color: var(--text);
   font-weight: 600;
@@ -450,17 +379,10 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   height: 18px;
   flex: none;
 }
-.nx-side-place-btn > .nx-place-logo {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  flex: none;
-}
-.nx-side-place-btn > .nx-place-logo > .nx-logo {
-  margin-top: 0;
-}
-.nx-side-place-btn > em {
+.nx-side-is-slim .nx-side-place-btn { gap: 2px }
+.nx-side-choice { min-height: 44px; color: var(--text) }
+.nx-side-choice[aria-current] { font-weight: 600; background: var(--nx-on) }
+.nx-side-choice > em { margin-inline-start: auto;
   flex: none;
   min-width: 18px;
   padding: 0 5px;
@@ -474,22 +396,6 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.nx-side-is-slim .nx-side-place-btn > em {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  min-width: 15px;
-  padding: 0 3px;
-  font-size: 0.6875rem;
-  line-height: 0.9375rem;
-}
-@media (pointer: coarse) {
-  html[data-front="next"] .nx-side-shell .nx-side-mode-btn,
-  html[data-front="next"] .nx-side-shell .nx-side-place-btn {
-    min-height: 44px;
-  }
-}
-
 /* Scrolling body: preserves scroll offset per place, slides quietly when place changes. */
 .nx-side-scroll {
   display: flex;
@@ -697,19 +603,19 @@ html[data-front="next"] .nx-menu[data-next-menu] > .nx-menu-veil {
 }
 .nx-side-live-dot {
   flex: none;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: var(--radius-full);
   background: var(--success);
 }
-
 /* Settings side-bar rows reflecting v44 V.set: quiet muted group subtitle + subtle trailing chevron. */
+.nx-side-set-group + .nx-side-set-group { margin-block-start: var(--sp-4); }
+.nx-side-set-group .nx-side-set-row { min-height: 44px; }
 .nx-side-set-sub {
   margin: 0 10px 4px;
   color: var(--nx-side-note);
   font-size: 0.75rem;
-  line-height: 1.3;
-  opacity: 0.88;
+  line-height: 1.4;
 }
 .nx-side-chev {
   flex: none;
@@ -1094,7 +1000,7 @@ html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [dat
   .nx-side-place-btn {
     color: CanvasText;
   }
-  .nx-side-place-btn[aria-current="page"],
+  .nx-side-place-btn[data-state="open"],
   .nx-side-shell .nx-line[aria-current] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
@@ -1119,19 +1025,81 @@ html[data-front="next"]:is([data-transparency="off"], [data-glass="solid"], [dat
 
 /* Tactile micro-press (disabled cleanly under prefers-reduced-motion / data-motion="reduce"). */
 @media (prefers-reduced-motion: no-preference) {
-  html[data-front="next"]:not([data-motion="reduce"]) :is(.nx-side-mode-btn, .nx-side-place-btn, .nx-side-fold-btn, .nx-ch-add-btn, .nx-side-account, .nx-side-util-btn):active {
+  html[data-front="next"]:not([data-motion="reduce"]) :is(.nx-side-place-btn, .nx-side-fold-btn, .nx-ch-add-btn, .nx-side-account, .nx-side-util-btn):active {
     transform: scale(0.97);
   }
 }
 
-:is(.nx-side-brand, .nx-side-close, .nx-side-fold-btn, .nx-side-mode-btn, .nx-side-place-btn, .nx-ch-add-btn, .nx-side-back, .nx-side-account):focus-visible {
+:is(.nx-side-brand, .nx-side-close, .nx-side-fold-btn, .nx-side-place-btn, .nx-ch-add-btn, .nx-side-back, .nx-side-account):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   html[data-front="next"] .nx-side-body { animation: none; }
-  html[data-front="next"] :is(.nx-side-mode-btn, .nx-side-place-btn, .nx-side-fold-btn, .nx-ch-add-btn, .nx-side-search, .nx-side-line, .nx-side-account) { transition: none; transform: none; }
+  html[data-front="next"] :is(.nx-side-place-btn, .nx-side-fold-btn, .nx-ch-add-btn, .nx-side-search, .nx-side-line, .nx-side-account) { transition: none; transform: none; }
 }
 html[data-front="next"][data-motion="reduce"] .nx-side-body { animation: none; }
-html[data-front="next"][data-motion="reduce"] :is(.nx-side-mode-btn, .nx-side-place-btn, .nx-side-fold-btn, .nx-ch-add-btn, .nx-side-search, .nx-side-line, .nx-side-account) { transition: none; transform: none; }
+html[data-front="next"][data-motion="reduce"] :is(.nx-side-place-btn, .nx-side-fold-btn, .nx-ch-add-btn, .nx-side-search, .nx-side-line, .nx-side-account) { transition: none; transform: none; }
+
+.nx-side-context {
+  display: grid;
+  gap: var(--sp-2);
+  margin-block-start: var(--sp-2);
+  color: var(--text);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.nx-side-brain, .nx-side-context [role="meter"] { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.nx-side-brain i { width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--accent); }
+.nx-side-context [role="meter"] { justify-content: space-between; }
+.nx-side-track { flex-basis: 100%; background: var(--nx-on2); border-radius: var(--radius-full); }
+.nx-side-track > div { height: 3px; border-radius: inherit; background: var(--accent); }
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduce"]) .nx-menu[data-open="true"] .nx-side-body > [data-side-body] > .nx-line {
+    animation: nx-reveal-row var(--nx-motion-reveal) var(--nx-ease-slide) backwards;
+  }
+  .nx-menu .nx-side-body > [data-side-body] > .nx-line:nth-child(2) { animation-delay: var(--nx-motion-stagger); }
+  .nx-menu .nx-side-body > [data-side-body] > .nx-line:nth-child(3) { animation-delay: var(--nx-motion-press); }
+  .nx-menu .nx-side-body > [data-side-body] > .nx-line:nth-child(n+4) { animation-delay: calc(var(--nx-motion-stagger) * 3); }
+  @keyframes nx-reveal-row { from { opacity: 0; transform: translateX(-10px); } }
+}
+
+/* v66 vertical rail. Only the neighbouring list folds. */
+.vlist { display: flex; flex-direction: column; flex: 1; gap: 6px; min-height: 0; min-width: 0; }
+@media (min-width: 900px) {
+  [data-next-side] .nx-side-shell { flex-direction: row; gap: 0; }
+  [data-next-side] .vlist { padding: 8px; overflow: hidden; }
+  [data-next-side] .nx-side-place-name { font-size: 1rem; padding-inline-start: 8px; }
+  [data-next-side] :is(.nx-side-fold-btn, .nx-ch-add-btn) { min-width: 44px; min-height: 44px; }
+  [data-next-side] .nx-side-shell .nx-line { min-height: 44px; }
+  .vrail { width: var(--nx-vrail-w); flex: none; display: flex; flex-direction: column; align-items: center; padding: 10px 6px 12px; gap: 4px; background: color-mix(in srgb, var(--bg) 32%, transparent); border-right: 1px solid var(--nx-line); position: relative; overflow-y: auto; scrollbar-width: none; }
+  .rail-slim .vrail { border-right: 0; }
+  .vrail-main, .vrail-foot { width: 100%; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  .vrail-foot { margin-top: auto; gap: 6px; padding-top: 8px; }
+  .vrail-btn { width: 100%; min-height: 54px; padding: 6px 2px 5px; border-radius: var(--radius-lg); display: flex; align-items: center; justify-content: center; color: var(--nx-side-note); position: relative; }
+  .vrail-btn:hover { background: var(--nx-on-pane); color: var(--text); }
+  .vrail-btn[aria-current] { background: var(--nx-on2-pane); color: var(--text); font-weight: 600; box-shadow: var(--nx-vrail-edge); }
+  .vrail-btn[aria-current]::before { content: ''; position: absolute; left: -6px; top: 14px; bottom: 14px; width: 3px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--accent); }
+  .vrail-btn.is-back { min-height: 60px; color: var(--text); }
+  .vrail-btn .v-disc { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb,var(--accent) 20%,var(--nx-on)); box-shadow: var(--nx-vrail-edge); }
+  .vrail-btn .v-ico { display: grid; place-items: center; height: 24px; }
+  .vrail-btn .nx-icon { width: 19px; height: 19px; }
+  .vrail-btn .v-lbl { font-size: 0.6875rem; line-height: 1.1; letter-spacing: -.01em; text-align: center; max-width: 100%; overflow-wrap: break-word; hyphens: auto; }
+  .vrail-logo { display: grid; place-items: center; min-height: 36px; }
+  .vrail-btn > .vin > .nx-side-live-dot { position: absolute; top: 6px; right: 8px; }
+  .vrail-btn em { position: absolute; top: 4px; right: 6px; min-width: 16px; min-height: 16px; padding: 0 4px; border-radius: var(--radius-md); background: var(--warning); color: var(--bg); font-size: var(--text-xs); font-weight: 700; font-style: normal; }
+  .vrail-btn .vin { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 100%; }
+  .vrail-btn:focus-visible { outline: 2px solid var(--accent); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="reduce"]) .vrail-btn .vin { animation: nx-vmin var(--nx-side-dur-in) var(--nx-side-ease-in) both; }
+  html:not([data-motion="reduce"]) .vrail-btn { transition: background var(--dur-fast), color var(--dur-fast), transform var(--dur-fast); }
+  html:not([data-motion="reduce"]) .vrail-btn:active { transform: scale(.95); }
+}
+@keyframes nx-vmin { from { opacity: 0; transform: scale(.86); filter: var(--nx-rail-blur); } }
+@media (forced-colors: active) {
+  .vrail-btn[aria-current], .vrail-btn:focus-visible { outline: 2px solid Highlight; }
+}

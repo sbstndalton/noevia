@@ -239,13 +239,13 @@ test('side-3: search heading has no lit switcher place, code is gated, channels 
 
   // 1. Everyday phone bar without Code fills the bar width; her own bar stays 5 slotted.
   assert.match(frameSrc, /isOwn = places\.some\(\(p\) => p\.id === 'back'\)/);
-  assert.match(frameSrc, /slotOf = \(p: NavPlace, i: number\) => \(isOwn \? SLOT\[p\.id\] \?\? i : i\)/);
+  assert.match(frameSrc, /gridColumn: i \+ 1/);
   assert.match(frameSrc, /n = isOwn \? 5 : places\.length/);
 
   // 2. Desktop switcher gates Code on account capability.
   assert.match(frameSrc, /hasCode = lines\.places\.code \?\? nav\.menu\.first\.some\(\(p\) => p\.id === 'code'\)/);
   assert.match(frameSrc, /places=\{\{ \.\.\.lines\.places, code: hasCode \}\}/);
-  assert.match(barSrc, /\.\.\.\(places\.code !== false \? \['code' as const\] : \[\]\)/);
+  assert.match(barSrc, /const everyday: NavPlace.*nav\?\.menu\.first/);
 
   // 3. Channels splits "All channels" (lit on list) and "New channel" (opens create form, never lit on list).
   assert.match(placesSrc, /id="channels" lead=\{<Hash[^>]*\/>\} to=\{more\('channels'\)\} lit=\{at === 'channels'\} onGo=\{onGo\}>\{t\('next\.menu\.allChannels'\)\}/);
@@ -312,9 +312,10 @@ test('round1 item 5: Tasks side-bar links jump to their real group, Schedules, o
   navFn((id) => (id === '../../shell/routes' ? { goPath() {} } : id === '../../shell/nav-list' ? { TASKS_SUB: 'our-tasks' } : require(id)), nm, navMod);
   const tasksNav = nm.exports;
 
-  for (const g of ['needs_you', 'working', 'waiting', 'ready', 'done', 'schedule']) {
+  for (const g of ['needs_you', 'working', 'waiting', 'ready', 'done']) {
     assert.equal(tasksNav.tasksTargetSelector(g), `[data-task-group="${g}"]`);
   }
+  assert.equal(tasksNav.tasksTargetSelector('schedule'), '[data-task-schedules]');
   assert.equal(tasksNav.tasksTargetSelector('add'), '[data-next-tasks] .nt-foot-run textarea');
 
   // Verify applyTasksTarget scrolls and focuses without throwing.
@@ -393,11 +394,11 @@ test('round1 items 10 & 6: NovieThingsRailRows gated on !locked; non-Novie agent
   const checkItem6 = (ps, bs) => /id="agents" lead=\{<Sparkles[^>]*\/>\} to="#\/agents"/.test(ps)
     && /id="agents-tasks" icon="tasks" to="#\/agents\/tasks"/.test(ps)
     && /<AgentsRecentSessions/.test(ps)
-    && /places\.agents \? \['novie' as const\] : \[\]/.test(bs)
+    && /if \(hers \|\| places\.agents\) everyday\.splice/.test(bs)
     && /case 'novie': return hers \? t\('shell\.mode\.novie'\) : surfaceLabel\(t, 'agents'\);/.test(bs);
 
   assert.equal(checkItem10(placesSrc), true, 'NovieThingsRailRows renders only while unlocked');
   assert.equal(checkItem6(placesSrc, barSrc), true, 'Non-Novie agents accounts retain Agents, Tasks, Channels, Sessions');
   assert.equal(checkItem10(placesSrc.replace('{!locked && <NovieThingsRailRows', '{<NovieThingsRailRows')), false, 'planted fault: ungated NovieThingsRailRows must fail');
-  assert.equal(checkItem6(placesSrc, barSrc.replace(" : places.agents ? ['novie' as const] : []", ' : []')), false, 'planted fault: hiding Agents switcher icon must fail');
+  assert.equal(checkItem6(placesSrc, barSrc.replace("if (hers || places.agents) everyday.splice", ' : []')), false, 'planted fault: hiding Agents switcher icon must fail');
 });

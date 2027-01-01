@@ -273,7 +273,7 @@ async function view(browser, { w, h, lang, phone = false }, pages) {
             const hersFirst = p.locator('[data-novie-message][data-who="novie"]').first(); await hersFirst.waitFor({ timeout: 10000 });
             const targetId = await (phone ? p.locator('[data-novie-message][data-who="him"]').last() : hersFirst).getAttribute('data-novie-message');
             const target = p.locator(`[data-novie-message="${targetId}"]`);
-            if (phone) await target.locator('.msg-u').tap(); else await target.hover(); await p.clock.runFor(600); await wait(200);
+            if (phone) { await target.locator('.msg-u').tap(); await p.locator(`[data-novie-message="${targetId}"][data-open]`).waitFor({ timeout: 5000 }); } else { await target.evaluate((el) => el.scrollIntoView({ block: 'center' })); await p.waitForTimeout(100); await target.hover(); } await p.clock.runFor(600); await wait(200);
             const row = await target.locator('[data-novie-row]').evaluate((e) => { const o = getComputedStyle(e), time = e.querySelector('time').getBoundingClientRect(), all = [...document.querySelectorAll('.nt-col .msg-u, .nt-col [data-novie-words], .nt-col .nt-day')].map((x) => x.getBoundingClientRect()); return [o.opacity === '1' && time.width > 10, all.filter((x) => Math.min(x.right, time.right) - Math.max(x.left, time.left) > 2 && Math.min(x.bottom, time.bottom - time.height / 5) - Math.max(x.top, time.top + time.height / 5) > 2).length, `the time at ${Math.round(time.top)} to ${Math.round(time.bottom)}, the words at ${all.map((x) => `${Math.round(x.top)} to ${Math.round(x.bottom)}`).join(', ')}`]; });
             check(row[0] && row[1] === 0, `${at} novie: the time and "Copy" of a message are to be seen and lie on nobody's words (${row})`);
           }
