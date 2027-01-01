@@ -432,15 +432,15 @@ fn cosine_single_eval_bench_selectivities() -> Result<(), Box<dyn std::error::Er
                        )
                        WHERE score >= ?2";
 
-        let run_sql =
-            |sql: &str| -> Result<Vec<(String, String, Option<String>, u64)>, rusqlite::Error> {
-                let mut stmt = conn.prepare_cached(sql)?;
-                let rows = stmt.query_map(rusqlite::params![q_blob, 0.3_f64, limit], |r| {
-                    let score: f64 = r.get(3)?;
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, score.to_bits()))
-                })?;
-                rows.collect()
-            };
+        type TextBitsRow = (String, String, Option<String>, u64);
+        let run_sql = |sql: &str| -> rusqlite::Result<Vec<TextBitsRow>> {
+            let mut stmt = conn.prepare_cached(sql)?;
+            let rows = stmt.query_map(rusqlite::params![q_blob, 0.3_f64, limit], |r| {
+                let score: f64 = r.get(3)?;
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, score.to_bits()))
+            })?;
+            rows.collect()
+        };
 
         // Warmup & parity check.
         let old_warm = run_sql(old_sql)?;
