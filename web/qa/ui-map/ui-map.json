@@ -450,6 +450,9 @@
   "shell/MorePanes.tsx": {
    "place": "Menu > Settings > Chat and assistant"
   },
+  "shell/PhoneNoticeSection.tsx": {
+   "place": "Menu > Settings > Chat and assistant"
+  },
   "shell/AppearancePage.tsx": {
    "place": "Menu > Settings > Appearance"
   },
