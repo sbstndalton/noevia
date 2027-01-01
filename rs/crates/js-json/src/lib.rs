@@ -272,34 +272,45 @@ pub fn quote(s: &str, out: &mut String) {
 }
 
 /// Bytes needing escaping in strict JSON strings (`< 0x20`, `"`, `\`).
-const NEEDS_ESCAPE_STRICT: [bool; 256] = {
-    let mut t = [false; 256];
-    let (head, rest) = t.split_at_mut(0x20);
-    let mut i = 0;
-    while i < head.len() {
-        if let Some(slot) = head.get_mut(i) {
-            *slot = true;
-        }
-        i += 1;
-    }
-    if let Some(slot) = rest.get_mut((b'"' - 0x20) as usize) {
-        *slot = true;
-    }
-    if let Some(slot) = rest.get_mut((b'\\' - 0x20) as usize) {
-        *slot = true;
-    }
-    t
-};
+const NEEDS_ESCAPE_STRICT: [bool; 256] = [
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+];
 
 /// Bytes needing inspection in lossless JSON strings (`NEEDS_ESCAPE_STRICT` plus UTF-8 lead `0xF4`
 /// for `U+10F800..=U+10FFFF` mapped lone surrogates).
-const NEEDS_ESCAPE_LOSSLESS: [bool; 256] = {
-    let mut t = NEEDS_ESCAPE_STRICT;
-    if let Some(slot) = t.get_mut(0xF4) {
-        *slot = true;
-    }
-    t
-};
+const NEEDS_ESCAPE_LOSSLESS: [bool; 256] = [
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false,
+];
 
 const HEX_LOWER: [u8; 16] = *b"0123456789abcdef";
 
