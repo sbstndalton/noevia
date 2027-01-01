@@ -1454,6 +1454,7 @@ mod tests {
             ("NOEVIA_WEB_DIST".into(), web.display().to_string()),
             ("NOEVIA_FRONT_ONLY".into(), "1".into()),
             ("PUBLIC_ORIGIN".into(), origin.clone()),
+            ("TRUST_PROXY".into(), "true".into()),
             ("NOEVIA_FEATURE_NATIVE_CLIENT_AUTH".into(), "true".into()),
             ("NOEVIA_OLD_COOKIE_NAMES".into(), "0".into()),
         ]);
@@ -1582,21 +1583,51 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-        for tok in [DEVICE_TOKEN, SERVICE_TOKEN] {
-            let (st, _, body) = send_oneshot(
-                &off.app,
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(STATUS_PATH)
-                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await;
-            assert_eq!(st, StatusCode::FORBIDDEN, "body={body}");
-            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-            assert_eq!(v["code"], "person_session_required");
-        }
+        // Device bearer token reaches serve_status and is refused with 403 person_session_required.
+        let (st, _, body) = send_oneshot(
+            &off.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::AUTHORIZATION, format!("Bearer {DEVICE_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "body={body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["code"], "person_session_required");
+
+        // Service bearer token is refused by the top-level service_scope_pre gate with uniform 403 forbidden.
+        let (st, _, body) = send_oneshot(
+            &off.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::AUTHORIZATION, format!("Bearer {SERVICE_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "body={body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["error"], "forbidden");
+
+        // Direct serve_status call also refuses service bearer tokens with 403 person_session_required.
+        let res = serve_status(
+            &off.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::AUTHORIZATION, format!("Bearer {SERVICE_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["code"], "person_session_required");
 
         let (st, _, body) = send_oneshot(
             &off.app,
@@ -1604,6 +1635,7 @@ mod tests {
                 .method(Method::GET)
                 .uri(STATUS_PATH)
                 .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1648,6 +1680,7 @@ mod tests {
                 .method(Method::GET)
                 .uri(STATUS_PATH)
                 .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
                 .body(Body::empty())
                 .unwrap(),
         )
