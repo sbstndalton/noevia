@@ -50,6 +50,9 @@ pub const SIGNING_KEY_FILE_ENV: &str = "NOEVIA_T3_SIGNING_KEY_FILE";
 pub const AUD_ENV: &str = "NOEVIA_T3_AUD";
 pub const ASSETS_DIR_ENV: &str = "NOEVIA_T3_ASSETS_DIR";
 pub const ALLOWED_ACCOUNTS_ENV: &str = "NOEVIA_T3_UNIFIED_BRIDGE_ALLOWED_ACCOUNTS";
+pub const MODES_ENV: &str = "NOEVIA_T3_UNIFIED_BRIDGE_MODES";
+
+const ALLOWED_MODES: &[&str] = &["code", "chat", "settings", "tasks"];
 
 pub const DEFAULT_AUD: &str = "noevia-unified-t3-v1";
 pub const STATUS_PATH: &str = "/api/t3/status";
@@ -114,6 +117,7 @@ pub struct Settings {
     pub aud: String,
     pub assets_dir: Option<PathBuf>,
     pub allowed_accounts: Vec<String>,
+    pub modes: Vec<String>,
 }
 
 impl std::fmt::Debug for Settings {
@@ -232,6 +236,39 @@ fn parse_allowed_accounts(raw: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn parse_modes(raw: &str) -> Result<Vec<String>, String> {
+    if raw.is_empty() {
+        return Ok(vec!["code".to_owned()]);
+    }
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(format!("{MODES_ENV}: contains forbidden control characters"));
+    }
+    let mut seen: HashSet<&str> = HashSet::with_capacity(ALLOWED_MODES.len());
+    for part in raw.split(',') {
+        let mode = part.trim().to_ascii_lowercase();
+        if mode.is_empty() {
+            return Err(format!("{MODES_ENV}: empty mode segment is not allowed"));
+        }
+        let Some(&canonical) = ALLOWED_MODES
+            .iter()
+            .find(|allowed| **allowed == mode.as_str())
+        else {
+            return Err(format!("{MODES_ENV}: forbidden or unknown mode"));
+        };
+        seen.insert(canonical);
+    }
+    let out: Vec<String> = ALLOWED_MODES
+        .iter()
+        .copied()
+        .filter(|allowed| seen.contains(allowed))
+        .map(str::to_owned)
+        .collect();
+    if out.is_empty() {
+        return Err(format!("{MODES_ENV}: must specify at least one allowed mode"));
+    }
+    Ok(out)
+}
+
 impl Settings {
     pub fn read(get: &dyn Fn(&str) -> Option<String>) -> Result<Option<Self>, String> {
         let val = |k: &str| get(k).map(|s| s.trim().to_owned()).unwrap_or_default();
@@ -268,6 +305,8 @@ impl Settings {
         }
         let assets_dir = parse_assets_dir(&val(ASSETS_DIR_ENV))?;
         let allowed_accounts = parse_allowed_accounts(&val(ALLOWED_ACCOUNTS_ENV))?;
+        let raw_modes = get(MODES_ENV).unwrap_or_default();
+        let modes = parse_modes(&raw_modes)?;
         Ok(Some(Self {
             upstream_origin,
             upstream_addr,
@@ -276,6 +315,7 @@ impl Settings {
             aud,
             assets_dir,
             allowed_accounts,
+            modes,
         }))
     }
 }
@@ -1126,7 +1166,7 @@ pub async fn serve_status(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
             "ready": ready,
             "basePath": BASE_PATH,
             "authMode": "noevia-session",
-            "modes": ["code"]
+            "modes": settings.modes
         }),
         true,
     );
@@ -2766,5 +2806,130 @@ mod tests {
 
         up_task.abort();
         front_task.abort();
+    }
+
+    #[test]
+    fn modes_allowlist_defaults_dedups_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = write_key_file(dir.path());
+
+        let base_env = |modes: Option<&str>| -> HashMap<&'static str, String> {
+            let mut env = HashMap::from([
+                (ENABLE_ENV, "1".into()),
+                (UPSTREAM_ORIGIN_ENV, "http://127.0.0.1:3773".into()),
+                (SIGNING_KEY_FILE_ENV, key_file.clone()),
+            ]);
+            if let Some(m) = modes {
+                env.insert(MODES_ENV, m.to_owned());
+            }
+            env
+        };
+
+        // Default when unset or empty -> Step 1 backward-compatible ["code"].
+        let unset = Settings::read(&|k| base_env(None).get(k).cloned())
+            .unwrap()
+            .unwrap();
+        assert_eq!(unset.modes, vec!["code"]);
+
+        let empty = Settings::read(&|k| base_env(Some("")).get(k).cloned())
+            .unwrap()
+            .unwrap();
+        assert_eq!(empty.modes, vec!["code"]);
+
+        // Valid subsets, dedup, whitespace trimming, case-folding, and canonical allowlist order.
+        for (raw, expected) in [
+            ("code", vec!["code"]),
+            ("code,chat", vec!["code", "chat"]),
+            ("chat, code, chat", vec!["code", "chat"]),
+            ("CODE, Chat", vec!["code", "chat"]),
+            ("chat", vec!["chat"]),
+            ("code,chat,settings,tasks", vec!["code", "chat", "settings", "tasks"]),
+            ("tasks, settings, chat, code", vec!["code", "chat", "settings", "tasks"]),
+        ] {
+            let parsed = Settings::read(&|k| base_env(Some(raw)).get(k).cloned())
+                .unwrap()
+                .unwrap();
+            assert_eq!(parsed.modes, expected, "raw={raw:?}");
+        }
+
+        // Fail closed on forbidden tokens, empty segments, whitespace-only, control chars, unknowns.
+        for bad in [
+            "diary",
+            "code,diary",
+            "DIARY",
+            "journal",
+            "novie",
+            "admin",
+            "*",
+            "code,,chat",
+            ",code",
+            "code,",
+            ",",
+            "   ",
+            "\t",
+            "\u{00a0}",
+            "code\nchat",
+            "code\r\n",
+            "code\0chat",
+            "unknown",
+        ] {
+            let env = base_env(Some(bad));
+            assert!(
+                Settings::read(&|k| env.get(k).cloned()).is_err(),
+                "expected fail-closed rejection for modes={bad:?}"
+            );
+            assert!(
+                parse_modes(bad).is_err(),
+                "expected parse_modes rejection for modes={bad:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn status_surfaces_configured_modes() {
+        for (raw_modes, expected) in [
+            ("chat, code, chat", json!(["code", "chat"])),
+            (
+                "code,chat,settings,tasks",
+                json!(["code", "chat", "settings", "tasks"]),
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server_task = tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await;
+                }
+            });
+            let fx = build_fixture_with_extra(
+                true,
+                Some(&format!("http://{addr}")),
+                None,
+                &[(MODES_ENV, raw_modes)],
+            );
+            let (st, _, body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(STATUS_PATH)
+                    .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            server_task.await.unwrap();
+            assert_eq!(st, StatusCode::OK, "raw_modes={raw_modes} body={body}");
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(v["enabled"], true);
+            assert_eq!(v["ready"], true);
+            assert_eq!(v["basePath"], "/t3");
+            assert_eq!(v["authMode"], "noevia-session");
+            assert_eq!(v["modes"], expected, "raw_modes={raw_modes}");
+        }
     }
 }
