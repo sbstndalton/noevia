@@ -201,5 +201,5 @@ export function NovieDots({ state, tab, asks }: { state: NovieState; tab: NovieT
     };
   }, [words]);
   const basePic = suppressAction ? 'planet' : shown.picture;
-  return <MovingBackground ref={it} picture={drawn ?? basePic} works={drawn ? !!drawn.move : hidden ? false : shown.works} calm={drawn ? false : !!shown.between} asks={asks} words={words} tasks={nextFace && !hidden ? lights.tasks : undefined} done={nextFace && !hidden ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
+  return <MovingBackground ref={it} picture={drawn ?? basePic} works={drawn ? !!drawn.move : privacyBlocked ? false : shown.works} calm={drawn ? false : !!shown.between} asks={asks} words={words} tasks={nextFace && !hidden ? lights.tasks : undefined} done={nextFace && !hidden ? lights.done : undefined} concept={nextFace} glow={nextFace ? 1 : 0} />;
 }

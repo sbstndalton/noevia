@@ -32,6 +32,7 @@ RUN set -e; rustup target add wasm32-unknown-unknown; \
 FROM rust:1.99-slim-bookworm AS front
 ENV RUSTUP_TOOLCHAIN=1.99.0 CARGO_TERM_COLOR=never
 COPY rs/ /src/
+COPY core/contracts/ /core/contracts/
 WORKDIR /src
 # Cache mounts: each Rust stage keeps its own Cargo registry and target cache so all three stages build side by side
 # with no cross-stage lock wait and no shared mutable registry state. Each stage touches its own source files first, so

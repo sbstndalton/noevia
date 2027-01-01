@@ -1021,4 +1021,13 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.tryNew.note": "Alleen op dit apparaat. Uitgeschakeld is alles zoals eerst.",
   "settings.tryNew.tasks": "Onze taken met Novie",
   "settings.tryNew.nav": "Nieuwe navigatie",
+  "settings.unified.frameTitle": "Instellingenwerkruimte: {page}",
+  "settings.unified.fallbackBtn": "Instellingen zoals nu",
+  "settings.unified.useUnifiedBtn": "Gecombineerde instellingen gebruiken",
+  "settings.unified.fallbackBanner": "De ingebouwde instellingen van Noevia worden getoond.",
+  "settings.unified.loading": "Instellingen laden…",
+  "settings.unified.starting": "Deze instellingen starten op. Probeer het zo nog eens.",
+  "settings.unified.unavailable": "Deze instellingen zijn nu niet bereikbaar.",
+  "settings.unified.authRequired": "Log opnieuw in om deze instellingen te openen.",
+  "settings.unified.retry": "Opnieuw proberen",
 };

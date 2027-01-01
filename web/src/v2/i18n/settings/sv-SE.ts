@@ -1021,4 +1021,13 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.tryNew.note": "Bara på den här enheten. Avstängt är allt som förut.",
   "settings.tryNew.tasks": "Våra uppgifter med Novie",
   "settings.tryNew.nav": "Ny navigering",
+  "settings.unified.frameTitle": "Inställningsyta för {page}",
+  "settings.unified.fallbackBtn": "Inställningar som idag",
+  "settings.unified.useUnifiedBtn": "Använd samlade inställningar",
+  "settings.unified.fallbackBanner": "Visar Noevias inbyggda inställningar.",
+  "settings.unified.loading": "Läser in inställningar…",
+  "settings.unified.starting": "De här inställningarna startar upp. Försök igen om en stund.",
+  "settings.unified.unavailable": "De här inställningarna kan inte nås just nu.",
+  "settings.unified.authRequired": "Logga in igen för att öppna de här inställningarna.",
+  "settings.unified.retry": "Försök igen",
 };

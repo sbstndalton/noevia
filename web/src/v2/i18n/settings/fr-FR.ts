@@ -1021,4 +1021,13 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.tryNew.note": "Seulement sur cet appareil. Une fois désactivé, tout redevient comme avant.",
   "settings.tryNew.tasks": "Nos tâches avec Novie",
   "settings.tryNew.nav": "Nouvelle navigation",
+  "settings.unified.frameTitle": "Espace de réglages : {page}",
+  "settings.unified.fallbackBtn": "Réglages actuels",
+  "settings.unified.useUnifiedBtn": "Utiliser les réglages unifiés",
+  "settings.unified.fallbackBanner": "Affichage des réglages intégrés de Noevia.",
+  "settings.unified.loading": "Chargement des réglages…",
+  "settings.unified.starting": "Ces réglages démarrent. Réessaie dans un instant.",
+  "settings.unified.unavailable": "Ces réglages sont inaccessibles pour le moment.",
+  "settings.unified.authRequired": "Reconnecte-toi pour ouvrir ces réglages.",
+  "settings.unified.retry": "Réessayer",
 };

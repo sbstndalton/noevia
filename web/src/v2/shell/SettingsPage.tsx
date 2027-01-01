@@ -91,10 +91,12 @@ import '../i18n/next';
 import '../i18n/shell';
 import '../i18n/settings';
 import { activeRouteForSwitch, isCutoverAtRoot, isTasksEnabledOnToday, recordFrontChoice, todayFrontUrl } from '../lib/front-switch';
+import { t3SettingsSectionForPage, type T3SettingsSection } from '../next/menu/code/t3-bridge';
 import { getSettingsBackHash, matchesQuery } from '../next/side/model';
 import { useT, type V2Key } from '../i18n';
 import { settingsPageLabel, surfaceLabel } from '../i18n/labels';
 import { scrollPaneTo } from '../lib/scroll-pane';
+import { T3SettingsHost } from './T3SettingsHost';
 
 /** Only an administrator is offered these (the panes also render nothing for anyone else). */
 const ADMIN_ONLY = SETTINGS_ADMIN_ONLY;
@@ -385,12 +387,30 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   const [targetSection, setTargetSection] = useState<string | null>(() => arrival);
   const [targetNonce, setTargetNonce] = useState(0);
   const [pendingScroll, setPendingScroll] = useState<string | null>(() => arrival);
+  const rawSubroute = fragment ? `${slug}#${fragment}` : slug;
+  const [aliasOverride, setAliasOverride] = useState<{ key: string; page: string; section: T3SettingsSection } | null>(null);
 
   const triggerSection = (section: string | null) => {
     setTargetSection(section);
     setPendingScroll(section);
     if (section) setTargetNonce((n) => n + 1);
   };
+
+  // Preserve harness alias intent (e.g. #/settings/notices -> #/settings/about, #/settings/schedules -> #/settings/agent)
+  // across the canonical hash rewrite without affecting direct visits to Noevia-exclusive #/settings/about.
+  useEffect(() => {
+    const cleanSlug = slug.trim().toLowerCase();
+    const currentKey = rawSubroute.trim().toLowerCase();
+    if (cleanSlug === 'notices' || cleanSlug === 'schedules') {
+      const targetKey = isMobile && resolved.groupId
+        ? `${resolved.groupId}${resolved.sectionId ? `#${resolved.sectionId}` : ''}`.toLowerCase()
+        : (view.canonical ? view.canonical.replace(/^#\/settings\//i, '') : cleanSlug).toLowerCase();
+      const targetPage = isMobile && !resolved.groupId ? '' : (isMobile ? '' : view.page);
+      setAliasOverride({ key: targetKey, page: targetPage, section: cleanSlug });
+      return;
+    }
+    setAliasOverride((prev) => (prev && prev.key === currentKey ? prev : null));
+  }, [slug, rawSubroute, isMobile, resolved.groupId, resolved.sectionId, view.canonical, view.page]);
 
   // Redirect legacy `#/settings/<old-slug>` hashes in place to their consolidated group while preserving the target section,
   // and react to `#/settings/<group>#<section>` fragment changes.
@@ -435,6 +455,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
 
   const groupLabel = (id: SettingsGroupId) => t(GROUP_META[id].title);
   const openGroup = (id: SettingsGroupId, section: string | null = null) => {
+    setAliasOverride(null);
     // A hit on one of the page's own switches counts as the page.
     const own = id === 'appearance' ? phonePages.find((p) => settingsSlug(p) === section || (isFeaturePlace(p) && switchSection(p) === section)) : undefined;
     if (id === 'appearance' && !own) askGroup();
@@ -442,6 +463,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
     selectSettingsPage(own ?? id);
   };
   const openPage = (page: SettingsPageName, section: string | null = null) => {
+    setAliasOverride(null);
     if (page === 'Appearance') askGroup();
     triggerSection(section);
     selectSettingsPage(page);
@@ -732,6 +754,18 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
   );
 
   const pageTitle = noMail ? groupLabel('accounts-ai') : !isMobile ? pageLabel(view.page) : alone ? pageLabel(alone) : groupLabel(activeGroup);
+  // Mount unified Settings host ONLY on harness-backed panes inside /next (never on Noevia-exclusive/Diary panes or phone group home).
+  const settingsHostPage = isMobile && !alone ? '' : view.page;
+  const directT3Section = nextFace && !onList && !noMatch ? t3SettingsSectionForPage(settingsHostPage, rawSubroute) : null;
+  const aliasT3Section = nextFace && !onList && !noMatch && aliasOverride
+    && aliasOverride.page === settingsHostPage
+    && aliasOverride.key === rawSubroute.trim().toLowerCase()
+    ? aliasOverride.section
+    : null;
+  const t3Section = aliasT3Section ?? directT3Section;
+  const renderedPane = t3Section ? (
+    <T3SettingsHost active={nextFace && t3Section !== null} section={t3Section} pageTitle={pageTitle} fallback={pane} />
+  ) : pane;
   // Appearance has it as the last line of Colors.
   const restoreInHead = (isMobile ? alone : view.page) === 'Layout';
 
@@ -879,7 +913,7 @@ function SettingsPageBody({ themeState, layoutState, modsState, onResetUi, modal
             {restoreInHead && !noMatch && <ResetUiButton onReset={onResetUi} />}
           </div>
           <p className="sr-only">{t('settings.pageDescription', { page: pageTitle })}</p>
-          <div className="flex flex-col gap-6 pt-5">{pane}</div>
+          <div className="flex flex-col gap-6 pt-5">{renderedPane}</div>
         </div>
       )}
     </div>

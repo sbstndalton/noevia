@@ -642,6 +642,9 @@
   "next/rooms/T3ChatHost.tsx": {
    "place": "Everyday bar > Chat"
   },
+  "shell/T3SettingsHost.tsx": {
+   "place": "Settings"
+  },
   "next/code/lights-ui.tsx": {
    "place": "Menu > Search"
   },

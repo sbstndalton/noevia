@@ -1020,5 +1020,14 @@ export const EN_GB_SETTINGS = {
   "settings.tryNew.note": "Only on this device. Switched off, everything is as before.",
   "settings.tryNew.tasks": "Our tasks with Novie",
   "settings.tryNew.nav": "New navigation",
+  "settings.unified.frameTitle": "{page} settings workspace",
+  "settings.unified.fallbackBtn": "Settings as today",
+  "settings.unified.useUnifiedBtn": "Use unified settings",
+  "settings.unified.fallbackBanner": "Showing Noevia’s built-in settings.",
+  "settings.unified.loading": "Loading settings…",
+  "settings.unified.starting": "These settings are starting up. Try again in a moment.",
+  "settings.unified.unavailable": "These settings can’t be reached right now.",
+  "settings.unified.authRequired": "Sign in again to open these settings.",
+  "settings.unified.retry": "Try again",
 };
 export type SettingsKey = keyof typeof EN_GB_SETTINGS;
