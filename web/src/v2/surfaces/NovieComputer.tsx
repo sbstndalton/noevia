@@ -142,7 +142,7 @@ export function NovieComputer({ tools, handTools, framed = false, back = '' }: {
       <header className="her-screen-head">
         {!framed && <MenuButton />}
         <div className="min-w-0 flex-1">
-          {framed ? <h2 id="her-screen-title" className="sr-only">Novie&#39;s computer</h2> : <h1 id="her-screen-title" className="truncate">Novie&#39;s computer</h1>}
+          <h1 id="her-screen-title" className={framed ? 'sr-only' : 'truncate'}>Novie&#39;s computer</h1>
           <p role="status" className="her-screen-line"><span aria-hidden className="contents"><StatusDot state={soon ? 'waiting' : live ? 'connected' : state.at === 'off' ? 'waiting' : 'idle'} /></span><span className="her-screen-long">{line}</span>{short && <span className="her-screen-short">{short}</span>}</p>
         </div>
         {touch && (

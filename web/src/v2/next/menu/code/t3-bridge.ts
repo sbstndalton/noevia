@@ -7,6 +7,8 @@ export const T3_STATUS_ENDPOINT = '/api/t3/status';
 export const BACK_TO_TASK_MESSAGE_TYPE = 'noevia:back-to-task';
 export const MAX_LINK_ID_LENGTH = 128;
 
+export type T3Mode = 'code' | 'chat';
+
 export interface T3BridgeStatus {
   enabled: boolean;
   ready: boolean;
@@ -60,8 +62,11 @@ export function safeLinkId(raw: unknown): string | null {
   return raw;
 }
 
-/** Parses `GET /api/t3/status` fail-closed. Invalid `basePath` yields `error`; missing `code` mode yields `off`. */
-export function parseT3Status(raw: unknown): Exclude<T3BridgeState, { status: 'loading' }> {
+/** Parses `GET /api/t3/status` fail-closed for the requested mode (`code` by default). Invalid `basePath` yields `error`; missing mode yields `off`. */
+export function parseT3StatusForMode(
+  raw: unknown,
+  mode: T3Mode,
+): Exclude<T3BridgeState, { status: 'loading' }> {
   if (!raw || typeof raw !== 'object') return { status: 'off' };
   const record = raw as Record<string, unknown>;
   if (record.enabled !== true) return { status: 'off' };
@@ -71,19 +76,28 @@ export function parseT3Status(raw: unknown): Exclude<T3BridgeState, { status: 'l
 
   let modes: string[];
   if (record.modes === undefined) {
+    // Preserve Step 1B default for Code; Chat stays OFF unless explicitly advertised.
     modes = ['code'];
   } else if (Array.isArray(record.modes)) {
     modes = record.modes.filter((m): m is string => typeof m === 'string');
-    if (!modes.includes('code')) return { status: 'off' };
   } else {
     return { status: 'off' };
   }
+  if (!modes.includes(mode)) return { status: 'off' };
 
   const authMode = typeof record.authMode === 'string' && record.authMode.length > 0 ? record.authMode : undefined;
   if (record.ready === true) {
     return { status: 'ready', basePath, authMode, modes };
   }
   return { status: 'not-ready', basePath, authMode, modes };
+}
+
+/** Parses `GET /api/t3/status` fail-closed. Invalid `basePath` yields `error`; missing `mode` (default `'code'`) yields `off`. */
+export function parseT3Status(
+  raw: unknown,
+  mode: T3Mode = 'code',
+): Exclude<T3BridgeState, { status: 'loading' }> {
+  return parseT3StatusForMode(raw, mode);
 }
 
 /** Builds a strictly same-origin embed URL for the real T3 Code web app, or `null` if invalid. */
@@ -108,6 +122,50 @@ export function buildT3EmbedUrl(
   const pathPart = threadId ? `${safeBase}/threads/${encodeURIComponent(threadId)}` : `${safeBase}/`;
   const queryPart = fromTaskId ? `?embed=noevia&fromTask=${encodeURIComponent(fromTaskId)}` : '?embed=noevia';
   const result = `${pathPart}${queryPart}`;
+
+  if (!result.startsWith('/') || result.startsWith('//')) return null;
+  try {
+    const parsed = new URL(result, SAME_ORIGIN_BASE);
+    if (parsed.origin !== SAME_ORIGIN_BASE) return null;
+  } catch {
+    return null;
+  }
+  return result;
+}
+
+/** Builds a strictly same-origin embed URL for the real T3 Chat mode, or `null` if invalid. */
+export function buildT3ChatEmbedUrl(basePath: string, threadId?: string | null): string | null {
+  const safeBase = safeT3BasePath(basePath);
+  if (!safeBase) return null;
+
+  const hasThread = threadId !== undefined && threadId !== null && threadId !== '';
+  const safeThread = hasThread ? safeLinkId(threadId) : null;
+  if (hasThread && !safeThread) return null;
+
+  const pathPart = safeThread ? `${safeBase}/threads/${encodeURIComponent(safeThread)}` : `${safeBase}/`;
+  const result = `${pathPart}?embed=noevia&room=chat`;
+
+  if (!result.startsWith('/') || result.startsWith('//')) return null;
+  try {
+    const parsed = new URL(result, SAME_ORIGIN_BASE);
+    if (parsed.origin !== SAME_ORIGIN_BASE) return null;
+  } catch {
+    return null;
+  }
+  return result;
+}
+
+/** Builds a strictly same-origin full-screen URL for the real T3 Chat mode, or `null` if invalid. */
+export function buildT3ChatFullUrl(basePath: string, threadId?: string | null): string | null {
+  const safeBase = safeT3BasePath(basePath);
+  if (!safeBase) return null;
+
+  const hasThread = threadId !== undefined && threadId !== null && threadId !== '';
+  const safeThread = hasThread ? safeLinkId(threadId) : null;
+  if (hasThread && !safeThread) return null;
+
+  const pathPart = safeThread ? `${safeBase}/threads/${encodeURIComponent(safeThread)}` : `${safeBase}/`;
+  const result = `${pathPart}?room=chat`;
 
   if (!result.startsWith('/') || result.startsWith('//')) return null;
   try {
@@ -166,7 +224,7 @@ export function readCodeLinkParams(hash: string): { threadId?: string; fromTaskI
 }
 
 /** Reads `GET /api/t3/status` over same-origin credentials without logging response contents. */
-export async function fetchT3Status(signal?: AbortSignal): Promise<T3BridgeState> {
+export async function fetchT3Status(signal?: AbortSignal, mode: T3Mode = 'code'): Promise<T3BridgeState> {
   let res: Response;
   try {
     res = await fetch(T3_STATUS_ENDPOINT, {
@@ -182,26 +240,30 @@ export async function fetchT3Status(signal?: AbortSignal): Promise<T3BridgeState
   if (!res.ok) return { status: 'error', code: res.status };
   try {
     const body: unknown = await res.json();
-    return parseT3Status(body);
+    return parseT3StatusForMode(body, mode);
   } catch {
     return { status: 'error' };
   }
 }
 
 /** Subscribes to the H40 bridge status with AbortSignal cancellation and stale-response rejection. */
-export function useT3BridgeStatus(): [T3BridgeState, () => void] {
-  const [state, setState] = useState<T3BridgeState>({ status: 'loading' });
+export function useT3BridgeStatus(mode: T3Mode = 'code', enabled = true): [T3BridgeState, () => void] {
+  const [state, setState] = useState<T3BridgeState>(() => (enabled ? { status: 'loading' } : { status: 'off' }));
   const aliveRef = useRef(true);
   const seqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(() => {
     abortRef.current?.abort();
+    if (!enabled) {
+      setState({ status: 'off' });
+      return;
+    }
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     abortRef.current = controller;
     const mine = (seqRef.current += 1);
     setState({ status: 'loading' });
-    fetchT3Status(controller?.signal)
+    fetchT3Status(controller?.signal, mode)
       .then((next) => {
         if (aliveRef.current && mine === seqRef.current && !controller?.signal.aborted) {
           setState(next);
@@ -212,7 +274,7 @@ export function useT3BridgeStatus(): [T3BridgeState, () => void] {
           setState({ status: 'error' });
         }
       });
-  }, []);
+  }, [enabled, mode]);
 
   useEffect(() => {
     aliveRef.current = true;

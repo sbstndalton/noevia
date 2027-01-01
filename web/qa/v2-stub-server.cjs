@@ -117,6 +117,7 @@ const PER_CHAT_MODEL = process.env.QA_PER_CHAT_MODEL === '1';
 const MEMORY_SETTINGS = process.env.QA_MEMORY_SETTINGS === '1';
 const STEER_QUEUE = process.env.QA_STEER_QUEUE === '1';
 const T3_BRIDGE = process.env.QA_T3_BRIDGE === '1';
+const T3_CHAT_BRIDGE = process.env.QA_T3_CHAT_BRIDGE === '1';
 // Opt-in synthetic states, fixed at startup. No request can enable them; no inference or external action.
 const AGENT_STATES = process.env.QA_AGENT_STATES === '1' && process.env.AGENTS_BACKEND === '1';
 const steerQueueState = { queues: new Map(), ownedSessions: new Set(), activeRuns: new Map(), seq: 0, log: [], heldStreams: new Map() };
@@ -1349,7 +1350,7 @@ http.createServer(async (req, res) => {
     return res.end('{"error":"not found"}');
   }
   if (p === '/t3' || p.startsWith('/t3/')) {
-    if (!T3_BRIDGE) return json({ error: 't3 bridge disabled' }, 404);
+    if (!T3_BRIDGE && !T3_CHAT_BRIDGE) return json({ error: 't3 bridge disabled' }, 404);
     if (!state.signedIn) return json({ error: 'not signed in' }, 401);
     if (/diary/i.test(p) || /diary/i.test(url.search)) return json({ error: 'diary forbidden' }, 403);
     res.writeHead(200, {
@@ -1480,6 +1481,9 @@ document.getElementById('t3-back').addEventListener('click', function () {
   if (p === '/api/profile/onboarding' && req.method === 'POST') { USER.onboarded = true; return json({ onboarded: true }); }
   if (p === '/api/features' && req.method === 'GET') return json({ ...(state.signedIn ? continuing.said : {}), flags: { ...(TALK ? { diaryTalk: true } : {}), ...(process.env.QA_TRY_NEW === '1' ? { tryNew: true } : {}), ...(process.env.QA_NEXT === '1' ? { nextPage: true } : {}), ...phoneNoticeStub.flag(), ...novieTab.flag, ...mail.flag, ...(AGENT_STATES ? { agents: true } : {}), nativeClientAuth: process.env.QA_NATIVE === '1', chatFraming: process.env.QA_FRAMING === '1', codeHarness: CODE_ON || HARNESSES_ON, deepResearch: ['1', 'fail', 'unavailable'].includes(RESEARCH), browserExecutor: ['1', 'noproxy', 'down'].includes(BROWSER), chatgptOAuth: process.env.QA_CHATGPT === '1', engineView: ENGINE_VIEW, perChatModel: PER_CHAT_MODEL, memorySettings: MEMORY_SETTINGS, generativeUi: GENUI, steerQueue: STEER_QUEUE, ...(configuredWorkspaces.has('hermes') ? { workspaceHermes: true } : {}), ...(configuredWorkspaces.has('novies-place') ? { workspaceNoviesPlace: true } : {}), ...(configuredWorkspaces.has('n8n') ? { workspaceN8n: true } : {}), ...(novieScreen.on ? { workspaceNovieComputer: true, workspaceNovieHand: process.env.QA_NOVIE_HAND !== '0' } : {}), ...(AI_PANE ? { aiPane: true, aiProviders: true } : {}), ...(CATALOG ? { modelCatalog: true } : {}), ...(CLI_RUNNER ? { cliSignIn: true } : {}), ...(SLOTS ? { aiPane: true, aiProviders: true, aiSlots: SLOTS === 'routing' } : {}) } });
   if (p === '/api/t3/status' && req.method === 'GET') {
+    if (T3_CHAT_BRIDGE) {
+      return json({ enabled: true, ready: true, basePath: '/t3', authMode: 'noevia-session', modes: ['code', 'chat'] });
+    }
     return json(T3_BRIDGE
       ? { enabled: true, ready: true, basePath: '/t3', authMode: 'noevia-session', modes: ['code'] }
       : { enabled: false, ready: false, basePath: '/t3', authMode: 'noevia-session', modes: [] });

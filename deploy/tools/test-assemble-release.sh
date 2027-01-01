@@ -5840,7 +5840,7 @@ $mcp2_cnx
 TOML
 }
 mcp2_route() { printf '[[route]]\npath = "%s"\nowner = "%s"\n%s\n' "$1" "$2" "$3"; }
-mcp2_dir_rust="$(for p in /api/admin/mcp-directory /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview '/api/admin/mcp-directory/{*}' '/api/admin/mcp-directory/{*}/keys' '/api/admin/mcp-directory/{id}/oauth-client'; do mcp2_route "$p" rust ''; done)"
+mcp2_dir_rust="$(for p in /api/admin/mcp-directory /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview '/api/admin/mcp-directory/{*}' '/api/admin/mcp-directory/{*}/keys' '/api/admin/mcp-directory/{id}/file-access' '/api/admin/mcp-directory/{id}/oauth-client'; do mcp2_route "$p" rust ''; done)"
 mcp2_perm_rust="$(mcp2_route /api/toolboxes/permitted rust '')"
 mcp2_cnx_rust="$(mcp2_route /api/connectors rust 'methods = ["GET"]'; mcp2_route /api/connectors/nextcloud/policy rust 'methods = ["PUT"]')"
 mcp2_dir="$mcp2_dir_rust"; mcp2_perm="$mcp2_perm_rust"; mcp2_cnx="$mcp2_cnx_rust"
@@ -5900,15 +5900,18 @@ rm -f "$w/server/toolbox-chat-facts.cjs" "$w/server/mcp-native-discovery.cjs"
 mcp2_files yes none yes
 printf '%s\n' "  if (require('./rust-mcp-directory.cjs').refuseOwned(req, res, {})) return;" "  if (require('./rust-toolboxes-permitted.cjs').refuseOwned(req, res, {})) return;" "  if (require('./rust-connectors.cjs').refuseOwned(req, res, {})) return;" >> "$w/server/index.cjs"
 # Routes: exactly the front's.
-mcp2_dir="$(mcp2_route /api/admin/mcp-directory rust 'methods = ["GET"]'; for p in /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview '/api/admin/mcp-directory/{*}' '/api/admin/mcp-directory/{*}/keys' '/api/admin/mcp-directory/{id}/oauth-client'; do mcp2_route "$p" rust ''; done)"
+mcp2_dir="$(mcp2_route /api/admin/mcp-directory rust 'methods = ["GET"]'; for p in /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview '/api/admin/mcp-directory/{*}' '/api/admin/mcp-directory/{*}/keys' '/api/admin/mcp-directory/{id}/file-access' '/api/admin/mcp-directory/{id}/oauth-client'; do mcp2_route "$p" rust ''; done)"
 mcp2_try mcp2-dir-get-only
 check "a directory route that is Rust's for GET only is refused (core's 405 for the rest is the front's)" 'refused "MCP directory ownership pairing: every method"'
-mcp2_dir="$(for p in /api/admin/mcp-directory /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview '/api/admin/mcp-directory/{*}' '/api/admin/mcp-directory/{*}/keys'; do mcp2_route "$p" rust ''; done; mcp2_route '/api/admin/mcp-directory/{id}/oauth-client' node '')"
+mcp2_dir="$(for p in /api/admin/mcp-directory /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview '/api/admin/mcp-directory/{*}' '/api/admin/mcp-directory/{*}/keys' '/api/admin/mcp-directory/{id}/file-access'; do mcp2_route "$p" rust ''; done; mcp2_route '/api/admin/mcp-directory/{id}/oauth-client' node '')"
 mcp2_try mcp2-dir-node-route
 check "a Node-owned directory route beside a native pair is refused" 'refused "MCP directory ownership pairing: every method"'
-mcp2_dir="$(for p in /api/admin/mcp-directory /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview '/api/admin/mcp-directory/{*}' '/api/admin/mcp-directory/{*}/keys'; do mcp2_route "$p" rust ''; done)"
+mcp2_dir="$(for p in /api/admin/mcp-directory /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview '/api/admin/mcp-directory/{*}' '/api/admin/mcp-directory/{*}/keys' '/api/admin/mcp-directory/{id}/file-access'; do mcp2_route "$p" rust ''; done)"
 mcp2_try mcp2-dir-missing-route
 check "a native directory pair without the app route is refused" 'refused "MCP directory ownership pairing: incomplete route ownership"'
+mcp2_dir="$(for p in /api/admin/mcp-directory /api/admin/mcp-directory/custom /api/admin/mcp-directory/custom/preview '/api/admin/mcp-directory/{*}' '/api/admin/mcp-directory/{*}/keys' '/api/admin/mcp-directory/{id}/oauth-client'; do mcp2_route "$p" rust ''; done)"
+mcp2_try mcp2-dir-missing-file-access
+check "a native directory pair without the file-access route is refused" 'refused "MCP directory ownership pairing: incomplete route ownership"'
 mcp2_dir="$mcp2_dir_rust"
 mcp2_perm="$(mcp2_route /api/toolboxes/permitted rust 'methods = ["GET"]')"
 mcp2_try mcp2-perm-get-only
