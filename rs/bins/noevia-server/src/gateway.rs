@@ -144,7 +144,7 @@ fn take(w: &mut Windows, token: &str, rpm: u32, now_ms: i64) -> Result<(), u64> 
     Ok(())
 }
 
-fn too_many(retry_after: u64) -> Response<Body> {
+pub(crate) fn too_many(retry_after: u64) -> Response<Body> {
     let mut res = error(
         StatusCode::TOO_MANY_REQUESTS,
         "rate_limit_error",
@@ -217,6 +217,20 @@ fn row_id_ok(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
+/// Applies the per-account request rate limit (`app.config.gateway_account_rpm`),
+/// failing closed on a poisoned lock.
+pub(crate) fn take_account_rate(app: &App, user_id: &str) -> Result<(), u64> {
+    match app.gateway.accounts.lock() {
+        Ok(mut w) => take(
+            &mut w,
+            &format!("acct:{user_id}"),
+            app.config.gateway_account_rpm,
+            identity::now_ms(),
+        ),
+        Err(_) => Err(60),
+    }
+}
+
 /// Reads the catalogue for `info`'s account. Local chat models come from `auto_roles_routes::read_published`
 /// (native engine listing when `NOEVIA_RUST_AUTO_ROLES_NATIVE=1`, or demand-refreshed snapshot otherwise);
 /// a `provider` entry comes only from the status cache, for a full `inference` token and only when the
@@ -226,6 +240,23 @@ pub async fn catalog(app: &Arc<App>, info: &ServiceTokenInfo) -> Catalog {
 }
 
 async fn catalog_inner(app: &Arc<App>, info: &ServiceTokenInfo, need_local: bool) -> Catalog {
+    catalog_for_account(
+        app,
+        &info.user_id,
+        info.scopes.contains(&Scope::Inference),
+        need_local,
+    )
+    .await
+}
+
+/// Reads the catalogue for `user_id` directly (used by both bearer-gated gateway and the
+/// single-account Unix-domain model wire).
+pub(crate) async fn catalog_for_account(
+    app: &Arc<App>,
+    user_id: &str,
+    providers_allowed: bool,
+    need_local: bool,
+) -> Catalog {
     let mut out = Catalog::default();
     let Some(data) = app.config.data_dir.clone() else {
         return out;
@@ -249,10 +280,10 @@ async fn catalog_inner(app: &Arc<App>, info: &ServiceTokenInfo, need_local: bool
         .collect();
     out.served.sort();
     out.served.dedup();
-    out.providers_allowed = info.scopes.contains(&Scope::Inference);
+    out.providers_allowed = providers_allowed;
     #[cfg(feature = "rust-storage-reads")]
     if out.providers_allowed && app.config.ai_providers {
-        out.providers = cached_provider_models(app, data, &info.user_id).await;
+        out.providers = cached_provider_models(app, data, user_id).await;
     }
     out
 }
@@ -419,9 +450,9 @@ pub fn models_body(roles: &JValue, catalog: &Catalog) -> serde_json::Value {
     json!({"object": "list", "data": data})
 }
 
-async fn roles_of(app: &Arc<App>, info: &ServiceTokenInfo) -> Option<JValue> {
+pub(crate) async fn roles_of_account(app: &Arc<App>, user_id: &str) -> Option<JValue> {
     let data = app.config.data_dir.clone()?;
-    let user = info.user_id.clone();
+    let user = user_id.to_owned();
     tokio::task::spawn_blocking(move || {
         let dir = server_projects::store::user_dir(&data, &user).ok()?;
         Some(crate::auto_roles_routes::read_effective_roles(&dir))
@@ -431,7 +462,11 @@ async fn roles_of(app: &Arc<App>, info: &ServiceTokenInfo) -> Option<JValue> {
     .flatten()
 }
 
-fn not_found(what: &str) -> Response<Body> {
+async fn roles_of(app: &Arc<App>, info: &ServiceTokenInfo) -> Option<JValue> {
+    roles_of_account(app, &info.user_id).await
+}
+
+pub(crate) fn not_found(what: &str) -> Response<Body> {
     error(
         StatusCode::NOT_FOUND,
         "invalid_request_error",
@@ -440,7 +475,7 @@ fn not_found(what: &str) -> Response<Body> {
     )
 }
 
-fn method_not_allowed(allow: &'static str) -> Response<Body> {
+pub(crate) fn method_not_allowed(allow: &'static str) -> Response<Body> {
     let mut res = error(
         StatusCode::METHOD_NOT_ALLOWED,
         "invalid_request_error",
