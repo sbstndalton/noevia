@@ -59,7 +59,7 @@ export function useStorageHealth(revision: number) {
       finally { running = false; }
       if (!stopped) { setHealth(current); reschedule(); }
     }
-    const onWake = () => { if (!stopped && visible()) { if (lastOkAt !== 0 && Date.now() - lastOkAt < 5_000) return; void poll(); } else reschedule(); };
+    const onWake = () => { if (!stopped && visible()) { if (lastOkAt !== 0 && Date.now() - lastOkAt < 250) return; void poll(); } else reschedule(); };
     void poll();
     window.addEventListener('focus', onWake);
     document.addEventListener('visibilitychange', onWake);

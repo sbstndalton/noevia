@@ -28,11 +28,11 @@ test('same-tab clearDeviceState() isolates all 7 stores (ACCOUNT_ISOLATION_CLEAR
 
   await withDom(server, {
     role: 'member',
-    handler: ({ url, method }) => {
+    handler: (url, method) => {
       if (url === '/api/workspace') {
         return json({ projects: [{ id: 'p1', name: 'P1', sourceFolders: ['folder-a'] }], freeChats: [{ id: 'c-arch', title: 'Arch', updatedAt: 1, createdAt: 1 }], projectChats: {} });
       }
-      if (url === '/api/projects/p1/sync-sources' && method === 'POST') {
+      if (url.startsWith('/api/projects/p1/sources/sync') && method === 'POST') {
         syncCalls += 1;
         return json({ ok: true, skipped: [] });
       }
@@ -190,7 +190,7 @@ test('WorkspaceProvider refreshes on >=30s hidden wake and persisted pageshow on
   let workspaceReads = 0;
   await withDom(server, {
     role: 'member',
-    handler: ({ url }) => {
+    handler: (url) => {
       if (url === '/api/workspace') {
         workspaceReads += 1;
         return json({ projects: [], freeChats: [], projectChats: {} });
@@ -247,7 +247,7 @@ test('usePolled and DiaryStorage throttle micro-blur double wake refetches', asy
   let storageReads = 0;
   await withDom(server, {
     role: 'member',
-    handler: ({ url }) => {
+    handler: (url) => {
       if (url === '/api/diary/storage-status') {
         storageReads += 1;
         return json({ mode: 'managed', backup: 'complete', lastBackedUp: null });
@@ -305,6 +305,7 @@ test('usePolled and DiaryStorage throttle micro-blur double wake refetches', asy
       fakeNow += 6_000;
       setVisibility(d.w, 'visible');
       await settle(10);
+      fakeNow += 50;
       d.w.dispatchEvent(new d.w.Event('focus'));
       await settle(25);
       const diaryDoublePolls = storageReads - 1;
