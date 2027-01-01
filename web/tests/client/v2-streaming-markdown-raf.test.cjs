@@ -78,7 +78,7 @@ test('EQUIVALENCE: rendered HTML covers headings, escaped Diary markers, code, m
       '##### H5',
       '###### H6',
       '\\### literal heading',
-      'Escaped \\**bold\\** and <\\!-- comment',
+      'Escaped \\*\\*bold\\*\\* and <\\!-- comment',
       '<!-- real hidden comment -->',
       'Visit https://example.com/path_(1).',
       'Read [[Daily Note|Today]] and [Internal](note:123) and [Safe](https://example.org)',
@@ -122,7 +122,7 @@ test('EQUIVALENCE: rendered HTML covers headings, escaped Diary markers, code, m
     assert.match(html, /<a href="https:\/\/example\.com\/path_\(1\)"[^>]*>https:\/\/example\.com\/path_\(1\)<\/a>\./);
     assert.match(html, /<a href="#\/note\/Daily%20Note" class="diary-markdown-link">Today<\/a>/);
     assert.match(html, /<button class="diary-markdown-link">Internal<\/button>/);
-    assert.match(html, /<a href="https:\/\/noevia\.local"[^>]*>Safe<\/a>/);
+    assert.match(html, /<a href="https:\/\/example\.org"[^>]*>Safe<\/a>/);
     assert.match(html, /<div class="md-code">.*console\.log\(&quot;hi&quot;\);/s);
     assert.match(html, /md-math-display/);
     assert.match(html, /\$a\+b\$/);
