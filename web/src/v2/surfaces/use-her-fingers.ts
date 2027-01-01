@@ -18,6 +18,7 @@ export function useHerFingers({ on, room, size, typing, may, send, tapped }: {
   const now = useRef(seen);
   const touched = useRef<Spot | null>(null); // the last place on her screen he touched
   const does = useRef<Fingers | null>(null);
+  const cachedRect = useRef<DOMRect | null>(null);
   const said = useRef({ may, send, tapped, typing });
   useLayoutEffect(() => { said.current = { may, send, tapped, typing }; });
 
@@ -35,7 +36,13 @@ export function useHerFingers({ on, room, size, typing, may, send, tapped }: {
       mark: (at, what) => setMark((was) => (at ? { ...at, what, n: (was?.n ?? 0) + (was?.what === 'held' && what === 'held' ? 0 : 1) } : null)),
     });
     does.current = mine;
+    const readBox = (): DOMRect => {
+      if (!cachedRect.current) cachedRect.current = el.getBoundingClientRect();
+      return cachedRect.current;
+    };
+    const invalidateBox = () => { cachedRect.current = null; };
     const measure = () => {
+      cachedRect.current = el.getBoundingClientRect();
       const { room: old, view } = now.current;
       const next = { width: el.clientWidth, height: el.clientHeight, screenW: size.width, screenH: size.height };
       if (!next.width || !next.height || SIDES.every((k) => next[k] === old[k])) return;
@@ -50,7 +57,7 @@ export function useHerFingers({ on, room, size, typing, may, send, tapped }: {
     const hear = (what: 'down' | 'move' | 'up') => (e: TouchEvent) => {
       e.preventDefault();
       e.stopPropagation();
-      const box = el.getBoundingClientRect();
+      const box = readBox();
       const all: Finger[] = [...e.touches].filter((f) => el.contains(f.target as Node)).map((f) => ({ id: f.identifier, x: f.clientX - box.left, y: f.clientY - box.top }));
       mine[what](all);
     };
@@ -62,17 +69,22 @@ export function useHerFingers({ on, room, size, typing, may, send, tapped }: {
     el.addEventListener('touchmove', move, how);
     el.addEventListener('touchend', up, how);
     el.addEventListener('touchcancel', drop, how);
+    window.addEventListener('scroll', invalidateBox, { passive: true, capture: true });
+    window.addEventListener('resize', invalidateBox, { passive: true });
     window.addEventListener('blur', drop);
     window.addEventListener('pagehide', drop);
     document.addEventListener('visibilitychange', hidden);
     return () => {
       drop();
       does.current = null;
+      cachedRect.current = null;
       watch?.disconnect();
       el.removeEventListener('touchstart', down, how);
       el.removeEventListener('touchmove', move, how);
       el.removeEventListener('touchend', up, how);
       el.removeEventListener('touchcancel', drop, how);
+      window.removeEventListener('scroll', invalidateBox, true);
+      window.removeEventListener('resize', invalidateBox);
       window.removeEventListener('blur', drop);
       window.removeEventListener('pagehide', drop);
       document.removeEventListener('visibilitychange', hidden);

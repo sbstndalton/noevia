@@ -588,6 +588,11 @@ fn steps(
             "ALTER TABLE directory_mcp_servers ADD COLUMN declared_json TEXT NOT NULL DEFAULT '[]'",
         )?;
     }
+    if !directory_column("file_access")? {
+        db.execute_batch(
+            "ALTER TABLE directory_mcp_servers ADD COLUMN file_access TEXT NOT NULL DEFAULT 'sees_files'",
+        )?;
+    }
     db.execute_batch(sql::MCP_CREDENTIALS)?;
     db.execute_batch(sql::CHATGPT_OAUTH)?;
     db.execute_batch(sql::DIARY_CONNECTORS)?;

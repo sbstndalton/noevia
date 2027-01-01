@@ -1348,8 +1348,8 @@ http.createServer(async (req, res) => {
     // A3: the build the server would serve now. QA_VERSION=<id> reports it, so a page built with another STAMP_VERSION sees itself as stale and reloads once.
     if (p === '/version.json') { if (!process.env.QA_VERSION) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); return res.end(JSON.stringify({ version: process.env.QA_VERSION })); }
     // Like the real server, an address that is not a file (an old link such as /c/<chat> or /device) answers with the page.
-    let file = path.join(DIST, p === '/' || p === '/index.html' ? 'ui-v2.html' : p === '/next' && process.env.QA_NEXT === '1' ? 'ui-next.html' : p);
-    if (!path.extname(p) && (!fs.existsSync(file) || fs.statSync(file).isDirectory())) file = path.join(DIST, 'ui-v2.html');
+    let file = path.join(DIST, (p === '/' || p === '/index.html') ? (process.env.QA_ROOT_NEXT === '1' ? 'ui-next.html' : 'ui-v2.html') : p === '/next' && process.env.QA_NEXT === '1' ? 'ui-next.html' : p);
+    if (!path.extname(p) && (!fs.existsSync(file) || fs.statSync(file).isDirectory())) file = path.join(DIST, process.env.QA_ROOT_NEXT === '1' ? 'ui-next.html' : 'ui-v2.html');
     if (!file.startsWith(DIST) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream', ...(file.endsWith('.html') ? { ...novieTab.page(), ...continuing.page() } : {}) });
     return fs.createReadStream(file).pipe(res);

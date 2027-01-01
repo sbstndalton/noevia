@@ -114,3 +114,197 @@
 @media (max-width: 767px) and (max-height: 640px) { .journal-write-first .dcomp textarea { min-height: 5rem } }
 @media (pointer: coarse) { .journal-write :is(.btn, [data-slot="button"]) { min-height: 44px } }
 .journal-main { min-width: 0 }
+
+/* Next front end (html[data-front="next"]): burgundy/true-black/Paper tinted glass look, zero harsh outlines, zero glow in Paper light, >= 7:1 text contrast. */
+html[data-front="next"] .journal-calendar {
+  min-width: 0;
+  padding: 14px;
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge), var(--nx-drop);
+  color: var(--text);
+}
+html[data-front="next"] .journal-view {
+  padding: 3px;
+  border: 0;
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-card);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .journal-view button {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--nx-placeholder);
+  overflow-wrap: anywhere;
+  transition: background-color var(--nx-dur-chip), color var(--nx-dur-chip);
+}
+html[data-front="next"] .journal-view [aria-pressed="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+  font-weight: 600;
+}
+html[data-front="next"] .journal-calendar button,
+html[data-front="next"] .journal-picker button,
+html[data-front="next"] .journal-day-nav button,
+html[data-front="next"] .journal-summary-days button {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  border: 0;
+  border-radius: var(--nx-radius-seg);
+  color: var(--text);
+  transition: background-color var(--nx-dur-chip);
+}
+html[data-front="next"] .journal-toolbar .journal-heading {
+  font-family: var(--nx-font-display);
+  font-weight: 600;
+  color: var(--text);
+  background: transparent;
+  box-shadow: none;
+  text-shadow: var(--nx-text-glow);
+  overflow-wrap: anywhere;
+}
+html[data-front="next"] .journal-toolbar > button:not(.journal-heading),
+html[data-front="next"] .journal-today,
+html[data-front="next"] .journal-month-button,
+html[data-front="next"] .journal-day-nav button {
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  color: var(--text);
+}
+html[data-front="next"] .journal-days button {
+  height: auto;
+  min-height: var(--tap);
+  padding-block: 6px 10px;
+  color: var(--text);
+}
+html[data-front="next"] .journal-days > span {
+  height: auto;
+  min-height: var(--sp-6);
+  color: var(--nx-placeholder);
+  overflow-wrap: anywhere;
+}
+html[data-front="next"] .journal-days [data-written] {
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+}
+html[data-front="next"] .journal-days [aria-current="date"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-focus-ring), var(--nx-edge);
+  font-weight: 600;
+  color: var(--text);
+}
+html[data-front="next"] .journal-calendar button:disabled,
+html[data-front="next"] .journal-picker button:disabled,
+html[data-front="next"] .journal-day-nav button:disabled {
+  opacity: 0.45;
+}
+html[data-front="next"] .journal-status,
+html[data-front="next"] .journal-legend,
+html[data-front="next"] .journal-legend .journal-keys,
+html[data-front="next"] .journal-aside-title,
+html[data-front="next"] .journal-summary-words,
+html[data-front="next"] .journal-filename {
+  color: var(--nx-placeholder);
+}
+html[data-front="next"] .journal-status {
+  flex-wrap: wrap;
+}
+html[data-front="next"] .journal-status button {
+  border-radius: var(--nx-radius-chip);
+  background: var(--nx-on);
+  box-shadow: var(--nx-edge);
+  text-decoration: none;
+  padding-inline: 12px;
+}
+html[data-front="next"] .journal-picker {
+  border: 0;
+  border-radius: var(--nx-radius-card);
+  background: var(--nx-top);
+  box-shadow: var(--nx-edge), var(--nx-drop-tray);
+  color: var(--text);
+}
+html[data-front="next"] .journal-picker [aria-pressed="true"] {
+  background: var(--nx-on2);
+  box-shadow: var(--nx-focus-ring), var(--nx-edge);
+  color: var(--text);
+  font-weight: 600;
+}
+html[data-front="next"] .journal-summary-total {
+  color: var(--text);
+}
+@container journal (min-width: 860px) {
+  html[data-front="next"] .journal-aside {
+    border-inline-start: 1px solid var(--nx-line);
+  }
+}
+@media (hover: hover) {
+  html[data-front="next"] .journal-calendar button:enabled:hover,
+  html[data-front="next"] .journal-picker button:enabled:hover,
+  html[data-front="next"] .journal-view button:hover,
+  html[data-front="next"] .journal-day-nav button:enabled:hover,
+  html[data-front="next"] .journal-summary-days button:hover {
+    background: var(--nx-on2);
+  }
+}
+html[data-front="next"] .journal-column :is(.journal-calendar, .journal-view) button:focus-visible,
+html[data-front="next"] .journal-picker button:focus-visible,
+html[data-front="next"] .journal-day-nav button:focus-visible,
+html[data-front="next"] .journal-summary-days button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+/* Narrow 320 px phones: keep all 7 x 44 px day cells inside the card with zero horizontal overflow. */
+@media (max-width: 359px) {
+  html[data-front="next"] .journal-calendar {
+    margin-inline: -12px;
+    padding: 12px 2px;
+  }
+  html[data-front="next"] .journal-calendar .journal-toolbar,
+  html[data-front="next"] .journal-calendar .journal-status,
+  html[data-front="next"] .journal-calendar .journal-legend {
+    padding-inline: 8px;
+  }
+  html[data-front="next"] .journal-days {
+    margin-inline: 0;
+    gap: 4px 0;
+  }
+}
+/* Paper light: strictly zero glow. */
+html[data-front="next"][data-theme="light"] .journal-toolbar .journal-heading {
+  text-shadow: none;
+}
+/* Forced colors: clear system outlines and backgrounds. */
+@media (forced-colors: active) {
+  html[data-front="next"] :is(.journal-calendar, .journal-view, .journal-picker) {
+    background-color: Canvas;
+    background-image: none;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  html[data-front="next"] .journal-days [data-written] {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  html[data-front="next"] .journal-days [aria-current="date"],
+  html[data-front="next"] .journal-view [aria-pressed="true"],
+  html[data-front="next"] .journal-picker [aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+}
+/* Reduced motion: disable colour transitions. */
+@media (prefers-reduced-motion: reduce) {
+  html[data-front="next"] :is(.journal-view button, .journal-calendar button, .journal-picker button, .journal-day-nav button, .journal-summary-days button) {
+    transition: none;
+  }
+}
+html[data-front="next"][data-motion="reduce"] :is(.journal-view button, .journal-calendar button, .journal-picker button, .journal-day-nav button, .journal-summary-days button) {
+  transition: none;
+}

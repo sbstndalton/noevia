@@ -1,8 +1,8 @@
 """Union of D6 native journal recovery, D8 native verification and the R4 backup authority.
 
 - The forwarder's refusal of a mutation while a backup effect is unsettled answers only a verified
-  request: one delegated to the Rust verifier is verified here first (401 for a bad assertion, 503
-  for a good one, its nonce consumed), and nothing reaches the child.
+  request: whatever may write is verified here, before the storage is asked (401 for a bad assertion,
+  503 for a good one, its nonce consumed), and nothing reaches the child.
 - Native recovery through the real forwarder and binary: while an intent is pending nothing is
   replayed, transferred or marked; once it is settled, one request replays the journal and drains
   the import outbox under its own primary reservation (no self-contention), exactly once.
@@ -46,7 +46,7 @@ def put(app, headers, body=BODY):
 
 
 @needs_binary
-def test_a_blocked_write_delegated_to_the_rust_verifier_is_verified_before_its_503(keyed, leaf_calls, monkeypatch):
+def test_a_blocked_write_is_verified_before_its_503(keyed, leaf_calls, monkeypatch):
     child = Child(VERIFIED_OK)
     try:
         server = rust_forward.RustServer(lambda p, t, f: {}, port=child.port, restart_delays=())
@@ -69,13 +69,14 @@ def test_a_blocked_write_delegated_to_the_rust_verifier_is_verified_before_its_5
         assert ta._pending_count() == 0
         # Its nonce is spent: a replay is refused by the middleware, never answered 503 again.
         assert put(app, good)[0] == 401
-        # Control: once the effect is settled the write is delegated and verified natively again.
+        # Control: once the effect is settled the write goes to the child, checked here and not a second time.
         blocked.clear()
         fresh = sign(DAILY, 'PUT', '/api/file', BODY, None, b'', 'application/json')
         calls = len(leaf_calls)
         assert put(app, fresh) == (200, b'{"native":true}')
-        assert len(child.requests) == 1 and child.requests[0][b'x-noevia-diary-verify'] == b'1'
-        assert len(leaf_calls) == calls and consumed(fresh[ta.HEADER])
+        assert len(child.requests) == 1 and b'x-noevia-diary-verify' not in child.requests[0]
+        assert child.requests[0][b'x-noevia-diary-asserted'] == b'1'
+        assert len(leaf_calls) == calls + 1 and consumed(fresh[ta.HEADER])
     finally:
         child.close()
 

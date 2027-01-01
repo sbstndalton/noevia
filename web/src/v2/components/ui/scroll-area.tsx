@@ -16,7 +16,7 @@ function ScrollArea({ className, children, viewportRef, onViewportScroll, onView
 }) {
   return (
     <ScrollAreaPrimitive.Root data-slot="scroll-area" className={cn('relative min-h-0', className)} {...props}>
-      <ScrollAreaPrimitive.Viewport ref={viewportRef} onScroll={onViewportScroll} onWheel={onViewportWheel} onKeyDown={onViewportKeyDown} onTouchStart={onViewportTouchStart} onTouchMove={onViewportTouchMove} onTouchEnd={onViewportTouchEnd} onTouchCancel={onViewportTouchEnd} data-slot="scroll-area-viewport" className="size-full rounded-inherit outline-none">
+      <ScrollAreaPrimitive.Viewport ref={viewportRef} onScroll={onViewportScroll} onWheel={onViewportWheel} onKeyDown={onViewportKeyDown} onTouchStart={onViewportTouchStart} onTouchMove={onViewportTouchMove} onTouchEnd={onViewportTouchEnd} onTouchCancel={onViewportTouchEnd} data-slot="scroll-area-viewport" className="size-full rounded-inherit outline-none overscroll-contain">
         {children}
       </ScrollAreaPrimitive.Viewport>
       <ScrollBar />

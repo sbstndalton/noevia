@@ -54,6 +54,8 @@ import '../../../i18n/common';
 import '../../../i18n/shell';
 import '../../../i18n/nextMenu';
 import '../menu.css';
+import '../../alive/drop-menu.css';
+import { EmptyHonest } from '../EmptyHonest';
 
 function ChatActionsMenu({
   chat,
@@ -504,9 +506,20 @@ export function NextEarlierPage() {
         )}
 
         {/* The lists count as loaded after a failed read, too (data/workspace.tsx): with no chat here nobody knows whether there is one. */}
-        {error && (
-          <div className="nx-unknown" role="alert" data-next-earlier={rows.length === 0 ? 'error' : undefined} data-earlier-save-error="">
-            {rows.length === 0 && <p className="nx-row-title m-0">{t('nextMenu.earlier.unknown')}</p>}
+        {error && rows.length === 0 && (
+          <EmptyHonest
+            kind="unreachable"
+            surface="earlier"
+            role="alert"
+            rootProps={{ 'data-next-earlier': 'error', 'data-earlier-save-error': '' }}
+            message={t('nextMenu.earlier.unknown')}
+            action={again ? (
+              <button type="button" className="nx-btn" data-earlier-retry="" onClick={again}>{t('nextMenu.earlier.retry')}</button>
+            ) : undefined}
+          />
+        )}
+        {error && rows.length > 0 && (
+          <div className="nx-unknown" role="alert" data-earlier-save-error="">
             <p className="nx-row-meta m-0">{error}</p>
             {again && (
               <div className="nx-actions">
@@ -565,24 +578,30 @@ export function NextEarlierPage() {
 
             {visible.length === 0 && !error && !searchFailed && !searching && (
               hiddenByActiveOnly ? (
-                <div className="nx-empty" data-next-earlier="empty-active">
-                  <p className="m-0">{t('nextMenu.earlier.emptyActive')}</p>
-                  <div className="nx-actions">
+                <EmptyHonest
+                  kind="empty"
+                  surface="earlier"
+                  rootProps={{ 'data-next-earlier': 'empty-active' }}
+                  message={t('nextMenu.earlier.emptyActive')}
+                  action={(
                     <button type="button" className="nx-btn" data-earlier-show-all="" onClick={() => setActiveOnly(false)}>
                       {t('rail.showAll')}
                     </button>
-                  </div>
-                </div>
+                  )}
+                />
               ) : (
-                <p className="nx-reply" data-next-earlier="empty">
-                  {searchTruncated
+                <EmptyHonest
+                  kind="empty"
+                  surface="earlier"
+                  message={searchTruncated
                     ? t('rail.noMatchPart', { query: query.trim() })
                     : q
                       ? t('nextMenu.earlier.emptyMatch')
                       : showArchived
                         ? t('nextMenu.earlier.emptyArchived')
                         : t('nextMenu.earlier.empty')}
-                </p>
+                  messageProps={{ className: 'nx-reply', 'data-next-earlier': 'empty' }}
+                />
               )
             )}
           </>

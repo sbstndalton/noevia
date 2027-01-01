@@ -38,6 +38,17 @@ class Rows {
     if (row) for (let i = 0; i < row.length; i += 2) if (x >= row[i] && x <= row[i + 1]) return true;
     return false;
   }
+  overlaps(x: number, y: number, padX: number, padY: number): boolean {
+    if (!this.rows.length) return false;
+    const y0 = Math.floor(y - padY), y1 = Math.ceil(y + padY);
+    if (!(y0 <= y1)) return false;
+    for (let ry = y0; ; ry += 4) {
+      const row = this.row(Math.min(ry, y1));
+      if (row) for (let i = 0; i < row.length; i += 2) if (x + padX >= row[i] && x - padX <= row[i + 1]) return true;
+      if (!(ry < y1)) break;
+    }
+    return false;
+  }
 }
 
 export class Words {
@@ -56,6 +67,10 @@ export class Words {
   look(): void { this.at = this.scrolled(); }
   private inView(y: number): boolean { return y >= this.view.top - UP && y <= this.view.bottom + UP; }
   behind(x: number, y: number): boolean { return this.still.at(x, y) || (this.inView(y) && this.talk.at(x, y + this.at)); }
+  /** Whether a word is within `(padX, padY)` px beyond the default `(ACROSS, UP)` margin of `(x, y)` (for larger Saturn beads and anti-aliasing halos). */
+  near(x: number, y: number, padX = 0, padY = 0): boolean {
+    return this.still.overlaps(x, y, padX, padY) || (y + padY >= this.view.top - UP && y - padY <= this.view.bottom + UP && this.talk.overlaps(x, y + this.at, padX, padY));
+  }
   /** Whether a word stands anywhere in this row. */
   inLine(y: number, left = -Infinity, right = Infinity): boolean {
     const over = (row?: readonly number[]) => { if (row) for (let i = 0; i < row.length; i += 2) if (row[i + 1] > left && row[i] < right) return true; return false; };
@@ -86,19 +101,25 @@ function boxesIn(root: Element, x: number, y: number, seen: (top: number, bottom
   if (root.matches(SOLID)) add(root.getBoundingClientRect());
   return out;
 }
-/** Measures her page into `words`; x and y are the corner of the canvas. Of a long talk only what is near is looked at. When `root` differs from `page`, siblings of each element from `page` up to `root` count as still words too. */
+/** Measures her page into `words`; x and y are the corner of the canvas. Of a long talk only what is near is looked at. When `talk` is nested inside `page` (or `root` differs from `page`), siblings of each ancestor along that chain count as still words without freezing the scrolled talk itself. */
 export function measure(words: Words, page: Element, talk: Element, x: number, y: number, root?: Element): boolean {
   const v = talk.getBoundingClientRect(), near = (top: number, bottom: number) => bottom > v.top - v.height && top < v.bottom + v.height, still: Box[] = [], moves: Box[] = [];
-  for (const e of page.children) if (e !== talk && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
-  if (root && root !== page) {
-    let cur: Element | null = page;
-    while (cur && cur !== root) {
+  const walkSiblings = (from: Element, upTo: Element): boolean => {
+    const acc: Box[] = [];
+    let cur: Element | null = from;
+    while (cur && cur !== upTo) {
       const parent: Element | null = cur.parentElement;
-      if (!parent) break;
-      for (const e of parent.children) if (e !== cur && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
+      if (!parent) return false;
+      for (const e of parent.children) if (e !== cur && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) acc.push(...boxesIn(e, x, y, () => true));
       cur = parent;
+      if (cur === upTo) { still.push(...acc); return true; }
     }
+    return from === upTo;
+  };
+  if (talk === page || !walkSiblings(talk, page)) {
+    for (const e of page.children) if (e !== talk && !e.matches('[data-moving-background], [data-dots-fade], .sr-only') && e.getClientRects().length) still.push(...boxesIn(e, x, y, () => true));
   }
+  if (root && root !== page) walkSiblings(page, root);
   for (const e of talk.firstElementChild?.children ?? []) { const r = e.getBoundingClientRect(); if (r.height && near(r.top, r.bottom)) moves.push(...boxesIn(e, x, y - talk.scrollTop, near)); }
   return words.set(still, moves, { top: Math.round(v.top - y), bottom: Math.round(v.bottom - y) });
 }
