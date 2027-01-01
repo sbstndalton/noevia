@@ -364,4 +364,9 @@ test('pb241: v2-dots LOOK() skips 1x1 overflow:hidden/clip nodes and v2-large-te
   assert.match(overLine, /\['novie', '#\/agents'\]/, 'novie must run in OVER with its own stub server');
   assert.match(largeQa, /const targetId = await .*\.getAttribute\('data-novie-message'\)/);
   assert.match(largeQa, /const target = p\.locator\(`\[data-novie-message="\$\{targetId\}"\]`\)/);
+
+  // 4) Classic NovieDots regression guard: hidden (!nextFace || privacyBlocked) must NOT suppress shown.works on classic when not privacyBlocked.
+  const dotsSrc = read('src/v2/surfaces/NovieDots.tsx');
+  assert.match(dotsSrc, /works=\{drawn \? !!drawn\.move : privacyBlocked \? false : shown\.works\}/);
+  assert.doesNotMatch(dotsSrc, /works=\{drawn \? !!drawn\.move : hidden \? false : shown\.works\}/);
 });
