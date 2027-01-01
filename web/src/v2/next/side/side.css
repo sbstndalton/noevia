@@ -22,6 +22,7 @@ html[data-front="next"] {
   --nx-side-dur-in: 300ms;
   --nx-side-dur-out: 180ms;
   --nx-side-ease-in: cubic-bezier(0.16, 1, 0.3, 1);
+  --nx-vrail-edge: var(--nx-edge);
 }
 
 html[data-front="next"][data-theme="light"] {
@@ -34,6 +35,7 @@ html[data-front="next"][data-theme="light"] {
     color-mix(in srgb, color-mix(in srgb, var(--surface) 25%, var(--elevated)) var(--nx-side-alpha), transparent)
   );
   --nx-side-note: color-mix(in oklab, var(--text) 90%, var(--text-muted));
+  --nx-vrail-edge: none;
 }
 
 /* Transparency "More": still keeps the measured translucent floor so every line stays >= 7:1 over the brightest dot. */
@@ -1069,11 +1071,10 @@ html[data-front="next"][data-motion="reduce"] :is(.nx-side-place-btn, .nx-side-f
   .vrail-foot { margin-top: auto; gap: 6px; padding-top: 8px; }
   .vrail-btn { width: 100%; min-height: 54px; padding: 6px 2px 5px; border-radius: var(--radius-lg); display: flex; align-items: center; justify-content: center; color: var(--nx-side-note); position: relative; }
   .vrail-btn:hover { background: var(--nx-on-pane); color: var(--text); }
-  .vrail-btn[aria-current] { background: var(--nx-on2-pane); color: var(--text); font-weight: 600; box-shadow: var(--nx-edge); }
-  html[data-front="next"][data-theme="light"] .vrail-btn[aria-current], html[data-front="next"][data-theme="light"] .vrail-btn .v-disc { box-shadow: none; }
+  .vrail-btn[aria-current] { background: var(--nx-on2-pane); color: var(--text); font-weight: 600; box-shadow: var(--nx-vrail-edge); }
   .vrail-btn[aria-current]::before { content: ''; position: absolute; left: -6px; top: 14px; bottom: 14px; width: 3px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--accent); }
   .vrail-btn.is-back { min-height: 60px; color: var(--text); }
-  .vrail-btn .v-disc { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb,var(--accent) 20%,var(--nx-on)); box-shadow: var(--nx-edge); }
+  .vrail-btn .v-disc { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb,var(--accent) 20%,var(--nx-on)); box-shadow: var(--nx-vrail-edge); }
   .vrail-btn .v-ico { display: grid; place-items: center; height: 24px; }
   .vrail-btn .nx-icon { width: 19px; height: 19px; }
   .vrail-btn .v-lbl { font-size: 0.6875rem; line-height: 1.1; letter-spacing: -.01em; text-align: center; max-width: 100%; overflow-wrap: break-word; }
