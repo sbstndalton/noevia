@@ -29,6 +29,8 @@ test('today’s front has nothing of it', async () => {
 
 test('on top: the day before and after, calendar, list, search and files', async () => {
   const p = play(), y = yest(); day(p, y);
+  // Search only covers the open month. Yesterday may belong to a different one.
+  day(p, localDay(), '33333333-3333-4333-8333-333333333333');
   await next(p, async (t) => {
     assert.equal(place(t), 'talk'); assert.equal(t.q('.dt-steps'), null); assert.equal(t.qa('h1').length, 1);
     assert.ok(t.q('.thread > [data-sky-stage]:first-child:empty'), 'room for the moon, first in what scrolls, and nothing in it');
@@ -44,7 +46,7 @@ test('on top: the day before and after, calendar, list, search and files', async
 });
 
 test('files, and from there back into the day, the calendar and the search', async () => {
-  const p = play(); day(p, yest());
+  const p = play(); day(p, localDay());
   await next(p, async (t) => {
     await press(t, '[data-diary-files]'); await t.waitFor(() => place(t) === 'files'); assert.equal(t.w.location.hash, '#/diary/files');
     assert.equal(t.q('[data-diary-top] h1').textContent, 'Diary files');

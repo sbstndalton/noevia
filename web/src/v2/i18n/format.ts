@@ -33,6 +33,10 @@ export function formatDateTime(v: When, locale: string = activeLocale()): string
 export function formatLongDay(v: When, withYear = false, locale: string = activeLocale()): string {
   const d = asDate(v); return d ? dateFormat(locale, withYear ? { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' } : { weekday: 'long', day: 'numeric', month: 'long' }).format(d) : '';
 }
+/** A calendar date in UTC (no weekday, no timezone shift): "20 December 2026" / "20. Dezember 2026". */
+export function formatUtcDate(v: When, locale: string = activeLocale()): string {
+  const d = asDate(v); return d ? dateFormat(locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(d) : '';
+}
 /** A time of day, 24-hour: "09:30". */
 export function formatClock(v: When, locale: string = activeLocale()): string {
   const d = asDate(v); return d ? dateFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(d) : '';

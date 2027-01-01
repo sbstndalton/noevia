@@ -1921,7 +1921,7 @@ mod tests {
         let req = Request::builder()
             .method(method)
             .uri(uri)
-            .header("authorization", format!("Bearer {bearer}"))
+            .header("authorization", crate::bearer::bearer(bearer).unwrap())
             .header("content-type", "application/json")
             .body(Body::from(body.to_string()))
             .unwrap();

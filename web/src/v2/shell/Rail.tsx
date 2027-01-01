@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
+  Archive, ArchiveRestore, ArrowLeft, Bot, BookOpen, BookOpenText, LogOut, Cpu, Download, FolderInput, FolderKanban, Layers, LayoutGrid, ListFilter,
   ChevronDown, Folder, MessageCircle, MoreHorizontal, PanelLeftClose, Pencil, Pin, PinOff, Plus, Paperclip, Search, Settings, Share2, SlidersHorizontal, SquarePen, Trash2, Waves,
   ChevronRight, Code2, FileText, Hash, Library, Users, type LucideIcon, KeyRound, ListChecks, OctagonX, Monitor, Play, ShieldAlert } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -1121,12 +1121,13 @@ function AgentsList({ surface, collapsed, agentNav, nav, onNavigate, sheet, plac
  *  here: they stay at #/agents/tasks, with a way there in Settings > Agent, and one that needs him is said in the line at the top of every page. */
 function HerList({ nav, sheet, place, computer, extra }: { nav: Nav; /** In the phone's menu: there the head of her page has his talks. */ sheet?: boolean; place?: RailPlace; computer?: RailPlace; extra?: ReactNode }) {
   const t = useT();
-  const { keys, showKeys } = useHer();
+  const { keys, showKeys, notes } = useHer();
   // Not everybody's yet (data/try-new.ts). The number is what waits for him, and only while that is known.
   const tasks = useNavTasks(useSession().user.id), trying = useTrying('tasks').on, inBar = !!useContext(ShellContext)?.one, parts = useHashParts(), onAgents = useSurface() === 'agents';
   return (
     <>
       {!sheet && <TalksRail onNavigate={() => nav('agents')} />}
+      {notes && <RailRow icon={BookOpenText} label={t('rail.hers.notes')} collapsed={false} active={onAgents && parts[0] === 'notes'} onClick={() => nav('agents', 'notes')} />}
       {/* In the one navigation they have a place of their own. */}
       {trying && tasks.on && !inBar && (
         <RailRow icon={ListChecks} label={t('rail.hers.tasks')} collapsed={false} active={onAgents && parts[0] === TASKS_SUB} onClick={() => nav('agents', TASKS_SUB)}

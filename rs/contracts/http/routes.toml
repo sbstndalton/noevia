@@ -197,6 +197,10 @@ owner = "rust"
 path = "/api/admin/mcp-directory/{id}/oauth-client"
 owner = "rust"
 
+[[route]]
+path = "/api/admin/mcp-directory/{id}/file-access"
+owner = "rust"
+
 # sbstndalton/noevia#2190 round 7 (rust-offsite-backup): the off-site backup, every method of the eight
 # paths (each answers its own 403/405); Rust owns the jobs, the schedule, the status and the store.
 # new-store (POST, administrators, CSRF) is the review's remedy for a legitimately empty destination.

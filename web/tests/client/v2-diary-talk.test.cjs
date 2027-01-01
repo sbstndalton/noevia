@@ -3,7 +3,7 @@
 // Above all: words he has sent are never gone from the page, whatever breaks and in whatever order; and "Saved" is there only after the server said so. Made-up text only.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { localDay, shift, gate, answerOf, diary, saved, yest, onPage, world, play, longDate } = require('./v2-diary-talk-kit.cjs');
+const { localDay, shift, talkDate, gate, answerOf, diary, saved, yest, onPage, world, play, longDate } = require('./v2-diary-talk-kit.cjs');
 
 test('opens on today as a conversation: his words, "Saved" only after the server said so, then the whole answer', async () => {
   const p = play(), words = gate(), answer = gate();
@@ -326,7 +326,7 @@ test('a past day: whole answers, "Summary" only where there is none, a topic and
     assert.equal(t.q('[data-summary]').textContent, 'SummaryOnly the summary is left.');
     assert.ok(t.answers()[1].includes('The whole second answer.'));
     const times = t.qa('[data-turn-time]').map((n) => n.textContent);
-    assert.match(times[1], /^Added \w+,? \d+ \w+(?: \d{4})?, 09:41$/);
+    assert.equal(times[1], `Added ${talkDate(today, before)}, 09:41`);
     assert.match(times[2], /Evening$/);
     assert.ok(!t.box(), 'no box until he wants to');
     await t.click(t.q('[data-diary-go-on]'));
