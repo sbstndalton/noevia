@@ -103,16 +103,29 @@ async function unlockWithPasskey(ctx, page, base, expectNovieTab = true) {
       signCount: 0,
     },
   });
+  const statusSeen = page.waitForResponse(
+    (r) => r.url().includes('/api/novie-tab/status') && r.ok(),
+    { timeout: 15000 },
+  ).catch(() => null);
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(800);
+  await statusSeen;
   const lock = page.locator('[data-novie-unlock]');
-  if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
-    await lock.last().click({ timeout: 5000 }).catch(() => {});
-  }
+  const open = page.locator('[data-novie-tab="open"]');
   if (expectNovieTab) {
-    await page.locator('[data-novie-tab="open"]').first().waitFor({ timeout: 15000 });
+    await lock.or(open).first().waitFor({ timeout: 15000 });
+    if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
+      await lock.last().click({ timeout: 5000 }).catch(() => {});
+    }
+    await open.first().waitFor({ timeout: 15000 });
   } else {
-    await page.locator('[data-novie-unlock]').waitFor({ state: 'detached', timeout: 15000 });
+    // Wait for either the lock wall or unlocked content before deciding whether to click unlock,
+    // avoiding a false pass on waitFor(detached) before /api/novie-tab/status finishes rendering.
+    const settled = page.locator('[data-novie-unlock], [data-task-group], [data-task-none], [data-next-side] [data-next-line^="task:"], [data-novie-tab="open"]');
+    await settled.first().waitFor({ timeout: 15000 }).catch(() => {});
+    if ((await lock.count()) && (await lock.last().isEnabled().catch(() => false))) {
+      await lock.last().click({ timeout: 5000 }).catch(() => {});
+    }
+    await lock.waitFor({ state: 'detached', timeout: 15000 });
   }
   await page.waitForTimeout(500);
 }
