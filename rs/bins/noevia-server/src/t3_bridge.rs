@@ -891,14 +891,11 @@ pub fn classify_frame_host(app: &App, req: &Request<Body>) -> Option<FrameHostRo
         }
         (Some(_), Some(_)) => return Some(FrameHostRoute::NotFound),
         (None, _) => {
-            if let Some(auth) = req.uri().authority() {
-                let Some(norm) = crate::fork_door::normalize_host(auth.as_str(), default_port) else {
-                    return Some(FrameHostRoute::NotFound);
-                };
-                norm
-            } else {
-                return None;
-            }
+            let auth = req.uri().authority()?;
+            let Some(norm) = crate::fork_door::normalize_host(auth.as_str(), default_port) else {
+                return Some(FrameHostRoute::NotFound);
+            };
+            norm
         }
     };
     if let Some(auth) = req.uri().authority() {

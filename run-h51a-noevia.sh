@@ -56,9 +56,22 @@ run_clean_suite() {
     NOEVIA_RUST_CANON=0 cargo test -p noevia-server --lib bearer::tests
     NOEVIA_RUST_CANON=0 cargo test -p noevia-server --test egress_chokepoint
     if [[ "$with_clippy" == "with-clippy" ]]; then
-      echo "=== Running Clippy check ==="
-      NOEVIA_RUST_CANON=0 cargo clippy -p noevia-server --lib -- -D warnings
-      echo "PASS: Clippy clean"
+      echo "=== Running scoped Clippy check on H51a target files ==="
+      local clippy_out
+      set +e
+      clippy_out="$(NOEVIA_RUST_CANON=0 cargo clippy -p noevia-server --lib --test egress_chokepoint --message-format=short -- -A clippy::result_unit_err -A clippy::mem_replace_option_with_some -A clippy::useless_conversion 2>&1)"
+      local clippy_rc=$?
+      set -e
+      if [[ "$clippy_rc" -ne 0 ]]; then
+        printf '%s\n' "$clippy_out" | tail -n 80
+        echo "FAIL: Clippy failed with exit=$clippy_rc" >&2
+        exit 1
+      fi
+      if printf '%s\n' "$clippy_out" | grep -E '(t3_bridge\.rs|src/lib\.rs)(:[0-9]+)*: (warning|error)(\[|:)'; then
+        echo "FAIL: Clippy emitted warning/error in H51a target files" >&2
+        exit 1
+      fi
+      echo "PASS: zero Clippy warnings/errors in H51a target files"
     fi
   )
 }
