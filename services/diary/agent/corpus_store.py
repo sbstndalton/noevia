@@ -9,6 +9,7 @@ from __future__ import annotations
 import calendar
 import logging
 import re
+import sqlite3
 import uuid
 import threading
 import time
@@ -233,9 +234,10 @@ class StorageUnread(CorpusError):
 
 
 def _kind(exc) -> str:
-    """For the log: kinds of errors and a status. Their messages name addresses, and with them dates."""
+    """For the log: kinds of errors and a status. Their messages name addresses, and with them dates; SQLite's names tables
+    at most, and says what was wrong."""
     from .streaming import describe_failure
-    return describe_failure(exc)
+    return describe_failure(exc) + (f": {str(exc)[:200]}" if isinstance(exc, sqlite3.Error) else "")
 
 
 def is_transient_failure(exc: Optional[BaseException]) -> bool:
@@ -820,11 +822,22 @@ class CorpusStore:
             self.apply_pending(force=True)  # a person waits: not only when the pause after an outage is over
         here = seen()
         if here:
+            self._seen_written(xid)
             return here
         # Just written, and the storage doesn't show the file yet: saved, but not seen in it. That is never "not saved".
         if self.is_waiting(xid) or unread and self.journal.exchange_state(xid) == "written":
             return {"queued": True, "hash": None, "day": day.isoformat()}
         raise CorpusError("The entry could not be saved")
+
+    def _seen_written(self, xid: str) -> None:
+        """The words were just read in their file: a row that still waits is ticked. If the journal doesn't take that either,
+        saving a page settles it (before_a_page_is_saved)."""
+        try:
+            for entry in self.journal.unapplied(limit=-1):
+                if entry.kind == "exchange" and entry.payload.get("xid") == xid:
+                    self.journal.mark_applied(entry.id)
+        except sqlite3.Error as exc:
+            log.error("words are written, but the journal does not take it: %s", type(exc).__name__)
 
     def words_now(self, xids: List[str], day: date) -> Dict[str, Optional[str]]:
         """The words of entries of one day as they stand in the Diary now, unescaped: {xid: words, or None when the
@@ -1250,12 +1263,14 @@ class CorpusStore:
                 # Already retired below as a dependent of an earlier
                 # quarantined entry with the same xid (#200); skip re-applying.
                 continue
+            written = False
             try:
                 self._apply_entry(entry)
-                self.journal.mark_applied(entry.id)
+                written = True
+                self._tick(entry.id)
                 applied += 1
             except Exception as exc:  # noqa: BLE001 — keep trying remaining entries
-                if self._is_permanent_failure(entry, exc):
+                if not written and self._is_permanent_failure(entry, exc):
                     log.error(
                         "journal entry %s (kind=%s) quarantined — permanent failure: %s",
                         entry.id, entry.kind, exc,
@@ -1270,6 +1285,43 @@ class CorpusStore:
                         self._transient_until = self._clock() + TRANSIENT_RETRY_COOLDOWN_S
                     break  # preserve ordering: an older failed correction must not overwrite a newer one later
         return applied
+
+    def _tick(self, jid: str) -> None:
+        """It is written; the journal is told, and once more if it did not take it: a row that still waits is written again
+        when he has deleted the entry meanwhile."""
+        try:
+            self.journal.mark_applied(jid)
+        except sqlite3.Error as exc:
+            log.warning("journal entry %s is written, but not ticked yet: %s", jid, type(exc).__name__)
+            self.journal.mark_applied(jid)
+
+    def before_a_page_is_saved(self, current: str, new: str) -> None:
+        """Settle every waiting row whose text stands in `current` and is taken out or changed by `new`: what he deletes or
+        corrects on a page is never brought back by a replay. Raises when the journal does not take it; then nothing may
+        be saved. The caller holds the write lock."""
+        for entry in self.journal.unapplied(limit=-1):
+            xid = entry.payload.get("xid") if entry.kind in ("exchange", "exchange_edit") else None
+            if xid and fmt.exchange_text(current, xid) != fmt.exchange_text(new, xid) and self._stands(entry, current):
+                self.journal.mark_applied(entry.id)
+
+    def after_a_page_was_saved(self, current: str, new: str) -> None:
+        """A correction that still waited for the storage is older than what he has just written there himself."""
+        for entry in self.journal.unapplied(limit=-1):
+            p = entry.payload
+            xid = p.get("xid")
+            if entry.kind == "exchange_edit" and not p.get("note_only") and xid and fmt.has_marker(current, xid) \
+                    and fmt.exchange_text(current, xid) != fmt.exchange_text(new, xid):
+                self.journal.quarantine(entry.id, "quarantined: the entry was changed on its page later")
+
+    @staticmethod
+    def _stands(entry: JournalEntry, text: str) -> bool:
+        """Whether `text` holds what this row writes."""
+        p = entry.payload
+        if entry.kind == "exchange":
+            return fmt.has_marker(text, p["xid"])
+        if p.get("note_only"):
+            return fmt.put_note(text, p["xid"], p["new_claude"]) == text
+        return fmt.replace_exchange_text(text, p["xid"], p["new_me"], p["new_claude"]) == text
 
     def _quarantine_dependents(self, entry: JournalEntry, quarantined_this_pass: set) -> None:
         """When ``entry`` is quarantined (#200), also quarantine every later,

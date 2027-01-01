@@ -99,6 +99,12 @@
   "surfaces/NovieThings.tsx": {
    "place": "Menu > Her place"
   },
+  "surfaces/NovieNotes.tsx": {
+   "place": "Menu > Her notes"
+  },
+  "surfaces/NovieNotesMap.tsx": {
+   "place": "Menu > Her notes"
+  },
   "shell/WorkspaceBar.tsx": {
    "place": "Menu > Her place"
   },
@@ -280,6 +286,12 @@
    "place": "Everyday bar > Chat (with a model)"
   },
   "components/ModelPicker.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/model-selector/ProviderModelPicker.tsx": {
+   "place": "Everyday bar > Chat (with a model)"
+  },
+  "components/model-selector/TraitsPicker.tsx": {
    "place": "Everyday bar > Chat (with a model)"
   },
   "components/ModelSources.tsx": {
@@ -1876,6 +1888,38 @@
   "next/side/NextSideBar.tsx#NextSideBar#data-next-place": {
    "place": "Side bar (computer)",
    "name": "Switch place (Diary, Chat, Novie, Tasks, Code)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-side-logo": {
+   "place": "Side bar (computer)",
+   "name": "Noevia logo link back to Novie"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#agents.tree.expand": {
+   "place": "Side bar (computer)",
+   "name": "Collapse or expand sidebar icon rail"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-side-fold": {
+   "place": "Side bar (computer)",
+   "name": "Collapse or expand sidebar icon rail"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#rail.waiting~2": {
+   "place": "Side bar (computer)",
+   "name": "Switch place with waiting count badge"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-side-mode": {
+   "place": "Side bar (computer)",
+   "name": "Switch between Novie and Code modes"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-side-mode~2": {
+   "place": "Side bar (computer)",
+   "name": "Switch to Code mode"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#data-side-resizer": {
+   "place": "Side bar (computer)",
+   "name": "Resize sidebar width (216–360 px)"
+  },
+  "next/side/NextSideBar.tsx#NextSideBar#shell.mode.novie": {
+   "place": "Side bar (computer)",
+   "name": "Switch to Novie mode"
   },
   "next/side/NextSideBar.tsx#NextSideBar#next.side.searchAll": {
    "place": "Side bar > Foot",

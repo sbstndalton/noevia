@@ -50,7 +50,8 @@ def db(state_dir, uid, name='managed-diary.db'):
 def quiesce(state_dir, *uids):
     """A settled tenant: nothing left for Python's recovery (dirty documents, index outbox)."""
     for uid in uids:
-        with db(state_dir, uid, 'managed-index.db') as idx:
+        # As patient as the service itself: a recovery may be clearing the same marks on a busy disk.
+        with sqlite3.connect(state_dir / 'users' / uid / 'managed-index.db', timeout=30) as idx:
             idx.execute('DELETE FROM dirty_documents')
         with db(state_dir, uid) as conn:
             assert conn.execute('SELECT COUNT(*) FROM workspace_index_outbox').fetchone()[0] == 0

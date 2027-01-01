@@ -19,14 +19,126 @@ import { safeLocal } from '../../shared/safe-storage';
 import { t } from '../i18n';
 import { fetchFeatureFlags } from '../../shared/features/api';
 
+export type TaskWorkType = 'auto' | 'code' | 'research' | 'writing' | 'ops' | 'general';
+export type ConcreteTaskWorkType = Exclude<TaskWorkType, 'auto'>;
+
+export interface RunCodeTaskDiffSummary {
+  toolCalls: number;
+  filesChanged: number;
+  linesChanged: number;
+  changedFiles: string[];
+}
+
+export interface RunCodeTaskSummary {
+  id: string;
+  projectId: string;
+  channel?: string;
+  status?: string;
+  stage?: string | null;
+  branch?: string | null;
+  approvalDetail?: string | null;
+  resultSummary?: string | null;
+  error?: string | null;
+  diffSummary?: RunCodeTaskDiffSummary;
+}
+
 export type AgentsSummary = ParsedSummary;
 export type ApiFeedItemBase = ParsedFeedItem;
-export type ApiAgentRun = ParsedRun;
+export type ApiAgentRun = ParsedRun & {
+  workType?: ConcreteTaskWorkType;
+  codeTask?: RunCodeTaskSummary;
+};
+export type RunDetailWithCode = RunDetailPayload & {
+  workType?: ConcreteTaskWorkType;
+  resultSummary?: string | null;
+  codeTask?: RunCodeTaskSummary;
+};
 export type AgentsSettings = ParsedSettings;
 export type ApprovalState = 'open' | 'approved' | 'rejected' | 'expired';
 
 export interface AgentsFeedResponse { items: ApiFeedItemBase[]; next: number | null }
 export interface AgentsRunsResponse { runs: ApiAgentRun[] }
+
+const CONCRETE_WORK_TYPES: readonly ConcreteTaskWorkType[] = ['code', 'research', 'writing', 'ops', 'general'];
+
+export function parseWorkType(raw: unknown): ConcreteTaskWorkType | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const norm = raw.trim().toLowerCase();
+  return CONCRETE_WORK_TYPES.find((wt) => wt === norm);
+}
+
+export function parseRunCodeTask(raw: unknown): RunCodeTaskSummary | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const id = typeof o.id === 'string' && o.id.trim() ? o.id.trim() : '';
+  const projectId = typeof o.projectId === 'string' && o.projectId.trim() ? o.projectId.trim() : '';
+  if (!id || !projectId) return undefined;
+  const out: RunCodeTaskSummary = { id, projectId };
+  if (typeof o.channel === 'string' && o.channel.trim()) out.channel = o.channel.trim().toLowerCase();
+  if (typeof o.status === 'string' && o.status.trim()) out.status = o.status.trim();
+  if (typeof o.stage === 'string') out.stage = o.stage;
+  else if (o.stage === null) out.stage = null;
+  if (typeof o.branch === 'string') out.branch = o.branch;
+  else if (o.branch === null) out.branch = null;
+  if (typeof o.approvalDetail === 'string') out.approvalDetail = o.approvalDetail;
+  else if (o.approvalDetail === null) out.approvalDetail = null;
+  if (typeof o.resultSummary === 'string') out.resultSummary = o.resultSummary;
+  else if (o.resultSummary === null) out.resultSummary = null;
+  if (typeof o.error === 'string') out.error = o.error;
+  else if (o.error === null) out.error = null;
+  if (o.diffSummary && typeof o.diffSummary === 'object' && !Array.isArray(o.diffSummary)) {
+    const d = o.diffSummary as Record<string, unknown>;
+    out.diffSummary = {
+      toolCalls: typeof d.toolCalls === 'number' && Number.isFinite(d.toolCalls) ? d.toolCalls : 0,
+      filesChanged: typeof d.filesChanged === 'number' && Number.isFinite(d.filesChanged) ? d.filesChanged : 0,
+      linesChanged: typeof d.linesChanged === 'number' && Number.isFinite(d.linesChanged) ? d.linesChanged : 0,
+      changedFiles: Array.isArray(d.changedFiles)
+        ? d.changedFiles.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        : [],
+    };
+  }
+  return out;
+}
+
+export function enrichRunsWithCode(raw: unknown, parsed: ParsedRun[]): ApiAgentRun[] {
+  const rawList = raw && typeof raw === 'object' && Array.isArray((raw as { runs?: unknown }).runs)
+    ? ((raw as { runs: unknown[] }).runs)
+    : [];
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const item of rawList) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.id === 'string') byId.set(rec.id, rec);
+    }
+  }
+  return parsed.map((run) => {
+    const rec = byId.get(run.id);
+    if (!rec) return run;
+    const workType = parseWorkType(rec.workType);
+    const codeTask = parseRunCodeTask(rec.codeTask);
+    if (!workType && !codeTask) return run;
+    return {
+      ...run,
+      ...(workType ? { workType } : {}),
+      ...(codeTask ? { codeTask } : {}),
+    };
+  });
+}
+
+export function enrichRunDetailWithCode(raw: unknown, parsed: RunDetailPayload | null): RunDetailWithCode | null {
+  if (!parsed) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return parsed;
+  const o = raw as Record<string, unknown>;
+  const workType = parseWorkType(o.workType);
+  const codeTask = parseRunCodeTask(o.codeTask);
+  const resultSummary = typeof o.resultSummary === 'string' ? o.resultSummary : o.resultSummary === null ? null : undefined;
+  return {
+    ...parsed,
+    ...(workType ? { workType } : {}),
+    ...(resultSummary !== undefined ? { resultSummary } : {}),
+    ...(codeTask ? { codeTask } : {}),
+  };
+}
 
 /** Sent on window after agents are stopped, paused or resumed, so every control showing that state reads it again. `detail` names the sender. */
 export const AGENTS_CHANGED = 'noevia:agents-changed';
@@ -116,14 +228,14 @@ export async function fetchAgentsRuns(params: { state?: string; archived?: '0' |
     `/api/agents/runs${buildQuery({ state: params.state, archived: params.archived, channel: params.channel, limit: params.limit })}`,
     { allow404: true },
   );
-  return raw === null ? null : { runs: parseRuns(raw) };
+  return raw === null ? null : { runs: enrichRunsWithCode(raw, parseRuns(raw)) };
 }
 
 /** The runs that wait for an answer, for a count that must be right: an answer without the list, or with a row nobody can read, is a failure and not "none". */
 export async function fetchWaitingRuns(limit: number): Promise<ApiAgentRun[] | null> {
   const raw = await agentsFetch(`/api/agents/runs${buildQuery({ state: 'needs-input', archived: '0', limit })}`, { allow404: true });
   if (raw === null) return null;
-  const runs = parseRuns(raw);
+  const runs = enrichRunsWithCode(raw, parseRuns(raw));
   const list = (raw as { runs?: unknown }).runs;
   if (!Array.isArray(list) || runs.length !== list.length) throw new AgentsApiError('No list', 502, 'bad_response');
   return runs;
@@ -141,10 +253,10 @@ export async function fetchRunReason(id: string): Promise<QueuedReason | null> {
   return parseRunReason(raw);
 }
 
-/** Reads full D6 run detail (steps, redacted tools, steers, steerable, persisted outputs, attachments). */
-export async function fetchRunDetail(id: string, signal?: AbortSignal): Promise<RunDetailPayload | null> {
+/** Reads full D6 run detail (steps, redacted tools, steers, steerable, persisted outputs, attachments, and linked Code task progress). */
+export async function fetchRunDetail(id: string, signal?: AbortSignal): Promise<RunDetailWithCode | null> {
   const raw = await agentsFetch(`/api/agents/runs/${encodeURIComponent(id)}`, { allow404: true, signal });
-  return raw === null ? null : parseRunDetail(raw);
+  return raw === null ? null : enrichRunDetailWithCode(raw, parseRunDetail(raw));
 }
 
 /** Lists persisted output artifacts for one run (`GET /api/agents/runs/{id}/outputs`). */
@@ -181,23 +293,42 @@ export async function startBriefRun(): Promise<{ runId: string }> {
 
 export interface StartTaskInput {
   prompt: string;
-  harness?: string;
+  harness?: 'auto' | 'code' | string;
   effort?: 'low' | 'medium' | 'high';
   approval?: 'ask' | 'auto';
   channel?: string;
+  workType?: TaskWorkType;
+  projectId?: string;
 }
 
-export async function startTaskRun(input: StartTaskInput): Promise<{ runId: string }> {
-  const { channel, ...rest } = input;
+export interface StartTaskResult {
+  runId: string;
+  channel?: string;
+  workType?: ConcreteTaskWorkType;
+  codeTask?: { id: string; projectId: string };
+}
+
+export async function startTaskRun(input: StartTaskInput): Promise<StartTaskResult> {
+  const { channel, workType, projectId, ...rest } = input;
   const payload: Record<string, unknown> = { kind: 'task', ...rest, ...clientTimeFields(undefined) };
   if (typeof channel === 'string' && channel.trim()) payload.channel = channel.trim().toLowerCase();
+  if (typeof workType === 'string' && workType.trim()) payload.workType = workType.trim().toLowerCase();
+  if (typeof projectId === 'string' && projectId.trim()) payload.projectId = projectId.trim();
   const raw = (await agentsFetch('/api/agents/runs', {
     method: 'POST',
     json: payload,
-  })) as { runId?: unknown };
+  })) as Record<string, unknown>;
   const runId = typeof raw?.runId === 'string' ? raw.runId : '';
   if (!runId) throw new AgentsApiError('Missing runId', 500, 'bad_response');
-  return { runId };
+  const resChannel = typeof raw?.channel === 'string' && raw.channel.trim() ? raw.channel.trim().toLowerCase() : undefined;
+  const resWorkType = parseWorkType(raw?.workType);
+  const resCodeTask = parseRunCodeTask(raw?.codeTask);
+  return {
+    runId,
+    ...(resChannel ? { channel: resChannel } : {}),
+    ...(resWorkType ? { workType: resWorkType } : {}),
+    ...(resCodeTask ? { codeTask: { id: resCodeTask.id, projectId: resCodeTask.projectId } } : {}),
+  };
 }
 
 export async function uploadRunAttachment(

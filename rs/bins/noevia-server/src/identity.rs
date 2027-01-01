@@ -780,6 +780,7 @@ mod api_origin_policy_tests {
             "/api/admin/mcp-directory/{*}",
             "/api/admin/mcp-directory/{*}/keys",
             "/api/admin/mcp-directory/{id}/oauth-client",
+            "/api/admin/mcp-directory/{id}/file-access",
             "/api/admin/offsite-backup",
             "/api/admin/offsite-backup/copy",
             "/api/admin/offsite-backup/google/connect",

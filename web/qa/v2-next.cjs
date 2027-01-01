@@ -123,18 +123,21 @@ const look = (page) => page.evaluate(() => {
     mark: (() => { const b = document.querySelector('[data-next-bar=""]'); if (!b) return null; const c = getComputedStyle(b, '::before'), at = b.querySelector('[aria-current]'), x = at && new DOMMatrixReadOnly(c.transform).m41 + parseFloat(c.left) + rect(b).left; return { shown: c.display !== 'none' && c.opacity !== '0', wants: !!at, off: at ? Math.round(x - rect(at).left) : 0, own: at ? getComputedStyle(at).backgroundColor : '' }; })(),
     turns: document.querySelector('[data-next-bar]') ? document.querySelectorAll('[data-turns]').length : null,
     slots: [...document.querySelectorAll('[data-next-bar] > button')].map((e) => Math.round(rect(e).left)), bar: bar && box(bar), name: name && { ...box(name), back: !!name.closest('.top').querySelector('.back-btn'), starts: [...name.querySelectorAll('.nx-word, p')].map((e) => { const r = document.createRange(); r.selectNodeContents(e); const first = [...r.getClientRects()].find((q) => q.width > 0); return first ? Math.round(first.left) : null; }).filter((x) => x !== null), text: name.querySelector('.nx-word').textContent, her: name.querySelector('[data-next-her]')?.dataset.nextHer ?? null },
-    // The 5 place icons stand in one horizontal row at the top; list lines inside the scroll area and pinned foot each stand strictly line under line with no overlap; and the page has the rest of the window.
+    // The mode switch sits above four stacked places. The list scrolls clear of the pinned account and utilities row.
     side: (() => {
       const s = document.querySelector('[data-next-side]');
       if (!s) return null;
-      const places = [...s.querySelectorAll('[data-next-place]')].filter(seen).map(rect);
+      const modes = [...s.querySelectorAll('[data-side-mode]')].filter(seen);
+      const places = [...s.querySelectorAll('.nx-side-nav [data-next-place]')].filter(seen).map(rect);
       const body = [...s.querySelectorAll('.nx-side-body [data-next-line]')].filter(seen).map(rect);
       const foot = [...s.querySelectorAll('.nx-side-foot [data-next-line]')].filter(seen).map(rect);
       const scroller = s.querySelector('.nx-side-scroll'), footEl = s.querySelector('.nx-side-foot');
-      const placesOk = places.every((r, i) => i === 0 || (Math.abs(r.top - places[0].top) <= 2 && r.left >= places[i - 1].right - 1));
+      const row = (arr) => arr.every((r, i) => i === 0 || (Math.abs(r.top - arr[0].top) <= 2 && r.left >= arr[i - 1].right - 1));
       const stacked = (arr) => arr.every((r, i) => i === 0 || r.top >= arr[i - 1].bottom - 1);
-      const bodyOk = stacked(body), footOk = stacked(foot);
-      const noOverlap = !scroller || !footEl || rect(scroller).bottom <= rect(footEl).top + 1;
+      const placesOk = modes.map((e) => e.dataset.sideMode).join() === 'novie,code' && row(modes.map(rect))
+        && places.length === 4 && stacked(places) && modes.every((e) => rect(e).bottom <= places[0].top + 1);
+      const bodyOk = stacked(body), footOk = foot.length === 3 && row(foot);
+      const noOverlap = !!scroller && !!footEl && rect(scroller).bottom <= rect(footEl).top + 1;
       return { ok: placesOk && bodyOk && footOk && noOverlap, placesOk, bodyOk, footOk, noOverlap, share: rect(s).width / innerWidth };
     })(),
     band: (() => { const h = document.querySelector('main .top:not([hidden] *)'); if (!h) return ''; const c = getComputedStyle(h); return c.backgroundImage === 'none' && /, 0\)$|transparent/.test(c.backgroundColor) && c.boxShadow === 'none' ? '' : `${c.backgroundColor} ${c.backgroundImage.slice(0, 40)} ${c.boxShadow.slice(0, 40)}`; })(),
@@ -158,7 +161,7 @@ async function walk(browser, size) {
       check(l.name.starts.every((x) => Math.abs(x - l.name.starts[0]) <= 2), `${at}: ${what}: the name and what she is doing stand one under the other`, l.name.starts);
       if (size.phone && !l.name.back) { first ??= l.name.starts[0]; check(Math.abs(l.name.starts[0] - first) <= 2, `${at}: ${what}: at the same place as on every page`, { here: l.name.starts[0], first }); }
     }
-    if (l.side) check(l.side.ok && l.side.share < 0.34, `${at}: ${what}: the side stands beside the page, line under line`, l.side);
+    if (l.side) check(l.side.ok && l.side.share < 0.34, `${at}: ${what}: sidebar modes, stacked navigation, list and footer fit without overlap`, l.side);
     if (size.phone && l.fades.length) check(l.fades.every((f) => f.on !== f.asks && (!l.bar || /^\d+px$/.test(f.bar))), `${at}: ${what}: it fades out before the bar`, l.fades);
     if (l.mark) check(l.mark.shown === l.mark.wants && Math.abs(l.mark.off) <= 1 && /^$|, 0\)$|transparent/.test(l.mark.own), `${at}: ${what}: one light, at the place he is at`, l.mark);
     if (l.turns !== null) check(l.turns === 0, `${at}: ${what}: the bar has finished turning`, l.turns);
@@ -177,7 +180,7 @@ async function walk(browser, size) {
     await one.page.goto(`${base}/next`);
     await one.page.locator('[data-nav="next"]').waitFor({ timeout: 20000 }); await one.page.waitForTimeout(1200);
     let l = await fits(one.page, 'locked');
-    check(l.places.join() === (size.phone ? 'back,made,agent,tasks,screen' : 'diary,classic,agent,tasks,code'), `${at}: her own bar, or the five-place switcher`, l.places);
+    check(l.places.join() === (size.phone ? 'back,made,agent,tasks,screen' : 'code,diary,classic,agent,tasks'), `${at}: her own bar, or Code followed by the four sidebar places`, l.places);
     check(l.name?.her === 'next.her.locked', `${at}: locked, and it says so`, l.name);
     await shot(one.page, '1-locked');
     check(!size.phone || l.name.w >= size.width * 0.28, `${at}: the page's name has room beside what waits`, l.name);
@@ -247,7 +250,7 @@ async function walk(browser, size) {
     const readIds = () => page.evaluate(() => [...document.querySelectorAll('[data-next-line]')].map((e) => ({ id: e.dataset.nextLine, to: e.getAttribute('href') })));
     const lines = await readIds();
     const diaryIds = lines.map((x) => x.id).filter((x) => !/^diary-day:/.test(x));
-    check(diaryIds.join() === 'diary-today,diary-calendar,diary-on-this-day,diary-files,search,settings,account', `${at}: Diary menu, in order`, lines.map((x) => x.id));
+    check(diaryIds.join() === 'diary-today,diary-calendar,diary-on-this-day,diary-files,account,search,settings', `${at}: Diary menu, in order`, lines.map((x) => x.id));
     await fits(page, 'her menu'); await shot(page, '4-menu');
     if (size.phone) {
       await page.keyboard.press('Escape'); await page.waitForTimeout(300); check(await page.locator('[data-next-menu][data-open="true"]').count() === 0, `${at}: Escape closes her menu`);
@@ -276,7 +279,7 @@ async function walk(browser, size) {
     await page.evaluate(() => { location.hash = '#/agents'; }); await page.waitForTimeout(450);
     await menu(page);
     const novieLines = (await readIds()).map((x) => x.id).filter((x) => !/^(channel|talk):/.test(x));
-    check(novieLines.join() === 'our-talk,earlier,channels,channels-new,made,screen,place,opens,search,settings,account', `${at}: Novie menu, in order`, novieLines);
+    check(novieLines.join() === 'our-talk,earlier,channels-new,channels,made,screen,place,opens,account,search,settings', `${at}: Novie menu, in order`, novieLines);
     if (size.phone) { await page.keyboard.press('Escape'); await page.waitForTimeout(300); }
     await menu(page); await page.locator('[data-next-line="settings"]').scrollIntoViewIfNeeded(); await press(page, '[data-next-line="settings"]'); await page.waitForTimeout(500);
     check((await page.evaluate(() => location.hash)).startsWith('#/settings'), `${at}: Settings open`); await fits(page, 'Settings'); await shot(page, '6-settings');

@@ -5,7 +5,7 @@ serves, comma-separated, e.g. ``/api/months,/api/day``. Empty (the default) mean
 everything: no process is started and no middleware is installed, so behaviour is byte-identical to
 a release without this module.
 
-ONE verifier per request (D8 verifier move). A request this forwarder will send to a ready Rust
+ONE verifier per request (D8 verifier move). A read this forwarder will send to a ready Rust
 process (`delegates`) is NOT verified here: TenantAssertionMiddleware lets it through unread and
 the Rust side (noevia-rs bins/noevia-diary assertion.rs) verifies it first, with the middleware's
 exact refusals (401 ``invalid tenant assertion``, 413 above MAX_SIGNED_BODY). Every other request is
@@ -19,6 +19,9 @@ secret with this app's own 401 bytes, and either serves the request exactly as t
 DECLINES it (421 + ``x-noevia-diary-decline: 1``) for anything it does not reproduce (non-managed
 storage, a tenant this process has not recovered yet, pending journal / dirty / outbox work, an
 enabled INDEX.md, tenant detail in /api/health ...).
+
+A request that may write is never delegated: before it runs the account's storage is asked and its writer
+lock is taken, and the caller is checked before either (ForwardMiddleware._caller_known).
 
 ONE nonce owner. This process's replay cache is the single admission authority for every nonce,
 whichever process checks the signature (tenant_assertion "one nonce owner"). A request is delegated
@@ -77,6 +80,7 @@ import weakref
 from typing import Callable, Optional
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 from . import rust_answer, tenant_assertion, tenant_writer, workspace_export_native
 from .diary_migration import SETTING_KEYS
@@ -106,6 +110,9 @@ UNCERTAIN = b'{"detail":"The Diary did not confirm this save. Reload before tryi
 TOO_LARGE = b'{"detail":"request body too large"}'
 RESTARTING = b'{"detail":"Diary saving is restarting. Try again in a moment."}'
 BUSY = b'{"detail":"Diary is saving another change. Try again in a moment."}'
+# A message on its way: its sender is told soon, in the words the talk's own addresses use (app._talk_busy).
+TALK_ROUTES = frozenset({"/api/entries/words", "/api/entries/answer", "/api/entries/summary"})
+TALK_BUSY = b'{"error":"The Diary is busy with this account; nothing was done yet.","code":"busy"}'
 BODY_TIMEOUT = b'{"detail":"The request body did not arrive in time."}'
 # D8: a delegated read whose forward ended without an answer while the child had not exited: it may
 # have been accepted there, so it is neither served nor verified again here.
@@ -467,13 +474,15 @@ class ForwardMiddleware:
     def __init__(self, app, server: Optional[RustServer] = None, routes: Optional[dict] = None,
                  is_deleted: Optional[Callable[[str], bool]] = None,
                  is_recovered: Optional[Callable[[str], bool]] = None,
-                 writers=frozenset(), on_uncertain: Optional[Callable[[str], None]] = None):
+                 writers=frozenset(), on_uncertain: Optional[Callable[[str], None]] = None,
+                 is_service: Optional[Callable[[dict], bool]] = None):
         self.app = app
         self.server = server
         self.routes = routes or {}
         self.writers = writers
         self.is_deleted = is_deleted or (lambda _uid: False)
         self.is_recovered = is_recovered or (lambda _uid: False)
+        self.is_service = is_service or (lambda _scope: True)
         self.on_uncertain = on_uncertain or (lambda _uid: None)
         self._client: Optional[httpx.AsyncClient] = None
         self._client_loop = None
@@ -489,11 +498,9 @@ class ForwardMiddleware:
         server = self.server or current()
         if scope.get("type") != "http" or server is None or not server.ready or not server.forward_secret:
             return False
-        if self._writer_tenant(scope):
-            declared = self._declared_length(scope)
-            if not self._json_media(scope) or (declared is not None and declared > MAX_WRITE_BODY):
-                return False
-        elif not self._wants(scope, server) or self._declares_body(scope):
+        if self._asks_the_storage(scope):
+            return False  # the caller is checked before the account's storage or writer lock is touched
+        if not self._wants(scope, server) or self._declares_body(scope):
             return False
         # The single admission decision: reserve the nonce now (refused or full: verified here).
         claim = tenant_assertion.reserve(self._assertion(scope))
@@ -501,6 +508,11 @@ class ForwardMiddleware:
             return False
         scope.setdefault("state", {})["rust_claim"] = claim
         return True
+
+    @staticmethod
+    def _asks_the_storage(scope) -> bool:
+        """A request that may write: whether it may is asked in the account's storage first."""
+        return scope.get("type") == "http" and scope.get("method") not in ("GET", "HEAD", "OPTIONS")
 
     @staticmethod
     def _claim(scope):
@@ -526,7 +538,6 @@ class ForwardMiddleware:
 
     @staticmethod
     async def _verify_here(scope, body: bytes, owner=None) -> Optional[str]:
-        from starlette.concurrency import run_in_threadpool
         from starlette.datastructures import Headers
         headers = Headers(scope=scope)
         key = tenant_assertion.tenant_key()
@@ -538,32 +549,21 @@ class ForwardMiddleware:
                                        tenant_assertion.wire_path(scope), query=scope.get("query_string", b""),
                                        body_hash=body_hash, owner=owner)
 
-    async def _refuse_effect_blocked(self, scope, receive, send):
-        """A mutation while the tenant's backup effect is unsettled: 503 (backup_effect.MESSAGE). A
-        request delegated to the Rust verifier is verified here first, exactly as `_serve_here`
-        would, so an unverified caller gets the 401 and never learns the tenant's backup state."""
+    @staticmethod
+    def _effect_blocked(user, path):
+        if path in TALK_ROUTES:
+            tenant_writer.PATIENCE_S.set(tenant_writer.TALK_PATIENCE_S)  # this call's own context
+        return tenant_writer.effect_blocked(user)
+
+    async def _refuse_effect_blocked(self, scope, receive, send, busy=False):
+        """A mutation while the tenant's backup effect is unsettled: 503 (backup_effect.MESSAGE), or while its storage was
+        written the whole time, so that nobody could tell (`busy`: 503 BUSY, the same request may come again). Only a
+        verified caller gets here (`_call`)."""
         from .backup_effect import MESSAGE
-        state = scope.setdefault("state", {})
-        if self._delegated(scope) and not state.get("tenant_asserted"):
-            body = b""
-            if self._declares_body(scope):
-                # Delegation admitted only a bounded JSON write body (see `delegates`).
-                body, failure = await self._collect(receive, time.monotonic() + FORWARD_DEADLINE_S)
-                if failure == "too_large":
-                    await self._reply(send, 413, TOO_LARGE)
-                    return
-                if failure == "timeout":
-                    await self._reply(send, 408, BODY_TIMEOUT)
-                    return
-                if failure == "disconnected":
-                    return
-            reason = await self._verify_here(scope, body, self._claim(scope))
-            if reason:
-                if reason != tenant_assertion.BUSY_REFUSAL:
-                    log.warning("tenant assertion rejected: %s", reason)
-                await self._reply(send, 401, UNVERIFIED)
-                return
-            state["tenant_asserted"] = True
+        if busy:
+            talk = scope.get("path", "") in TALK_ROUTES
+            await self._reply(send, 503, TALK_BUSY if talk else BUSY, [(b"retry-after", b"1")])
+            return
         await self._reply(send, 503, json.dumps({"detail": MESSAGE}, separators=(",", ":")).encode())
 
     async def _after_decline(self, scope, receive, send, body: bytes = b""):
@@ -633,9 +633,18 @@ class ForwardMiddleware:
 
     async def _call(self, scope, receive, send):
         user = (self._user(scope) or os.environ.get("DIARY_LEGACY_USER_ID", "")).lower()
-        if scope.get("type") == "http" and scope.get("method") not in ("GET", "HEAD", "OPTIONS") and tenant_writer.effect_blocked(user):
-            await self._refuse_effect_blocked(scope, receive, send)
+        if self._asks_the_storage(scope) and not self._caller_known(scope):
+            await self.app(scope, receive, send)  # it refuses the caller itself, before it opens anything
             return
+        if self._asks_the_storage(scope) and user:
+            # In a worker thread: a storage that is just being written is waited for.
+            try:
+                if await run_in_threadpool(self._effect_blocked, user, scope.get("path", "")):
+                    await self._refuse_effect_blocked(scope, receive, send)
+                    return
+            except tenant_writer.StorageLocked:
+                await self._refuse_effect_blocked(scope, receive, send, busy=True)
+                return
         server = self.server or current()
         writer = self._writer_tenant(scope)
         if writer:
@@ -656,6 +665,12 @@ class ForwardMiddleware:
         status, headers, body = reply
         await send({"type": "http.response.start", "status": status, "headers": headers})
         await send({"type": "http.response.body", "body": body})
+
+    def _caller_known(self, scope) -> bool:
+        """The service token is right, where there is one, and the account was signed for, where there is a key."""
+        if tenant_assertion.tenant_key() and not (scope.get("state") or {}).get("tenant_asserted"):
+            return False
+        return self.is_service(scope)
 
     # ---- D5 writes ----
 
