@@ -424,6 +424,24 @@ html[data-front="next"]:not([data-transparency="off"], [data-glass="solid"]) [da
   box-shadow: var(--nx-edge);
 }
 
+/* Providers two-pane list: let the grid fit rows cleanly so Coding agents is never clipped under Add provider. */
+@media (min-width: 768px) {
+  @container ai-providers (min-width: 36rem) {
+    html[data-front="next"] [data-settings-page] .ai-providers-grid {
+      height: auto;
+      min-height: 22rem;
+      max-height: max(22rem, calc(var(--settings-h, calc(100dvh - 3rem)) - 9rem));
+    }
+    html[data-front="next"] [data-settings-page] .ai-providers-list > .ai-providers-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    html[data-front="next"] [data-settings-page] .ai-providers-list > .ai-providers-scroll [role="group"] {
+      padding-bottom: var(--sp-2);
+    }
+  }
+}
+
 /* ── Reduced motion & high contrast ──────────────────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   html[data-front="next"] [data-settings-page] .snav :is(button, a[data-today-front]) {
