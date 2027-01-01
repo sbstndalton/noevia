@@ -303,6 +303,9 @@ pub struct Config {
     /// The QuotaLB hub, read-only (`NOEVIA_QUOTA_HUB_URL`, `NOEVIA_QUOTA_HUB_TOKEN_FILE`; off unless
     /// both are set): `GET /api/admin/quota-hub` (quota_hub_routes.rs).
     pub quota_hub: Option<std::sync::Arc<crate::quota_hub_routes::Hub>>,
+    /// Sanitized QuotaHub -> `usage-snapshot.jsonl` feed (`NOEVIA_T3_USAGE_SNAPSHOT_PATH`; off by
+    /// default): `t3_usage_feed.rs`.
+    pub t3_usage_feed: Option<crate::t3_usage_feed::Settings>,
     /// Deep research (sbstndalton/noevia#2218): the engine address, the bridge to Node and the flag's
     /// environment override, as core index.cjs reads them.
     pub research: std::sync::Arc<crate::research_routes::Research>,
@@ -1505,8 +1508,10 @@ impl Config {
             get(crate::quota_hub_routes::URL_ENV),
             get(crate::quota_hub_routes::TOKEN_FILE_ENV),
         );
+        let t3_usage_feed = crate::t3_usage_feed::Settings::from_env(&get)?;
         Ok(Config {
             quota_hub,
+            t3_usage_feed,
             system_one_deadline_ms,
             front_only,
             per_chat_model,

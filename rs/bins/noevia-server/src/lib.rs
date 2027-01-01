@@ -291,6 +291,7 @@ pub mod egress;
 pub mod fork_door;
 pub mod t3_bridge;
 pub mod t3_model_wire;
+pub mod t3_usage_feed;
 pub mod hermes_diary_bridge;
 pub mod mail_connect;
 pub mod node_presence;
@@ -933,6 +934,8 @@ pub struct App {
     pub t3_bridge: Option<Arc<t3_bridge::State>>,
     /// Active Unix-domain Home model wire listener handle (t3_model_wire.rs), stopped on drop.
     pub t3_model_wire: std::sync::Mutex<Option<t3_model_wire::ListenerHandle>>,
+    /// Abort-on-drop handle for the sanitized QuotaHub -> `usage-snapshot.jsonl` feed (t3_usage_feed.rs).
+    pub t3_usage_feed_task: std::sync::Mutex<Option<t3_usage_feed::FeedHandle>>,
     /// Structural outbound egress taint source (egress.rs).
     pub egress_source: Arc<egress::TaintSource>,
     /// The validated identity for Rust-owned routes.
@@ -1290,6 +1293,7 @@ impl App {
                 .is_some()
                 .then(|| Arc::new(t3_bridge::State::new())),
             t3_model_wire: std::sync::Mutex::new(None),
+            t3_usage_feed_task: std::sync::Mutex::new(None),
             egress_source,
             config,
         });
@@ -2953,6 +2957,8 @@ pub async fn before_serving(app: &std::sync::Arc<App>) {
             eprintln!("noevia-server: t3_model_wire refused to start: {err}");
         }
     }
+    // Start the optional sanitized QuotaHub -> usage-snapshot.jsonl feed when enabled.
+    t3_usage_feed::start(app);
 }
 pub mod source_startup;
 
