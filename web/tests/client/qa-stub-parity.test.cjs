@@ -199,8 +199,12 @@ test('GET /api/models/helpers returns 200 JSON matching model_helpers_routes.rs 
 });
 
 test('auth boundary and unknown agent route remain isolated', async () => {
-  const unauth = await fetch(`${baseUrl}/api/agents/browser/sessions`);
-  assert.equal(unauth.status, 401);
   const unknown = await authedGet('/api/agents/nonexistent-h43-route');
   assert.equal(unknown.status, 404);
+  // v2-stub-server tracks a single process-wide state.signedIn session (no Set-Cookie header),
+  // so sign out before asserting the unauthenticated 401 gate (matching qa-stub-agent-states.test.cjs).
+  const logout = await fetch(`${baseUrl}/api/auth/logout`, { method: 'POST' });
+  assert.equal(logout.status, 200);
+  const unauth = await fetch(`${baseUrl}/api/agents/browser/sessions`);
+  assert.equal(unauth.status, 401);
 });
