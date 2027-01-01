@@ -37,6 +37,7 @@ impl WindowMeter {
     pub fn is_fresh_and_valid(&self) -> bool {
         self.valid
             && !self.reset_passed
+            && self.window_s.is_finite()
             && self.window_s > 0.0
             && self.used_frac.is_finite()
             && self.secs_to_reset.is_finite()
@@ -133,8 +134,8 @@ impl Default for PacerConfig {
             soft_cap: DEFAULT_SOFT_CAP,
             // Calibrated for task_weight * quality_pts scale (e.g. w in {0.4, 1.0, 2.0}, Q in 60..98)
             // and per-task burn fractions (0.001..0.006 for 7d, 0.005..0.04 for 5h).
-            // At rho = 0.8 (20% behind budget pace), lambda ~ 2000 * (exp(1.2) - 1) ~ 4,640 pts/unit
-            // -> 0.002 burn costs ~9.3 pts (peels off w=0.4 routine tasks, preserves w=2.0 hard tasks).
+            // At rho = 0.8 (20% behind budget pace), lambda ~ 3200 * (exp(1.2) - 1) ~ 7,424 pts/unit
+            // -> 0.002 burn costs ~14.8 pts (peels off w=0.4 routine tasks, preserves w=2.0 hard tasks).
             lambda_0: 3200.0,
             beta: 6.0,
             kappa_barrier: 80.0,
@@ -180,9 +181,12 @@ pub fn is_rung0_safe(provider: &ProviderQuota, cand: &Candidate, task: &RouteTas
     if !provider.breaker_open_s.is_finite() || provider.breaker_open_s > 0.0 {
         return false;
     }
-    // Validate stop_line and cloud projected burns (NaN/negative must never fail open).
+    // Validate stop_line, reserve_frac, and cloud projected burns (NaN/negative must never fail open).
     let stop = provider.stop_line;
     if !stop.is_finite() || stop <= 0.0 || stop > 1.0 {
+        return false;
+    }
+    if !provider.reserve_frac.is_finite() || !(0.0..1.0).contains(&provider.reserve_frac) {
         return false;
     }
     if !cand.est_burn_5h.is_finite()
@@ -190,6 +194,10 @@ pub fn is_rung0_safe(provider: &ProviderQuota, cand: &Candidate, task: &RouteTas
         || !cand.est_burn_7d.is_finite()
         || cand.est_burn_7d < 0.0
     {
+        return false;
+    }
+    // Fail closed if a cloud provider has zero quota window meters.
+    if provider.w_5h.is_none() && provider.w_7d.is_none() {
         return false;
     }
     // Wall 3: Check active 5h window (fail closed on missing/invalid/stale/breach).
@@ -675,8 +683,6 @@ mod tests {
 
     fn cand(
         provider_idx: usize,
-        tier_id: u8,
-        effort_id: u8,
         quality_pts: f64,
         est_burn_5h: f64,
         est_burn_7d: f64,
@@ -685,8 +691,8 @@ mod tests {
     ) -> Candidate {
         Candidate {
             provider_idx,
-            tier_id,
-            effort_id,
+            tier_id: 1,
+            effort_id: 1,
             quality_pts,
             est_burn_5h,
             est_burn_7d,
@@ -709,7 +715,7 @@ mod tests {
         let cfg = PacerConfig::default();
         assert!(!cfg.enabled);
         let providers = [local_provider(1)];
-        let candidates = [cand(0, 1, 1, 70.0, 0.0, 0.0, 2.0, false)];
+        let candidates = [cand(0, 70.0, 0.0, 0.0, 2.0, false)];
         let t = task(false, 1.0, 30.0, false);
         assert!(
             route_task_gated(
@@ -739,7 +745,7 @@ mod tests {
         let w5 = Some(fresh_meter(0.10, 18_000.0, 15_000.0));
         let w7 = Some(fresh_meter(0.10, 604_800.0, 500_000.0));
         let cloud_only = [cloud_provider(1, w5, w7)];
-        let cloud_cands = [cand(0, 2, 2, 95.0, 0.01, 0.002, 1.0, true)];
+        let cloud_cands = [cand(0, 95.0, 0.01, 0.002, 1.0, true)];
         let priv_task = task(true, 2.0, 30.0, true);
         let dec = route_task(
             Policy::Arm3DualWindowShadowPacer,
@@ -753,8 +759,8 @@ mod tests {
 
         let mixed = [cloud_provider(1, w5, w7), local_provider(2)];
         let mixed_cands = [
-            cand(0, 2, 2, 95.0, 0.01, 0.002, 1.0, true),
-            cand(1, 1, 1, 65.0, 0.0, 0.0, 3.0, false),
+            cand(0, 95.0, 0.01, 0.002, 1.0, true),
+            cand(1, 65.0, 0.0, 0.0, 3.0, false),
         ];
         for policy in [
             Policy::Arm0GreedyQuality,
@@ -771,10 +777,24 @@ mod tests {
     fn breaker_stop_line_stale_reset_and_nan_fail_closed() {
         let w5_ok = fresh_meter(0.50, 18_000.0, 9_000.0);
         let w7_ok = fresh_meter(0.50, 604_800.0, 300_000.0);
-        let c_ok = cand(0, 1, 1, 85.0, 0.01, 0.002, 2.0, false);
+        let c_ok = cand(0, 85.0, 0.01, 0.002, 2.0, false);
         let t = task(false, 1.0, 30.0, false);
 
         assert!(is_rung0_safe(&cloud_provider(1, Some(w5_ok), Some(w7_ok)), &c_ok, &t));
+        assert!(!is_rung0_safe(&cloud_provider(1, None, None), &c_ok, &t));
+        assert!(is_rung0_safe(&cloud_provider(1, Some(w5_ok), None), &c_ok, &t));
+
+        let mut bad_reserve = cloud_provider(1, Some(w5_ok), Some(w7_ok));
+        bad_reserve.reserve_frac = f64::NAN;
+        assert!(!is_rung0_safe(&bad_reserve, &c_ok, &t));
+        bad_reserve.reserve_frac = -0.01;
+        assert!(!is_rung0_safe(&bad_reserve, &c_ok, &t));
+        bad_reserve.reserve_frac = 1.0;
+        assert!(!is_rung0_safe(&bad_reserve, &c_ok, &t));
+
+        let mut inf_window = w5_ok;
+        inf_window.window_s = f64::INFINITY;
+        assert!(!is_rung0_safe(&cloud_provider(1, Some(inf_window), Some(w7_ok)), &c_ok, &t));
 
         let mut open = cloud_provider(1, Some(w5_ok), Some(w7_ok));
         open.breaker_open_s = 12.0;
@@ -831,8 +851,8 @@ mod tests {
         let w7 = Some(fresh_meter(0.60, 604_800.0, 302_400.0));
         let providers = [cloud_provider(1, w5, w7), local_provider(2)];
         let candidates = [
-            cand(0, 2, 2, 92.0, 0.01, 0.004, 2.0, false),
-            cand(1, 1, 1, 72.0, 0.0, 0.0, 2.0, false),
+            cand(0, 92.0, 0.01, 0.004, 2.0, false),
+            cand(1, 72.0, 0.0, 0.0, 2.0, false),
         ];
 
         let routine = task(false, 0.4, 30.0, false);
@@ -876,7 +896,7 @@ mod tests {
         assert!(h5 < 0.0);
         assert!(h7 < 0.0);
         let providers = [p_harv];
-        let candidates = [cand(0, 2, 2, 85.0, 0.01, 0.002, 1.0, false)];
+        let candidates = [cand(0, 85.0, 0.01, 0.002, 1.0, false)];
         let d = route_task(
             Policy::Arm3DualWindowShadowPacer,
             &providers,
@@ -896,8 +916,8 @@ mod tests {
         let w7 = Some(fresh_meter(0.08, 604_800.0, 574_560.0));
         let providers = [cloud_provider(1, w5, w7), local_provider(2)];
         let candidates = [
-            cand(0, 2, 2, 92.0, 0.01, 0.002, 1.0, false),
-            cand(1, 1, 1, 70.0, 0.0, 0.0, 5.0, false),
+            cand(0, 92.0, 0.01, 0.002, 1.0, false),
+            cand(1, 70.0, 0.0, 0.0, 5.0, false),
         ];
         let t = task(false, 1.0, 30.0, false);
 
@@ -933,8 +953,6 @@ mod tests {
             providers.push(cloud_provider(i, w5, w7));
             candidates.push(cand(
                 usize::from(i),
-                1,
-                1,
                 80.0,
                 0.01,
                 0.002,
@@ -943,7 +961,7 @@ mod tests {
             ));
         }
         // Include an out-of-bounds provider index to confirm graceful skip (no panic).
-        candidates.push(cand(99, 1, 1, 99.0, 0.0, 0.0, 0.1, true));
+        candidates.push(cand(99, 99.0, 0.0, 0.0, 0.1, true));
         let d = route_task(
             Policy::Arm3DualWindowShadowPacer,
             &providers,
@@ -955,8 +973,8 @@ mod tests {
 
         // Exact score tie breaks on lower latency, then (prov.id, tier_id, effort_id, idx).
         let tied = [
-            cand(5, 1, 1, 80.0, 0.01, 0.002, 2.0, false),
-            cand(3, 1, 1, 80.0, 0.01, 0.002, 2.0, false),
+            cand(5, 80.0, 0.01, 0.002, 2.0, false),
+            cand(3, 80.0, 0.01, 0.002, 2.0, false),
         ];
         let dt = route_task(
             Policy::Arm0GreedyQuality,
