@@ -5,9 +5,15 @@
 import { createContext, useState, type ReactNode } from 'react';
 import { useHer } from '../../data/novie-mood';
 import { useBehindHer } from '../../lib/dots/shown';
+import { useT } from '../../i18n';
+import '../../i18n/nextChat';
+import { SurfaceLayout } from '../../shell/SurfaceLayout';
+import { useSurface } from '../../shell/routes';
 import type { ToolCallView } from '../../../shared/types';
+import { useT3BridgeStatus } from '../menu/code/t3-bridge';
 import { Sky, type SkyPicture } from '../Sky';
 import { SkyRoom } from '../sky-room';
+import { T3ChatHost, T3ChatStatusCard } from './T3ChatHost';
 import '../menu/menu.css';
 import './model-chat.css';
 
@@ -54,10 +60,45 @@ export function chatToolScene(
 }
 
 export function NextChatGround({ children }: { children: ReactNode }) {
+  const t = useT();
+  const surface = useSurface();
+  const isChatRoute = surface === 'chat';
+  const [t3, retryT3] = useT3BridgeStatus('chat', isChatRoute);
+  const [useClassic, setUseClassic] = useState(false);
   const herState = useHer();
   const her = useBehindHer();
   const [sky, setSky] = useState<ChatSkyState>({ writing: false, picture: null, asks: null });
   const [header, setHeader] = useState<ChatHeaderState | null>(null);
+
+  if (isChatRoute && !useClassic && t3.status === 'ready') {
+    return (
+      <div className="nxm-ground" data-next-chat-ground="" data-t3-chat-active="ready">
+        <SurfaceLayout bare title={t('nextChat.t3.title')} ownHeading>
+          <T3ChatHost
+            basePath={t3.basePath}
+            onUseClassic={() => setUseClassic(true)}
+            onRetry={retryT3}
+          />
+        </SurfaceLayout>
+      </div>
+    );
+  }
+
+  if (isChatRoute && !useClassic && (t3.status === 'not-ready' || t3.status === 'error')) {
+    return (
+      <div className="nxm-ground" data-next-chat-ground="" data-t3-chat-active={t3.status}>
+        <SurfaceLayout title={t('nextChat.t3.title')} ownHeading>
+          <T3ChatStatusCard
+            state={t3.status}
+            code={t3.status === 'error' ? t3.code : undefined}
+            onRetry={retryT3}
+            onUseClassic={() => setUseClassic(true)}
+          />
+        </SurfaceLayout>
+      </div>
+    );
+  }
+
   const quietPic: ChatScene = her.picture === 'rest' ? 'planet' : her.picture;
   const asking = Boolean(sky.asks);
   const activePic: ChatScene = asking ? quietPic : sky.writing ? (sky.picture ?? 'write') : quietPic;

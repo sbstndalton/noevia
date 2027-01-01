@@ -43,4 +43,13 @@ export const IT_IT_NEXTCHAT: Record<NextChatKey, string> = {
   "nextChat.live.working": "Novie sta lavorando",
   "nextChat.live.lastFinishedAt": "Ultimo completato {time}: {words}",
   "nextChat.live.lastFinished": "Ultimo completato: {words}",
+  "nextChat.t3.title": "Chat",
+  "nextChat.t3.frameTitle": "Spazio di chat",
+  "nextChat.t3.openFullScreen": "Apri a schermo intero",
+  "nextChat.t3.todayTitle": "Chat come oggi",
+  "nextChat.t3.todayNote": "Apri la chat integrata di Noevia",
+  "nextChat.t3.starting": "La chat si sta avviando. Riprova tra un momento.",
+  "nextChat.t3.unavailable": "La chat non è raggiungibile in questo momento.",
+  "nextChat.t3.authRequired": "Accedi di nuovo per aprire la chat.",
+  "nextChat.t3.retry": "Riprova",
 };
