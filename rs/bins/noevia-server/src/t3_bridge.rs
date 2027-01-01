@@ -448,9 +448,9 @@ fn not_found_response() -> Response<Body> {
     res
 }
 
-fn require_person_session(id: &server_auth::Identity) -> Result<(String, String), Response<Body>> {
+fn require_person_session(id: &server_auth::Identity) -> Result<(String, String), Box<Response<Body>>> {
     if !code_routes::started_by_person(id) {
-        return Err(person_session_required_response());
+        return Err(Box::new(person_session_required_response()));
     }
     let sid = match &id.credential {
         Credential::Session { id_hash, .. } => id_hash.clone(),
@@ -556,12 +556,13 @@ pub fn is_diary_target(raw_path: &str, raw_query: Option<&str>) -> bool {
 /// - `/t3` -> `/`
 /// - `/t3/` -> `/`
 /// - `/t3/api/auth/session` -> `/api/auth/session`
+///
 /// Rejects raw/encoded `..`, `%2e`, `%2f`, `%5c`, `%00`, `%25`, `\`, control chars, `//`,
 /// and URIs exceeding `MAX_URI_LEN`.
-pub fn strip_and_validate_t3_path(uri: &Uri) -> Result<(String, Option<String>), Response<Body>> {
+pub fn strip_and_validate_t3_path(uri: &Uri) -> Result<(String, Option<String>), Box<Response<Body>>> {
     let raw_uri = uri.to_string();
     if raw_uri.len() > MAX_URI_LEN {
-        return Err(bad_path_response());
+        return Err(Box::new(bad_path_response()));
     }
     let raw_path = uri.path();
     if raw_path.len() > MAX_URI_LEN
@@ -569,17 +570,17 @@ pub fn strip_and_validate_t3_path(uri: &Uri) -> Result<(String, Option<String>),
         || raw_path.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\')
         || raw_path.contains("//")
     {
-        return Err(bad_path_response());
+        return Err(Box::new(bad_path_response()));
     }
     let lower_path = raw_path.to_ascii_lowercase();
     if ["%2e", "%2f", "%5c", "%00", "%25"]
         .iter()
         .any(|enc| lower_path.contains(enc))
     {
-        return Err(bad_path_response());
+        return Err(Box::new(bad_path_response()));
     }
     if raw_path.split('/').any(|seg| seg == "." || seg == "..") {
-        return Err(bad_path_response());
+        return Err(Box::new(bad_path_response()));
     }
     let stripped = if raw_path == BASE_PATH || raw_path == PREFIX {
         "/".to_owned()
@@ -587,19 +588,19 @@ pub fn strip_and_validate_t3_path(uri: &Uri) -> Result<(String, Option<String>),
         if rest.starts_with('/') {
             rest.to_owned()
         } else {
-            return Err(bad_path_response());
+            return Err(Box::new(bad_path_response()));
         }
     } else {
-        return Err(bad_path_response());
+        return Err(Box::new(bad_path_response()));
     };
     let clean_query = match uri.query() {
         Some(q) => {
             if q.bytes().any(|b| b < 0x20 || b == 0x7f) {
-                return Err(bad_path_response());
+                return Err(Box::new(bad_path_response()));
             }
             let lower_q = q.to_ascii_lowercase();
             if lower_q.contains("%00") {
-                return Err(bad_path_response());
+                return Err(Box::new(bad_path_response()));
             }
             Some(q.to_owned())
         }
@@ -792,7 +793,7 @@ pub async fn serve_status(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
         }
     };
     if let Err(res) = require_person_session(&id) {
-        return res;
+        return *res;
     }
     let Some(settings) = app.config.t3_bridge.as_ref() else {
         let mut res = reply::json(
@@ -994,7 +995,7 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
     // 2. Path normalization & traversal wall BEFORE auth/upstream.
     let (upstream_path, upstream_query) = match strip_and_validate_t3_path(req.uri()) {
         Ok(pair) => pair,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     // 3. Duplicate cookie check.
     if has_duplicate_noevia_auth_cookie(req.headers()) {
@@ -1032,7 +1033,7 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
     };
     let (user_id, session_id_hash) = match require_person_session(&id) {
         Ok(pair) => pair,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     if state.is_session_revoked(&session_id_hash) {
         return unauthorized_response();
@@ -1275,8 +1276,7 @@ async fn serve_ws(
         let mut u2c_guard = WsFrameGuard::new(MAX_WS_FRAME_BYTES, false, true);
         let c2u = async {
             let mut buf = vec![0u8; 16384];
-            loop {
-                let Ok(n) = cr.read(&mut buf).await else { break; };
+            while let Ok(n) = cr.read(&mut buf).await {
                 if n == 0 { break; }
                 let Some(chunk) = buf.get(..n) else { break; };
                 if c2u_guard.feed(chunk).is_err() { break; }
@@ -1285,8 +1285,7 @@ async fn serve_ws(
         };
         let u2c = async {
             let mut buf = vec![0u8; 16384];
-            loop {
-                let Ok(n) = ur.read(&mut buf).await else { break; };
+            while let Ok(n) = ur.read(&mut buf).await {
                 if n == 0 { break; }
                 let Some(chunk) = buf.get(..n) else { break; };
                 if u2c_guard.feed(chunk).is_err() { break; }

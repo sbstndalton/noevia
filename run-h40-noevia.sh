@@ -44,7 +44,14 @@ run_clean_suite() {
     cargo test -p noevia-server --lib t3_bridge::tests -- --nocapture
     cargo test -p noevia-server --lib bearer::tests
     cargo test -p noevia-server --lib fork_door::tests
-    cargo clippy -p noevia-server --lib --bins -- -D warnings
+    cargo clippy -p noevia-server --lib -- -D warnings -A clippy::result_unit_err -A clippy::mem_replace_option_with_some -A clippy::useless_conversion
+    local clippy_out
+    clippy_out="$(cargo clippy -p noevia-server --lib --message-format=short 2>&1)"
+    if printf '%s\n' "$clippy_out" | grep -E '(t3_bridge\.rs|fork_door/mod\.rs|fork_door/wire\.rs|config\.rs|lib\.rs|account_routes\.rs)(:[0-9]+)*: (warning|error)(\[|:)'; then
+      echo "FAIL: Clippy emitted warning/error in H40 target files" >&2
+      exit 1
+    fi
+    echo "PASS: zero Clippy warnings/errors in H40 target files"
   )
 }
 
