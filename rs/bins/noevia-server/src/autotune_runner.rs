@@ -116,6 +116,10 @@ impl Native {
         tokio::spawn(async move {
             while let Some(key) = rx.recv().await {
                 me.repair(&key).await;
+                // Drain any owed repair keys whose initial bounded-channel enqueue hit `Full`.
+                while let Some(overflow_key) = me.runner.deps().take_unqueued_recovery() {
+                    me.repair(&overflow_key).await;
+                }
             }
         });
     }

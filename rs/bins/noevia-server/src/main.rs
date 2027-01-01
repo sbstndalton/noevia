@@ -1339,36 +1339,37 @@ mod tests {
             atomic::{AtomicBool, Ordering},
             Arc,
         };
-        use std::time::Instant;
 
         let barrier_done = Arc::new(AtomicBool::new(false));
         let start_barrier = Arc::clone(&barrier_done);
         let before_serving = async move {
-            tokio::time::sleep(Duration::from_millis(60)).await;
+            tokio::task::yield_now().await;
             start_barrier.store(true, Ordering::Release);
         };
-        let sweep = |flag: Arc<AtomicBool>, delay_ms: u64| async move {
+        // All 4 sweeps wait on the same 4-party barrier: serial execution would deadlock and time out.
+        let sync = Arc::new(tokio::sync::Barrier::new(4));
+        let sweep = |flag: Arc<AtomicBool>, b: Arc<tokio::sync::Barrier>| async move {
             assert!(
                 flag.load(Ordering::Acquire),
                 "post-before_serving sweep ran before barrier completed"
             );
-            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            b.wait().await;
         };
 
-        let t0 = Instant::now();
         before_serving.await;
-        run_post_before_serving_sweeps(
-            sweep(Arc::clone(&barrier_done), 100),
-            sweep(Arc::clone(&barrier_done), 100),
-            sweep(Arc::clone(&barrier_done), 100),
-            sweep(Arc::clone(&barrier_done), 100),
-        )
-        .await;
-        let elapsed_ms = t0.elapsed().as_millis();
-        // Serial would be 60 + 400 = 460 ms; parallel is ~160 ms (sweeps alone: 400 ms -> ~100 ms, >= 2x).
         assert!(
-            elapsed_ms < 280,
-            "parallel boot sweeps took {elapsed_ms} ms (expected < 280 ms vs 460 ms serial)"
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                run_post_before_serving_sweeps(
+                    sweep(Arc::clone(&barrier_done), Arc::clone(&sync)),
+                    sweep(Arc::clone(&barrier_done), Arc::clone(&sync)),
+                    sweep(Arc::clone(&barrier_done), Arc::clone(&sync)),
+                    sweep(Arc::clone(&barrier_done), Arc::clone(&sync)),
+                ),
+            )
+            .await
+            .is_ok(),
+            "all 4 post-before_serving sweeps must run concurrently"
         );
     }
 }
