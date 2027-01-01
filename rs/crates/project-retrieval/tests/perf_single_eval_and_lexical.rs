@@ -373,9 +373,9 @@ fn cosine_single_eval_bench_selectivities() -> Result<(), Box<dyn std::error::Er
     let q = make_unit_vec(0xC051_0E00_0000_0001, dim);
     let q_blob = f32_blob(&q);
 
+    sqlite_vec_loader::register()?;
     for sel_pct in [5usize, 35usize, 75usize] {
         let conn = Connection::open_in_memory()?;
-        sqlite_vec_loader::register()?;
         conn.execute_batch(
             "CREATE TABLE chunks (id INTEGER PRIMARY KEY, file TEXT NOT NULL, body TEXT NOT NULL, version TEXT, kind TEXT, content_hash TEXT NOT NULL);
              CREATE TABLE vecmap_0001 (chunk_id INTEGER PRIMARY KEY, content_hash TEXT NOT NULL);
