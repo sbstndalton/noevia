@@ -29,6 +29,7 @@ pub mod mind;
 pub mod mode_switch;
 pub mod npu_tool_gate;
 pub mod quiet_room_guard;
+pub mod quota_pacer;
 pub mod route_table;
 pub mod shadow;
 pub mod t3_bridge_allowlist;
