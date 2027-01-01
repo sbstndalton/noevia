@@ -114,7 +114,7 @@ type Owed = Mutex<std::collections::HashMap<String, (String, Option<super::gate:
 fn owe(
     maint: &Maint,
     owed: &Owed,
-    recoveries: &tokio::sync::mpsc::UnboundedSender<String>,
+    recoveries: &tokio::sync::mpsc::Sender<String>,
     key: &str,
 ) {
     let Ok(mut owed) = owed.lock() else {
@@ -131,7 +131,7 @@ fn owe(
         .repairs_owed
         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     drop(owed);
-    let _ = recoveries.send(key.to_owned());
+    let _ = crate::autotune_runner::enqueue_recovery(recoveries, key);
 }
 
 /// Reads Core's inference budget (0 when it cannot be read) and its sidecars' model names.
@@ -154,7 +154,7 @@ pub struct FrontDeps {
     /// Reads those facts from Core.
     read_facts: ReadFacts,
     /// The repairs `requireRecovery` asks for, run by the wiring under a fresh hold.
-    recoveries: tokio::sync::mpsc::UnboundedSender<String>,
+    recoveries: tokio::sync::mpsc::Sender<String>,
     /// Each owed repair's fences, kept until it has run (Node's gate keeps chat and new maintenance
     /// closed meanwhile): the lease authority's recovery ticket and this process's admission fence.
     owed: Arc<Owed>,
@@ -178,7 +178,7 @@ impl FrontDeps {
         maint: Arc<Maint>,
         state_file: PathBuf,
         read_facts: ReadFacts,
-        recoveries: tokio::sync::mpsc::UnboundedSender<String>,
+        recoveries: tokio::sync::mpsc::Sender<String>,
         get: &impl Fn(&str) -> Option<String>,
     ) -> Self {
         let cards_dir = get("NOEVIA_RUST_AUTOENGINE_CARDS_DIR")

@@ -668,7 +668,7 @@ mod tests {
         for switch in [true, false] {
             let m = test_maint(port, switch);
             let d = tempfile::tempdir().unwrap();
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, _rx) = tokio::sync::mpsc::channel(64);
             let facts: super::super::autotune_deps::ReadFacts =
                 Arc::new(|| Box::pin(async { (0.0, None) }));
             let deps = super::super::autotune_deps::FrontDeps::new(
