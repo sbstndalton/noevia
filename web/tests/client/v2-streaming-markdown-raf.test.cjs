@@ -356,6 +356,98 @@ test('RAF_COALESCING: 80-token burst flushes Token #1 immediately, coalesces bur
   });
 });
 
+test('RAF_TTFT_ZERO_MS: Token #1 flushes immediately even at 0ms elapsed after placeholder and on a reused entry', async () => {
+  await withDom(server, { handler: () => undefined }, async (d) => {
+    const { ssr } = d;
+    const flush = () => new Promise((r) => setImmediate(r));
+    const {
+      startChatStream,
+      subscribeChatStream,
+      getChatStreamSnapshot,
+      retainChatViewer,
+      releaseChatViewer,
+      resetChatStreams,
+    } = await ssr('/src/v2/data/chat-streams.ts');
+
+    const prevFetch = global.fetch;
+    const prevRaf = global.requestAnimationFrame;
+    const prevCaf = global.cancelAnimationFrame;
+    const prevPerfNow = performance.now.bind(performance);
+    const fixedNow = prevPerfNow();
+    const rafQueue = [];
+    let nextRafId = 1;
+    global.requestAnimationFrame = (cb) => { const id = nextRafId++; rafQueue.push({ id, cb }); return id; };
+    global.cancelAnimationFrame = (id) => { const idx = rafQueue.findIndex((r) => r.id === id); if (idx >= 0) rafQueue.splice(idx, 1); };
+    performance.now = () => fixedNow;
+
+    const encoder = new TextEncoder();
+    let controller;
+    global.fetch = async (url) => {
+      if (String(url).includes('/chat')) {
+        const stream = new ReadableStream({ start(c) { controller = c; } });
+        return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return json({ ok: true, revision: 'rev-1' });
+    };
+
+    try {
+      resetChatStreams();
+      const chatId = 'raf-zero-ms-chat';
+      retainChatViewer(chatId);
+      for (const turn of [1, 2]) {
+        controller = undefined;
+        rafQueue.length = 0;
+        let contentNotifies = 0;
+        let firstToken = null;
+        const unsub = subscribeChatStream(chatId, () => {
+          const last = getChatStreamSnapshot(chatId)?.messages.at(-1);
+          if (last?.role === 'assistant' && last.content) {
+            contentNotifies += 1;
+            if (firstToken === null) firstToken = last.content;
+          }
+        });
+        const runPromise = startChatStream({
+          chatId,
+          home: null,
+          getChat: () => ({ id: chatId, title: 'RAF0', updatedAt: turn }),
+          modelChoice: null,
+          text: `turn ${turn}`,
+          fallbackMessages: [],
+          initialRevision: 'rev-0',
+          initialSaveQueue: Promise.resolve(),
+          upsertChat: async () => undefined,
+          patchChat: async () => undefined,
+        });
+        await flush();
+        assert.ok(controller, `turn ${turn}: stream controller ready`);
+        let expected = '';
+        for (let i = 0; i < 10; i += 1) {
+          const tok = `w${turn}_${i} `;
+          expected += tok;
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'delta', text: tok })}\n\n`));
+        }
+        await flush();
+        await flush();
+        assert.equal(firstToken, `w${turn}_0 `, `turn ${turn}: Token #1 must flush at 0ms elapsed after placeholder`);
+        assert.equal(contentNotifies, 1, `turn ${turn}: subsequent tokens must coalesce behind rAF`);
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'done' })}\n\n`));
+        controller.close();
+        await runPromise;
+        await flush();
+        assert.equal(getChatStreamSnapshot(chatId)?.messages.at(-1)?.content, expected, `turn ${turn}: done flushes all text`);
+        unsub();
+      }
+      releaseChatViewer(chatId);
+      resetChatStreams();
+    } finally {
+      performance.now = prevPerfNow;
+      global.fetch = prevFetch;
+      global.requestAnimationFrame = prevRaf;
+      global.cancelAnimationFrame = prevCaf;
+    }
+  });
+});
+
 test('CSS_CONTAINMENT: settled non-last chat rows carry .nv-chat-row-settled with content-visibility: auto; active last row does not', () => {
   const css = fs.readFileSync(path.join(ROOT, 'src/v2/markdown.css'), 'utf8');
   assert.match(css, /\.nv-chat-row-settled\s*\{\s*content-visibility:\s*auto;\s*contain-intrinsic-size:\s*auto 120px;\s*\}/);
