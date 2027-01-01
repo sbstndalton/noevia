@@ -102,7 +102,7 @@ test('older server without steps/helps/told/can.tell renders none of them and ke
   tab.close();
 }));
 
-test('steps omit title/detail/unknown kinds silently, show active step collapsed, expand with more notice, and say Worked for when finished', () => withDom(server, {}, async (d) => {
+test('steps omit title/detail/unknown kinds silently, show active step on the open rail, expand with more notice, and say Worked for when finished', () => withDom(server, {}, async (d) => {
   const door = makeDoor({
     task: baseTask({
       steps: {
@@ -120,8 +120,12 @@ test('steps omit title/detail/unknown kinds silently, show active step collapsed
   const tab = await mountTask(d, door);
   const body = d.q('[data-next-task]').textContent;
   assert.doesNotMatch(body, /SECRET_TITLE|SECRET_DETAIL|NO_LEAK|PRIVATE_DETAIL|diary_secret_kind/);
-  // Collapsed while working: shows toggle + active step only.
+  // The v67 rail starts open. Collapsing keeps the active step visible.
   const toggle = d.q('[data-task-steps-toggle]');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(d.q('[data-task-step="searching"] .nxt-step-state').textContent, 'Now');
+  await d.click(toggle);
+  await settle(d, 20);
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
   assert.match(toggle.textContent, /Working for 3\s+min/);
   assert.match(toggle.textContent, /Show steps/);

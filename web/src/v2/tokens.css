@@ -3796,3 +3796,12 @@ html[data-front="next"][data-transparency="tinted"]:root:root {
 html[data-front="next"][data-transparency="tinted"][data-theme="light"]:root:root {
   --tint-blur-top: 13px;
 }
+
+html[data-front="next"] {
+  --nx-rail-blur: blur(2px);
+  --nx-motion-bar: 380ms;
+  --nx-motion-fade: 180ms;
+  --nx-motion-press: 70ms;
+  --nx-motion-reveal: 420ms;
+  --nx-motion-stagger: 35ms;
+}

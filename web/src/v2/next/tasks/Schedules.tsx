@@ -32,7 +32,7 @@ export function Schedules({ here }: { /** Told whether one can be added here. */
     setOffer(null); setWords('');
   });
   return (
-    <section className="nxt-col" data-task-group="schedule" aria-label={t('nextTasks.g.schedule')}>
+    <section className="nxt-col" data-task-schedules="" aria-label={t('nextTasks.g.schedule')}>
       <h2 className="nx-heading nxt-h2">{t('nextTasks.g.schedule')}</h2>
       <p className="nx-subtitle nxt-sub">{t('nextTasks.s.whose')}</p>
       {said.how === 'asking' && <p role="status">{t('common.loading')}</p>}

@@ -12,9 +12,7 @@ import {
   CalendarClock,
   CalendarDays,
   Check,
-  CheckCircle2,
   ChevronRight,
-  Clock,
   Code2,
   Compass,
   Cpu,
@@ -32,6 +30,10 @@ import {
 } from 'lucide-react';
 import { fetchDiaryMonth, fetchDiarySource } from '../../../shared/api';
 import { splitDays } from '../../../shared/diary-data';
+import { useTaskRuns } from '../tasks/task-runs';
+import { runKey } from '../tasks/task-model';
+import { useMakeOutputs } from '../../data/make-data';
+import { useAgentsAvailable } from '../../data/agents-availability';
 import { useAgentChannels } from '../../data/agents-channels';
 import { useCodeTasksFeed } from '../../data/code-tasks';
 import { useEngineStats } from '../../data/engine-status';
@@ -76,6 +78,7 @@ import {
   diaryDatesOnly,
   getSettingsBackHash,
   groupChannelsByType,
+  isDiaryChannel,
   groupChatsByDay,
   matchesQuery,
   taskCountsOf,
@@ -419,7 +422,7 @@ function UnlockedChannels({ open, query, onGo }: { open: string | null; query: s
   const { channels, allowed } = useAgentChannels();
   const groups = useMemo(() => {
     if (!allowed) return [];
-    const matched = channels.filter((c) => matchesQuery(c.name, query, t.locale));
+    const matched = channels.filter((c) => !isDiaryChannel(c)).filter((c) => matchesQuery(c.name, query, t.locale));
     return groupChannelsByType(matched);
   }, [allowed, channels, query, t.locale]);
   if (!allowed || groups.length === 0) return null;
@@ -538,7 +541,7 @@ function AgentsRecentSessions({ activeRun, query, onGo }: { activeRun: string | 
  *  Generic Chat-with-a-model threads stay in ChatSideBody rather than cluttering Novie's sidebar.
  *  Non-Novie agents accounts (!hers && places.agents): Tasks, Channels, Recent sessions (item 6).
  *  LOCKED: ONLY names of places, NEVER channel names, channel groups/counts, open things, passkey counts, Live badge, or mood/state footer. */
-export function NovieSideBody({ hers, locked, page, sub, app, places, query, onGo, tasksCount }: SidePlacesProps & { tasksCount?: number | null }) {
+export function NovieSideBody({ hers, locked, page, sub, app, places, query, onGo, tasksCount, desktop }: SidePlacesProps & { tasksCount?: number | null; desktop?: boolean }) {
   const t = useT();
   const { keys } = useHer();
   const at = page === 'agents' ? menuPageOf(sub) : null;
@@ -560,12 +563,14 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
     );
   }
 
+  if (desktop && at === 'made') return <div data-side-body="made">{!locked && <MakeList query={query} />}</div>;
+  if (desktop && app === 'novie-computer') return <div data-side-body="screen">{!locked && <UnlockedHerFoot />}</div>;
   return (
     <div data-side-body="novie" data-side-locked={locked ? 'true' : undefined}>
-      {keep(t('next.bar.thread')) && (
+      {!desktop && keep(t('next.bar.thread')) && (
         <Row id="our-talk" icon="chat" to="#/agents" lit={page === 'agents' && sub.length === 0} onGo={onGo}>{t('next.bar.thread')}</Row>
       )}
-      {keep(t('next.bar.tasks')) && (
+      {!desktop && keep(t('next.bar.tasks')) && (
         <Row id="our-tasks" icon="tasks" to={`#/agents/${TASKS_SUB}`} onGo={onGo}
           trailing={!locked && typeof tasksCount === 'number' && tasksCount > 0 ? <span className="nx-side-count" data-side-wait="tasks">{formatCount(tasksCount)}</span> : null}>
           {t('next.bar.tasks')}
@@ -597,10 +602,10 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
       )}
 
       <div className="nx-side-sep" aria-hidden="true" />
-      {keep(t('next.menu.made')) && (
+      {!desktop && keep(t('next.menu.made')) && (
         <Row id="made" icon="made" to={more('made')} lit={at === 'made'} onGo={onGo}>{t('next.menu.made')}</Row>
       )}
-      {places.screen && keep(t('next.menu.screen')) && (
+      {!desktop && places.screen && keep(t('next.menu.screen')) && (
         <Row
           id="screen"
           icon="screen"
@@ -633,11 +638,27 @@ export function NovieSideBody({ hers, locked, page, sub, app, places, query, onG
 }
 
 /** Tasks place: Needs you, Working, Waiting, Ready to look at, Done (true count > 0 only; 0 or unknown = NO number), On a schedule, Add a task. */
-export function TasksSideBody({ locked, query, onGo }: { locked: boolean; query: string; onGo?: () => void }) {
+function MakeList({ query }: { query: string }) {
+  const userId = useContext(SessionContext)?.user.id ?? '';
+  const { outputs } = useMakeOutputs(useAgentsAvailable(), userId);
+  return outputs.filter((item) => matchesQuery(item.title, query)).map((item) => (
+    <Row key={item.id} id={`output:${item.id}`} to={more('made') + '/' + encodeURIComponent(item.id)}>{item.title}</Row>
+  ));
+}
+
+function TaskLinks({ store, query }: { store: ReturnType<typeof novieTabOf>['tasks']; query: string }) {
+  const state = useTasksOf(store), { runs } = useTaskRuns();
+  const rows = [...(state.list?.rows ?? []), ...runs.map((run) => ({ task: runKey(run.id), title: run.title }))];
+  return rows.filter((row) => matchesQuery(row.title, query)).map(({ task, title }) =>
+    <Row key={task} id={`task:${task}`} to={`#/agents/${TASKS_SUB}/${encodeURIComponent(task)}`}>{title}</Row>);
+}
+
+export function TasksSideBody({ locked, query, onGo, desktop }: { desktop?: boolean; locked: boolean; query: string; onGo?: () => void }) {
   const userId = useContext(SessionContext)?.user.id ?? '';
   const tab = useMemo(() => (!locked && userId ? novieTabOf(userId) : null), [locked, userId]);
   const counts = tab ? <TasksCountsList store={tab.tasks} locked={locked} query={query} onGo={onGo} /> : <TasksStaticList query={query} onGo={onGo} />;
   const t = useT();
+  if (desktop) return <div data-side-body="tasks">{tab && <TaskLinks store={tab.tasks} query={query} />}</div>;
   return <div data-side-body="tasks">
     <Row id="tasks-thread" icon="back" to="#/agents" onGo={onGo}>{t('next.bar.thread')}</Row>
     {counts}
@@ -649,10 +670,8 @@ function TasksStaticList({ query, onGo, counts = null }: { query: string; onGo?:
   const baseHash = `#/agents/${TASKS_SUB}`;
   const rows: { id: string; target: TasksTarget; label: string; count: number | null; tone?: 'needs' | 'ready'; lead: ReactNode }[] = [
     { id: 'tasks-needs', target: 'needs_you', label: t('nextTasks.g.needs_you'), count: counts?.needsYou ?? null, tone: 'needs', lead: <AlertCircle size={16} strokeWidth={1.75} /> },
-    { id: 'tasks-working', target: 'working', label: t('nextTasks.g.working'), count: counts?.working ?? null, lead: <LoaderCircle size={16} strokeWidth={1.75} /> },
-    { id: 'tasks-waiting', target: 'waiting', label: t('nextTasks.g.waiting'), count: counts?.waiting ?? null, lead: <Clock size={16} strokeWidth={1.75} /> },
-    { id: 'tasks-ready', target: 'ready', label: t('nextTasks.g.ready'), count: counts?.ready ?? null, tone: 'ready', lead: <CheckCircle2 size={16} strokeWidth={1.75} /> },
-    { id: 'tasks-done', target: 'done', label: t('nextTasks.g.done'), count: counts?.done ?? null, lead: <Check size={16} strokeWidth={1.75} /> },
+    { id: 'tasks-working', target: 'working', label: t('nextTasks.g.working'), count: counts ? counts.working + counts.waiting : null, lead: <LoaderCircle size={16} strokeWidth={1.75} /> },
+    { id: 'tasks-done', target: 'done', label: t('nextTasks.g.done'), count: counts ? counts.done + counts.ready : null, lead: <Check size={16} strokeWidth={1.75} /> },
   ];
   const visible = rows.filter((r) => matchesQuery(r.label, query, t.locale));
   const extraRows: { id: string; target: TasksTarget; label: string; lead: ReactNode }[] = [

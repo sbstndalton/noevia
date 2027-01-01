@@ -326,7 +326,7 @@ test('a past day: whole answers, "Summary" only where there is none, a topic and
     assert.equal(t.q('[data-summary]').textContent, 'SummaryOnly the summary is left.');
     assert.ok(t.answers()[1].includes('The whole second answer.'));
     const times = t.qa('[data-turn-time]').map((n) => n.textContent);
-    assert.match(times[1], /^Added \w+ \d+ \w+, 09:41$/);
+    assert.match(times[1], /^Added \w+,? \d+ \w+(?: \d{4})?, 09:41$/);
     assert.match(times[2], /Evening$/);
     assert.ok(!t.box(), 'no box until he wants to');
     await t.click(t.q('[data-diary-go-on]'));

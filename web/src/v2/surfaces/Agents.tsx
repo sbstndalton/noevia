@@ -874,7 +874,8 @@ export function AgentsSurface() {
   }
 
   // Everything else (the old Feed and Outputs addresses included) is the home page (or an isolated #channel).
-  const tasksPanel = live ? (
+  const beside = isNext() && novie && !!activeChannel;
+  const tasksPanel = live && !beside ? (
     <TasksPanel
       runs={liveRuns}
       feedItems={liveFeedItems}

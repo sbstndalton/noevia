@@ -86,7 +86,7 @@ async function measure(page, label, anchor, light) {
   const data = await page.evaluate((selector) => {
     const root = document.documentElement;
     const panel = document.querySelector(selector);
-    const control = panel.querySelector('[data-side-mode], [aria-current], button');
+    const control = panel.querySelector('.vrail-btn, [aria-current], button');
     const box = panel.getBoundingClientRect();
     const css = getComputedStyle(control);
     const g = document.createElement('canvas').getContext('2d');
@@ -103,7 +103,7 @@ async function measure(page, label, anchor, light) {
     const background = paint(css.backgroundColor);
     const text = paint(css.color);
     const overflow = Math.max(0, ...[root, panel, ...document.querySelectorAll('main, [data-make-owner], .nx-scroll')].map((e) => e.scrollWidth - e.clientWidth));
-    const glow = [...document.querySelectorAll('.nx-place, .nx-place em, [data-side-mode], [data-make-owner] h2, [data-make-shelf]')].filter((e) => {
+    const glow = [...document.querySelectorAll('.nx-place, .nx-place em, .vrail-btn, [data-make-owner] h2, [data-make-shelf]')].filter((e) => {
       const s = getComputedStyle(e);
       return s.textShadow !== 'none' || s.boxShadow !== 'none' || s.filter.includes('drop-shadow');
     }).map((e) => e.className);
@@ -119,7 +119,7 @@ async function measure(page, label, anchor, light) {
 
 async function run(browser, width, height) {
   const { base, child } = startStub({ QA_ENGINE_VIEW: '1' });
-  const phone = width < 768;
+  const phone = width < 900;
   const ctx = await browser.newContext({ viewport: { width, height }, hasTouch: true, deviceScaleFactor: 2,
     locale: width === 320 ? 'de-DE' : 'en-GB', colorScheme: 'dark', reducedMotion: 'reduce' });
   const errors = [];
@@ -175,9 +175,8 @@ async function run(browser, width, height) {
         equal(await ids(), day, label + ' everyday order');
         await pick('novie');
       } else {
-        equal(await ids(), [], label + ' closed chooser');
-        await bar.locator('[data-side-mode="chat"]').click();
-        await page.locator('[role=menu] [data-next-place="agent"]').click();
+        equal(await ids(), day, label + ' desktop everyday');
+        await pick('novie');
       }
       await page.locator('[data-novie-tab="open"]').first().waitFor();
       await shot('agents');
@@ -193,11 +192,11 @@ async function run(browser, width, height) {
         await page.waitForURL('**/next#/agents/our-tasks');
         await pick('made');
       } else {
-        equal(await bar.locator('[data-side-mode]').count(), 1, label + ' only one visible mode');
+        equal(await ids(), ['back', 'agent', 'tasks', 'made', 'screen'], label + ' inside rail');
         equal(await bar.locator('[data-channel-groups], [data-next-line^="channel:"]').count(), 0, label + ' no seeded channels');
         await bar.locator('[data-context-mode="split"]').waitFor();
         equal(await bar.locator('[role=meter]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-valuenow'))), ['75', '25'], label + ' measured split slots');
-        await bar.locator('[data-next-line="made"]').click();
+        await pick('made');
       }
       await page.locator('[data-make-owner="his"] [data-make-empty]').waitFor();
       await page.locator('[data-make-owner="hers"] [data-next-made-nothing]').waitFor();
@@ -211,7 +210,8 @@ async function run(browser, width, height) {
         await page.waitForTimeout(350);
         equal(await ids(), day, label + ' Back restores Chat');
       } else {
-        await bar.locator('[data-next-line="settings"]').click();
+        await pick('back');
+        await pick('settings');
         await page.locator('[data-settings-modal]').waitFor();
         await shot('settings');
         await page.keyboard.press('Escape');

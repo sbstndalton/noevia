@@ -1,6 +1,13 @@
 // NEXT strings, nb-NO.
 import type { NextKey } from './en-GB';
 export const NB_NO_NEXT: Record<NextKey, string> = {
+  "next.task.all": "Alle",
+  "next.task.step": "Trinn {current} av {total}",
+  "next.task.asked": "Det du ba om",
+  "next.task.answer": "Trenger svaret ditt",
+  "next.task.watch": "Følg i Kode",
+  "next.task.back": "Tilbake til oppgaven",
+  "next.task.now": "Nå",
   "next.context.single": "Én hjerne",
   "next.context.split": "Delt hjerne",
   "next.context.full": "{value} brukt",

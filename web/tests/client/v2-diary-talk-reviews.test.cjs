@@ -215,7 +215,7 @@ test('two messages of another day waited, one entry was deleted: both are said, 
   const p = play(), y = yest(), g = gate(); p.st.next.push({ wordsFail: 'entryGone' }, { hold: { words: g.wait } }); const h = p.handle; p.handle = (u, m, b) => { const out = h(u, m, b); const r = p.st.records.get(OID); if (r && r.words.code === 'entryGone') r.words = { state: 'saved', code: 'entryGone' }; return out; };
   const two = [...JSON.parse(box1(y, 'Deleted on the phone.')), ...JSON.parse(box1(y, 'Still wanted.', { id: OID.replace(/^1/, '2') }))];
   await diary(p, async (t) => {
-    const gone = await t.waitFor(() => t.q(`[data-waited-gone="${y}"]`)); assert.match(gone.textContent, /^An entry from \w+ \d+ \w+ was deleted/);
+    const gone = await t.waitFor(() => t.q(`[data-waited-gone="${y}"]`)); assert.match(gone.textContent, /^An entry from \w+,? \d+ \w+(?: \d{4})? was deleted/);
     assert.match(t.q(`[data-waiting="${y}"]`).textContent, /not saved yet/); assert.equal(t.q(`[data-waited="${y}"]`), null);
     g.open(); await t.waitFor(() => t.q(`[data-waited="${y}"]`));
     assert.ok(t.q(`[data-waited-gone="${y}"]`)); assert.equal(p.st.writes.length, 1); assert.equal(p.st.writes[0].me, 'Still wanted.');

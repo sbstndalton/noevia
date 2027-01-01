@@ -1,3 +1,4 @@
+import '../i18n/common';
 // The frame of the next front end, after its concept: the header (the logo, which opens her menu, the page's name and what she is doing), the bar with its places and the mark that slides
 // between them, and the side of a wide screen. What stands in the bar is decided in shell/nav-list.ts (`next`); the header itself is SurfaceLayout's, so every page keeps its own buttons.
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
@@ -15,7 +16,8 @@ import { useTaskLights } from '../lib/dots/task-lights';
 import { useHash, useHashParts, useSurface } from '../shell/routes';
 import { workspaceFromHash } from '../data/workspaces';
 import { cn } from '../lib/utils';
-import { HerLines, type HerLinesProps } from './HerMenu';
+import { NextSideBar } from './side/NextSideBar';
+import { type HerLinesProps } from './HerMenu';
 import { herState } from './her-state';
 import { ChatHeaderContext } from './rooms/ChatSky';
 import { MORE_SUB } from './menu/pages';
@@ -66,7 +68,7 @@ const TURNS_MS = 320;
 export function NextBar({ nav, onPick, inert }: { nav: Nav; onPick: OnPick; inert: boolean }) {
   const t = useT(), bar = useRef<HTMLElement>(null), last = useRef(0), inside = useRef(false);
   const there = !!nav.bar, hers = !!nav.hers, places = nav.bar ?? [], isOwn = places.some((p) => p.id === 'back');
-  usePeerSwipe(bar, places, onPick, hers && there && !inert && nav.menu.list !== null);
+  usePeerSwipe(bar, places, onPick, hers && there && !inert && nav.menu?.list !== null);
   // What stood there before the last change, for as long as it takes to go. None at the first look.
   const [was, setWas] = useState<{ hers: boolean; places: NavPlace[]; old: NavPlace[] }>({ hers, places, old: [] });
   if (places.length > 0 && (was.hers !== hers || was.places.length === 0)) setWas({ hers, places, old: was.places });
@@ -133,10 +135,12 @@ export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lin
   const sideSub = page === 'settings' ? sub : lines.sub;
   const sideApp = page === 'settings' ? app : lines.app;
   const hasCode = lines.places.code ?? nav.menu.first.some((p) => p.id === 'code');
-  void onPick;
+
   return (
     <aside className="nx-bar nx-side print:hidden" data-next-side="" data-sky-glass="thick" aria-label={t('shell.nav.main')}>
-      <HerLines
+      <NextSideBar
+        nav={nav}
+        onPick={onPick}
         {...lines}
         places={{ ...lines.places, code: hasCode }}
         tasksCount={tasksCount}
@@ -145,7 +149,6 @@ export function NextSide({ nav, onPick, lines }: { nav: Nav; onPick: OnPick; lin
         page={sidePage}
         sub={sideSub}
         app={sideApp}
-        side
       />
       {tasksCount !== null && <span className="sr-only" data-side-tasks-count={tasksCount} />}
     </aside>

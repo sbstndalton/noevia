@@ -8,7 +8,7 @@ import { useSession } from '../../../data/session';
 import { formatOutputMarkdown, outputDownloadName, type MakeOutputItem } from '../../../lib/make-model';
 import { useNavFacts } from '../../../shell/nav-facts';
 import { useNovieHome } from '../../../shell/novie-home';
-import { goPath } from '../../../shell/routes';
+import { goPath, useHashParts } from '../../../shell/routes';
 import { HerFoot } from '../../chat/HerFoot';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
 import { activeLocale, useT } from '../../../i18n';
@@ -97,6 +97,12 @@ export function NextMadePage() {
   const agentsLoading = !agentsAvailable && !agentsFailed && !agentsSettled;
   const agentsOff = (!agentsAvailable && !agentsFailed && agentsSettled) || (!outputsState.loading && !outputsState.allowed && agentsAvailable);
   const outputs = outputsState.outputs;
+  const selected = useHashParts()[2];
+  useEffect(() => {
+    if (!selected || !outputs.length) return;
+    const match = [...document.querySelectorAll<HTMLElement>('[data-next-made-output]')].find((el) => el.dataset.nextMadeOutput === selected);
+    match?.focus();
+  }, [selected, outputs]);
   // An empty list is meaningful only after the agent backend has answered.
   const nothing = !agentsOff && !agentsFailed && !agentsLoading && !outputsState.loading && !outputsState.error && outputs.length === 0;
 
@@ -210,7 +216,7 @@ export function NextMadePage() {
                   {outputs.map((out) => {
                     const saved = savedOutputIds[out.id];
                     return (
-                      <article key={out.id} className="nx-card nxm-pic" data-next-made-output={out.id}>
+                      <article tabIndex={-1} key={out.id} className="nx-card nxm-pic" data-next-made-output={out.id}>
                         <b className="nx-row-title">{out.title}</b>
                         {out.createdAt > 0 && (
                           <small className="nx-row-meta">{relativeTime(out.createdAt, locale)}</small>

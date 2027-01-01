@@ -8,6 +8,7 @@ import { t } from '../i18n';
 export const CHANNELS_CHANGED = 'noevia:channels-changed';
 
 export interface AgentChannel {
+  kind?: string; type?: string; channelType?: string; topic?: string;
   id: string;
   name: string;
   createdAt: number;
@@ -34,6 +35,7 @@ export function parseChannel(raw: unknown): AgentChannel | null {
   return {
     id,
     name,
+    ...Object.fromEntries(['kind', 'type', 'channelType', 'topic'].filter((key) => typeof o[key] === 'string').map((key) => [key, o[key]])),
     createdAt: typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0,
     projectId: typeof o.projectId === 'string' && o.projectId ? o.projectId : `chanproj_${id}`,
     memoryNamespace: typeof o.memoryNamespace === 'string' && o.memoryNamespace ? o.memoryNamespace : `chan:self:${id}`,

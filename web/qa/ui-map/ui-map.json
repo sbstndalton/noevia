@@ -576,6 +576,12 @@
   "surfaces/OurTasks.tsx": {
    "place": "Tasks"
   },
+  "next/tasks/TaskList.tsx": {
+   "place": "Tasks and Main thread > Channel filter, groups, task and answer"
+  },
+  "next/tasks/RunPage.tsx": {
+   "place": "Tasks > Run > Steps, answer, Watch in Code, result and reply"
+  },
   "next/tasks/NextTasks.tsx": {
    "place": "Tasks"
   },

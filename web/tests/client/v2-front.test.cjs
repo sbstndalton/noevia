@@ -65,15 +65,15 @@ test('with the mark the whole app has the new frame, on a phone and on a wide sc
     await app({ phone }, async (d) => {
       await d.waitFor(() => d.q('[data-next-her]'), { what: 'what she is doing' });
       assert.equal(d.qa('[data-nav="next"]').length, 1);
-      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['agent', 'tasks', 'back', 'made', 'screen'] : []);
+      assert.deepEqual(names(d, phone ? '[data-next-bar]' : '[data-next-side]', 'place'), phone ? ['agent', 'tasks', 'back', 'made', 'screen'] : ['back', 'agent', 'tasks', 'made', 'screen']);
       assert.equal(d.qa('.tabbar, [data-slim-menu], .second-menu, .phone-menu, [data-one-side], [data-one-bar], [data-one-settings]').length, 0);
       assert.equal(d.qa('.top .nx-name').length, 1, 'the page says its name');
       assert.equal(d.qa('[data-next-her]').length, 1, 'and what she is doing');
       assert.equal(d.qa('[data-menu-button]').length, phone ? 1 : 0, 'the logo opens her menu where there is a drawer');
       if (phone) await d.click(d.q('[data-menu-button]'));
       const lines = names(d, phone ? '[data-next-menu]' : '[data-next-side]', 'line').filter((x) => !/^(channel|talk):/.test(x));
-      assert.deepEqual(lines.slice(0, 1), ['our-talk'], 'Novie place starts with Our talk');
-      for (const must of ['our-talk', 'earlier', 'channels', 'made', 'screen', 'opens', 'search', 'settings', 'account']) assert.ok(lines.includes(must), must);
+      if (phone) assert.deepEqual(lines.slice(0, 1), ['our-talk'], 'Novie place starts with Our talk');
+      for (const must of phone ? ['our-talk', 'earlier', 'channels', 'made', 'screen', 'opens', 'search', 'settings', 'account'] : ['earlier', 'channels', 'opens']) assert.ok(lines.includes(must), must);
       assert.ok(d.q(`${phone ? '[data-next-menu]' : '[data-next-side]'} [data-next-menu-foot] b`), 'her state stands at the foot of the menu');
       assert.equal(d.qa('[data-agent-stop]').length, 0, 'nothing runs, nothing to stop');
       assert.ok(d.q('[data-next-side], [data-next-menu]'), 'side bar or phone sheet is present');

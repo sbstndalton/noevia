@@ -1,4 +1,9 @@
+import '../../../i18n/next';
 // Code's way in for the next front end: two truthful rows.
+import { useHashParts } from '../../../shell/routes';
+import { TASKS_SUB } from '../../../shell/nav-list';
+import { runKey } from '../../tasks/task-model';
+import { useTaskRuns, useRunDetail } from '../../tasks/task-runs';
 import { useOptionalActiveTasks } from '../../../data/active-tasks';
 import { useCodeTasks } from '../../../data/code-tasks';
 import { SurfaceLayout } from '../../../shell/SurfaceLayout';
@@ -13,6 +18,10 @@ export function NextCodePage() {
   const [door, retryDoor] = useDoorState();
   const active = useOptionalActiveTasks();
   const codeTasks = useCodeTasks();
+  const source = useHashParts()[2];
+  const run = useTaskRuns().runs.find((r) => r.id === source);
+  const detail = useRunDetail(run);
+  const linked = detail?.codeTask ?? run?.codeTask;
 
   const tasksFailed = active ? Boolean(active.error) : codeTasks.failed;
   const tasksUnknown = tasksFailed || (active ? !active.loaded : !codeTasks.loaded);
@@ -25,6 +34,11 @@ export function NextCodePage() {
   return (
     <SurfaceLayout title={t('nextMenu.code.title')} ownHeading>
       <div className="nx-page" data-next-page="code">
+        {run && <a className="nx-chip" data-back-to-task="" href={`#/agents/${TASKS_SUB}/${encodeURIComponent(runKey(run.id))}`}>← {t('next.task.back')}</a>}
+        {run && linked && <a data-watch-code="" className="nx-row" href={`#/code/${encodeURIComponent(linked.projectId)}/${encodeURIComponent(linked.id)}`}>
+          <b className="nx-row-title">{run.title}</b>
+          <small className="nx-row-meta">{[linked.agent, linked.model || detail?.model, linked.branch, linked.stage || linked.status].filter(Boolean).join(' · ')}</small>
+        </a>}
         <h1 className="nx-title">{t('nextMenu.code.title')}</h1>
         <p className="nx-subtitle">{t('nextMenu.code.subtitle')}</p>
 

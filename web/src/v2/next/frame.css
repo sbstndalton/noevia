@@ -84,10 +84,10 @@ html[data-front="next"] .nx-bar[data-next-bar="kept"] { min-height: 64px }
 .nx-face[data-turns="out"] { position: absolute; inset: 0; place-content: center; opacity: 0; pointer-events: none }
 html[data-front="next"] .nx-bar[data-next-bar] { overflow: hidden }
 @media (prefers-reduced-motion: no-preference) {
-  html:not([data-motion="reduce"]) .nx-bar[data-hers]::before { transition-duration: 380ms, 180ms }
+  html:not([data-motion="reduce"]) .nx-bar[data-hers]::before { transition-duration: var(--nx-motion-bar), var(--nx-motion-fade) }
   html:not([data-motion="reduce"]) .nx-bar[data-hers][style*="--nx-drag"]::before { transition: none }
   html:not([data-motion="reduce"]) [data-next-bar] .nx-place { transition: transform var(--nx-dur-turned) var(--nx-ease-slide) }
-  html:not([data-motion="reduce"]) [data-next-bar] .nx-place:active { transform: scale(.94); transition-duration: 70ms }
+  html:not([data-motion="reduce"]) [data-next-bar] .nx-place:active { transform: scale(.94); transition-duration: var(--nx-motion-press) }
   html:not([data-motion="reduce"]) [data-next-place="back"] .nx-face[data-turns="in"] { animation-name: nx-center-return }
   @keyframes nx-center-return {
     from { opacity: 0; transform: rotate(30deg) scale(.65) }
@@ -172,4 +172,11 @@ html[data-front="next"][data-noevia-app-bar="strip"] .nx-tray {
 }
 html[data-front="next"][data-noevia-app-bar="strip"] .pb-safe {
   padding-bottom: 0;
+}
+
+.nx-channel-room { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.nx-channel-room > #side { display: none; }
+@media (min-width: 1120px) {
+  html[data-front="next"] #side { flex: none; width: 340px; display: flex; flex-direction: column; min-height: 0; border-inline-start: 1px solid var(--nx-line); background: color-mix(in srgb, var(--bg) 82%, transparent); }
+  html[data-front="next"] .nxc-side:has(#side) { flex: none; width: 340px; }
 }

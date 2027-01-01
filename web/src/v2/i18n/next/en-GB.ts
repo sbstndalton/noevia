@@ -1,5 +1,12 @@
 // NEXT strings, British English: the source of every other language and the fallback for a key one lacks.
 export const EN_GB_NEXT = {
+  "next.task.all": "All",
+  "next.task.step": "Step {current} of {total}",
+  "next.task.asked": "What you asked",
+  "next.task.answer": "Needs your answer",
+  "next.task.watch": "Watch in Code",
+  "next.task.back": "Back to task",
+  "next.task.now": "Now",
   "next.context.single": "One brain",
   "next.context.split": "Split brain",
   "next.context.full": "{value} full",

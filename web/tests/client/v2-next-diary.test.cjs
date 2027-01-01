@@ -14,7 +14,11 @@ const place = (t) => t.q('[data-diary-top]')?.getAttribute('data-diary-top');
 const press = async (t, sel) => { await t.click(await t.waitFor(() => t.q(sel), { what: sel })); };
 /** What a control is called; what only changes with the hour or the state is left out. */
 const names = (t) => new Set(t.qa('button, a[href], input, textarea').filter((e) => !e.closest('[hidden]')).map((e) => (e.getAttribute('aria-label') || e.textContent || e.getAttribute('placeholder') || '').trim()).filter(Boolean));
-const day = (p, d, xid = '22222222-2222-4222-8222-222222222222') => { p.st.days[d] = [{ xid, time: '09:00', me: `Said on ${d}.`, assistant: 'Short.' }]; };
+const day = (p, d, xid = '22222222-2222-4222-8222-222222222222') => {
+  p.st.days[d] = [{ xid, time: '09:00', me: `Said on ${d}.`, assistant: 'Short.' }];
+  const prev = p.handle, m = d.slice(0, 7);
+  p.handle = (u, method, b) => (u === '/api/diary/source' && method === 'GET' ? { status: 200, json: { source: 'synthetic', months: [{ id: m, label: m }] } } : prev(u, method, b));
+};
 
 test('today’s front has nothing of it', async () => {
   await diary(play(), async (t) => {

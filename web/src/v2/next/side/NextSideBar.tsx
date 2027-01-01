@@ -1,12 +1,8 @@
-// Shared per-place side bar rendered inside both desktop NextSide (252 px default, resizable 216–360 px, collapsible 60 px slim rail)
-// and phone HerMenu (whole-screen frosted sheet).
-// Matches v44 desktop sidebar rhythm paired with the novie-v62 beaded-Saturn NextLogo:
-// Head: brand row (NextLogo + Noevia + fold toggle) -> current place with a mode chooser -> quiet inline search.
-// Body: place-specific list with per-place scroll memory, flat grouped channels, quiet 180/300 ms movement, and quiet Stop line while running.
-// Foot: Account chip + Search + Settings utility bar (stacked icon buttons in slim rail; 3-item icon+label row on phone).
+// Desktop v66 rail and collapsible place list. The phone keeps its full-screen sheet.
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { ChevronDown, PanelLeftClose, PanelLeftOpen, Search, Settings, X } from 'lucide-react';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu';
+import { PanelLeftClose, PanelLeftOpen, Search, Settings, X } from 'lucide-react';
+import type { Nav, NavPlace } from '../../shell/nav-list';
+import { useTaskRuns } from '../tasks/task-runs';
 import { safeLocal } from '../../../shared/safe-storage';
 import { SessionContext } from '../../data/session';
 import { useT } from '../../i18n';
@@ -23,6 +19,7 @@ import { NextLogo } from '../NextLogo';
 import { MORE_SUB } from '../menu/pages';
 import {
   SIDE_SLIM_KEY,
+  SIDE_SLIM_WIDTH,
   SIDE_WIDTH_DEFAULT,
   SIDE_WIDTH_KEY,
   SIDE_WIDTH_MAX,
@@ -40,6 +37,8 @@ import './side.css';
 export interface NextSideBarProps extends SidePlacesProps {
   /** Phone sheet mode: tapping the logo or close button closes the sheet; hides desktop mode chooser/rail controls; 3-item foot row. */
   phone?: boolean;
+  nav?: Nav;
+  onPick?: (place: NavPlace) => void;
   onClose?: () => void;
   /** Optional count of tasks needing attention (only when unlocked & known). */
   tasksCount?: number | null;
@@ -49,22 +48,9 @@ export interface NextSideBarProps extends SidePlacesProps {
   codeUnknown?: boolean;
 }
 
-const PLACE_ICON: Record<Exclude<SidePlace, 'settings' | 'search'>, NextIconName | 'logo'> = {
-  diary: 'diary',
-  chat: 'chat',
-  novie: 'logo',
-  tasks: 'tasks',
-  code: 'code',
+const PLACE_ICON: Partial<Record<NavPlace['id'], NextIconName>> = {
+  diary: 'diary', classic: 'chat', agent: 'chat', tasks: 'tasks', code: 'code', back: 'back', made: 'made', screen: 'screen',
 };
-
-const PLACE_HASH: Record<Exclude<SidePlace, 'settings' | 'search'>, string> = {
-  diary: '#/diary',
-  chat: '#/chat',
-  novie: '#/agents',
-  tasks: '#/agents/our-tasks',
-  code: '#/code',
-};
-const hashFor = (id: Exclude<SidePlace, 'settings' | 'search'>, hers: boolean): string => (id === 'code' && hers ? '#/agents/more/code' : PLACE_HASH[id]);
 
 function readStoredSlim(): boolean {
   return safeLocal.get(SIDE_SLIM_KEY) === '1';
@@ -88,7 +74,7 @@ export function placeHeading(place: SidePlace, t: ReturnType<typeof useT>, hers 
 }
 
 export function NextSideBar({
-  hers,
+  nav, onPick, hers,
   locked,
   page,
   sub,
@@ -105,7 +91,10 @@ export function NextSideBar({
   const t = useT();
   const session = useContext(SessionContext);
   const place = sidePlaceOf(page, sub, app, hers);
-  const heading = placeHeading(place, t, hers);
+  const inside = !!nav?.hers && page !== 'settings';
+  const make = inside && sub[0] === MORE_SUB && sub[1] === 'made';
+  const heading = make ? t('next.bar.made') : app === 'novie-computer' ? t('next.bar.screen') : placeHeading(place, t, hers);
+  const { runs } = useTaskRuns();
   const [query, setQuery] = useState('');
   const [entering, setEntering] = useState(false);
   const [slim, setSlim] = useState<boolean>(() => (!phone ? readStoredSlim() : false));
@@ -123,7 +112,7 @@ export function NextSideBar({
     const aside = shellRef.current?.closest<HTMLElement>('[data-next-side]');
     if (!aside) return undefined;
     aside.classList.toggle('nx-side-slim', slim);
-    const activeW = slim ? '60px' : `${sideWidth}px`;
+    const activeW = slim ? `${SIDE_SLIM_WIDTH}px` : `${sideWidth}px`;
     document.documentElement.style.setProperty('--nx-side-active-w', activeW);
     if (slim) {
       aside.dataset.sideSlim = 'true';
@@ -206,32 +195,55 @@ export function NextSideBar({
     else if (e.key === 'End') { e.preventDefault(); commitWidth(SIDE_WIDTH_MAX); }
   };
 
-  const switcherPlaces: Exclude<SidePlace, 'settings' | 'search'>[] = [
-    'diary',
-    'chat',
-    ...(hers || places.agents ? ['novie' as const] : []),
-    ...(places.code !== false ? ['code' as const] : []),
-  ];
-  // In the slim rail the body is folded, so keep its destinations in the disclosure.
-  const navPlaces = slim && hers && (place === 'novie' || place === 'tasks')
-    ? [...switcherPlaces, 'tasks' as const] : switcherPlaces;
+  const everyday: NavPlace[] = [...(nav?.menu.first ?? [])];
+  if (hers || places.agents) everyday.splice(everyday.findIndex((p) => p.id === 'classic') + 1, 0, { id: hers ? 'novie' : 'agent', lit: !hers && place === 'novie' });
+  const main: NavPlace[] = inside ? [{ id: 'back', lit: false }, ...(nav?.menu.second ?? [])] : everyday.filter((p) => p.id !== 'settings');
+  const settings = everyday.find((p) => p.id === 'settings');
+  const needs = locked ? 0 : (tasksCount ?? 0) + runs.filter((r) => r.state === 'needs-input').length;
   const codeCountVal = typeof codeCount === 'number' && codeCount > 0 ? codeCount : null;
   const codeIsUnknown = codeCountVal === null && Boolean(codeUnknown);
-  const currentIcon = place === 'search' || place === 'settings' ? null : PLACE_ICON[place];
   const bodyProps: SidePlacesProps = { hers, locked, page, sub, app, places, apps, query, onGo };
   const userName = session?.user.displayName || session?.user.username || '';
   const searchPlaceholder = place === 'diary' ? t('next.side.findDay') : t('next.side.searchIn', { place: heading });
-  const brandTitle = phone ? heading : place === 'search' ? heading : 'Noevia';
+  const brandTitle = heading;
   const foldLabel = slim ? t('agents.tree.expand') : t('agents.tree.collapse');
+
+  const fold = <button type="button" className={slim ? 'nx-side-fold-btn vrail-expand' : 'nx-side-fold-btn'}
+    data-side-fold="" aria-expanded={!slim} aria-label={foldLabel} title={foldLabel} onClick={toggleSlim}>
+    {slim ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}
+  </button>;
+  const railButton = (item: NavPlace) => {
+    const { id, lit } = item;
+    const label = id === 'back' ? t('common.back') : id === 'agent' ? (hers ? t('next.bar.thread') : surfaceLabel(t, 'agents'))
+      : id === 'made' ? t('next.bar.made') : id === 'screen' ? t('next.bar.screen')
+      : placeHeading(id === 'classic' ? 'chat' : id as SidePlace, t, hers);
+    return <button key={id} type="button" className={id === 'back' ? 'vrail-btn is-back' : 'vrail-btn'}
+      data-next-place={id} aria-current={lit ? 'page' : undefined} onClick={() => onPick?.(item)}>
+      <span className="vin">
+        <span className={id === 'back' ? 'v-disc' : 'v-ico'} aria-hidden="true">
+          {id === 'novie' ? <NextLogo size={24} /> : id === 'settings' ? <Settings size={19} /> : <NextIcon name={PLACE_ICON[id] ?? 'chat'} />}
+        </span>
+        <span className="v-lbl">{label}</span>
+        {id === 'tasks' && needs > 0 && <em data-side-wait="tasks">{formatCount(needs)}</em>}
+        {id === 'code' && codeCountVal !== null && <em data-side-wait="code">{formatCount(codeCountVal)}</em>}
+        {id === 'code' && codeIsUnknown && <em data-side-wait="code" data-unknown="true">?</em>}
+      </span>
+    </button>;
+  };
 
   return (
     <div
       ref={shellRef}
-      className={slim && !phone ? 'nx-side-shell nx-side-is-slim' : 'nx-side-shell'}
+      className={slim && !phone ? 'nx-side-shell nx-side-is-slim rail-slim' : 'nx-side-shell'}
       data-side-place={place}
       data-side-slim={slim && !phone ? 'true' : undefined}
       aria-label={heading}
     >
+      {!phone && <nav className="vrail" aria-label={t('shell.nav.main')} data-inside={inside || undefined}>
+        <div key={String(inside)} className="vrail-main">{main.map(railButton)}</div>
+        <div className="vrail-foot">{slim && fold}{!inside && settings && railButton(settings)}</div>
+      </nav>}
+      {!slim && <div className="vlist">
       <div className="nx-side-head">
         <div className="nx-side-brand-row">
           {phone ? (
@@ -240,71 +252,14 @@ export function NextSideBar({
               <span className="nx-side-place-name">{brandTitle}</span>
             </button>
           ) : (
-            <a href={hashFor('novie', hers)} className="nx-brand nx-side-brand" data-side-logo="" title={brandTitle} onClick={onGo}>
-              <NextLogo size={24} />
-              {!slim && <span className="nx-side-place-name">{brandTitle}</span>}
-            </a>
+            <strong className="nx-side-place-name">{heading}</strong>
           )}
           {phone ? (
             <button type="button" className="nx-side-close" data-menu-close="" aria-label={t('shell.menu.close')} onClick={onClose}>
               <X size={20} strokeWidth={1.8} aria-hidden="true" />
             </button>
-          ) : (
-            <button
-              type="button"
-              className="nx-side-fold-btn"
-              data-side-fold=""
-              aria-expanded={!slim}
-              aria-label={foldLabel}
-              title={foldLabel}
-              onClick={toggleSlim}
-            >
-              {slim ? <PanelLeftOpen size={17} strokeWidth={1.75} aria-hidden="true" /> : <PanelLeftClose size={17} strokeWidth={1.75} aria-hidden="true" />}
-            </button>
-          )}
+          ) : fold}
         </div>
-
-        {!phone && (
-          <div className="nx-side-places">
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button type="button" className="nx-side-place-btn" data-side-mode={place}
-                  aria-label={`${t('shell.nav.main')} · ${heading}`} title={heading}>
-                  {currentIcon === 'logo' ? <NextLogo size={18} /> : currentIcon ? <NextIcon name={currentIcon} />
-                    : place === 'settings' ? <Settings size={18} aria-hidden="true" /> : <Search size={18} aria-hidden="true" />}
-                  {!slim && <span className="nx-side-place-label">{heading}</span>}
-                  <ChevronDown size={15} aria-hidden="true" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" side={slim ? 'right' : 'bottom'} aria-label={t('shell.nav.main')}>
-                {navPlaces.map((id) => {
-                  const icon = id === 'novie' && !hers ? 'tasks' : PLACE_ICON[id];
-                  return (
-                    <DropdownMenuItem key={id} asChild>
-                      <a href={hashFor(id, hers)} className="nx-side-choice" data-next-place={id === 'chat' ? 'classic' : id === 'novie' ? 'agent' : id}
-                        aria-current={place === id ? 'page' : undefined} onClick={onGo}>
-                        {icon === 'logo' ? <NextLogo size={18} /> : <NextIcon name={icon} />}
-                        {placeHeading(id, t, hers)}
-                        {id === 'code' && codeCountVal !== null && (
-                          <>
-                            <span className="sr-only">{t('rail.waiting', { count: formatCount(codeCountVal) })}</span>
-                            <em aria-hidden="true" data-side-wait="code">{formatCount(codeCountVal)}</em>
-                          </>
-                        )}
-                        {id === 'code' && codeIsUnknown && (
-                          <>
-                            <span className="sr-only">{t('shell.waiting.unknown')}</span>
-                            <em aria-hidden="true" data-side-wait="code" data-unknown="true">?</em>
-                          </>
-                        )}
-                      </a>
-                    </DropdownMenuItem>
-                  );
-                })}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-        )}
 
         {!slim && place !== 'search' && place !== 'code' && (
           <label className="nx-side-search" data-side-search="">
@@ -329,8 +284,8 @@ export function NextSideBar({
           <div className="nx-side-body" data-next-lines="" data-entering={entering ? 'true' : undefined}>
             {place === 'diary' && <DiarySideBody locked={hers && locked} page={page} sub={sub} query={query} onGo={onGo} />}
             {place === 'chat' && <ChatSideBody {...bodyProps} />}
-            {place === 'novie' && <NovieSideBody {...bodyProps} tasksCount={tasksCount} />}
-            {place === 'tasks' && <TasksSideBody locked={locked} query={query} onGo={onGo} />}
+            {place === 'novie' && <NovieSideBody {...bodyProps} tasksCount={tasksCount} desktop={!phone} />}
+            {place === 'tasks' && <TasksSideBody desktop={!phone} locked={locked} query={query} onGo={onGo} />}
             {place === 'code' && <CodeSideBody page={page} sub={sub} query={query} onGo={onGo} />}
             {place === 'settings' && <SettingsSideBody query={query} onBack={handleBack} onGo={onGo} />}
             {place === 'search' && <div data-side-body="search" />}
@@ -343,7 +298,7 @@ export function NextSideBar({
         </div>
       )}
 
-      <div className="nx-side-foot" data-side-foot="">
+      {phone && <div className="nx-side-foot" data-side-foot="">
         {userName && (
           <button
             type="button"
@@ -383,7 +338,8 @@ export function NextSideBar({
             <span className="nx-side-label nx-side-util-label">{t('common.settings')}</span>
           </button>
         </div>
-      </div>
+      </div>}
+      </div>}
 
       {!phone && !slim && (
         <div

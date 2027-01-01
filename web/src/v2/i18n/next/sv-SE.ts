@@ -1,6 +1,13 @@
 // NEXT strings, sv-SE.
 import type { NextKey } from './en-GB';
 export const SV_SE_NEXT: Record<NextKey, string> = {
+  "next.task.all": "Alla",
+  "next.task.step": "Steg {current} av {total}",
+  "next.task.asked": "Det du bad om",
+  "next.task.answer": "Behöver ditt svar",
+  "next.task.watch": "Följ i Kod",
+  "next.task.back": "Tillbaka till uppgiften",
+  "next.task.now": "Nu",
   "next.context.single": "En hjärna",
   "next.context.split": "Delad hjärna",
   "next.context.full": "{value} använt",

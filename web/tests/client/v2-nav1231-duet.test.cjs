@@ -47,8 +47,8 @@ test('the same center button enters and exits Novie across Tasks and Make', asyn
 test('current mode only, empty channels, locked Make mounts no private lists', async () => {
   for (const open of [false, true]) await app({ phone: false, hash: '#/agents/more/made', open }, async (d) => {
     await quiet(d);
-    assert.deepEqual(d.qa('[data-next-side] [data-side-mode]').map((e) => e.dataset.sideMode), ['novie']);
-    assert.equal(d.qa('[data-next-side] [data-next-place], [data-channel-groups], [data-next-line^="channel:"]').length, 0);
+    assert.deepEqual(d.qa('[data-next-side] .vrail [data-next-place]').map((e) => e.dataset.nextPlace), ['back', 'agent', 'tasks', 'made', 'screen']);
+    assert.equal(d.qa('[data-next-side] .vlist [data-next-place], [data-channel-groups], [data-next-line^="channel:"]').length, 0);
     if (!open) assert.equal(d.qa('[data-make-owner], [data-next-menu-foot], [data-context-mode], [data-side-wait]').length, 0);
   });
 });

@@ -1,6 +1,13 @@
 // NEXT strings, de-DE.
 import type { NextKey } from './en-GB';
 export const DE_DE_NEXT: Record<NextKey, string> = {
+  "next.task.all": "Alle",
+  "next.task.step": "Schritt {current} von {total}",
+  "next.task.asked": "Deine Anfrage",
+  "next.task.answer": "Deine Antwort ist gefragt",
+  "next.task.watch": "In Code ansehen",
+  "next.task.back": "Zurück zur Aufgabe",
+  "next.task.now": "Jetzt",
   "next.context.single": "Ein Gehirn",
   "next.context.split": "Geteiltes Gehirn",
   "next.context.full": "{value} belegt",

@@ -30,6 +30,8 @@ export interface RunCodeTaskDiffSummary {
 }
 
 export interface RunCodeTaskSummary {
+  agent?: string;
+  model?: string;
   id: string;
   projectId: string;
   channel?: string;
@@ -45,10 +47,12 @@ export interface RunCodeTaskSummary {
 export type AgentsSummary = ParsedSummary;
 export type ApiFeedItemBase = ParsedFeedItem;
 export type ApiAgentRun = ParsedRun & {
+  steps?: RunDetailPayload['steps'];
   workType?: ConcreteTaskWorkType;
   codeTask?: RunCodeTaskSummary;
 };
 export type RunDetailWithCode = RunDetailPayload & {
+  goal?: string;
   workType?: ConcreteTaskWorkType;
   resultSummary?: string | null;
   codeTask?: RunCodeTaskSummary;
@@ -74,6 +78,8 @@ export function parseRunCodeTask(raw: unknown): RunCodeTaskSummary | undefined {
   const projectId = typeof o.projectId === 'string' && o.projectId.trim() ? o.projectId.trim() : '';
   if (!id || !projectId) return undefined;
   const out: RunCodeTaskSummary = { id, projectId };
+  if (typeof o.agent === 'string' && o.agent.trim()) out.agent = o.agent;
+  if (typeof o.model === 'string' && o.model.trim()) out.model = o.model;
   if (typeof o.channel === 'string' && o.channel.trim()) out.channel = o.channel.trim().toLowerCase();
   if (typeof o.status === 'string' && o.status.trim()) out.status = o.status.trim();
   if (typeof o.stage === 'string') out.stage = o.stage;
@@ -116,9 +122,11 @@ export function enrichRunsWithCode(raw: unknown, parsed: ParsedRun[]): ApiAgentR
     if (!rec) return run;
     const workType = parseWorkType(rec.workType);
     const codeTask = parseRunCodeTask(rec.codeTask);
-    if (!workType && !codeTask) return run;
+    const steps = Array.isArray(rec.steps) ? parseRunDetail(rec)?.steps : undefined;
+    if (!workType && !codeTask && !steps) return run;
     return {
       ...run,
+      ...(steps ? { steps } : {}),
       ...(workType ? { workType } : {}),
       ...(codeTask ? { codeTask } : {}),
     };
@@ -131,9 +139,12 @@ export function enrichRunDetailWithCode(raw: unknown, parsed: RunDetailPayload |
   const o = raw as Record<string, unknown>;
   const workType = parseWorkType(o.workType);
   const codeTask = parseRunCodeTask(o.codeTask);
+  const task = o.task && typeof o.task === 'object' ? o.task as Record<string, unknown> : null;
+  const goal = [o.goal, o.prompt, task?.prompt].find((v): v is string => typeof v === 'string' && !!v.trim());
   const resultSummary = typeof o.resultSummary === 'string' ? o.resultSummary : o.resultSummary === null ? null : undefined;
   return {
     ...parsed,
+    ...(goal ? { goal } : {}),
     ...(workType ? { workType } : {}),
     ...(resultSummary !== undefined ? { resultSummary } : {}),
     ...(codeTask ? { codeTask } : {}),
