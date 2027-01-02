@@ -84,6 +84,14 @@ const MULTI_LABEL_PUBLIC_SUFFIXES: &[&str] = &[
     "workers.dev",
     "vercel.app",
     "netlify.app",
+    "herokuapp.com",
+    "azurewebsites.net",
+    "web.app",
+    "firebaseapp.com",
+    "cloudfront.net",
+    "amazonaws.com",
+    "com.cn",
+    "co.id",
     "ts.net",
     "tailscale.net",
     "duckdns.org",
@@ -101,6 +109,7 @@ const CORS_RESPONSE_HEADERS: &[&str] = &[
     "access-control-allow-methods",
     "access-control-expose-headers",
     "access-control-max-age",
+    "access-control-allow-private-network",
 ];
 
 /// Structured fail-closed error returned by origin parsing and isolation checks.
@@ -381,6 +390,9 @@ impl DiaryOriginPolicy {
         let is_public_host = req_host == self.public.host;
         if !is_diary_host && !is_public_host {
             return DiaryOriginDecision::RejectUnknownHost;
+        }
+        if raw_path.len() > MAX_PATH_LEN {
+            return DiaryOriginDecision::RejectInvalidPath;
         }
 
         // On `public_origin`, refuse Diary API paths even in uppercase or percent-encoded forms.
@@ -695,6 +707,12 @@ impl DiaryOriginPolicy {
                 "empty Diary cookie value is allowed only when clearing with Max-Age=0",
             ));
         }
+        if !value.is_empty() && !is_valid_cookie_value(value) {
+            return Err(DiaryOriginError::new(
+                "cookie_invalid",
+                "Diary cookie value contains invalid characters",
+            ));
+        }
         if !has_secure {
             return Err(DiaryOriginError::new(
                 "cookie_missing_secure",
@@ -805,7 +823,11 @@ impl DiaryOriginPolicy {
                 let attr = attr_raw.trim();
                 if let Some((k_raw, v_raw)) = attr.split_once('=') {
                     if k_raw.trim().eq_ignore_ascii_case("domain") {
-                        let domain = v_raw.trim().trim_start_matches('.').to_ascii_lowercase();
+                        let domain = v_raw
+                            .trim()
+                            .trim_start_matches('.')
+                            .trim_end_matches('.')
+                            .to_ascii_lowercase();
                         if domain.is_empty() || domain_covers_host(&domain, &self.diary.hostname) {
                             return Err(DiaryOriginError::new(
                                 "public_cookie_covers_diary",
@@ -839,7 +861,14 @@ impl DiaryOriginPolicy {
                 "Diary cookie name must start with __Host-noevia_diary_",
             ));
         }
-        if !is_valid_cookie_value(value) {
+        if value.is_empty() {
+            if max_age != Some(0) {
+                return Err(DiaryOriginError::new(
+                    "cookie_invalid",
+                    "empty Diary cookie value is allowed only when clearing with Max-Age=0",
+                ));
+            }
+        } else if !is_valid_cookie_value(value) {
             return Err(DiaryOriginError::new(
                 "cookie_invalid",
                 "Diary cookie value contains invalid characters",
@@ -1018,10 +1047,15 @@ fn parse_canonical_https_origin(
     let (hostname, port) = parse_dns_host_port(rest, 443).map_err(|msg| {
         DiaryOriginError::new(code, format!("{label}: {msg}"))
     })?;
-    if hostname.parse::<IpAddr>().is_ok() {
+    if hostname.parse::<IpAddr>().is_ok()
+        || hostname
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| !tld.is_empty() && tld.bytes().all(|b| b.is_ascii_digit()))
+    {
         return Err(DiaryOriginError::new(
             code,
-            format!("{label} must use a DNS hostname, not a raw IP literal"),
+            format!("{label} must use a DNS hostname, not a raw or numeric IP literal"),
         ));
     }
     let host = if port == 443 {
@@ -1214,23 +1248,29 @@ fn matches_diary_api_case_insensitive(path: &str) -> bool {
     let normalized = path.replace('\\', "/").to_ascii_lowercase();
     let mut collapsed = String::with_capacity(normalized.len());
     let mut prev_slash = false;
+    let mut in_matrix = false;
     for ch in normalized.chars() {
         if ch == '/' {
+            in_matrix = false;
             if !prev_slash {
                 collapsed.push('/');
             }
             prev_slash = true;
-        } else {
+        } else if ch == ';' {
+            // Strip RFC 3986 path/matrix parameters so `/api;x=1/diary` cannot bypass proxies.
+            in_matrix = true;
+        } else if !in_matrix {
             collapsed.push(ch);
             prev_slash = false;
         }
     }
-    collapsed == "/api/diary"
-        || collapsed.starts_with("/api/diary/")
-        || collapsed == "/api/diary-connector"
-        || collapsed.starts_with("/api/diary-connector/")
-        || collapsed == "/api/profile/diary-connectors"
-        || collapsed.starts_with("/api/profile/diary-connectors/")
+    let trimmed = collapsed.trim_end();
+    trimmed == "/api/diary"
+        || trimmed.starts_with("/api/diary/")
+        || trimmed == "/api/diary-connector"
+        || trimmed.starts_with("/api/diary-connector/")
+        || trimmed == "/api/profile/diary-connectors"
+        || trimmed.starts_with("/api/profile/diary-connectors/")
 }
 
 fn is_diary_api_path_canonical(path: &str) -> bool {
@@ -1400,13 +1440,13 @@ mod tests {
             "https://diary..example.test",
             "https://127.0.0.1",
             "https://[::1]",
+            "https://0177.0.0.1",
             "https://diary.example.test\n",
             "https://diary.example.test ",
             // Same origin / same hostname with different port (cookies ignore ports!)
             "https://noevia.example.test",
             "https://noevia.example.test:8443",
             // Cross-site not explicitly allowed
-            "https://diary.other.test",
             "https://diary.other.test",
         ];
         for bad in bad_cases {
@@ -1548,6 +1588,11 @@ mod tests {
             "/api/%2564iary/context",
             "/api//diary/context",
             "/api\\diary/context",
+            "/api/diary;foo",
+            "/api;x=1/diary",
+            "/api/diary-connector;x=1",
+            "/api/profile/diary-connectors;x=1",
+            "/api/diary%20",
         ] {
             let d = p.classify_host_path("noevia.example.test", path, None);
             assert_eq!(d, DiaryOriginDecision::RefuseDiaryOnPublicOrigin, "path={path}");
@@ -1597,6 +1642,12 @@ mod tests {
             p.classify_host_path("diary.example.test", "/v2-assets/my%20font.woff2", None),
             DiaryOriginDecision::DiaryStatic
         );
+        // Overlong path rejected before decode loop on public_origin too.
+        let overlong = format!("/api/diary/{}", "a".repeat(MAX_PATH_LEN + 1));
+        assert_eq!(
+            p.classify_host_path("noevia.example.test", &overlong, None),
+            DiaryOriginDecision::RejectInvalidPath
+        );
         Ok(())
     }
 
@@ -1612,6 +1663,7 @@ mod tests {
             ("x-frame-options", "DENY"),
             ("access-control-allow-origin", "https://noevia.example.test"),
             ("access-control-allow-credentials", "true"),
+            ("access-control-allow-private-network", "true"),
         ]);
         p.apply_diary_response_headers(&mut h);
 
@@ -1634,6 +1686,7 @@ mod tests {
         assert!(h.get(header::X_FRAME_OPTIONS).is_none());
         assert!(h.get("access-control-allow-origin").is_none());
         assert!(h.get("access-control-allow-credentials").is_none());
+        assert!(h.get("access-control-allow-private-network").is_none());
         assert_eq!(
             h.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
             Some("no-store")
@@ -1734,12 +1787,17 @@ mod tests {
             assert!(p.validate_diary_response_cookies(&h).is_ok());
         }
 
-        // Clearing cookie with empty value + Max-Age=0 is allowed.
-        let clear = format!("{DIARY_SESSION_COOKIE}=; Path=/; Secure; SameSite=Lax; HttpOnly; Max-Age=0");
+        // Clearing cookie with empty value + Max-Age=0 is allowed (both validate and format).
+        let clear = format!(
+            "{DIARY_SESSION_COOKIE}=; Path=/; Secure; SameSite=Lax; HttpOnly; Max-Age=0"
+        );
         assert!(p.validate_diary_set_cookie(&clear, true).is_ok());
+        assert!(p.format_diary_cookie(DIARY_SESSION_COOKIE, "", true, "Lax", Some(0)).is_ok());
+        assert!(p.format_diary_cookie(DIARY_SESSION_COOKIE, "", true, "Lax", Some(60)).is_err());
 
         let bad_cookies = [
             "noevia_diary_session=abc; Path=/; Secure; SameSite=Lax; HttpOnly",
+            "__Host-noevia_diary_session=a b; Path=/; Secure; SameSite=Lax; HttpOnly",
             "__Host-noevia_diary_session=abc; Path=/; Domain=diary.example.test; Secure; SameSite=Lax; HttpOnly",
             "__Host-noevia_diary_session=abc; Path=/; domain=.example.test; Secure; SameSite=Lax; HttpOnly",
             "__Host-noevia_diary_session=abc; Path=/; Domain=; Secure; SameSite=Lax; HttpOnly",
@@ -1769,6 +1827,7 @@ mod tests {
             "__Host-noevia_diary_session=s1; Path=/; Secure; SameSite=Lax; HttpOnly",
             "x=1; Domain=.example.test; Path=/; Secure; SameSite=Lax",
             "x=1; Domain=example.test; Path=/; Secure; SameSite=Lax",
+            "x=1; Domain=example.test.; Path=/; Secure; SameSite=Lax",
             "x=1; Domain=diary.example.test; Path=/; Secure; SameSite=Lax",
         ] {
             let h = headers_with(&[("set-cookie", leak)]);
