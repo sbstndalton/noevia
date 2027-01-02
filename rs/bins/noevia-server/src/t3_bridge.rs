@@ -59,6 +59,7 @@ pub const ASSETS_DIR_ENV: &str = "NOEVIA_T3_ASSETS_DIR";
 pub const ALLOWED_ACCOUNTS_ENV: &str = "NOEVIA_T3_UNIFIED_BRIDGE_ALLOWED_ACCOUNTS";
 pub const MODES_ENV: &str = "NOEVIA_T3_UNIFIED_BRIDGE_MODES";
 pub const FRAME_ORIGIN_ENV: &str = "NOEVIA_T3_FRAME_ORIGIN";
+pub const TOP_LEVEL_ENV: &str = "NOEVIA_T3_TOP_LEVEL";
 
 const ALLOWED_MODES: &[&str] = &["code", "chat", "settings", "tasks"];
 
@@ -174,6 +175,7 @@ pub struct Settings {
     pub frame_origin: Option<String>,
     pub frame_host: Option<String>,
     frame_default_port: Option<u16>,
+    pub top_level: bool,
     /// Optional Unix-domain socket Home model wire (`NOEVIA_T3_MODEL_WIRE_UNIX`, off by default).
     pub model_wire: Option<crate::t3_model_wire::Settings>,
 }
@@ -252,6 +254,14 @@ pub fn parse_frame_origin(
         }
     }
     Ok(Some((frame_origin, frame_host, default_port)))
+}
+
+fn parse_top_level_flag(raw: &str) -> Result<bool, String> {
+    match raw {
+        "" | "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("{TOP_LEVEL_ENV}: must be 0, 1, or unset")),
+    }
 }
 
 impl std::fmt::Debug for Settings {
@@ -593,6 +603,12 @@ impl Settings {
                 Some((origin, host, port)) => (Some(origin), Some(host), Some(port)),
                 None => (None, None, None),
             };
+        let top_level = parse_top_level_flag(&val(TOP_LEVEL_ENV))?;
+        if top_level && frame_origin.is_none() {
+            return Err(format!(
+                "{TOP_LEVEL_ENV}=1 requires {FRAME_ORIGIN_ENV} to be configured"
+            ));
+        }
         #[cfg(unix)]
         let upstream_unix = match &upstream_target {
             UpstreamTarget::Unix(p) => Some(p.as_path()),
@@ -614,6 +630,7 @@ impl Settings {
             frame_origin,
             frame_host,
             frame_default_port,
+            top_level,
             model_wire,
         }))
     }
@@ -1965,15 +1982,28 @@ pub async fn serve_status(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
     }
     let ready = probe_upstream_ready(&settings.upstream_target, &settings.upstream_host).await;
     let payload = if let Some(origin) = settings.frame_origin.as_deref() {
-        json!({
-            "enabled": true,
-            "ready": ready,
-            "basePath": BASE_PATH,
-            "origin": origin,
-            "handoverPath": HANDOVER_PATH,
-            "authMode": "noevia-handover",
-            "modes": settings.modes
-        })
+        if settings.top_level {
+            json!({
+                "enabled": true,
+                "ready": ready,
+                "basePath": BASE_PATH,
+                "origin": origin,
+                "handoverPath": HANDOVER_PATH,
+                "authMode": "noevia-handover",
+                "modes": settings.modes,
+                "topLevel": true
+            })
+        } else {
+            json!({
+                "enabled": true,
+                "ready": ready,
+                "basePath": BASE_PATH,
+                "origin": origin,
+                "handoverPath": HANDOVER_PATH,
+                "authMode": "noevia-handover",
+                "modes": settings.modes
+            })
+        }
     } else {
         json!({
             "enabled": true,
@@ -2086,6 +2116,44 @@ fn set_frame_cookie_header(res: &mut Response<Body>, value: &str, clear: bool) {
 
 fn unauthorized_clear_frame_cookie() -> Response<Body> {
     let mut res = unauthorized_response();
+    set_frame_cookie_header(&mut res, "", true);
+    res
+}
+
+fn accept_wants_html(headers: &HeaderMap) -> bool {
+    headers.get_all(header::ACCEPT).iter().any(|hv| {
+        hv.to_str().ok().is_some_and(|raw| {
+            raw.split(',').any(|item| {
+                let mut parts = item.split(';');
+                let Some(media) = parts.next().map(str::trim) else {
+                    return false;
+                };
+                if !media.eq_ignore_ascii_case("text/html") {
+                    return false;
+                }
+                !parts.any(|param| {
+                    param.split_once('=').is_some_and(|(k, v)| {
+                        k.trim().eq_ignore_ascii_case("q")
+                            && v.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn redirect_to_next_clear_frame_cookie(public_origin: &str) -> Response<Body> {
+    let location = format!("{public_origin}/next");
+    let Ok(location_hv) = HeaderValue::from_str(&location) else {
+        return unauthorized_clear_frame_cookie();
+    };
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::FOUND;
+    let headers = res.headers_mut();
+    headers.insert(header::LOCATION, location_hv);
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    apply_single_plain_security_headers(headers);
+    headers.insert(header::VARY, HeaderValue::from_static("Accept, Cookie"));
     set_frame_cookie_header(&mut res, "", true);
     res
 }
@@ -2646,9 +2714,23 @@ pub async fn serve_frame_host(app: &Arc<App>, req: Request<Body>) -> Response<Bo
             "bad_origin",
         );
     }
+    let unauth_redirect = settings.top_level
+        && !is_ws
+        && *req.method() == Method::GET
+        && !upstream_path.starts_with("/api/")
+        && upstream_path != "/api"
+        && !public_origin.is_empty()
+        && accept_wants_html(req.headers());
+    let unauth_resp = || {
+        if unauth_redirect {
+            redirect_to_next_clear_frame_cookie(public_origin)
+        } else {
+            unauthorized_clear_frame_cookie()
+        }
+    };
     let token = match single_cookie_value(req.headers(), FRAME_COOKIE) {
         Ok(Some(t)) if decode_canonical_b64url_32(&t).is_some() => t,
-        _ => return unauthorized_clear_frame_cookie(),
+        _ => return unauth_resp(),
     };
     let token_hash = sha256_bytes(&token);
     let now_ms = identity::now_ms();
@@ -2658,11 +2740,11 @@ pub async fn serve_frame_host(app: &Arc<App>, req: Request<Body>) -> Response<Bo
         };
         reg.prune_revoked(now_ms);
         let Some(fs) = reg.frame_sessions.get(&token_hash) else {
-            return unauthorized_clear_frame_cookie();
+            return unauth_resp();
         };
         if fs.expires_at_ms <= now_ms || reg.revoked_sessions.contains_key(&fs.session_id_hash) {
             reg.frame_sessions.remove(&token_hash);
-            return unauthorized_clear_frame_cookie();
+            return unauth_resp();
         }
         (
             fs.user_id.clone(),
@@ -2686,7 +2768,7 @@ pub async fn serve_frame_host(app: &Arc<App>, req: Request<Body>) -> Response<Bo
         if let Ok(mut reg) = state.ws_registry.lock() {
             reg.frame_sessions.remove(&token_hash);
         }
-        return unauthorized_clear_frame_cookie();
+        return unauth_resp();
     }
     if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &user_id).await {
         if let Some(ctx) = egress::current_context() {
@@ -6357,5 +6439,416 @@ img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
         .await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
         assert_eq!(hdrs.get_all(header::CONTENT_SECURITY_POLICY).iter().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn h65_top_level_flag_validation_and_default_off() {
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+        const FRAME_HOST: &str = "next.example.test";
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = write_key_file(dir.path());
+        let mk_env = |frame: Option<&str>, top_level: Option<&str>| -> HashMap<&'static str, String> {
+            let mut env = HashMap::from([
+                (ENABLE_ENV, "1".into()),
+                (UPSTREAM_ORIGIN_ENV, "http://127.0.0.1:3773".into()),
+                (SIGNING_KEY_FILE_ENV, key_file.clone()),
+                ("PUBLIC_ORIGIN", "https://noevia.example.test".into()),
+            ]);
+            if let Some(f) = frame {
+                env.insert(FRAME_ORIGIN_ENV, f.to_owned());
+            }
+            if let Some(tl) = top_level {
+                env.insert(TOP_LEVEL_ENV, tl.to_owned());
+            }
+            env
+        };
+
+        // Unset, empty, and "0" -> false (both with and without frame origin).
+        for tl in [None, Some(""), Some("0")] {
+            let s = Settings::read(&|k| mk_env(None, tl).get(k).cloned())
+                .unwrap()
+                .unwrap();
+            assert!(!s.top_level, "expected top_level=false for {tl:?}");
+            let s_frame = Settings::read(&|k| mk_env(Some(FRAME_ORIGIN), tl).get(k).cloned())
+                .unwrap()
+                .unwrap();
+            assert!(!s_frame.top_level, "expected top_level=false with frame for {tl:?}");
+        }
+
+        // "1" with dedicated frame origin -> true.
+        let on = Settings::read(&|k| mk_env(Some(FRAME_ORIGIN), Some("1")).get(k).cloned())
+            .unwrap()
+            .unwrap();
+        assert!(on.top_level);
+
+        // "1" without frame origin -> fail-closed config error.
+        let err = Settings::read(&|k| mk_env(None, Some("1")).get(k).cloned()).unwrap_err();
+        assert!(err.contains(TOP_LEVEL_ENV), "err={err}");
+        assert!(err.contains(FRAME_ORIGIN_ENV), "err={err}");
+
+        // Invalid values -> fail-closed config error.
+        for bad in ["yes", "true", "false", "2", "on", "YES"] {
+            let err = Settings::read(&|k| mk_env(Some(FRAME_ORIGIN), Some(bad)).get(k).cloned())
+                .unwrap_err();
+            assert!(err.contains(TOP_LEVEL_ENV), "bad={bad} err={err}");
+        }
+
+        // Default off: /api/t3/status omits topLevel, and unauth HTML GET /t3/ returns 401 JSON.
+        for extra in [
+            &[(ALLOWED_ACCOUNTS_ENV, OWNER_ID), (FRAME_ORIGIN_ENV, FRAME_ORIGIN)][..],
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+                (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+                (TOP_LEVEL_ENV, "0"),
+            ][..],
+        ] {
+            let fx = build_fixture_with_extra(true, Some("http://127.0.0.1:1"), None, extra);
+            let (st, _, body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(STATUS_PATH)
+                    .header(header::HOST, "noevia.example.test")
+                    .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                    .header("sec-fetch-site", "same-origin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "status body={body}");
+            let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert!(v.get("topLevel").is_none(), "topLevel must be omitted when off: {v}");
+
+            let (st, hdrs, body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ACCEPT, "text/html,application/xhtml+xml;q=0.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "default off must return 401: body={body}");
+            assert!(hdrs.get(header::LOCATION).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn h65_top_level_status_and_unauth_html_redirect_contract() {
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+        const FRAME_HOST: &str = "next.example.test";
+        const PUBLIC_NEXT: &str = "https://noevia.example.test/next";
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hit_count = Arc::new(AtomicUsize::new(0));
+        let hit_c = Arc::clone(&hit_count);
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let Ok(n) = sock.read(&mut buf).await else { continue };
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if text.starts_with("GET /api/health HTTP/1.1\r\n") {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                        .await;
+                    continue;
+                }
+                hit_c.fetch_add(1, Ordering::SeqCst);
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        let fx = build_fixture_with_extra(
+            true,
+            Some(&format!("http://{addr}")),
+            None,
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+                (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+                (TOP_LEVEL_ENV, "1"),
+            ],
+        );
+
+        // 1. Authenticated GET /api/t3/status returns "topLevel": true.
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::HOST, "noevia.example.test")
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "status body={body}");
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["enabled"], true);
+        assert_eq!(v["ready"], true);
+        assert_eq!(v["origin"], FRAME_ORIGIN);
+        assert_eq!(v["authMode"], "noevia-handover");
+        assert_eq!(v["topLevel"], true);
+
+        // 2. Unauth HTML GET /t3/ -> 302 strictly to <PUBLIC_ORIGIN>/next with single CSP + cookie clear.
+        let assert_redirect = |st: StatusCode, hdrs: &HeaderMap, label: &str| {
+            assert_eq!(st, StatusCode::FOUND, "{label} must return 302");
+            assert_eq!(
+                hdrs.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+                Some(PUBLIC_NEXT),
+                "{label} unexpected Location"
+            );
+            assert_eq!(
+                hdrs.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+                Some("no-store"),
+                "{label} missing Cache-Control: no-store"
+            );
+            assert_eq!(
+                hdrs.get(header::VARY).and_then(|v| v.to_str().ok()),
+                Some("Accept, Cookie"),
+                "{label} unexpected Vary"
+            );
+            assert_eq!(
+                hdrs.get_all(header::CONTENT_SECURITY_POLICY).iter().count(),
+                1,
+                "{label} must emit exactly 1 CSP header"
+            );
+            let set_cookie = hdrs
+                .get(header::SET_COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(
+                set_cookie.starts_with("__Host-noevia_t3_frame=; ")
+                    && set_cookie.contains("Max-Age=0")
+                    && set_cookie.contains("HttpOnly")
+                    && set_cookie.contains("Secure")
+                    && set_cookie.contains("SameSite=Lax"),
+                "{label} unexpected Set-Cookie: {set_cookie}"
+            );
+        };
+
+        let (st, hdrs, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_redirect(st, &hdrs, "unauth GET /t3/");
+
+        // Query string cannot cause an open redirect.
+        let (st, hdrs, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/threads?next=https://evil.example")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ACCEPT, "application/xhtml+xml, Text/HTML;q=0.9")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_redirect(st, &hdrs, "open-redirect probe");
+
+        // Malformed cookie -> 302 + clear.
+        let (st, hdrs, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ACCEPT, "text/html")
+                .header(header::COOKIE, format!("{FRAME_COOKIE}=not-a-valid-token"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_redirect(st, &hdrs, "malformed cookie");
+
+        // Expired frame session -> 302 + clear + evicted.
+        let expired_tok = random_token();
+        let expired_hash = sha256_bytes(expired_tok.as_str());
+        {
+            let state = fx.app.t3_bridge.as_ref().unwrap();
+            let mut reg = state.ws_registry.lock().unwrap();
+            reg.frame_sessions.insert(
+                expired_hash,
+                FrameSession {
+                    user_id: OWNER_ID.to_owned(),
+                    session_id_hash: "expired-sess-hash".to_owned(),
+                    credential_epoch: None,
+                    expires_at_ms: identity::now_ms() - 1_000,
+                },
+            );
+        }
+        let (st, hdrs, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ACCEPT, "text/html")
+                .header(header::COOKIE, format!("{FRAME_COOKIE}={}", expired_tok.as_str()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_redirect(st, &hdrs, "expired frame session");
+        assert!(
+            !fx.app
+                .t3_bridge
+                .as_ref()
+                .unwrap()
+                .ws_registry
+                .lock()
+                .unwrap()
+                .frame_sessions
+                .contains_key(&expired_hash)
+        );
+
+        // 3. API paths, non-HTML Accept, mutating methods, and WebSocket upgrade STILL return 401 (never 302).
+        for (label, req) in [
+            (
+                "GET /t3/api/ping Accept: text/html",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/api/ping")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ACCEPT, "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "GET /t3/api Accept: text/html",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/api")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ACCEPT, "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "GET /t3/ Accept: application/json",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ACCEPT, "application/json")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "GET /t3/ absent Accept",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/")
+                    .header(header::HOST, FRAME_HOST)
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "GET /t3/ Accept: text/htmlx",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ACCEPT, "text/htmlx")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "GET /t3/ Accept: text/html;q=0",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ACCEPT, "text/html;q=0")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "POST /t3/ Accept: text/html",
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/t3/")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ORIGIN, FRAME_ORIGIN)
+                    .header(header::ACCEPT, "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "WS /t3/ws Accept: text/html",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/ws")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ORIGIN, FRAME_ORIGIN)
+                    .header(header::ACCEPT, "text/html")
+                    .header(header::CONNECTION, "Upgrade")
+                    .header(header::UPGRADE, "websocket")
+                    .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+                    .header("sec-websocket-version", "13")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        ] {
+            let (st, hdrs, _) = send_oneshot(&fx.app, req).await;
+            assert_eq!(st, StatusCode::UNAUTHORIZED, "{label} must return 401");
+            assert!(hdrs.get(header::LOCATION).is_none(), "{label} must not emit Location");
+        }
+
+        // 4. Diary-needle URLs and headers STILL return 403 diary_forbidden (never 302).
+        for (label, req) in [
+            (
+                "GET /t3/api/diary/list",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/api/diary/list")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ACCEPT, "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "GET /t3/diary",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/diary")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ACCEPT, "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "Referer diary needle",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/")
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::ACCEPT, "text/html")
+                    .header(header::REFERER, "https://next.example.test/diary")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        ] {
+            let (st, hdrs, body) = send_oneshot(&fx.app, req).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{label} body={body}");
+            assert!(body.contains("diary_forbidden"), "{label} body={body}");
+            assert!(hdrs.get(header::LOCATION).is_none(), "{label} must not emit Location");
+        }
+
+        assert_eq!(hit_count.load(Ordering::SeqCst), 0, "upstream must not be touched");
+        srv.abort();
     }
 }
