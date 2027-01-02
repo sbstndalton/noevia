@@ -1859,7 +1859,7 @@ mod tests {
         ] {
             db.execute(
                 "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at)
-                 VALUES(?1,?2,?2,?2,?3,'unused','wa',?4,?4)",
+                 VALUES(?1,?2,?2,?2,?3,'unused',?1,?4,?4)",
                 (uid, uname, role, now),
             )
             .unwrap();
