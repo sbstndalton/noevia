@@ -13,7 +13,7 @@
 use crate::gateway::{error, unavailable};
 use crate::App;
 use axum::body::Body;
-use axum::http::{header, HeaderValue, Response, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Response, StatusCode};
 use bytes::Bytes;
 use js_json::JValue;
 use serde_json::{json, Map, Value};
@@ -52,6 +52,26 @@ const ALLOWED_REASONING_EFFORT: &[&str] = chat_template_caps::reasoning_effort::
 const TOP_LEVEL_REASONING_EFFORT: &[&str] = &["none", "low", "medium", "high"];
 const MAX_REASONING_EFFORT_LEN: usize = 16;
 const MAX_NOEVIA_ROLE_LEN: usize = 32;
+/// Single-loop mid-thought steering wire contract (`#83` A86 / Goal Item 73).
+pub(crate) const STEER_LOOP_HEADER: &str = "x-noevia-steer-loop";
+pub(crate) const STEER_MODE_HEADER: &str = "x-noevia-steer-mode";
+pub(crate) const STEER_CONTINUE_FIELD: &str = "reasoning_content";
+pub(crate) const STEER_SINGLE_LOOP_MAX: u8 = 1;
+const MAX_STEER_DECODE_ROUNDS: usize = 4;
+
+/// Allowlisted steering mode selected via `x-noevia-steer-mode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SteerMode {
+    ContinueFinalMessage,
+    InterruptRestart,
+}
+
+/// Validated single-loop steering directive extracted from request headers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SteerDirective {
+    pub mode: SteerMode,
+}
+
 /// `auto` picks the first of these the account has configured.
 const AUTO_ORDER: [&str; 4] = ["smart", "fast", "code", "creative"];
 
@@ -75,6 +95,290 @@ fn bad(code: &str, message: &str) -> Response<Body> {
         code,
         message,
     )
+}
+
+/// 403 refusal when a request targets Novie's live Hermes runtime without explicit authorization.
+pub(crate) fn novie_live_runtime_refused() -> Response<Body> {
+    error(
+        StatusCode::FORBIDDEN,
+        "permission_error",
+        "novie_live_runtime_locked",
+        "Steering Novie's live Hermes runtime is not permitted.",
+    )
+}
+
+fn decode_percent_once_ascii(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (
+                bytes.get(i + 1).and_then(|b| (*b as char).to_digit(16)),
+                bytes.get(i + 2).and_then(|b| (*b as char).to_digit(16)),
+            ) {
+                if let Ok(byte) = u8::try_from((h << 4) | l) {
+                    out.push(byte);
+                }
+                i += 3;
+                continue;
+            }
+        }
+        if let Some(&b) = bytes.get(i) {
+            out.push(b);
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Bounded multi-pass percent decoding; returns `None` if decoding does not stabilize (fail closed).
+fn decode_percent_bounded(raw: &str) -> Option<String> {
+    let mut cur = raw.to_owned();
+    for _ in 0..MAX_STEER_DECODE_ROUNDS {
+        let next = decode_percent_once_ascii(&cur);
+        if next == cur {
+            return Some(cur);
+        }
+        cur = next;
+    }
+    (decode_percent_once_ascii(&cur) == cur).then_some(cur)
+}
+
+fn normalize_tag_text(raw: &str) -> Option<String> {
+    let decoded = decode_percent_bounded(raw)?;
+    let mut out = String::with_capacity(decoded.len());
+    for ch in decoded.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if matches!(lower, '-' | '/' | '.') || lower.is_whitespace() {
+            out.push('_');
+        } else {
+            out.push(lower);
+        }
+    }
+    Some(out)
+}
+
+/// Returns `true` if `raw` references `novie_live_hermes` (fail closed on unstabilized percent-encoding).
+pub(crate) fn value_targets_novie_live_hermes(raw: &str) -> bool {
+    match normalize_tag_text(raw) {
+        Some(norm) => norm.contains("novie_live_hermes"),
+        None => true,
+    }
+}
+
+/// Returns `true` if `raw` references a Diary target or temporary/ephemeral session scope.
+fn value_flags_temp_session(raw: &str) -> bool {
+    match normalize_tag_text(raw) {
+        Some(norm) => {
+            norm.contains("temporary")
+                || norm.contains("temp_session")
+                || norm.contains("ephemeral")
+        }
+        None => true,
+    }
+}
+
+fn value_flags_diary_or_temp(raw: &str) -> bool {
+    crate::t3_bridge::contains_diary_target(raw) || value_flags_temp_session(raw)
+}
+
+fn header_name_may_carry_scope(lower: &str) -> bool {
+    matches!(
+        lower,
+        "x-noevia-scope"
+            | "x-noevia-session-scope"
+            | "x-noevia-session-type"
+            | "x-noevia-surface"
+            | "x-noevia-room"
+            | "x-noevia-room-slug"
+            | "x-noevia-origin"
+            | "x-noevia-wall-tags"
+            | "x-hermes-scope"
+            | "x-hermes-session-scope"
+            | "x-hermes-session-type"
+            | "x-hermes-surface"
+            | "x-hermes-room"
+            | "x-scope"
+            | "x-session-scope"
+            | "x-session-type"
+            | "x-surface"
+            | "x-room"
+            | "x-room-slug"
+            | "x-origin"
+            | "x-caller"
+            | "x-profile"
+    )
+}
+
+fn header_name_may_carry_runtime_tag(lower: &str) -> bool {
+    lower.starts_with("x-noevia-")
+        || lower.starts_with("x-hermes-")
+        || lower.starts_with("x-t3-")
+        || matches!(
+            lower,
+            "user-agent"
+                | "x-caller"
+                | "x-profile"
+                | "x-runtime"
+                | "x-target-runtime"
+                | "x-agent-profile"
+                | "x-model-profile"
+        )
+}
+
+/// Returns `true` if any header indicates a Diary-tainted request or Diary/temporary-session scope.
+pub(crate) fn headers_flag_diary_or_temp_session(headers: &HeaderMap) -> bool {
+    for (name, val) in headers.iter() {
+        let lower = name.as_str();
+        if lower.starts_with("x-noevia-diary")
+            || lower.starts_with("x-hermes-diary")
+            || matches!(
+                lower,
+                "x-noevia-temp-session"
+                    | "x-noevia-temporary-session"
+                    | "x-hermes-temp-session"
+                    | "x-hermes-temporary-session"
+            )
+        {
+            return true;
+        }
+        let is_scope = header_name_may_carry_scope(lower);
+        if is_scope || lower.starts_with("x-noevia-") || lower.starts_with("x-hermes-") {
+            let Ok(text) = val.to_str() else {
+                return true;
+            };
+            if crate::t3_bridge::contains_diary_target(text) {
+                return true;
+            }
+            if is_scope && value_flags_temp_session(text) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if any header/caller/profile/runtime tag targets `novie_live_hermes`.
+pub(crate) fn headers_target_novie_live_hermes(headers: &HeaderMap) -> bool {
+    for (name, val) in headers.iter() {
+        let lower = name.as_str();
+        if !header_name_may_carry_runtime_tag(lower) {
+            continue;
+        }
+        let Ok(text) = val.to_str() else {
+            return true;
+        };
+        if value_targets_novie_live_hermes(text) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Strictly parses optional single-loop steering headers (`x-noevia-steer-loop` and
+/// `x-noevia-steer-mode`).
+///
+/// - Neither header present -> `Ok(None)` (caller behavior unchanged).
+/// - `x-noevia-steer-loop` must appear exactly once with strict value `"1"`; rejects `"0"`,
+///   `"2"`, duplicates, whitespace, non-digits, or any value `> 1` with `400`.
+/// - `x-noevia-steer-mode` must appear exactly once with strict value `"continue_final_message"`
+///   or `"interrupt_restart"`; rejects missing, unknown, or duplicate values with `400`.
+pub(crate) fn parse_steer_headers(
+    headers: &HeaderMap,
+) -> Result<Option<SteerDirective>, Box<Response<Body>>> {
+    let loop_vals: Vec<&HeaderValue> = headers.get_all(STEER_LOOP_HEADER).iter().collect();
+    let mode_vals: Vec<&HeaderValue> = headers.get_all(STEER_MODE_HEADER).iter().collect();
+    if loop_vals.is_empty() && mode_vals.is_empty() {
+        return Ok(None);
+    }
+    if loop_vals.len() != 1 {
+        return Err(Box::new(bad(
+            "invalid_steer_loop",
+            "x-noevia-steer-loop must appear exactly once with value \"1\".",
+        )));
+    }
+    let loop_str = loop_vals
+        .first()
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            Box::new(bad(
+                "invalid_steer_loop",
+                "x-noevia-steer-loop must be valid UTF-8 \"1\".",
+            ))
+        })?;
+    if loop_str != "1" {
+        return Err(Box::new(bad(
+            "invalid_steer_loop",
+            "x-noevia-steer-loop must strictly equal \"1\".",
+        )));
+    }
+    if mode_vals.len() != 1 {
+        return Err(Box::new(bad(
+            "invalid_steer_mode",
+            "x-noevia-steer-mode must appear exactly once with an allowlisted mode.",
+        )));
+    }
+    let mode_str = mode_vals
+        .first()
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| {
+            Box::new(bad(
+                "invalid_steer_mode",
+                "x-noevia-steer-mode must be a valid UTF-8 allowlisted mode.",
+            ))
+        })?;
+    let mode = match mode_str {
+        "continue_final_message" => SteerMode::ContinueFinalMessage,
+        "interrupt_restart" => SteerMode::InterruptRestart,
+        _ => {
+            return Err(Box::new(bad(
+                "invalid_steer_mode",
+                "x-noevia-steer-mode must be \"continue_final_message\" or \"interrupt_restart\".",
+            )));
+        }
+    };
+    let _ = STEER_SINGLE_LOOP_MAX;
+    Ok(Some(SteerDirective { mode }))
+}
+
+fn check_steer_body_hard_fences(input: &Map<String, Value>) -> Result<(), Box<Response<Body>>> {
+    if input.get("diary_tainted") == Some(&Value::Bool(true)) {
+        return Err(Box::new(crate::gateway::diary_tainted_refused()));
+    }
+    for key in [
+        "model",
+        "surface",
+        "room",
+        "room_slug",
+        "origin",
+        "scope",
+        "session_scope",
+        "session_type",
+    ] {
+        if let Some(Value::String(s)) = input.get(key) {
+            if value_flags_diary_or_temp(s) {
+                return Err(Box::new(crate::gateway::diary_tainted_refused()));
+            }
+        }
+    }
+    if let Some(Value::Array(tags)) = input.get("wall_tags") {
+        for tag in tags {
+            if let Value::String(s) = tag {
+                if value_flags_diary_or_temp(s) {
+                    return Err(Box::new(crate::gateway::diary_tainted_refused()));
+                }
+            }
+        }
+    }
+    for key in ["model", "target_runtime", "runtime", "profile", "caller"] {
+        if let Some(Value::String(s)) = input.get(key) {
+            if value_targets_novie_live_hermes(s) {
+                return Err(Box::new(novie_live_runtime_refused()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Normalizes exact `noevia/<role>` slugs (sent by the T3 adapter) to their bare role id.
@@ -245,6 +549,17 @@ pub(crate) fn plan_with_max_body(
     raw: &[u8],
     max_body: usize,
 ) -> Result<Plan, Box<Response<Body>>> {
+    plan_with_options(roles, catalog, raw, max_body, None)
+}
+
+/// Checks `raw` against `max_body` and optional validated single-loop steer directive.
+pub(crate) fn plan_with_options(
+    roles: &JValue,
+    catalog: &crate::gateway::Catalog,
+    raw: &[u8],
+    max_body: usize,
+    steer: Option<SteerDirective>,
+) -> Result<Plan, Box<Response<Body>>> {
     if raw.len() > max_body {
         return Err(Box::new(error(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -259,6 +574,9 @@ pub(crate) fn plan_with_max_body(
             "The body must be a JSON object.",
         )));
     };
+    if steer.is_some() {
+        check_steer_body_hard_fences(&input)?;
+    }
     let requested = resolve_effective_requested_model(&input)?;
     let has_messages = input
         .get("messages")
@@ -346,11 +664,53 @@ pub(crate) fn plan_with_max_body(
     if let Some(rest) = crate::gateway::strip_provider_prefix(&model) {
         return Err(Box::new(refuse_provider(rest)));
     }
+    if steer.is_some() {
+        if value_flags_diary_or_temp(&model) {
+            return Err(Box::new(crate::gateway::diary_tainted_refused()));
+        }
+        if value_targets_novie_live_hermes(&model) {
+            return Err(Box::new(novie_live_runtime_refused()));
+        }
+    }
     let mut out = Map::new();
     for key in ALLOWED {
         if let Some(v) = input.get(*key) {
             out.insert((*key).to_owned(), v.clone());
         }
+    }
+    // Single-loop mid-thought steering allowlist: `continue_final_message` is ONLY forwarded
+    // when validated steer headers select `continue_final_message` AND the body value is
+    // strictly `"reasoning_content"`. Without steer headers it is dropped as before.
+    match steer {
+        Some(SteerDirective {
+            mode: SteerMode::ContinueFinalMessage,
+        }) => match input.get("continue_final_message") {
+            Some(Value::String(s)) if s == STEER_CONTINUE_FIELD => {
+                out.insert(
+                    "continue_final_message".into(),
+                    Value::String(STEER_CONTINUE_FIELD.to_owned()),
+                );
+            }
+            Some(_) => {
+                return Err(Box::new(bad(
+                    "invalid_continue_final_message",
+                    "continue_final_message must strictly equal \"reasoning_content\".",
+                )));
+            }
+            None => {}
+        },
+        Some(SteerDirective {
+            mode: SteerMode::InterruptRestart,
+        }) if input.contains_key("continue_final_message") => {
+            return Err(Box::new(bad(
+                "steer_mode_mismatch",
+                "continue_final_message is not allowed with x-noevia-steer-mode \"interrupt_restart\".",
+            )));
+        }
+        Some(SteerDirective {
+            mode: SteerMode::InterruptRestart,
+        })
+        | None => {}
     }
     let mut requested_effort = None;
     if let Some(clean_kwargs) = merge_top_level_wire_kwargs(&input) {
@@ -738,8 +1098,43 @@ pub(crate) async fn chat_with_max_body(
     max_body: usize,
     raw: &Bytes,
 ) -> Response<Body> {
+    chat_with_max_body_and_steer(
+        app,
+        account,
+        roles,
+        catalog,
+        swap,
+        allow_above_high,
+        lane,
+        diary_tainted,
+        max_body,
+        None,
+        raw,
+    )
+    .await
+}
+
+/// Internal chat entry point with optional validated single-loop steering directive.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn chat_with_max_body_and_steer(
+    app: &Arc<App>,
+    account: &str,
+    roles: &JValue,
+    catalog: &crate::gateway::Catalog,
+    swap: bool,
+    allow_above_high: bool,
+    lane: crate::inference_queue::Lane,
+    diary_tainted: bool,
+    max_body: usize,
+    steer: Option<SteerDirective>,
+    raw: &Bytes,
+) -> Response<Body> {
+    // Hard fence: Diary-tainted requests are Stop-only and can never steer, even on a local gate.
+    if diary_tainted && steer.is_some() {
+        return crate::gateway::diary_tainted_refused();
+    }
     let started = Instant::now();
-    let mut plan = match plan_with_max_body(roles, catalog, raw, max_body) {
+    let mut plan = match plan_with_options(roles, catalog, raw, max_body, steer) {
         Ok(p) => p,
         Err(refusal) => return *refusal,
     };
@@ -2319,6 +2714,357 @@ mod tests {
             crate::inference_queue::Lane::Agent,
             true,
             MAX_BODY,
+            &raw,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("diary_tainted_external_refused"));
+    }
+
+    #[test]
+    fn steer_headers_strict_allowlist_and_fail_closed_400() {
+        let mut empty = HeaderMap::new();
+        assert_eq!(parse_steer_headers(&empty).unwrap(), None);
+
+        // Valid continue_final_message pair.
+        let mut cont = HeaderMap::new();
+        cont.insert(STEER_LOOP_HEADER, HeaderValue::from_static("1"));
+        cont.insert(
+            STEER_MODE_HEADER,
+            HeaderValue::from_static("continue_final_message"),
+        );
+        assert_eq!(
+            parse_steer_headers(&cont).unwrap(),
+            Some(SteerDirective {
+                mode: SteerMode::ContinueFinalMessage,
+            })
+        );
+
+        // Valid interrupt_restart pair.
+        let mut restart = HeaderMap::new();
+        restart.insert(STEER_LOOP_HEADER, HeaderValue::from_static("1"));
+        restart.insert(
+            STEER_MODE_HEADER,
+            HeaderValue::from_static("interrupt_restart"),
+        );
+        assert_eq!(
+            parse_steer_headers(&restart).unwrap(),
+            Some(SteerDirective {
+                mode: SteerMode::InterruptRestart,
+            })
+        );
+
+        // Invalid x-noevia-steer-loop values -> 400.
+        for bad_loop in [
+            "0", "2", "3", "10", "-1", "+1", "01", " 1", "1 ", "1,1", "abc", "", "true",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(STEER_LOOP_HEADER, HeaderValue::from_str(bad_loop).unwrap());
+            h.insert(
+                STEER_MODE_HEADER,
+                HeaderValue::from_static("continue_final_message"),
+            );
+            let err = parse_steer_headers(&h).unwrap_err();
+            assert_eq!(
+                err.status(),
+                StatusCode::BAD_REQUEST,
+                "expected 400 for loop={bad_loop:?}"
+            );
+        }
+
+        // Duplicate x-noevia-steer-loop headers -> 400.
+        let mut dup_loop = HeaderMap::new();
+        dup_loop.append(STEER_LOOP_HEADER, HeaderValue::from_static("1"));
+        dup_loop.append(STEER_LOOP_HEADER, HeaderValue::from_static("1"));
+        dup_loop.insert(
+            STEER_MODE_HEADER,
+            HeaderValue::from_static("continue_final_message"),
+        );
+        assert_eq!(
+            parse_steer_headers(&dup_loop).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Missing paired header -> 400.
+        empty.insert(STEER_LOOP_HEADER, HeaderValue::from_static("1"));
+        assert_eq!(
+            parse_steer_headers(&empty).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut only_mode = HeaderMap::new();
+        only_mode.insert(
+            STEER_MODE_HEADER,
+            HeaderValue::from_static("continue_final_message"),
+        );
+        assert_eq!(
+            parse_steer_headers(&only_mode).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // Invalid x-noevia-steer-mode values & duplicate -> 400.
+        for bad_mode in [
+            "",
+            "loop_once_local",
+            "CONTINUE_FINAL_MESSAGE",
+            " continue_final_message",
+            "continue_final_message ",
+            "auto",
+            "stop",
+            "continue_final_message,interrupt_restart",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(STEER_LOOP_HEADER, HeaderValue::from_static("1"));
+            h.insert(STEER_MODE_HEADER, HeaderValue::from_str(bad_mode).unwrap());
+            assert_eq!(
+                parse_steer_headers(&h).unwrap_err().status(),
+                StatusCode::BAD_REQUEST,
+                "expected 400 for mode={bad_mode:?}"
+            );
+        }
+        let mut dup_mode = HeaderMap::new();
+        dup_mode.insert(STEER_LOOP_HEADER, HeaderValue::from_static("1"));
+        dup_mode.append(
+            STEER_MODE_HEADER,
+            HeaderValue::from_static("continue_final_message"),
+        );
+        dup_mode.append(
+            STEER_MODE_HEADER,
+            HeaderValue::from_static("continue_final_message"),
+        );
+        assert_eq!(
+            parse_steer_headers(&dup_mode).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn steer_plan_allowlists_reasoning_content_and_keeps_default_unchanged() {
+        let m = json!([{"role": "user", "content": "hi"}]);
+        let cat = Catalog::default();
+        let req_valid = body(json!({
+            "model": "smart",
+            "messages": m,
+            "continue_final_message": "reasoning_content",
+            "extra_dropped": true
+        }));
+
+        // Without steer headers: continue_final_message is silently dropped (unchanged behavior).
+        let p_default = plan_with_options(&roles(), &cat, &req_valid, MAX_BODY, None).unwrap();
+        let sent_default: Value = serde_json::from_slice(&p_default.body).unwrap();
+        assert!(sent_default.get("continue_final_message").is_none());
+        assert!(sent_default.get("extra_dropped").is_none());
+
+        // With valid continue_final_message directive: strictly forwarded.
+        let cont = Some(SteerDirective {
+            mode: SteerMode::ContinueFinalMessage,
+        });
+        let p_cont = plan_with_options(&roles(), &cat, &req_valid, MAX_BODY, cont).unwrap();
+        let sent_cont: Value = serde_json::from_slice(&p_cont.body).unwrap();
+        assert_eq!(sent_cont["continue_final_message"], "reasoning_content");
+        assert!(sent_cont.get("extra_dropped").is_none());
+
+        // Any other value or type for continue_final_message -> 400.
+        for bad_val in [
+            json!("content"),
+            json!("reasoning"),
+            json!("REASONING_CONTENT"),
+            json!(" reasoning_content"),
+            json!(""),
+            json!(true),
+            json!(false),
+            json!(null),
+            json!(1),
+            json!(["reasoning_content"]),
+            json!({"field": "reasoning_content"}),
+        ] {
+            let err = plan_with_options(
+                &roles(),
+                &cat,
+                &body(json!({
+                    "model": "smart",
+                    "messages": m,
+                    "continue_final_message": bad_val
+                })),
+                MAX_BODY,
+                cont,
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.status(),
+                StatusCode::BAD_REQUEST,
+                "expected 400 for continue_final_message={bad_val}"
+            );
+        }
+
+        // interrupt_restart rejects continue_final_message -> 400, allows absence -> Ok.
+        let restart = Some(SteerDirective {
+            mode: SteerMode::InterruptRestart,
+        });
+        assert_eq!(
+            plan_with_options(&roles(), &cat, &req_valid, MAX_BODY, restart)
+                .unwrap_err()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let p_restart = plan_with_options(
+            &roles(),
+            &cat,
+            &body(json!({"model": "smart", "messages": m})),
+            MAX_BODY,
+            restart,
+        )
+        .unwrap();
+        let sent_restart: Value = serde_json::from_slice(&p_restart.body).unwrap();
+        assert!(sent_restart.get("continue_final_message").is_none());
+    }
+
+    #[test]
+    fn steer_hard_fence_helpers_catch_diary_temp_and_novie_live_hermes() {
+        for (name, val) in [
+            ("x-noevia-diary", "1"),
+            ("x-noevia-diary-tainted", "true"),
+            ("x-hermes-diary-scope", "1"),
+            ("x-noevia-temp-session", "1"),
+            ("x-noevia-temporary-session", "true"),
+            ("x-noevia-scope", "diary"),
+            ("x-noevia-session-scope", "temporary"),
+            ("x-noevia-room", "diary-main"),
+            ("x-hermes-surface", "ephemeral"),
+            ("x-noevia-surface", "%64iary"),
+            ("x-caller", "diary"),
+            ("x-session-scope", "temp_session"),
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(val).unwrap(),
+            );
+            assert!(
+                headers_flag_diary_or_temp_session(&h),
+                "expected diary/temp flag for {name}: {val}"
+            );
+        }
+
+        for (name, val) in [
+            ("x-noevia-profile", "novie_live_hermes"),
+            ("x-hermes-profile", "novie-live-hermes"),
+            ("x-caller", "novie/live-hermes"),
+            ("x-target-runtime", "NOVIE_LIVE_HERMES"),
+            ("user-agent", "client novie_live_hermes/1.0"),
+            ("x-runtime", "novie%5flive%5fhermes"),
+            ("x-noevia-runtime", "novie%255flive%255fhermes"),
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(val).unwrap(),
+            );
+            assert!(
+                headers_target_novie_live_hermes(&h),
+                "expected novie_live_hermes fence for {name}: {val}"
+            );
+        }
+
+        // Benign headers are never falsely flagged.
+        let mut clean = HeaderMap::new();
+        clean.insert("x-noevia-account", HeaderValue::from_static("other"));
+        clean.insert("x-hermes-session-id", HeaderValue::from_static("spoof"));
+        clean.insert("x-noevia-scope", HeaderValue::from_static("chat"));
+        clean.insert("user-agent", HeaderValue::from_static("noevia-t3/1.0"));
+        assert!(!headers_flag_diary_or_temp_session(&clean));
+        assert!(!headers_target_novie_live_hermes(&clean));
+
+        // Body hard fences return 403 when steer directive is present.
+        let m = json!([{"role": "user", "content": "hi"}]);
+        let cat = Catalog::default();
+        let cont = Some(SteerDirective {
+            mode: SteerMode::ContinueFinalMessage,
+        });
+        for diary_body in [
+            json!({"model": "smart", "diary_tainted": true, "messages": m}),
+            json!({"model": "smart", "surface": "diary", "messages": m}),
+            json!({"model": "smart", "scope": "temporary", "messages": m}),
+            json!({"model": "smart", "wall_tags": ["diary"], "messages": m}),
+            json!({"model": "diary", "messages": m}),
+        ] {
+            assert_eq!(
+                plan_with_options(&roles(), &cat, &body(diary_body.clone()), MAX_BODY, cont)
+                    .unwrap_err()
+                    .status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for {diary_body}"
+            );
+        }
+        for novie_body in [
+            json!({"model": "novie_live_hermes", "messages": m}),
+            json!({"model": "smart", "target_runtime": "novie_live_hermes", "messages": m}),
+            json!({"model": "smart", "profile": "novie-live-hermes", "messages": m}),
+            json!({"model": "smart", "caller": "novie/live-hermes", "messages": m}),
+        ] {
+            assert_eq!(
+                plan_with_options(&roles(), &cat, &body(novie_body.clone()), MAX_BODY, cont)
+                    .unwrap_err()
+                    .status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for {novie_body}"
+            );
+        }
+        // Resolved role pointing to Diary or novie_live_hermes is also refused 403.
+        let fenced_roles = JValue::Obj(vec![
+            ("fast".into(), JValue::from("diary-local.gguf")),
+            ("smart".into(), JValue::from("novie_live_hermes")),
+        ]);
+        for role_id in ["fast", "smart"] {
+            assert_eq!(
+                plan_with_options(
+                    &fenced_roles,
+                    &cat,
+                    &body(json!({"model": role_id, "messages": m})),
+                    MAX_BODY,
+                    cont,
+                )
+                .unwrap_err()
+                .status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for resolved role {role_id}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn diary_tainted_local_gate_still_refuses_steer_with_403() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "MODEL_MANAGER_KIND" => Some("llamacpp".into()),
+            "MODEL_MANAGER_BASE_URL" => Some("http://127.0.0.1:8099".into()),
+            "INFERENCE_GATE_AGENT_TOKEN" => Some("qa-agent-secret".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = crate::App::new(config);
+        let raw = Bytes::from(body(json!({
+            "model": "smart",
+            "continue_final_message": "reasoning_content",
+            "messages": [{"role": "user", "content": "hi"}]
+        })));
+        let res = chat_with_max_body_and_steer(
+            &app,
+            "qa-acct",
+            &roles(),
+            &Catalog::default(),
+            false,
+            false,
+            crate::inference_queue::Lane::Agent,
+            true,
+            MAX_BODY,
+            Some(SteerDirective {
+                mode: SteerMode::ContinueFinalMessage,
+            }),
             &raw,
         )
         .await;
