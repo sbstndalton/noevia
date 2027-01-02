@@ -354,6 +354,11 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     } else {
         None
     };
+    let diary_origin_features = if parts.method == "PUT" && path == "/api/profile/features" {
+        crate::diary_origin::before_sessions_ended(app)
+    } else {
+        None
+    };
     let mail_session = if path == crate::novie_tab::SIGN_OUT && parts.method == "POST" {
         crate::mail_connect::before_sign_out(app, &request.creds).await
     } else {
@@ -402,6 +407,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     }
     if let Some(before) = diary_origin_ending {
         crate::diary_origin::after_sessions_ended(app, before).await;
+    }
+    if let Some(before) = diary_origin_features {
+        crate::diary_origin::after_features_updated(app, before).await;
     }
     match outcome {
         Outcome::Reply(r) => {
