@@ -25,13 +25,9 @@
 #                               with exactly the runner's caps (SETUID, SETGID, CHOWN, KILL; NO DAC_OVERRIDE, NO FOWNER),
 #                               CLI_RUNNER_PEER_UID matching web, and a synthetic /homes marker, and verifies
 #                               web can see cap.key + runner.sock with 0 EPERM/EACCES.
-#   CANDIDATE_TICK_EXECUTOR_IMAGE=I
-#                               optional tick-executor image (docker/Dockerfile.tick-executor). Boots sealed
-#                               tick-executor (user 0:10001, cap_drop ALL, network none, read-only,
-#                               TICK_EXECUTOR_PEER_UID matching web) and verifies web can see token + tick.sock.
 #   CANDIDATE_KIT_SECRETS=1     generate synthetic production-shaped secret files (offsite-backup.key,
-#                               hermes-dashboard.token, n8n-owner-login.json, plus helper/tick tokens when
-#                               those sidecars are enabled), apply their ownership & modes using
+#                               hermes-dashboard.token, n8n-owner-login.json, plus helper token when
+#                               that sidecar is enabled), apply their ownership & modes using
 #                               deploy/release-kit/prep-web-nonroot.sh plan + apply, and mount them into web
 #                               with NOEVIA_WORKSPACE_{N8N,HERMES}_* and OFFSITE_BACKUP_KEY_FILE enabled.
 #
@@ -72,11 +68,6 @@ if [ -n "$helper_image" ] && [ "$hardening_mode" != "unprivileged" ]; then
   exit 2
 fi
 cli_runner_image="${CANDIDATE_CLI_RUNNER_IMAGE:-}"
-tick_image="${CANDIDATE_TICK_EXECUTOR_IMAGE:-}"
-if [ -n "$tick_image" ] && [ "$hardening_mode" != "unprivileged" ]; then
-  echo "candidate-boot: CANDIDATE_TICK_EXECUTOR_IMAGE requires CANDIDATE_HARDENING_MODE=unprivileged" >&2
-  exit 2
-fi
 kit_secrets="${CANDIDATE_KIT_SECRETS:-0}"
 case "$kit_secrets" in
   0|1) ;;
@@ -84,7 +75,7 @@ case "$kit_secrets" in
 esac
 kit_py_image="${CANDIDATE_KIT_PYTHON_IMAGE:-}"
 if [ "$kit_secrets" = 1 ] && [ "$(id -u)" -ne 0 ] && [ -z "$kit_py_image" ]; then
-  kit_py_image="${tick_image:-python:3-alpine@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732}"
+  kit_py_image="python:3-alpine@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732"
 fi
 
 validate_image_ref() {
@@ -109,9 +100,6 @@ fi
 if [ -n "$cli_runner_image" ]; then
   validate_image_ref "cli-runner" "$cli_runner_image"
 fi
-if [ -n "$tick_image" ]; then
-  validate_image_ref "tick-executor" "$tick_image"
-fi
 if [ -n "$kit_py_image" ]; then
   validate_image_ref "kit-python" "$kit_py_image"
 fi
@@ -133,9 +121,6 @@ if [ -n "$helper_image" ]; then
 fi
 if [ -n "$cli_runner_image" ]; then
   require_local_image "cli-runner" "$cli_runner_image"
-fi
-if [ -n "$tick_image" ]; then
-  require_local_image "tick-executor" "$tick_image"
 fi
 if [ -n "$kit_py_image" ]; then
   require_local_image "kit-python" "$kit_py_image"
@@ -212,15 +197,12 @@ helper_name="$name-worktree-helper"
 helper_ws_vol="$name-helper-ws"; helper_sock_vol="$name-helper-sock"
 cli_runner_name="$name-cli-runner"
 cli_run_vol="$name-cli-run"
-tick_name="$name-tick-executor"
-tick_sock_vol="$name-tick-sock"
 
 tmp_base=""
 cand_tmp_dir=""
 key_dir=""
 helper_dir=""
 cli_homes_dir=""
-tick_dir=""
 kit_sec_dir=""
 kit_stage_dir=""
 cleaned=0
@@ -435,10 +417,7 @@ cleanup() {
   if [ -n "$cli_homes_dir" ]; then
     rm_host_dir "$cli_homes_dir" "$cli_runner_image" 0 homes || true
   fi
-  if [ -n "$tick_dir" ]; then
-    rm_host_dir "$tick_dir" "$tick_image" 1 token || true
-  fi
-  local ks_rm_img="${kit_py_image:-${tick_image:-${helper_image:-$image}}}"
+  local ks_rm_img="${kit_py_image:-${helper_image:-$image}}"
   if [ -n "$kit_sec_dir" ]; then
     rm_host_dir "$kit_sec_dir" "$ks_rm_img" 1 appdata out compose || true
   fi
@@ -485,7 +464,7 @@ start_detached_container() {
   docker start "${cid:-$fallback_name}" >/dev/null
 }
 
-if [ -n "$egress_image" ] || [ -n "$helper_image" ] || [ -n "$cli_runner_image" ] || [ -n "$tick_image" ] || [ "$kit_secrets" = 1 ]; then
+if [ -n "$egress_image" ] || [ -n "$helper_image" ] || [ -n "$cli_runner_image" ] || [ "$kit_secrets" = 1 ]; then
   create_candidate_tmp_dir
 fi
 
@@ -573,9 +552,8 @@ SCRIPT_DIR="$(cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 KIT_DIR=""
 validate_kit_dir
 
-web_net=(--network none); egress_args=(); helper_args=(); cli_args=(); tick_args=(); secret_args=()
+web_net=(--network none); egress_args=(); helper_args=(); cli_args=(); secret_args=()
 kit_helper_token_host=""
-kit_tick_token_host=""
 
 if [ "$kit_secrets" = 1 ]; then
   validate_kit_file "$KIT_DIR/prep-web-nonroot.sh" "prep-web-nonroot.sh" || exit 2
@@ -602,7 +580,6 @@ if [ "$kit_secrets" = 1 ]; then
   ks_offsite="$(random_hex 32)"
   ks_hermes="$(random_token)"
   ks_n8n_pw="Synth$(random_hex 12)!"
-  ks_tick="$(random_token)"
   ks_helper="$(random_token)"
   (
     set -C
@@ -611,10 +588,6 @@ if [ "$kit_secrets" = 1 ]; then
     printf '%s\n' "$ks_hermes" > "$kit_sec_dir/appdata/config/hermes-dashboard.token"
     printf '{"email":"synth@example.invalid","password":"%s"}\n' "$ks_n8n_pw" > "$kit_sec_dir/appdata/config/n8n-owner-login.json"
     printf 'NOEVIA_FEATURE_CODE_HARNESS=false\nCODE_EGRESS_KEY_GID=1006\n' > "$kit_sec_dir/appdata/config/.env"
-    if [ -n "$tick_image" ]; then
-      printf '%s\n' "$ks_tick" > "$kit_sec_dir/appdata/secrets/tick-executor.token"
-      chmod 0640 "$kit_sec_dir/appdata/secrets/tick-executor.token"
-    fi
     if [ -n "$helper_image" ]; then
       printf '%s\n' "$ks_helper" > "$kit_sec_dir/appdata/secrets/code-worktree-helper.token"
       chmod 0640 "$kit_sec_dir/appdata/secrets/code-worktree-helper.token"
@@ -634,9 +607,6 @@ services:
       - ${kit_sec_dir}/appdata/config/hermes-dashboard.token:/run/hermes/dashboard.token:ro
       - ${kit_sec_dir}/appdata/config/n8n-owner-login.json:/run/n8n/owner-login.json:ro
 YAML
-  if [ -n "$tick_image" ]; then
-    printf '      - %s/appdata/secrets/tick-executor.token:/run/tick-executor-secrets/token:ro\n' "$kit_sec_dir" >> "$kit_sec_dir/compose/docker-compose.yml"
-  fi
   if [ -n "$helper_image" ]; then
     printf '      - %s/appdata/secrets/code-worktree-helper.token:/run/code-worktree-helper-secrets/token:ro\n' "$kit_sec_dir" >> "$kit_sec_dir/compose/docker-compose.yml"
   fi
@@ -649,9 +619,6 @@ YAML
     chmod 0600 "$kit_sec_dir/appdata/config/offsite-backup.key" \
                "$kit_sec_dir/appdata/config/hermes-dashboard.token" \
                "$kit_sec_dir/appdata/config/n8n-owner-login.json"
-    if [ -n "$tick_image" ]; then
-      chown 0:10001 "$kit_sec_dir/appdata/secrets/tick-executor.token"
-    fi
     if [ -n "$helper_image" ]; then
       chown 0:10001 "$kit_sec_dir/appdata/secrets/code-worktree-helper.token"
     fi
@@ -662,7 +629,6 @@ YAML
       "$kit_py_image" -c '
         chown 0:0 /d/appdata/config/offsite-backup.key /d/appdata/config/hermes-dashboard.token /d/appdata/config/n8n-owner-login.json
         chmod 0600 /d/appdata/config/offsite-backup.key /d/appdata/config/hermes-dashboard.token /d/appdata/config/n8n-owner-login.json
-        if [ -f /d/appdata/secrets/tick-executor.token ]; then chown 0:10001 /d/appdata/secrets/tick-executor.token; fi
         if [ -f /d/appdata/secrets/code-worktree-helper.token ]; then chown 0:10001 /d/appdata/secrets/code-worktree-helper.token; fi
       ' >/dev/null
   fi
@@ -704,9 +670,6 @@ YAML
     -e NOEVIA_WORKSPACE_N8N_UPSTREAM=http://127.0.0.1:5678
     -e NOEVIA_WORKSPACE_N8N_LOGIN_FILE=/run/n8n/owner-login.json
   )
-  if [ -n "$tick_image" ]; then
-    kit_tick_token_host="$kit_sec_dir/appdata/secrets/tick-executor.token"
-  fi
   if [ -n "$helper_image" ]; then
     kit_helper_token_host="$kit_sec_dir/appdata/secrets/code-worktree-helper.token"
   fi
@@ -843,53 +806,6 @@ if [ -n "$cli_runner_image" ]; then
   )
 fi
 
-if [ -n "$tick_image" ]; then
-  if [ -n "$kit_tick_token_host" ]; then
-    tick_token_host="$kit_tick_token_host"
-  else
-    tick_token="$(random_token)"
-    tick_dir="${cand_tmp_dir}/tick"
-    mkdir -m 0700 -- "$tick_dir"
-    validate_root_bind_subdir "$tick_dir" || exit 2
-    if [ "$(id -u)" -eq 0 ]; then
-      (set -C && umask 0337 && printf "%s\n" "$tick_token" > "$tick_dir/token")
-      chown 0:10001 "$tick_dir/token"
-      chmod 0440 "$tick_dir/token"
-    else
-      printf "%s\n" "$tick_token" | docker run -i "${THROWAWAY_ROOT_FLAGS[@]}" \
-        --entrypoint sh \
-        --mount "type=bind,source=$tick_dir,target=/d" \
-        "$tick_image" -c 'set -C && umask 0337 && cat > /d/token && chown 0:10001 /d/token && chmod 0440 /d/token' >/dev/null
-    fi
-    tick_token_host="$tick_dir/token"
-  fi
-  tick_vol_id="$(docker volume create "$tick_sock_vol")"
-  tick_vol_id="${tick_vol_id%$'\r'}"
-  created_volumes+=("${tick_vol_id:-$tick_sock_vol}")
-  start_detached_container "$tick_name" --name "$tick_name" \
-    --user 0:10001 --init --network none --read-only \
-    --cap-drop ALL \
-    --security-opt no-new-privileges:true \
-    --pids-limit 64 --memory 128m \
-    --tmpfs /tmp:size=16m,noexec,nosuid,nodev \
-    -e TICK_EXECUTOR_SOCKET=/run/tick-executor/tick.sock \
-    -e TICK_EXECUTOR_SOCKET_MODE=0660 \
-    -e TICK_EXECUTOR_PEER_UID=10001 \
-    -e TICK_EXECUTOR_TOKEN_FILE=/run/tick-executor-secrets/token \
-    -e TICK_EXECUTOR_IMAGE=python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732 \
-    -e TICK_EXECUTOR_INSTANCE=default \
-    -e TICK_EXECUTOR_STEP_PY=/opt/tick-executor/rhythm_tick_step.py \
-    -v "$tick_sock_vol:/run/tick-executor" \
-    --mount "type=bind,source=$tick_token_host,target=/run/tick-executor-secrets/token,readonly" \
-    "$tick_image"
-  tick_args=(
-    -v "$tick_sock_vol:/run/tick-executor:ro"
-    --mount "type=bind,source=$tick_token_host,target=/run/tick-executor-secrets/token,readonly"
-    -e NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET=/run/tick-executor/tick.sock
-    -e NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_FILE=/run/tick-executor-secrets/token
-  )
-fi
-
 NONROOT_CHECK="$KIT_DIR/check-web-nonroot.sh"
 if ! validate_kit_file "$NONROOT_CHECK" "check-web-nonroot.sh"; then
   echo "error: missing or unsafe shared non-root checker $NONROOT_CHECK" >&2
@@ -930,7 +846,6 @@ start_detached_container "$name" --name "$name" \
   ${egress_args[@]+"${egress_args[@]}"} \
   ${helper_args[@]+"${helper_args[@]}"} \
   ${cli_args[@]+"${cli_args[@]}"} \
-  ${tick_args[@]+"${tick_args[@]}"} \
   ${secret_args[@]+"${secret_args[@]}"} \
   "$image" ${mode_cmd[@]+"${mode_cmd[@]}"}
 
@@ -1037,38 +952,12 @@ if [ "$ready" = 1 ]; then
     fi
     cli_said=", cli-runner qualified beside $cli_runner_image"
   fi
-  tick_said=""
-  if [ -n "$tick_image" ]; then
-    if [ "$(docker inspect -f "{{.State.Running}}" "$tick_name" 2>/dev/null || echo false)" != true ]; then
-      echo "error: tick-executor container $tick_name is not running" >&2
-      exit 1
-    fi
-    tick_rc="$(docker inspect -f "{{.RestartCount}}" "$tick_name" 2>/dev/null || echo 1)"
-    if [ "$tick_rc" != "0" ]; then
-      echo "error: tick-executor container $tick_name restarted (RestartCount=$tick_rc)" >&2
-      exit 1
-    fi
-    tick_errs="$(docker logs "$tick_name" 2>&1 | grep -Eci "Operation not permitted|EPERM|EACCES|Permission denied|startup refused|Traceback|FATAL" || true)"
-    if [ "${tick_errs:-0}" -gt 0 ]; then
-      echo "error: tick-executor container $tick_name logged $tick_errs permission/startup error(s)" >&2
-      exit 1
-    fi
-    if ! docker exec "$name" sh -c 'test -r /run/tick-executor-secrets/token' >/dev/null 2>&1; then
-      echo "error: web candidate cannot read /run/tick-executor-secrets/token" >&2
-      exit 1
-    fi
-    if ! probe_unix_socket_connect "$tick_image" 10001 10001 "$tick_sock_vol" "/run/tick-executor" "/run/tick-executor/tick.sock"; then
-      echo "error: uid 10001:10001 cannot connect to /run/tick-executor/tick.sock" >&2
-      exit 1
-    fi
-    tick_said=", tick-executor qualified beside $tick_image"
-  fi
   kit_sec_said=""
   if [ "$kit_secrets" = 1 ]; then
     kit_sec_said=", kit-secrets applied"
   fi
   if [ -n "$egress_image" ]; then egress_said="qualified beside $egress_image"; else egress_said="NOT qualified"; fi
-  if [ "$egress_ready" = 1 ]; then echo "ok: $image ready at $sha ($body), $nonroot_out, error lines: $errors (front $front, egress $egress_said${helper_said}${cli_said}${tick_said}${kit_sec_said})"; else
+  if [ "$egress_ready" = 1 ]; then echo "ok: $image ready at $sha ($body), $nonroot_out, error lines: $errors (front $front, egress $egress_said${helper_said}${cli_said}${kit_sec_said})"; else
     echo "error: $image has no authenticated egress Ready beside $egress_image within ${wait_s}s (front $front, error lines: $errors)" >&2; exit 1; fi
   if [ "$egress_ready" = 1 ]; then exit 0; fi
 fi

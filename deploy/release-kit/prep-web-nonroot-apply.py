@@ -75,12 +75,6 @@ SECRET_FILE_TABLE: tuple[SecretFileRule, ...] = (
     SecretFileRule("n8n_owner_login", readers=("web",), writer="host"),
     SecretFileRule("project_store_token", readers=("web",), writer="host"),
     SecretFileRule(
-        "tick_executor_token",
-        readers=("web", "tick-executor"),
-        writer="host",
-        legacy_check_modes=(0o0640,),
-    ),
-    SecretFileRule(
         "code_worktree_helper_token",
         readers=("web", "code-worktree-helper"),
         writer="host",

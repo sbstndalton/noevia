@@ -36,7 +36,7 @@ case "$1" in
       prev="$arg"
     done
     if [ "${STUB_FAIL_WEB_RUN:-0}" = "1" ] && [ -n "$cname" ] \
-      && [[ "$cname" != *-egress ]] && [[ "$cname" != *-worktree-helper ]] && [[ "$cname" != *-cli-runner ]] && [[ "$cname" != *-tick-executor ]]; then
+      && [[ "$cname" != *-egress ]] && [[ "$cname" != *-worktree-helper ]] && [[ "$cname" != *-cli-runner ]]; then
       echo "simulated web run failure" >&2
       exit 1
     fi
@@ -53,7 +53,7 @@ case "$1" in
     exit 0 ;;
   start)
     if [ "${STUB_FAIL_WEB_START:-0}" = "1" ] && [ -n "${2:-}" ] \
-      && [[ "$2" != *-egress ]] && [[ "$2" != *-worktree-helper ]] && [[ "$2" != *-cli-runner ]] && [[ "$2" != *-tick-executor ]]; then
+      && [[ "$2" != *-egress ]] && [[ "$2" != *-worktree-helper ]] && [[ "$2" != *-cli-runner ]]; then
       echo "simulated web start failure" >&2
       exit 1
     fi
@@ -94,9 +94,6 @@ case "$1" in
     if [[ "$*" == *"/run/noevia-cli/runner.sock"* ]] && { [[ "$*" == *"--entrypoint node"* ]] || [[ "$*" == *"--entrypoint python3"* ]]; }; then
       exit "${STUB_CLI_SOCK_PROBE_RC:-0}"
     fi
-    if [[ "$*" == *"/run/tick-executor/tick.sock"* ]] && [[ "$*" == *"--entrypoint python3"* ]]; then
-      exit "${STUB_TICK_SOCK_PROBE_RC:-0}"
-    fi
     if [ "${STUB_CAPTURE_SECRETS:-0}" = "1" ] && [[ "$*" == *"prep-web-nonroot-apply.py apply"* ]]; then
       prev=""
       allow_root=""
@@ -109,7 +106,7 @@ case "$1" in
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 out = []
-for rel in ("config/offsite-backup.key", "config/hermes-dashboard.token", "secrets/tick-executor.token", "secrets/code-worktree-helper.token"):
+for rel in ("config/offsite-backup.key", "config/hermes-dashboard.token", "secrets/code-worktree-helper.token"):
     fp = root / rel
     if fp.is_file():
         val = fp.read_text().strip()
@@ -136,7 +133,7 @@ PYCAP
       prev="$arg"
     done
     if [ "${STUB_FAIL_WEB_RUN:-0}" = "1" ] && [ -n "$cname" ] \
-      && [[ "$cname" != *-egress ]] && [[ "$cname" != *-worktree-helper ]] && [[ "$cname" != *-cli-runner ]] && [[ "$cname" != *-tick-executor ]]; then
+      && [[ "$cname" != *-egress ]] && [[ "$cname" != *-worktree-helper ]] && [[ "$cname" != *-cli-runner ]]; then
       echo "simulated web run failure" >&2
       exit 1
     fi
@@ -247,13 +244,6 @@ PYCFG
       esac
       exit 0
     fi
-    if [[ "$*" == *"-tick-executor"* ]]; then
-      case "$*" in
-        *'RestartCount'*) echo "${STUB_TICK_RESTART:-0}" ;;
-        *) echo "${STUB_TICK_RUNNING:-true}" ;;
-      esac
-      exit 0
-    fi
     if [[ "$*" == *"-worktree-helper"* ]]; then
       case "$*" in
         *'Config.User'*) printf '%s\n' "${STUB_HELPER_USER-0:10001}" ;;
@@ -294,17 +284,12 @@ PYCFG
     if [[ "$*" == *"/run/noevia-cli/cap.key"* ]]; then
       exit "${STUB_CLI_ACCESS_RC:-0}"
     fi
-    if [[ "$*" == *"/run/tick-executor-secrets/token"* ]]; then
-      exit "${STUB_TICK_ACCESS_RC:-0}"
-    fi
     cat "$STUB_DIR/ready" 2>/dev/null
     exit "${STUB_EXEC_RC:-0}"
     ;;
   logs)
     if [[ "$*" == *"-cli-runner"* ]] && [ -f "$STUB_DIR/cli_logs" ]; then
       cat "$STUB_DIR/cli_logs"
-    elif [[ "$*" == *"-tick-executor"* ]] && [ -f "$STUB_DIR/tick_logs" ]; then
-      cat "$STUB_DIR/tick_logs"
     else
       cat "$STUB_DIR/logs" 2>/dev/null
     fi
@@ -1156,7 +1141,7 @@ class CandidateBootTests(unittest.TestCase):
                     p.wait()
 
 
-    def test_stage3_cli_runner_and_tick_executor_and_kit_secrets(self):
+    def test_stage3_cli_runner_and_kit_secrets(self):
         self.answer('{"ready":true,"version":"%s"}' % SHA)
         (self.dir / 'logs').write_text('{"event":"egress.control_ready"}\n')
         r = subprocess.run(
@@ -1169,20 +1154,18 @@ class CandidateBootTests(unittest.TestCase):
                 CANDIDATE_EGRESS_IMAGE='egress:test',
                 CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
                 CANDIDATE_CLI_RUNNER_IMAGE='cli-runner:test',
-                CANDIDATE_TICK_EXECUTOR_IMAGE='tick-exec:test',
                 CANDIDATE_KIT_SECRETS='1',
-                CANDIDATE_KIT_PYTHON_IMAGE='tick-exec:test',
+                CANDIDATE_KIT_PYTHON_IMAGE='kit-python:test',
             ),
         )
         self.assertEqual(r.returncode, 0, f'stdout={r.stdout!r}\nstderr={r.stderr!r}')
         self.assertIn('cli-runner qualified beside cli-runner:test', r.stdout)
-        self.assertIn('tick-executor qualified beside tick-exec:test', r.stdout)
         self.assertIn('kit-secrets applied', r.stdout)
 
         calls = self.calls()
         detached = [shlex.split(c) for c in calls if c.startswith('create ')]
         by_name = {argv[argv.index('--name') + 1]: argv for argv in detached}
-        self.assertEqual(len(by_name), 5, f'expected 5 containers, got {list(by_name)}')
+        self.assertEqual(len(by_name), 4, f'expected 4 containers, got {list(by_name)}')
 
         cli_argv = next(v for k, v in by_name.items() if k.endswith('-cli-runner'))
         cap_adds = [cli_argv[i + 1] for i, a in enumerate(cli_argv) if a == '--cap-add']
@@ -1191,14 +1174,9 @@ class CandidateBootTests(unittest.TestCase):
         self.assertIn('CLI_RUNNER_PEER_UID=10001', cli_argv)
         self.assertIn('CLI_RUNNER_HOMES_MARKER=.noevia-cli-homes', cli_argv)
 
-        tick_argv = next(v for k, v in by_name.items() if k.endswith('-tick-executor'))
-        self.assertIn('0:10001', tick_argv)
-        self.assertIn('TICK_EXECUTOR_PEER_UID=10001', tick_argv)
-        self.assertNotIn('--cap-add', tick_argv)
-
         web_argv = next(
             v for k, v in by_name.items()
-            if not k.endswith(('-egress', '-worktree-helper', '-cli-runner', '-tick-executor'))
+            if not k.endswith(('-egress', '-worktree-helper', '-cli-runner'))
         )
         for env_kv in (
             'OFFSITE_BACKUP_KEY_FILE=/run/offsite/backup.key',
@@ -1207,8 +1185,6 @@ class CandidateBootTests(unittest.TestCase):
             'NOEVIA_WORKSPACE_N8N_UPSTREAM=http://127.0.0.1:5678',
             'NOEVIA_WORKSPACE_N8N_LOGIN_FILE=/run/n8n/owner-login.json',
             'NOEVIA_CLI_RUNNER_SOCKET=/run/noevia-cli/runner.sock',
-            'NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET=/run/tick-executor/tick.sock',
-            'NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_FILE=/run/tick-executor-secrets/token',
         ):
             self.assertIn(env_kv, web_argv)
 
@@ -1223,27 +1199,22 @@ class CandidateBootTests(unittest.TestCase):
             f'expected staged /kit-stage mount, got {kit_mounts[0]!r}',
         )
 
-        # Verify real throwaway UID 10001:10001 socket connect probes ran for both runner.sock and tick.sock
+        # Verify real throwaway UID 10001:10001 socket connect probe ran for runner.sock
         cli_probes = [
             shlex.split(c) for c in calls
             if c.startswith('run ') and '--entrypoint node' in c and '/run/noevia-cli/runner.sock' in c
         ]
-        tick_probes = [
-            shlex.split(c) for c in calls
-            if c.startswith('run ') and '--entrypoint python3' in c and '/run/tick-executor/tick.sock' in c
-        ]
         self.assertEqual(len(cli_probes), 1, f'expected 1 cli socket connect probe, got {cli_probes!r}')
-        self.assertEqual(len(tick_probes), 1, f'expected 1 tick socket connect probe, got {tick_probes!r}')
-        for probe in (cli_probes[0], tick_probes[0]):
-            self.assertIn('--rm', probe)
-            self.assertIn('--read-only', probe)
-            self.assertIn('none', probe)
-            self.assertEqual(probe[probe.index('--user') + 1], '10001:10001')
-            self.assertIn('--cap-drop', probe)
-            self.assertEqual(probe[probe.index('--cap-drop') + 1], 'ALL')
-            self.assertNotIn('--cap-add', probe)
-            self.assertIn('no-new-privileges:true', probe)
-            self.assertIn('1006', probe)
+        probe = cli_probes[0]
+        self.assertIn('--rm', probe)
+        self.assertIn('--read-only', probe)
+        self.assertIn('none', probe)
+        self.assertEqual(probe[probe.index('--user') + 1], '10001:10001')
+        self.assertIn('--cap-drop', probe)
+        self.assertEqual(probe[probe.index('--cap-drop') + 1], 'ALL')
+        self.assertNotIn('--cap-add', probe)
+        self.assertIn('no-new-privileges:true', probe)
+        self.assertIn('1006', probe)
 
     def test_cli_runner_eperm_log_fails_candidate(self):
         self.answer('{"ready":true,"version":"%s"}' % SHA)
@@ -1262,7 +1233,7 @@ class CandidateBootTests(unittest.TestCase):
         self.assertIn('permission/startup error', r.stderr)
 
     def test_invalid_sidecar_image_refs_rejected(self):
-        for var in ('CANDIDATE_CLI_RUNNER_IMAGE', 'CANDIDATE_TICK_EXECUTOR_IMAGE'):
+        for var in ('CANDIDATE_CLI_RUNNER_IMAGE',):
             r = subprocess.run(
                 ['bash', str(SCRIPT), SHA],
                 capture_output=True,
@@ -1271,16 +1242,6 @@ class CandidateBootTests(unittest.TestCase):
                 env=self.make_env(CANDIDATE_EGRESS='off', **{var: '../bad:img'}),
             )
             self.assertEqual(r.returncode, 2, f'{var}: expected exit 2, got {r.returncode}: {r.stderr}')
-
-
-    def test_tick_executor_refused_in_reduced_root_mode(self):
-        r = self.run_script(
-            SHA,
-            CANDIDATE_HARDENING_MODE='reduced-root',
-            CANDIDATE_TICK_EXECUTOR_IMAGE='tick-exec:test',
-        )
-        self.assertEqual(r.returncode, 2, f'expected exit 2, got {r.returncode}: {r.stderr}')
-        self.assertIn('unprivileged', r.stderr)
 
     def test_invalid_kit_secrets_and_python_image_rejected(self):
         r1 = self.run_script(SHA, CANDIDATE_KIT_SECRETS='yes')
@@ -1342,68 +1303,31 @@ class CandidateBootTests(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, f'stdout={r.stdout!r} stderr={r.stderr!r}')
                 self.assertIn(expect_msg, r.stderr)
 
-    def test_tick_executor_failure_paths(self):
-        self.answer('{"ready":true,"version":"%s"}' % SHA)
-        cases = [
-            ({'STUB_TICK_RUNNING': 'false'}, 'not running'),
-            ({'STUB_TICK_RESTART': '1'}, 'restarted'),
-            ({'STUB_TICK_ACCESS_RC': '1'}, 'cannot read /run/tick-executor-secrets/token'),
-            ({'STUB_TICK_SOCK_PROBE_RC': '13'}, 'cannot connect to /run/tick-executor/tick.sock'),
-        ]
-        for extra, expect_msg in cases:
-            with self.subTest(extra=extra):
-                r = self.run_script(
-                    SHA,
-                    CANDIDATE_TICK_EXECUTOR_IMAGE='tick-exec:test',
-                    **extra,
-                )
-                self.assertEqual(r.returncode, 1, f'stdout={r.stdout!r} stderr={r.stderr!r}')
-                self.assertIn(expect_msg, r.stderr)
-
-        # Error logs in tick-executor fail candidate
-        (self.dir / 'tick_logs').write_text('tick-executor: startup refused: Permission denied\n')
-        r_log = self.run_script(SHA, CANDIDATE_TICK_EXECUTOR_IMAGE='tick-exec:test')
-        self.assertEqual(r_log.returncode, 1, r_log.stderr)
-        self.assertIn('permission/startup error', r_log.stderr)
-
     def test_new_feature_secrets_never_leak_to_argv_stdout_or_stderr(self):
         self.answer('{"ready":true,"version":"%s"}' % SHA)
-        # Case 1: standalone tick_token via stdin (no kit_secrets)
-        r1 = self.run_script(
-            SHA,
-            CANDIDATE_TICK_EXECUTOR_IMAGE='tick-exec:test',
-        )
-        self.assertEqual(r1.returncode, 0, r1.stderr)
-        tick_tok = (self.dir / 'stdin').read_text().strip()
-        self.assertGreaterEqual(len(tick_tok), 32)
-        calls_text_1 = "\n".join(self.calls())
-        for blob in (calls_text_1, r1.stdout, r1.stderr):
-            self.assertNotIn(tick_tok, blob)
-
-        # Case 2: kit-secrets (offsite, hermes, n8n password, tick, helper)
+        # kit-secrets (offsite, hermes, n8n password, helper)
         (self.dir / 'calls').unlink(missing_ok=True)
         (self.dir / 'captured_secrets').unlink(missing_ok=True)
-        r2 = self.run_script(
+        r = self.run_script(
             SHA,
             CANDIDATE_WORKTREE_HELPER_IMAGE='helper:test',
             CANDIDATE_CLI_RUNNER_IMAGE='cli-runner:test',
-            CANDIDATE_TICK_EXECUTOR_IMAGE='tick-exec:test',
             CANDIDATE_KIT_SECRETS='1',
-            CANDIDATE_KIT_PYTHON_IMAGE='tick-exec:test',
+            CANDIDATE_KIT_PYTHON_IMAGE='kit-python:test',
             STUB_CAPTURE_SECRETS='1',
         )
-        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
         captured = [
             line.strip()
             for line in (self.dir / 'captured_secrets').read_text().splitlines()
             if line.strip()
         ]
-        self.assertEqual(len(captured), 5, f'expected 5 captured kit secrets, got {len(captured)}')
-        calls_text_2 = "\n".join(self.calls())
+        self.assertEqual(len(captured), 4, f'expected 4 captured kit secrets, got {len(captured)}')
+        calls_text = "\n".join(self.calls())
         for sec in captured:
-            self.assertNotIn(sec, calls_text_2)
-            self.assertNotIn(sec, r2.stdout)
-            self.assertNotIn(sec, r2.stderr)
+            self.assertNotIn(sec, calls_text)
+            self.assertNotIn(sec, r.stdout)
+            self.assertNotIn(sec, r.stderr)
 
     def test_kit_secrets_and_sidecar_multi_subdir_cleanup_fallback_succeeds(self):
         self.answer('{"ready":true,"version":"%s"}' % SHA)
@@ -1422,11 +1346,6 @@ class CandidateBootTests(unittest.TestCase):
             '        : > "$STUB_DIR/rm_cli_failed"\n'
             '        exit 1\n'
             '      fi ;;\n'
-            '    */cowork-candidate-*/tick)\n'
-            '      if [ ! -f "$STUB_DIR/rm_tick_failed" ]; then\n'
-            '        : > "$STUB_DIR/rm_tick_failed"\n'
-            '        exit 1\n'
-            '      fi ;;\n'
             '  esac\n'
             'done\n'
             f'exec {shlex.quote(REAL_RM)} "$@"\n'
@@ -1437,9 +1356,8 @@ class CandidateBootTests(unittest.TestCase):
         res = self.run_script(
             SHA,
             CANDIDATE_CLI_RUNNER_IMAGE='cli-runner:test',
-            CANDIDATE_TICK_EXECUTOR_IMAGE='tick-exec:test',
             CANDIDATE_KIT_SECRETS='1',
-            CANDIDATE_KIT_PYTHON_IMAGE='tick-exec:test',
+            CANDIDATE_KIT_PYTHON_IMAGE='kit-python:test',
             STUB_DOCKER_RM_ACTUALLY_DELETE='1',
         )
         self.assertEqual(res.returncode, 0, f'expected exit 0 after multi-subdir fallback; stdout={res.stdout!r} stderr={res.stderr!r}')
@@ -1454,17 +1372,6 @@ class CandidateBootTests(unittest.TestCase):
             src = pathlib.Path(parse_mount_spec(mount_specs(run)[0])['source'])
             self.assertFalse(src.exists(), f'{src} must be cleaned up')
             self.assertFalse(src.parent.exists(), f'{src.parent} must be cleaned up')
-
-        # Standalone tick_dir cleanup fallback
-        (self.dir / 'calls').unlink(missing_ok=True)
-        res_t = self.run_script(
-            SHA,
-            CANDIDATE_TICK_EXECUTOR_IMAGE='tick-exec:test',
-            STUB_DOCKER_RM_ACTUALLY_DELETE='1',
-        )
-        self.assertEqual(res_t.returncode, 0, res_t.stderr)
-        tick_rm = [' '.join(shlex.split(c)) for c in self.calls() if '--entrypoint rm' in c]
-        self.assertTrue(any('-rf -- /d/token' in j for j in tick_rm), f'missing tick token rm: {tick_rm!r}')
 
     def test_kit_secrets_cleanup_failure_latches_exit_nonzero(self):
         self.answer('{"ready":true,"version":"%s"}' % SHA)
@@ -1485,7 +1392,7 @@ class CandidateBootTests(unittest.TestCase):
             res = self.run_script(
                 SHA,
                 CANDIDATE_KIT_SECRETS='1',
-                CANDIDATE_KIT_PYTHON_IMAGE='tick-exec:test',
+                CANDIDATE_KIT_PYTHON_IMAGE='kit-python:test',
                 STUB_DOCKER_RM_FAIL='1',
             )
             self.assertEqual(res.returncode, 1, f'expected exit 1 when kit_sec_dir remains; stdout={res.stdout!r} stderr={res.stderr!r}')

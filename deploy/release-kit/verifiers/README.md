@@ -36,7 +36,7 @@ or token contents, and never touch sealed Diary stores.
 
 ## Stage-3 Notes
 
-- **One-shot `cowork-code-verify-1` exemption:** In `post-stage3.sh`, `cowork-code-verify-1` is allowed to be either `running` with `RestartCount == 0`, or `restarting` with `ExitCode == 0`. All other sidecars (`cowork-code-sandbox-1`, `cowork-egress-rs-1`, `cowork-cli-runner-1`, `cowork-tick-executor-1`) must be `running` with `RestartCount == 0`.
+- **One-shot `cowork-code-verify-1` exemption:** In `post-stage3.sh`, `cowork-code-verify-1` is allowed to be either `running` with `RestartCount == 0`, or `restarting` with `ExitCode == 0`. All other sidecars (`cowork-code-sandbox-1`, `cowork-egress-rs-1`, `cowork-cli-runner-1`) must be `running` with `RestartCount == 0`.
   - `0440` when `WEB_HARDENING_MODE=unprivileged`
   - `0640` when `WEB_HARDENING_MODE=reduced-root`
   Web-only secrets (`offsite-backup.key`, `hermes-dashboard.token`, `n8n-owner-login.json`) are always checked as `10001:10001 0400`. Scripts inspect metadata only and never print token contents.

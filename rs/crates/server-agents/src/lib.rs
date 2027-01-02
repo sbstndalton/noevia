@@ -564,7 +564,7 @@ impl Store {
             .map(|(n, _)| n)
     }
 
-    /// Restart recovery that keeps waiting tasks: like [`Store::recover`], except that every non-`rhythm_tick`
+    /// Restart recovery that keeps waiting tasks: like [`Store::recover`], except that every
     /// run still `queued` that never started (no start time, no tool activity: it changed nothing anywhere)
     /// and is younger than [`STALE_RESUME_MAX_AGE_MS`] stays queued and is returned in FIFO order
     /// (`created_at ASC, id ASC`), so the caller runs them sequentially across users (#3901). Without
@@ -622,7 +622,7 @@ impl Store {
             for (u, rid) in &orphaned_ids {
                 expire_run_approvals_in(&tx, u, rid)?;
             }
-            let active: Vec<(String, String, bool, bool, i64, String)> = {
+            let active: Vec<(String, String, bool, bool, i64)> = {
                 let mut stmt = tx.prepare(&format!(
                     "SELECT r.id, r.user_id, \
                      (r.tool_calls > 0 OR EXISTS( \
@@ -630,7 +630,7 @@ impl Store {
                          WHERE e.run_id = r.id AND e.user_id = r.user_id \
                            AND e.event IN ('tool.started', 'tool.completed') \
                      )) AS had_tool, \
-                     (r.state = 'queued' AND r.started_at IS NULL) AS waiting, r.created_at, r.trig \
+                     (r.state = 'queued' AND r.started_at IS NULL) AS waiting, r.created_at \
                      FROM runs r WHERE r.state IN {ACTIVE}"
                 ))?;
                 let rows = stmt.query_map([], |r| {
@@ -640,27 +640,23 @@ impl Store {
                         r.get::<_, i64>(2)? != 0,
                         r.get::<_, i64>(3)? != 0,
                         r.get::<_, i64>(4)?,
-                        r.get::<_, String>(5)?,
                     ))
                 })?;
                 rows.collect::<rusqlite::Result<_>>()?
             };
             let mut count = orphaned;
-            // Keep every non-rhythm_tick queued run that never started, did nothing, and is younger
+            // Keep every queued run that never started, did nothing, and is younger
             // than `max_age_ms` (#3907, #3901), ordered FIFO by `(created_at, id)` so queued runs
             // across users resume sequentially without interrupting a second user's task.
-            // `rhythm_tick` rows (pre-CAS staged or post-CAS queued) are NEVER kept or resumed
-            // across a restart (R8-1).
             let kept: Vec<(String, String)> = if resume {
                 let mut eligible: Vec<(i64, &str, &str)> = active
                     .iter()
-                    .filter(|(_, _, had_tool, waiting, created, trig)| {
+                    .filter(|(_, _, had_tool, waiting, created)| {
                         *waiting
                             && !*had_tool
-                            && trig != "rhythm_tick"
                             && !is_stale_for_resume(*created, now, max_age_ms)
                     })
-                    .map(|(id, user, _, _, created, _)| (*created, id.as_str(), user.as_str()))
+                    .map(|(id, user, _, _, created)| (*created, id.as_str(), user.as_str()))
                     .collect();
                 eligible.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
                 eligible
@@ -674,7 +670,7 @@ impl Store {
                 .iter()
                 .map(|(u, i)| (u.as_str(), i.as_str()))
                 .collect();
-            for (id, user, had_tool, waiting, created, trig) in &active {
+            for (id, user, had_tool, waiting, created) in &active {
                 if kept_set.contains(&(user.as_str(), id.as_str()))
                     || exclude_run_ids.is_some_and(|ex| ex.contains(id.as_str()))
                 {
@@ -684,7 +680,6 @@ impl Store {
                 let stale_waiting = resume
                     && waiting
                     && !had_tool
-                    && trig != "rhythm_tick"
                     && is_stale_for_resume(created, now, max_age_ms);
                 let reason: Option<&str> = if had_tool {
                     Some("needs_reconcile")
@@ -700,17 +695,12 @@ impl Store {
                 } else {
                     "restart"
                 };
-                let next_state = if trig == "rhythm_tick" && waiting && !had_tool {
-                    "cancelled"
-                } else {
-                    "interrupted"
-                };
                 let changed = tx.execute(
                     &format!(
-                        "UPDATE runs SET state=?5, ended_at=?1, error_code='restart', reason=?2 \
+                        "UPDATE runs SET state='interrupted', ended_at=?1, error_code='restart', reason=?2 \
                          WHERE id=?3 AND user_id=?4 AND state IN {ACTIVE}"
                     ),
-                    params![now, reason, id, user, next_state],
+                    params![now, reason, id, user],
                 )?;
                 if changed > 0 {
                     expire_run_approvals_in(&tx, user, id)?;
@@ -729,190 +719,6 @@ impl Store {
             )?;
             tx.commit()?;
             Ok((count, kept))
-        })
-    }
-
-    /// Look up the persisted `rhythm_tick` action family recorded in `audit.target` at dispatch time
-    /// so outcome/rejection setbacks survive even if the in-memory `tick_families` map is empty (R8-1).
-    pub fn tick_dispatch_family(&self, user: &str, run_id: &str) -> Result<Option<String>> {
-        self.with(|c| {
-            c.query_row(
-                "SELECT target FROM audit WHERE user_id=?1 AND run_id=?2                  AND actor='rhythm_tick' AND action='tick.dispatch' AND outcome='accepted'                  ORDER BY at DESC, id DESC LIMIT 1",
-                params![user, run_id],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map(|o| o.flatten())
-        })
-    }
-
-    // ---- Wave 4 Mechanic 2: Decide-Then-Speak ledger & hashes-only repetition ring ----
-
-    /// Records a structured Decide-Then-Speak audit event (codes & SHA-256 hashes ONLY; zero raw
-    /// prompts or Diary text) and enforces the per-user rolling retention bound (`limits`).
-    /// Lazily initializes Decide-Then-Speak tables inside the write transaction (`L3`).
-    pub fn record_decision_event(
-        &self,
-        ev: &NewDecisionEvent<'_>,
-        limits: DecideSpeakRetentionLimits,
-    ) -> Result<i64> {
-        self.with(|c| {
-            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            ensure_decide_speak_tables_tx(&tx)?;
-            let row_id = insert_decision_event_in(&tx, ev, limits)?;
-            tx.commit()?;
-            Ok(row_id)
-        })
-    }
-
-    /// Reads non-expired per-user decision ledger rows newest first (strictly isolated by `user_id`
-    /// and filtered by `at >= now_ms - limits.ledger_ttl_ms` per `L4`). Executes zero DDL on read.
-    pub fn decision_events(
-        &self,
-        user: &str,
-        channel: Option<&str>,
-        now_ms: i64,
-        limits: DecideSpeakRetentionLimits,
-        limit: i64,
-    ) -> Result<Vec<DecisionEventRecord>> {
-        let cutoff = now_ms.saturating_sub(limits.ledger_ttl_ms.max(0));
-        self.with(|c| {
-            if !decide_table_exists(c, "agent_decision_events")? {
-                return Ok(Vec::new());
-            }
-            let mut stmt = c.prepare(
-                "SELECT id, user_id, channel, run_id, at, tier, decision, reason_code,                  world_state_hash, latency_ms, tokens_out, suppressed_by                  FROM agent_decision_events                  WHERE user_id = ?1 AND (?2 IS NULL OR channel = ?2) AND at >= ?3                  ORDER BY at DESC, id DESC LIMIT ?4",
-            )?;
-            let rows = stmt.query_map(params![user, channel, cutoff, limit.clamp(1, 500)], |r| {
-                Ok(DecisionEventRecord {
-                    id: r.get(0)?,
-                    user_id: r.get(1)?,
-                    channel: r.get(2)?,
-                    run_id: r.get(3)?,
-                    at: r.get(4)?,
-                    tier: r.get(5)?,
-                    decision: r.get(6)?,
-                    reason_code: r.get(7)?,
-                    world_state_hash: r.get(8)?,
-                    latency_ms: r.get(9)?,
-                    tokens_out: r.get(10)?,
-                    suppressed_by: r.get(11)?,
-                })
-            })?;
-            rows.collect()
-        })
-    }
-
-    /// Records a hashes-only anti-repetition ring entry (zero raw prose) and enforces the
-    /// per-`(user_id, channel)` TTL and max-entries retention bound (`limits`).
-    /// Lazily initializes Decide-Then-Speak tables inside the write transaction (`L3`).
-    pub fn record_repetition_entry(
-        &self,
-        entry: &NewRepetitionRingEntry<'_>,
-        limits: DecideSpeakRetentionLimits,
-    ) -> Result<i64> {
-        self.with(|c| {
-            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            ensure_decide_speak_tables_tx(&tx)?;
-            let row_id = insert_repetition_entry_in(&tx, entry, limits)?;
-            tx.commit()?;
-            Ok(row_id)
-        })
-    }
-
-    /// Loads non-expired anti-repetition ring entries for `(user, channel)` newest first.
-    /// Executes zero DDL on read (`L3`).
-    pub fn load_repetition_ring(
-        &self,
-        user: &str,
-        channel: &str,
-        now_ms: i64,
-        limits: DecideSpeakRetentionLimits,
-    ) -> Result<Vec<RepetitionRingRow>> {
-        let cutoff = now_ms.saturating_sub(limits.ring_ttl_ms.max(0));
-        let max_entries = limits.ring_max_entries_per_channel.max(1);
-        self.with(|c| {
-            if !decide_table_exists(c, "agent_repetition_ring")? {
-                return Ok(Vec::new());
-            }
-            let mut stmt = c.prepare(
-                "SELECT id, family, target_id, signature, world_state_hash, rationale_hash,                  ngram_fp_json, count, last_at                  FROM agent_repetition_ring                  WHERE user_id = ?1 AND channel = ?2 AND last_at >= ?3                  ORDER BY last_at DESC, id DESC LIMIT ?4",
-            )?;
-            let rows = stmt.query_map(params![user, channel, cutoff, max_entries], |r| {
-                let fp_raw: String = r.get(6)?;
-                let ngram_fp: Vec<u64> = serde_json::from_str(&fp_raw).unwrap_or_default();
-                Ok(RepetitionRingRow {
-                    id: r.get(0)?,
-                    family: r.get(1)?,
-                    target_id: r.get(2)?,
-                    signature: r.get(3)?,
-                    world_state_hash: r.get(4)?,
-                    rationale_hash: r.get(5)?,
-                    ngram_fp,
-                    count: r.get(7)?,
-                    last_at: r.get(8)?,
-                })
-            })?;
-            rows.collect()
-        })
-    }
-
-    /// Atomically commits a Decide-Then-Speak emission in ONE SQLite `IMMEDIATE` transaction (`H5`):
-    /// - inserts and prunes `agent_repetition_ring`
-    /// - optionally inserts the user-visible `feed_items` row
-    /// - inserts and per-user prunes `agent_decision_events`
-    ///
-    /// If any step fails, the entire transaction rolls back so no partial ring/feed/ledger row is
-    /// persisted.
-    pub fn commit_decide_speak_emission(
-        &self,
-        ring_entry: &NewRepetitionRingEntry<'_>,
-        feed_item: Option<(&str, NewFeed<'_>, i64)>,
-        decision_event: &NewDecisionEvent<'_>,
-        limits: DecideSpeakRetentionLimits,
-    ) -> Result<DecideSpeakCommitResult> {
-        if ring_entry.user_id != decision_event.user_id {
-            return Err(Error::Conflict);
-        }
-        if let Some((feed_user, _, _)) = &feed_item {
-            if *feed_user != ring_entry.user_id {
-                return Err(Error::Conflict);
-            }
-        }
-        let prepared_feed = feed_item.map(|(user, item, now)| {
-            (
-                new_id(),
-                user,
-                item.run_id,
-                item.kind,
-                item.channel,
-                now,
-                item.title,
-                item.body.to_string(),
-            )
-        });
-        self.with(|c| {
-            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            ensure_decide_speak_tables_tx(&tx)?;
-            let ring_row_id = insert_repetition_entry_in(&tx, ring_entry, limits)?;
-            let feed_id = if let Some((id, user, run_id, kind, channel, now, title, body)) =
-                prepared_feed
-            {
-                tx.execute(
-                    "INSERT INTO feed_items(id,user_id,run_id,kind,channel,created_at,title,body_json)                      VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-                    params![id, user, run_id, kind, channel, now, title, body],
-                )?;
-                Some(id)
-            } else {
-                None
-            };
-            let decision_event_id = insert_decision_event_in(&tx, decision_event, limits)?;
-            tx.commit()?;
-            Ok(DecideSpeakCommitResult {
-                ring_row_id,
-                feed_id,
-                decision_event_id,
-            })
         })
     }
 
@@ -982,7 +788,7 @@ impl Store {
     }
 
     /// Persist user settings, running additive quiet-hours DDL only when `allow_quiet_ddl` is true
-    /// (i.e. `NOEVIA_DECIDE_SPEAK_V1` is ON) and quiet hours differ from defaults (`r3-MED-2`).
+    /// and quiet hours differ from defaults (`r3-MED-2`).
     pub fn put_settings_with_quiet(
         &self,
         user: &str,
@@ -1195,72 +1001,6 @@ impl Store {
             )?;
             tx.commit()?;
             Ok(Ok((id, superseded)))
-        })
-    }
-
-    /// Creates a `queued` Decide-Then-Speak approval run for `user` with a strictly **user-scoped**
-    /// active-run/Busy check (`WHERE user_id = ?1 AND state IN ACTIVE`, `r2-HIGH-1`), so one
-    /// user's `needs-input` approval run never blocks another user and finishes cleanly on decide.
-    pub fn create_decide_approval_run(
-        &self,
-        user: &str,
-        trigger: &str,
-        channel: &str,
-        title: &str,
-        now: i64,
-    ) -> Result<std::result::Result<String, Refusal>> {
-        self.with(|c| {
-            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let adm = admin_in(&tx)?;
-            if !adm.allows(user) {
-                return Ok(Err(Refusal::NotAllowed));
-            }
-            if !adm.task_tools_enabled {
-                return Ok(Err(Refusal::TaskToolsDisabled));
-            }
-            let settings = settings_in(&tx, user)?;
-            if settings.paused {
-                return Ok(Err(Refusal::Paused));
-            }
-            if !BUILT_IN_CHANNELS.contains(&channel) {
-                let known: i64 = tx.query_row(
-                    "SELECT COUNT(*) FROM agent_channels WHERE user_id=?1 AND lower(name)=lower(?2)",
-                    params![user, channel],
-                    |r| r.get(0),
-                )?;
-                if known == 0 {
-                    return Ok(Err(Refusal::ChannelGone));
-                }
-            }
-            let active: i64 = tx.query_row(
-                &format!("SELECT COUNT(*) FROM runs WHERE user_id = ?1 AND state IN {ACTIVE}"),
-                [user],
-                |r| r.get(0),
-            )?;
-            if active > 0 {
-                return Ok(Err(Refusal::Busy));
-            }
-            let day = day_start(now);
-            let used = tokens_since(&tx, Some(user), day)?;
-            let global = tokens_since(&tx, None, day)?;
-            let admin_cap: i64 = tx
-                .query_row(
-                    "SELECT global_token_cap FROM agent_admin WHERE id=1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(DEFAULT_GLOBAL_TOKEN_CAP);
-            if used >= settings.daily_token_cap || global >= admin_cap {
-                return Ok(Err(Refusal::Cap));
-            }
-            let id = new_id();
-            tx.execute(
-                "INSERT INTO runs(id,user_id,agent_id,trig,kind,state,channel,title,created_at)                  VALUES(?1,?2,?3,?4,'task','queued',?5,?6,?7)",
-                params![id, user, AGENT_ID, trigger, channel, title, now],
-            )?;
-            tx.commit()?;
-            Ok(Ok(id))
         })
     }
 
@@ -2269,220 +2009,6 @@ pub fn valid_allowed_users(v: &[String]) -> bool {
 #[cfg(test)]
 mod tests;
 
-
-/// Additive, rollback-safe migration: adds `task_tools_enabled` (default 1 / ON) to `agent_admin`
-/// without bumping `SCHEMA`, so older binaries that SELECT only the original 3 columns keep working.
-/// Structured Decide-Then-Speak ledger row (codes and hashes only; never raw prompts or Diary).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecisionEventRecord {
-    pub id: i64,
-    pub user_id: String,
-    pub channel: String,
-    pub run_id: Option<String>,
-    pub at: i64,
-    pub tier: i64,
-    pub decision: String,
-    pub reason_code: String,
-    pub world_state_hash: String,
-    pub latency_ms: i64,
-    pub tokens_out: i64,
-    pub suppressed_by: Option<String>,
-}
-
-/// Insert payload for [`Store::record_decision_event`].
-#[derive(Debug, Clone)]
-pub struct NewDecisionEvent<'a> {
-    pub user_id: &'a str,
-    pub channel: &'a str,
-    pub run_id: Option<&'a str>,
-    pub at: i64,
-    pub tier: i64,
-    pub decision: &'a str,
-    pub reason_code: &'a str,
-    pub world_state_hash: &'a str,
-    pub latency_ms: i64,
-    pub tokens_out: i64,
-    pub suppressed_by: Option<&'a str>,
-}
-
-/// Hashes-only anti-repetition ring row (zero raw prose).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepetitionRingRow {
-    pub id: i64,
-    pub family: String,
-    pub target_id: String,
-    pub signature: String,
-    pub world_state_hash: String,
-    pub rationale_hash: String,
-    pub ngram_fp: Vec<u64>,
-    pub count: i64,
-    pub last_at: i64,
-}
-
-/// Insert payload for [`Store::record_repetition_entry`].
-#[derive(Debug, Clone)]
-pub struct NewRepetitionRingEntry<'a> {
-    pub user_id: &'a str,
-    pub channel: &'a str,
-    pub family: &'a str,
-    pub target_id: &'a str,
-    pub signature: &'a str,
-    pub world_state_hash: &'a str,
-    pub rationale_hash: &'a str,
-    pub ngram_fp: &'a [u64],
-    pub count: i64,
-    pub last_at: i64,
-}
-
-/// Retention limits for Decide-Then-Speak storage, passed from the canonical contract (`M5`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DecideSpeakRetentionLimits {
-    pub ring_max_entries_per_channel: i64,
-    pub ring_ttl_ms: i64,
-    pub ledger_max_rows: i64,
-    pub ledger_ttl_ms: i64,
-}
-
-impl Default for DecideSpeakRetentionLimits {
-    fn default() -> Self {
-        Self {
-            ring_max_entries_per_channel: 64,
-            ring_ttl_ms: 1_209_600_000,
-            ledger_max_rows: 10_000,
-            ledger_ttl_ms: 2_592_000_000,
-        }
-    }
-}
-
-/// Output of [`Store::commit_decide_speak_emission`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DecideSpeakCommitResult {
-    pub ring_row_id: i64,
-    pub feed_id: Option<String>,
-    pub decision_event_id: i64,
-}
-
-fn decide_table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
-            [table],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(found.is_some())
-}
-
-/// Lazy, additive, rollback-safe migration creating `agent_decision_events` and
-/// `agent_repetition_ring` inside the first Decide-Then-Speak write transaction (zero DDL when
-/// `NOEVIA_DECIDE_SPEAK_V1` is OFF, and no `SCHEMA` bump so older v4 binaries stay compatible).
-fn ensure_decide_speak_tables_tx(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS agent_decision_events(
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             user_id TEXT NOT NULL,
-             channel TEXT NOT NULL,
-             run_id TEXT,
-             at INTEGER NOT NULL,
-             tier INTEGER NOT NULL,
-             decision TEXT NOT NULL,
-             reason_code TEXT NOT NULL,
-             world_state_hash TEXT NOT NULL,
-             latency_ms INTEGER NOT NULL,
-             tokens_out INTEGER NOT NULL,
-             suppressed_by TEXT
-         );
-         CREATE INDEX IF NOT EXISTS idx_decision_events_user_at
-             ON agent_decision_events(user_id, at DESC, id DESC);
-         CREATE TABLE IF NOT EXISTS agent_repetition_ring(
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             user_id TEXT NOT NULL,
-             channel TEXT NOT NULL,
-             family TEXT NOT NULL,
-             target_id TEXT NOT NULL,
-             signature TEXT NOT NULL,
-             world_state_hash TEXT NOT NULL,
-             rationale_hash TEXT NOT NULL,
-             ngram_fp_json TEXT NOT NULL,
-             count INTEGER NOT NULL DEFAULT 1,
-             last_at INTEGER NOT NULL
-         );
-         CREATE INDEX IF NOT EXISTS idx_rep_ring_user_chan
-             ON agent_repetition_ring(user_id, channel, last_at DESC, id DESC);",
-    )
-}
-
-fn insert_decision_event_in(
-    tx: &Connection,
-    ev: &NewDecisionEvent<'_>,
-    limits: DecideSpeakRetentionLimits,
-) -> rusqlite::Result<i64> {
-    tx.execute(
-        "INSERT INTO agent_decision_events          (user_id, channel, run_id, at, tier, decision, reason_code, world_state_hash,           latency_ms, tokens_out, suppressed_by)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            ev.user_id,
-            ev.channel,
-            ev.run_id,
-            ev.at,
-            ev.tier,
-            ev.decision,
-            ev.reason_code,
-            ev.world_state_hash,
-            ev.latency_ms,
-            ev.tokens_out,
-            ev.suppressed_by,
-        ],
-    )?;
-    let row_id = tx.last_insert_rowid();
-    let cutoff = ev.at.saturating_sub(limits.ledger_ttl_ms.max(0));
-    let max_rows = limits.ledger_max_rows.max(1);
-    // M3: BOTH retention DELETEs are strictly scoped by `user_id` so one user can never prune
-    // another user's decision ledger.
-    tx.execute(
-        "DELETE FROM agent_decision_events WHERE user_id = ?1 AND at < ?2",
-        params![ev.user_id, cutoff],
-    )?;
-    tx.execute(
-        "DELETE FROM agent_decision_events WHERE user_id = ?1 AND id NOT IN          (SELECT id FROM agent_decision_events WHERE user_id = ?1 ORDER BY at DESC, id DESC LIMIT ?2)",
-        params![ev.user_id, max_rows],
-    )?;
-    Ok(row_id)
-}
-
-fn insert_repetition_entry_in(
-    tx: &Connection,
-    entry: &NewRepetitionRingEntry<'_>,
-    limits: DecideSpeakRetentionLimits,
-) -> rusqlite::Result<i64> {
-    let ngram_json = serde_json::to_string(entry.ngram_fp).unwrap_or_else(|_| "[]".to_owned());
-    tx.execute(
-        "INSERT INTO agent_repetition_ring          (user_id, channel, family, target_id, signature, world_state_hash,           rationale_hash, ngram_fp_json, count, last_at)          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            entry.user_id,
-            entry.channel,
-            entry.family,
-            entry.target_id,
-            entry.signature,
-            entry.world_state_hash,
-            entry.rationale_hash,
-            ngram_json,
-            entry.count,
-            entry.last_at,
-        ],
-    )?;
-    let row_id = tx.last_insert_rowid();
-    let cutoff = entry.last_at.saturating_sub(limits.ring_ttl_ms.max(0));
-    let max_entries = limits.ring_max_entries_per_channel.max(1);
-    tx.execute(
-        "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND last_at < ?3",
-        params![entry.user_id, entry.channel, cutoff],
-    )?;
-    tx.execute(
-        "DELETE FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2 AND id NOT IN          (SELECT id FROM agent_repetition_ring WHERE user_id = ?1 AND channel = ?2           ORDER BY last_at DESC, id DESC LIMIT ?3)",
-        params![entry.user_id, entry.channel, max_entries],
-    )?;
-    Ok(row_id)
-}
 
 /// Backwards-compatible nullable column migration on `runs` for the SHA-256 hash of the
 /// verified Tier 1 Core Constitution active when the run dispatched (no `SCHEMA` bump so older

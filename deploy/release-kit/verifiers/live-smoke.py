@@ -47,7 +47,7 @@ def parse_args(argv=None):
         "--expect-handover",
         choices=["0", "1"],
         default=os.environ.get("NOEVIA_EXPECT_HANDOVER", "1"),
-        help="Whether NOEVIA_BRAIN_HANDOVER_V1 is expected ON (1) or OFF (0) (default: 1)",
+        help="Whether plugin-backed /api/brain/harness/tick is expected ON (1) or OFF (0) (default: 1)",
     )
     args = ap.parse_args(argv)
     missing = [
@@ -213,12 +213,12 @@ def main(argv=None):
         f"#4273 admin GET /api/code/egress -> {st} cache-control={cc!r} no_leak={no_secret_leak} len={len(txt)}",
     )
 
-    # #4308: admin GET /api/brain/harness/tick depends on NOEVIA_BRAIN_HANDOVER_V1
+    # #4308: admin GET /api/brain/harness/tick depends on plugin/handover route availability
     st, _, _ = req(admin, "GET", "/api/brain/harness/tick")
     if args.expect_handover == "1":
-        check(st == 200, f"#4308 admin GET /api/brain/harness/tick -> {st} (want 200 with handover ON)")
+        check(st == 200, f"#4308 admin GET /api/brain/harness/tick -> {st} (want 200 with route ON)")
     else:
-        check(st in (401, 404), f"#4308 admin GET /api/brain/harness/tick -> {st} (want 401/404 with handover OFF)")
+        check(st in (401, 404), f"#4308 admin GET /api/brain/harness/tick -> {st} (want 401/404 with route OFF)")
 
     # #4277 admin cookie still must not bypass bearer scope
     st, _, _ = req(admin, "POST", "/api/web/search", {"query": "noevia synthetic probe"})
