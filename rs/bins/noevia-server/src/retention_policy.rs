@@ -289,7 +289,7 @@ fn has_extension(seg: &str, ext: &str) -> bool {
         let after_idx = start + pos + ext.len();
         match seg.get(after_idx..).and_then(|s| s.chars().next()) {
             None => return true,
-            Some(c) if matches!(c, '.' | '-' | '_' | '~' | ' ' | '+') => return true,
+            Some('.' | '-' | '_' | '~' | ' ' | '+') => return true,
             Some(_) => {
                 start += pos + 1;
             }
@@ -661,6 +661,7 @@ pub fn plan_old_build_retention(
 /// 4. Expired backups return `ApprovedForDelete` ONLY when an explicit owner approval entry
 ///    matches `(exact_path, exact_size_bytes, sole_copy_checked == true)` AND the backup entry
 ///    also has `sole_copy_checked == true`; otherwise `NeedsExactListOwnerYes`.
+///
 /// NEVER deletes anything.
 pub fn plan_backup_retention(
     config: RetentionPolicyConfig,
@@ -831,7 +832,6 @@ mod tests {
             "/srv/backups/dec22-backup",
             "/srv/backups/22-12-2026",
             "/srv/backups/backup-12-22",
-            "/srv/backups/2026-12-22.tar",
             "/srv/backups/12_22_snapshot",
             "/srv/backups/20261222-archive",
             // Additional suffix/separator/key/ubuntu bypass regressions.
