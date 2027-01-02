@@ -87,6 +87,8 @@ pub struct Config {
     pub socket_path: PathBuf,
     token: Zeroizing<String>,
     pub expected_peer_uid: Option<u32>,
+    /// Whether `NOEVIA_NPU_ATTENTION_HOOK_V1=1` is active (forwarded as `x-noevia-npu-hook-enabled`).
+    pub npu_hook_enabled: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -95,6 +97,7 @@ impl std::fmt::Debug for Config {
             .field("socket_path", &self.socket_path)
             .field("token", &"[REDACTED]")
             .field("expected_peer_uid", &self.expected_peer_uid)
+            .field("npu_hook_enabled", &self.npu_hook_enabled)
             .finish()
     }
 }
@@ -111,7 +114,15 @@ impl Config {
             socket_path,
             token,
             expected_peer_uid,
+            npu_hook_enabled: false,
         }
+    }
+
+    /// Return a copy with [`Self::npu_hook_enabled`] set (forwarded via `x-noevia-npu-hook-enabled`).
+    #[must_use]
+    pub fn with_npu_hook_enabled(mut self, enabled: bool) -> Self {
+        self.npu_hook_enabled = enabled;
+        self
     }
 
     /// Parse from an env lookup closure. Returns `Ok(None)` when [`SOCKET_ENV`] is unset/empty.
@@ -151,10 +162,15 @@ impl Config {
                 Some(uid)
             }
         };
+        let npu_hook_enabled = crate::node_presence::parse_strict(
+            crate::config::NPU_ATTENTION_HOOK_V1,
+            get(crate::config::NPU_ATTENTION_HOOK_V1).as_deref(),
+        )?;
         Ok(Some(Self {
             socket_path,
             token,
             expected_peer_uid,
+            npu_hook_enabled,
         }))
     }
 }
@@ -406,11 +422,51 @@ pub fn read_token_file(raw_path: &str) -> Result<Zeroizing<String>, &'static str
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MappedRoute {
     plugin_path: String,
+    requires_agents_allowlist: bool,
     requires_admin: bool,
     requires_manual_owner: bool,
     is_embedded_place: bool,
     max_reply_bytes: usize,
     is_html: bool,
+}
+
+/// Wire header carrying whether `NOEVIA_NPU_ATTENTION_HOOK_V1=1` is enabled.
+const NPU_HOOK_HEADER: &str = "x-noevia-npu-hook-enabled";
+
+fn npu_hook_header_value(enabled: bool) -> &'static str {
+    if enabled {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+/// Fail-closed hidden `404` response matching in-tree `agents_routes::not_found()` with strict
+/// anti-framing and `default-src 'none'` CSP headers.
+fn hidden_not_found() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::NOT_FOUND)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_FRAME_OPTIONS, "DENY")
+        .header(header::CONTENT_SECURITY_POLICY, CSP_JSON)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .body(Body::from(r#"{"error":"not found"}"#))
+        .unwrap_or_else(|_| reply::error(StatusCode::NOT_FOUND, "not found", true))
+}
+
+/// Match in-tree `agents_routes::serve`: fail-closed check against `agents.store.admin().allows(&user)`.
+/// Returns `false` when `app.agents` is absent, store lookup fails, or `user` is not allowlisted
+/// (including non-allowlisted admins).
+async fn user_allowed_for_agents(app: &Arc<App>, user_id: &str) -> bool {
+    let Some(svc) = app.agents.clone() else {
+        return false;
+    };
+    let uid = user_id.to_owned();
+    tokio::task::spawn_blocking(move || svc.store.admin().map(|a| a.allows(&uid)).unwrap_or(false))
+        .await
+        .unwrap_or(false)
 }
 
 fn id_ok(seg: &str) -> bool {
@@ -519,6 +575,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
     match (method, segs.as_slice()) {
         (&Method::GET, ["api", "agents", "waiting-room"]) => Some(MappedRoute {
             plugin_path: "/v1/waiting-room".to_owned(),
+            requires_agents_allowlist: true,
             requires_admin: false,
             requires_manual_owner: false,
             is_embedded_place: false,
@@ -530,6 +587,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
             ["api", "agents", "waiting-room", id, act @ ("promote" | "dismiss" | "defer")],
         ) if id_ok(id) => Some(MappedRoute {
             plugin_path: format!("/v1/waiting-room/{id}/{act}"),
+            requires_agents_allowlist: true,
             requires_admin: false,
             requires_manual_owner: false,
             is_embedded_place: false,
@@ -538,6 +596,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
         }),
         (&Method::GET, ["api", "agents", "memory"]) => Some(MappedRoute {
             plugin_path: "/v1/memory".to_owned(),
+            requires_agents_allowlist: true,
             requires_admin: false,
             requires_manual_owner: false,
             is_embedded_place: false,
@@ -546,6 +605,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
         }),
         (&Method::GET, ["api", "agents", "identity"]) => Some(MappedRoute {
             plugin_path: "/v1/identity".to_owned(),
+            requires_agents_allowlist: true,
             requires_admin: false,
             requires_manual_owner: false,
             is_embedded_place: false,
@@ -557,6 +617,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
             ["api", "agents", "identity", "traits", id, act @ ("approve" | "reject")],
         ) if id_ok(id) => Some(MappedRoute {
             plugin_path: format!("/v1/identity/traits/{id}/{act}"),
+            requires_agents_allowlist: true,
             requires_admin: false,
             requires_manual_owner: true,
             is_embedded_place: false,
@@ -568,6 +629,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
             ["api", "brain", "harness", leaf @ ("now" | "feed" | "mind" | "memories" | "who" | "tick")],
         ) => Some(MappedRoute {
             plugin_path: format!("/v1/harness/{leaf}"),
+            requires_agents_allowlist: false,
             requires_admin: true,
             requires_manual_owner: false,
             is_embedded_place: false,
@@ -577,6 +639,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
         (&Method::GET | &Method::HEAD, ["app", "novies-place"] | ["app", "novies-place", ""]) => {
             Some(MappedRoute {
                 plugin_path: "/app/novies-place/".to_owned(),
+                requires_agents_allowlist: false,
                 requires_admin: true,
                 requires_manual_owner: false,
                 is_embedded_place: true,
@@ -586,6 +649,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
         }
         (&Method::GET | &Method::HEAD, ["app", "novies-place", "meta"]) => Some(MappedRoute {
             plugin_path: "/app/novies-place/meta".to_owned(),
+            requires_agents_allowlist: false,
             requires_admin: true,
             requires_manual_owner: false,
             is_embedded_place: true,
@@ -943,9 +1007,18 @@ pub fn decide_flow_payload(
 /// Readiness probe (`GET /v1/health`, strict `<= 150 ms` deadline).
 #[cfg(unix)]
 pub async fn health(cfg: &Config) -> bool {
-    round_trip(cfg, "GET", "/v1/health", &[], &[], HOOK_DEADLINE, 4096)
-        .await
-        .is_ok_and(|r| (200..300).contains(&r.status))
+    let npu_hook_hdr = npu_hook_header_value(cfg.npu_hook_enabled);
+    round_trip(
+        cfg,
+        "GET",
+        "/v1/health",
+        &[(NPU_HOOK_HEADER, npu_hook_hdr)],
+        &[],
+        HOOK_DEADLINE,
+        4096,
+    )
+    .await
+    .is_ok_and(|r| (200..300).contains(&r.status))
 }
 
 /// Bounded (`<= 150 ms`) flow-notification decision hook (`POST /v1/hooks/decide-flow`).
@@ -991,11 +1064,16 @@ pub async fn decide_flow(
     if touches_diary_or_temp(encoded_str) {
         return None;
     }
+    let npu_hook_hdr = npu_hook_header_value(cfg.npu_hook_enabled);
     let resp = round_trip(
         cfg,
         "POST",
         "/v1/hooks/decide-flow",
-        &[("content-type", "application/json"), ("x-noevia-user", user_id)],
+        &[
+            ("content-type", "application/json"),
+            ("x-noevia-user", user_id),
+            (NPU_HOOK_HEADER, npu_hook_hdr),
+        ],
         &encoded,
         HOOK_DEADLINE,
         4096,
@@ -1069,11 +1147,12 @@ pub async fn brief_line(cfg: &Config, user_id: &str, is_diary_or_temp: bool) -> 
     if !id_ok(user_id) {
         return None;
     }
+    let npu_hook_hdr = npu_hook_header_value(cfg.npu_hook_enabled);
     let resp = round_trip(
         cfg,
         "GET",
         "/v1/hooks/brief-line",
-        &[("x-noevia-user", user_id)],
+        &[("x-noevia-user", user_id), (NPU_HOOK_HEADER, npu_hook_hdr)],
         &[],
         HOOK_DEADLINE,
         4096,
@@ -1150,16 +1229,25 @@ pub async fn serve(app: &Arc<App>, cfg: &Config, req: Request<Body>, path: Strin
         }
     }
     let Some(mapped) = map_route(&parts.method, &path) else {
-        return reply::error(StatusCode::NOT_FOUND, "Not found", true);
+        return hidden_not_found();
     };
+
+    // Match in-tree agents_routes::serve allowlist hide rule BEFORE checking roles, taint, body,
+    // or touching the plugin Unix socket: non-allowlisted users (including admins) get 404.
+    if mapped.requires_agents_allowlist && !user_allowed_for_agents(app, &account.user.id).await {
+        return hidden_not_found();
+    }
 
     let is_admin = account.user.role == server_auth::Role::Admin
         && account.account_role == server_auth::Role::Admin;
-    if (mapped.requires_admin || mapped.is_embedded_place) && !is_admin {
-        return reply::error(StatusCode::FORBIDDEN, "Administrator required", true);
-    }
     // M1: Strictly require Credential::Session (never Legacy UI_AUTH_TOKEN, service, or device token).
     let is_session = matches!(account.credential, server_auth::Credential::Session { .. });
+    if mapped.is_embedded_place && (!is_admin || !is_session) {
+        return reply::error(StatusCode::FORBIDDEN, "owner only", true);
+    }
+    if mapped.requires_admin && !is_admin {
+        return reply::error(StatusCode::FORBIDDEN, "Administrator required", true);
+    }
     let is_manual = is_session && account.user.role == account.account_role;
     if mapped.requires_manual_owner && !is_manual {
         return reply::json(
@@ -1210,10 +1298,12 @@ pub async fn serve(app: &Arc<App>, cfg: &Config, req: Request<Body>, path: Strin
     } else {
         "token"
     };
+    let npu_hook_hdr = npu_hook_header_value(app.config.npu_attention_hook_v1);
     let mut headers: Vec<(&str, &str)> = vec![
         ("x-noevia-user", account.user.id.as_str()),
         ("x-noevia-role", role_str),
         ("x-noevia-trigger", trigger_str),
+        (NPU_HOOK_HEADER, npu_hook_hdr),
     ];
     if is_session {
         headers.push(("x-noevia-credential", "session"));
@@ -1535,91 +1625,105 @@ mod tests {
         let sock = dir.path().join("plugin.sock");
         let cfg = Config::new(sock.clone(), Zeroizing::new(TEST_TOKEN.to_owned()), None);
         let server = spawn_mock_plugin(sock.clone(), 0).await;
+        // Scope a clean untainted EgressContext so parallel taint tests cannot poison this test.
+        let clean_dir = tempfile::tempdir().unwrap();
+        let clean_bridge = Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+        let clean_src = crate::egress::TaintSource::from_bridge(
+            clean_bridge,
+            Some(clean_dir.path().to_path_buf()),
+            "default".into(),
+            None,
+            Vec::new(),
+        );
+        let clean_ctx = crate::egress::EgressContext::for_source(clean_src, Some("user-1".into()));
 
-        // 1. Health, decide_flow (decision string + x-noevia-user), and brief_line (lines[0]) work on clean inputs.
-        assert!(health(&cfg).await);
-        assert_eq!(
-            decide_flow(
-                &cfg,
-                "user-1",
-                "tasks",
-                "flow",
-                false,
-                decide_flow_payload(
+        crate::egress::scope_context(clean_ctx, async {
+            // 1. Health, decide_flow (decision string + x-noevia-user), and brief_line (lines[0]) work on clean inputs.
+            assert!(health(&cfg).await);
+            assert_eq!(
+                decide_flow(
+                    &cfg,
+                    "user-1",
                     "tasks",
                     "flow",
-                    "t1",
-                    "sig",
-                    "Hello",
-                    "World",
-                    "update",
                     false,
-                    720,
-                ),
-            )
-            .await,
-            Some(true)
-        );
-        assert_eq!(
-            brief_line(&cfg, "user-1", false).await.as_deref(),
-            Some("One queued update ready.")
-        );
-
-        // 2. Diary/temporary inputs AND Diary payloads short-circuit BEFORE touching the socket.
-        assert_eq!(
-            decide_flow(&cfg, "user-1", "diary", "flow", true, json!({})).await,
-            None
-        );
-        assert_eq!(
-            decide_flow(
-                &cfg,
-                "user-1",
-                "tasks",
-                "flow",
-                false,
-                json!({"note": "noevia%2ddiary"})
-            )
-            .await,
-            None
-        );
-        assert_eq!(brief_line(&cfg, "user-1", true).await, None);
-
-        // 3. Wrong token fails closed.
-        let bad_cfg = Config::new(
-            sock,
-            Zeroizing::new("wrong-token-value-0123456789abcdef0123456789".to_owned()),
-            None,
-        );
-        assert!(!health(&bad_cfg).await);
-        let seen = server.await.unwrap();
-        assert_eq!(seen.len(), 4, "diary/temp calls must never hit the socket");
-
-        // 4. Slow plugin (>150ms) times out fail-closed.
-        let slow_sock = dir.path().join("slow.sock");
-        let slow_cfg = Config::new(slow_sock.clone(), Zeroizing::new(TEST_TOKEN.to_owned()), None);
-        let slow_srv = spawn_mock_plugin(slow_sock, 300).await;
-        assert!(!health(&slow_cfg).await);
-        assert_eq!(
-            decide_flow(&slow_cfg, "user-1", "tasks", "flow", false, json!({})).await,
-            None
-        );
-        assert_eq!(brief_line(&slow_cfg, "user-1", false).await, None);
-        slow_srv.abort();
-
-        // 5. Wrong expected_peer_uid fails closed on Linux.
-        #[cfg(target_os = "linux")]
-        {
-            let uid_sock = dir.path().join("uid.sock");
-            let wrong_uid = u32::MAX - 1;
-            let uid_cfg = Config::new(
-                uid_sock.clone(),
-                Zeroizing::new(TEST_TOKEN.to_owned()),
-                Some(wrong_uid),
+                    decide_flow_payload(
+                        "tasks",
+                        "flow",
+                        "t1",
+                        "sig",
+                        "Hello",
+                        "World",
+                        "update",
+                        false,
+                        720,
+                    ),
+                )
+                .await,
+                Some(true)
             );
-            let uid_srv = spawn_mock_plugin(uid_sock, 0).await;
-            assert!(!health(&uid_cfg).await);
-            uid_srv.abort();
-        }
+            assert_eq!(
+                brief_line(&cfg, "user-1", false).await.as_deref(),
+                Some("One queued update ready.")
+            );
+
+            // 2. Diary/temporary inputs AND Diary payloads short-circuit BEFORE touching the socket.
+            assert_eq!(
+                decide_flow(&cfg, "user-1", "diary", "flow", true, json!({})).await,
+                None
+            );
+            assert_eq!(
+                decide_flow(
+                    &cfg,
+                    "user-1",
+                    "tasks",
+                    "flow",
+                    false,
+                    json!({"note": "noevia%2ddiary"})
+                )
+                .await,
+                None
+            );
+            assert_eq!(brief_line(&cfg, "user-1", true).await, None);
+
+            // 3. Wrong token fails closed.
+            let bad_cfg = Config::new(
+                sock,
+                Zeroizing::new("wrong-token-value-0123456789abcdef0123456789".to_owned()),
+                None,
+            );
+            assert!(!health(&bad_cfg).await);
+            let seen = server.await.unwrap();
+            assert_eq!(seen.len(), 4, "diary/temp calls must never hit the socket");
+
+            // 4. Slow plugin (>150ms) times out fail-closed.
+            let slow_sock = dir.path().join("slow.sock");
+            let slow_cfg = Config::new(slow_sock.clone(), Zeroizing::new(TEST_TOKEN.to_owned()), None);
+            let slow_srv = spawn_mock_plugin(slow_sock, 300).await;
+            assert!(!health(&slow_cfg).await);
+            assert_eq!(
+                decide_flow(&slow_cfg, "user-1", "tasks", "flow", false, json!({})).await,
+                None
+            );
+            assert_eq!(brief_line(&slow_cfg, "user-1", false).await, None);
+            slow_srv.abort();
+
+            // 5. Wrong expected_peer_uid fails closed on Linux.
+            #[cfg(target_os = "linux")]
+            {
+                let uid_sock = dir.path().join("uid.sock");
+                let wrong_uid = u32::MAX - 1;
+                let uid_cfg = Config::new(
+                    uid_sock.clone(),
+                    Zeroizing::new(TEST_TOKEN.to_owned()),
+                    Some(wrong_uid),
+                );
+                let uid_srv = spawn_mock_plugin(uid_sock, 0).await;
+                assert!(!health(&uid_cfg).await);
+                uid_srv.abort();
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -1728,5 +1832,315 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         srv.abort();
+    }
+
+    fn seed_test_app_with_agents(
+        sock: &Path,
+        tok_path: &Path,
+        npu_hook_on: bool,
+        allowed_users: &[&str],
+    ) -> (tempfile::TempDir, Arc<App>, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let db =
+            server_store::rusqlite::Connection::open(server_store::db_path(dir.path())).unwrap();
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))
+        .unwrap();
+        let now = identity::now_ms();
+        for (uid, uname, role, sess, csrf) in [
+            (
+                "u-admin-denied",
+                "admindenied",
+                "admin",
+                "sess-admin-denied",
+                "csrf-admin-denied",
+            ),
+            (
+                "u-admin-allowed",
+                "adminallowed",
+                "admin",
+                "sess-admin-allowed",
+                "csrf-admin-allowed",
+            ),
+            (
+                "u-member-denied",
+                "memberdenied",
+                "member",
+                "sess-member-denied",
+                "csrf-member-denied",
+            ),
+        ] {
+            db.execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at)
+                 VALUES(?1,?2,?2,?2,?3,'unused',?1,?4,?4)",
+                (uid, uname, role, now),
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip)
+                 VALUES(?1,?2,?3,?4,?4,?5,'qa','127.0.0.1')",
+                (
+                    server_auth::js::digest(sess),
+                    uid,
+                    server_auth::js::digest(csrf),
+                    now,
+                    now + 3_600_000,
+                ),
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO settings(key,value) VALUES('public_origin','https://noevia.example.test')",
+            [],
+        )
+        .unwrap();
+        drop(db);
+
+        let data_str = dir.path().to_string_lossy().into_owned();
+        let sock_str = sock.to_string_lossy().into_owned();
+        let tok_str = tok_path.to_string_lossy().into_owned();
+        let uid_str = {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(tok_path).unwrap().uid().to_string()
+        };
+        let npu_val = if npu_hook_on { "1" } else { "0" };
+        let app_cfg = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data_str.clone()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "NOEVIA_AGENTS_FEED" => Some("1".into()),
+            "NOEVIA_AGENT_PLUGIN_SOCKET" => Some(sock_str.clone()),
+            "NOEVIA_AGENT_PLUGIN_TOKEN_FILE" => Some(tok_str.clone()),
+            "NOEVIA_AGENT_PLUGIN_PEER_UID" => Some(uid_str.clone()),
+            "NOEVIA_NPU_ATTENTION_HOOK_V1" => Some(npu_val.into()),
+            "NOEVIA_NPU_S1_URL" => Some("http://127.0.0.1:18096".into()),
+            _ => None,
+        })
+        .unwrap();
+        let plugin_cfg = app_cfg.agent_plugin.clone().unwrap();
+        let app = App::new(app_cfg);
+        let svc = app.agents.as_ref().expect("agents service enabled");
+        svc.store
+            .put_admin(&server_agents::Admin {
+                enabled: true,
+                allowed_users: allowed_users.iter().map(|s| (*s).to_owned()).collect(),
+                ..Default::default()
+            })
+            .unwrap();
+        (dir, app, plugin_cfg)
+    }
+
+    async fn spawn_capturing_plugin(
+        sock: PathBuf,
+        max_conns: usize,
+    ) -> tokio::task::JoinHandle<Vec<String>> {
+        let listener = UnixListener::bind(&sock).unwrap();
+        tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..max_conns {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = Vec::new();
+                let _ = stream.read_to_end(&mut buf).await;
+                let req = String::from_utf8_lossy(&buf).into_owned();
+                seen.push(req);
+                let body = r#"{"ok":true}"#;
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+            seen
+        })
+    }
+
+    fn cookie_req(method: Method, uri: &str, sess: &str, csrf: &str) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::ORIGIN, "https://noevia.example.test")
+            .header("x-csrf-token", csrf)
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={sess}; __Host-noevia_csrf={csrf}"),
+            )
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    async fn scoped_serve(
+        app: &Arc<App>,
+        cfg: &Config,
+        req: Request<Body>,
+        path: &str,
+        tenant: &str,
+    ) -> Response<Body> {
+        let ctx = crate::egress::EgressContext::for_source(
+            Arc::clone(&app.egress_source),
+            Some(tenant.into()),
+        );
+        crate::egress::scope_context(ctx, serve(app, cfg, req, path.to_owned())).await
+    }
+
+    #[tokio::test]
+    async fn serve_enforces_agents_allowlist_404_and_forwards_npu_hook_header() {
+        let sock_dir = tempfile::tempdir().unwrap();
+        let sock = sock_dir.path().join("plugin.sock");
+        let tok_path = write_token(sock_dir.path(), "plugin.tok", 0o600, &format!("{TEST_TOKEN}\n"));
+
+        // Scenario A: npu_attention_hook_v1 = 1
+        let (_dir_on, app_on, cfg_on) =
+            seed_test_app_with_agents(&sock, &tok_path, true, &["u-admin-allowed"]);
+        assert!(cfg_on.npu_hook_enabled);
+        let srv_on = spawn_capturing_plugin(sock.clone(), 5).await;
+
+        // Non-allowed admin gets hidden 404 with strict security headers and 0 socket hits!
+        for (method, path) in [
+            (Method::GET, "/api/agents/memory"),
+            (Method::GET, "/api/agents/identity"),
+            (Method::POST, "/api/agents/identity/traits/tr_1/approve"),
+            (Method::GET, "/api/agents/waiting-room"),
+            (Method::POST, "/api/agents/waiting-room/wr_1/promote"),
+        ] {
+            let res = scoped_serve(
+                &app_on,
+                &cfg_on,
+                cookie_req(method, path, "sess-admin-denied", "csrf-admin-denied"),
+                path,
+                "u-admin-denied",
+            )
+            .await;
+            assert_eq!(res.status(), StatusCode::NOT_FOUND, "path={path}");
+            assert_eq!(
+                res.headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+            assert_eq!(
+                res.headers()
+                    .get(header::X_FRAME_OPTIONS)
+                    .and_then(|v| v.to_str().ok()),
+                Some("DENY")
+            );
+            let csp = res
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            assert!(csp.contains("default-src 'none'"), "csp={csp}");
+        }
+
+        // Non-allowed member also gets hidden 404 on /api/agents/memory.
+        let mem_member = scoped_serve(
+            &app_on,
+            &cfg_on,
+            cookie_req(
+                Method::GET,
+                "/api/agents/memory",
+                "sess-member-denied",
+                "csrf-member-denied",
+            ),
+            "/api/agents/memory",
+            "u-member-denied",
+        )
+        .await;
+        assert_eq!(mem_member.status(), StatusCode::NOT_FOUND);
+
+        // Allowed user is proxied on /api/agents/memory and /api/agents/waiting-room,
+        // and receives x-noevia-npu-hook-enabled: 1!
+        let mem_ok = scoped_serve(
+            &app_on,
+            &cfg_on,
+            cookie_req(
+                Method::GET,
+                "/api/agents/memory",
+                "sess-admin-allowed",
+                "csrf-admin-allowed",
+            ),
+            "/api/agents/memory",
+            "u-admin-allowed",
+        )
+        .await;
+        assert_eq!(mem_ok.status(), StatusCode::OK);
+
+        let wr_ok = scoped_serve(
+            &app_on,
+            &cfg_on,
+            cookie_req(
+                Method::GET,
+                "/api/agents/waiting-room",
+                "sess-admin-allowed",
+                "csrf-admin-allowed",
+            ),
+            "/api/agents/waiting-room",
+            "u-admin-allowed",
+        )
+        .await;
+        assert_eq!(wr_ok.status(), StatusCode::OK);
+
+        // Helper hooks also carry x-noevia-npu-hook-enabled: 1 when enabled.
+        let hook_ctx = crate::egress::EgressContext::for_source(
+            Arc::clone(&app_on.egress_source),
+            Some("u-admin-allowed".into()),
+        );
+        crate::egress::scope_context(hook_ctx, async {
+            assert!(health(&cfg_on).await);
+            assert!(brief_line(&cfg_on, "u-admin-allowed", false).await.is_none()); // mock returns {"ok":true}
+            assert!(
+                decide_flow(&cfg_on, "u-admin-allowed", "tasks", "flow", false, json!({}))
+                    .await
+                    .is_none()
+            ); // mock returns {"ok":true}
+        })
+        .await;
+        let seen_on = srv_on.await.unwrap();
+        assert_eq!(seen_on.len(), 5, "denied users must never touch the plugin socket");
+        for req_txt in &seen_on {
+            assert!(
+                req_txt
+                    .lines()
+                    .any(|l| l.eq_ignore_ascii_case("x-noevia-npu-hook-enabled: 1")),
+                "expected x-noevia-npu-hook-enabled: 1 in:\n{req_txt}"
+            );
+        }
+
+        // Scenario B: npu_attention_hook_v1 = 0 -> x-noevia-npu-hook-enabled: 0
+        let _ = std::fs::remove_file(&sock);
+        let (_dir_off, app_off, cfg_off) =
+            seed_test_app_with_agents(&sock, &tok_path, false, &["u-admin-allowed"]);
+        assert!(!cfg_off.npu_hook_enabled);
+        let srv_off = spawn_capturing_plugin(sock, 2).await;
+
+        let wr_off = scoped_serve(
+            &app_off,
+            &cfg_off,
+            cookie_req(
+                Method::GET,
+                "/api/agents/waiting-room",
+                "sess-admin-allowed",
+                "csrf-admin-allowed",
+            ),
+            "/api/agents/waiting-room",
+            "u-admin-allowed",
+        )
+        .await;
+        assert_eq!(wr_off.status(), StatusCode::OK);
+        assert!(health(&cfg_off).await);
+        let seen_off = srv_off.await.unwrap();
+        assert_eq!(seen_off.len(), 2);
+        for req_txt in &seen_off {
+            assert!(
+                req_txt
+                    .lines()
+                    .any(|l| l.eq_ignore_ascii_case("x-noevia-npu-hook-enabled: 0")),
+                "expected x-noevia-npu-hook-enabled: 0 in:\n{req_txt}"
+            );
+        }
     }
 }
