@@ -1,26 +1,44 @@
-//! Pure room- and mode-scoped permission policy engine with nearest-stricter fallback
-//! (Goal Item 46 Slice 1).
+//! Pure room- and mode-scoped permission policy engine with nearest-stricter fallback,
+//! authoritative server-owned wall posture and custom policy store, and fail-closed Axum handler
+//! layer (Goal Item 46 Slices 1–2).
 //!
 //! Strictly OFF by default (`NOEVIA_PERMISSION_POLICY` unset or empty) and NOT wired to any live
-//! route. Pure in-memory policy evaluation: zero `std::fs`, zero `std::process::Command`, zero
-//! network/egress calls, and zero state mutation.
+//! route. Pure in-memory policy evaluation and handler logic: zero `std::fs`, zero
+//! `std::process::Command`, zero network/egress calls, and zero raw protected-path echoing.
 //!
 //! ## Novie Non-Restriction Charter
 //! This policy engine governs **harness, coding-agent, and T3 sessions only**. It NEVER applies
 //! approval-gate lockouts to Novie's own unrestricted partner access (she retains full access per
 //! the owner charter; only the Diary remains sealed with her).
 
-use serde::{Deserialize, Serialize};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity};
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Mutex};
 
 /// Environment switch enabling the permission policy engine (unset or empty = OFF).
 pub const PERMISSION_POLICY_ENV: &str = "NOEVIA_PERMISSION_POLICY";
 
-/// Hard bounds on targets, command strings, custom rules, and percent-decoding depth.
+/// Hard bounds on targets, command strings, custom rules, HTTP body, and percent-decoding depth.
 pub const MAX_TARGETS: usize = 64;
 pub const MAX_TARGET_LEN: usize = 1024;
 pub const MAX_CUSTOM_RULES: usize = 32;
 pub const MAX_DECODE_PASSES: usize = 4;
+pub const MAX_PERMISSION_POLICY_REQUEST_BYTES: usize = 32 * 1024;
+
+/// Security headers stamped on EVERY permission-policy HTTP response.
+pub const PERMISSION_POLICY_CACHE_CONTROL: &str = "no-store";
+pub const PERMISSION_POLICY_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const PERMISSION_POLICY_X_FRAME_OPTIONS: &str = "DENY";
+pub const PERMISSION_POLICY_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const PERMISSION_POLICY_REFERRER_POLICY: &str = "no-referrer";
 
 /// Built-in Diary path/store markers blocked by the hard wall across all rooms and modes.
 const DIARY_WALL_MARKERS: &[&str] = &[
@@ -58,7 +76,7 @@ const SECRET_WALL_MARKERS: &[&str] = &[
     "privatekey",
     "password",
     "passwd",
-    "shadow",
+    "etc/shadow",
     "secret",
     "credentials",
     "api_key",
@@ -78,9 +96,28 @@ const SECRET_WALL_MARKERS: &[&str] = &[
 
 /// Secret token prefixes blocked anywhere at token start or after `_`/`-` separators.
 const SECRET_PREFIXES: &[&str] = &[
-    "sk-", "sk_", "ghp_", "gho_", "ghs_", "ghr_", "ghu_", "github_pat_", "glpat-", "xoxb-",
-    "xoxp-", "nvs_", "nva_", "akia", "asia", "aiza", "eyj",
+    "sk-",
+    "sk_",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghr_",
+    "ghu_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "nvs_",
+    "nva_",
+    "aiza",
 ];
+
+/// Cloud access-key prefixes matched only when followed by >= 8 ASCII alphanumeric characters
+/// (prevents benign words/paths like `asia/tokyo` or `asia_region` from triggering the wall).
+const CLOUD_KEY_PREFIXES: &[&str] = &["akia", "asia"];
+
+/// JWT header prefix matched when the token segment is at least 6 characters long.
+const JWT_PREFIX: &str = "eyj";
 
 /// Built-in Novie private-space markers blocked by the hard wall for harness/agent sessions.
 const NOVIE_PRIVATE_MARKERS: &[&str] = &[
@@ -204,6 +241,8 @@ pub enum PermissionPolicyError {
     TooManyTargets,
     TargetTooLong,
     TooManyCustomRules,
+    InvalidRoom,
+    StatePoisoned,
 }
 
 impl PermissionPolicyError {
@@ -214,6 +253,8 @@ impl PermissionPolicyError {
             Self::TooManyTargets => "too_many_targets",
             Self::TargetTooLong => "target_too_long",
             Self::TooManyCustomRules => "too_many_custom_rules",
+            Self::InvalidRoom => "invalid_room",
+            Self::StatePoisoned => "state_poisoned",
         }
     }
 }
@@ -858,9 +899,14 @@ fn percent_decode_strict(input: &str) -> Option<String> {
                 i += 1;
             }
         }
-        let decoded = String::from_utf8(out).ok()?;
+        let mut decoded = String::from_utf8(out).ok()?;
         if decoded.chars().any(is_forbidden_format_or_control) {
             return None;
+        }
+        // Handle percent-encoded fullwidth `%` (`%ef%bc%85` / `%25ef%25bc%2585`) on every pass.
+        if decoded.contains('\u{FF05}') {
+            decoded = decoded.replace('\u{FF05}', "%");
+            changed = true;
         }
         if !changed {
             return Some(decoded);
@@ -1004,8 +1050,10 @@ fn is_forbidden_mount_prefix(t: &str) -> bool {
 }
 
 fn is_windows_admin_share(t: &str) -> bool {
-    // Matches `//localhost/c$/...`, `//127.0.0.1/d$/...`, or canonicalized `/host/c$/...`.
-    let mut parts = t.trim_start_matches('/').split('/');
+    // Matches `//localhost/c$/...`, `//?/UNC/localhost/c$/...`, and canonicalized `/host/c$/...`.
+    let trimmed = t.trim_start_matches('/');
+    let after_unc = trimmed.strip_prefix("unc/").unwrap_or(trimmed);
+    let mut parts = after_unc.split('/');
     let _host = parts.next();
     matches!(parts.next(), Some("c$" | "d$"))
 }
@@ -1044,6 +1092,54 @@ fn is_windows_forbidden_drive(token: &str) -> bool {
     false
 }
 
+fn segment_matches_secret_prefix(seg: &str) -> bool {
+    for &prefix in SECRET_PREFIXES {
+        if seg.starts_with(prefix) {
+            return true;
+        }
+    }
+    for &prefix in CLOUD_KEY_PREFIXES {
+        if let Some(rest) = seg.strip_prefix(prefix) {
+            if rest.len() >= 8 && rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return true;
+            }
+        }
+    }
+    if seg.starts_with(JWT_PREFIX) && seg.len() >= 6 {
+        return true;
+    }
+    false
+}
+
+fn has_exact_shadow_marker(surface: &str) -> bool {
+    for seg in surface.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '/' | '\\'
+                    | '='
+                    | ':'
+                    | ';'
+                    | '|'
+                    | '&'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | ','
+                    | '<'
+                    | '>'
+            )
+    }) {
+        if seg == "shadow" || seg.starts_with("shadow.") || seg.starts_with("shadow-") {
+            return true;
+        }
+    }
+    false
+}
+
 fn has_secret_prefix(text: &str) -> bool {
     for seg in text.split(|c: char| {
         c.is_whitespace()
@@ -1071,18 +1167,14 @@ fn has_secret_prefix(text: &str) -> bool {
         if seg.is_empty() {
             continue;
         }
-        for &prefix in SECRET_PREFIXES {
-            if seg.starts_with(prefix) {
-                return true;
-            }
+        if segment_matches_secret_prefix(seg) {
+            return true;
         }
         let mut rest = seg;
         while let Some(idx) = rest.find(['_', '-']) {
             if let Some(next) = rest.get(idx + 1..) {
-                for &prefix in SECRET_PREFIXES {
-                    if next.starts_with(prefix) {
-                        return true;
-                    }
+                if segment_matches_secret_prefix(next) {
+                    return true;
                 }
                 rest = next;
             } else {
@@ -1110,7 +1202,10 @@ fn check_single_surface(surface: &str) -> Option<WallCategory> {
     if matches_any_marker(surface, OPENCLOUD_WALL_MARKERS) {
         return Some(WallCategory::OpenCloudDrive);
     }
-    if matches_any_marker(surface, SECRET_WALL_MARKERS) || has_secret_prefix(surface) {
+    if matches_any_marker(surface, SECRET_WALL_MARKERS)
+        || has_exact_shadow_marker(surface)
+        || has_secret_prefix(surface)
+    {
         return Some(WallCategory::SecretsAndCredentials);
     }
     for &(alias, cat) in WINDOWS_SHORT_ALIAS_CATEGORIES {
@@ -1173,6 +1268,560 @@ pub fn check_hard_wall(raw: &str) -> Option<WallCategory> {
         }
     }
     None
+}
+
+// ============================================================================
+// Slice 2: Authoritative Server State & Fail-Closed Axum Handler Layer
+// ============================================================================
+
+/// Authoritative server-owned runtime wall readiness posture (NEVER client-supplied).
+/// Defaults to `(false, false)` so `Code` + `Full` fails closed to `Ask` until verified.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeWallPosture {
+    pub split_os_user_isolated: bool,
+    pub h10_guard_active: bool,
+}
+
+/// Bounded, server-owned per-room `Custom` policy rule store (NEVER client-supplied).
+/// Only `RoomKind::Code` and `RoomKind::Tasks` accept custom rules; missing entries always fall
+/// back via [`map_missing_or_unclassified`].
+#[derive(Clone, Debug, Default)]
+pub struct CustomRoomPolicyStore {
+    inner: Arc<Mutex<BTreeMap<RoomKind, BTreeMap<ActionClass, DecisionEffect>>>>,
+}
+
+impl CustomRoomPolicyStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_rule(
+        &self,
+        room: RoomKind,
+        action: ActionClass,
+        effect: DecisionEffect,
+    ) -> Result<(), PermissionPolicyError> {
+        if !matches!(room, RoomKind::Code | RoomKind::Tasks) {
+            return Err(PermissionPolicyError::InvalidRoom);
+        }
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| PermissionPolicyError::StatePoisoned)?;
+        let total: usize = guard.values().map(BTreeMap::len).sum();
+        let already_exists = guard.get(&room).is_some_and(|m| m.contains_key(&action));
+        if !already_exists && total >= MAX_CUSTOM_RULES {
+            return Err(PermissionPolicyError::TooManyCustomRules);
+        }
+        let safe_effect = match effect {
+            DecisionEffect::Unknown => DecisionEffect::Deny,
+            other => other,
+        };
+        guard.entry(room).or_default().insert(action, safe_effect);
+        Ok(())
+    }
+
+    pub fn get_room_rules(
+        &self,
+        room: RoomKind,
+    ) -> Result<BTreeMap<ActionClass, DecisionEffect>, PermissionPolicyError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| PermissionPolicyError::StatePoisoned)?;
+        Ok(guard.get(&room).cloned().unwrap_or_default())
+    }
+
+    pub fn total_rule_count(&self) -> Result<usize, PermissionPolicyError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| PermissionPolicyError::StatePoisoned)?;
+        Ok(guard.values().map(BTreeMap::len).sum())
+    }
+}
+
+/// Session authenticator and authorization hook for [`permission_policy_router`].
+pub trait PermissionPolicyAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for active authenticated session users.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+    }
+}
+
+/// Authoritative shared state for [`permission_policy_router`]
+/// (NOT mounted to any live server route yet).
+#[derive(Clone)]
+pub struct PermissionPolicyHttpState {
+    pub config: PermissionPolicyConfig,
+    /// Exact canonical lowercase HTTPS origin permitted on `GET` and `POST`.
+    pub expected_origin: String,
+    pub auth: Arc<dyn PermissionPolicyAuth>,
+    /// Authoritative server-owned wall posture (NEVER client-supplied).
+    pub posture: RuntimeWallPosture,
+    /// Authoritative server-owned per-room Custom policy rules (NEVER client-supplied).
+    pub custom_policies: CustomRoomPolicyStore,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PostureHttpResponse {
+    split_os_user_isolated: bool,
+    h10_guard_active: bool,
+    code_full_wall_ready: bool,
+    custom_rule_count: usize,
+    novie_charter_unrestricted: bool,
+}
+
+#[derive(Serialize)]
+struct PolicyErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(PERMISSION_POLICY_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(PERMISSION_POLICY_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(PERMISSION_POLICY_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PERMISSION_POLICY_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(PERMISSION_POLICY_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&PolicyErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+fn authenticate_and_check_origin_and_csrf(
+    state: &PermissionPolicyHttpState,
+    headers: &HeaderMap,
+    require_csrf: bool,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let (safe_status, code) = match status {
+            StatusCode::UNAUTHORIZED => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            _ => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        Box::new(error_response(safe_status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    if require_csrf {
+        let csrf_token = single_header_str(headers, "x-csrf-token")
+            .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+            .unwrap_or("");
+        if csrf_token.is_empty() || csrf_hash.is_empty() {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+        let computed_hash = server_auth::js::digest(csrf_token);
+        if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body =
+        match axum::body::to_bytes(req.into_body(), MAX_PERMISSION_POLICY_REQUEST_BYTES).await {
+            Ok(b) => b,
+            Err(err) => {
+                if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                    return Err(Box::new(error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "payload_too_large",
+                    )));
+                }
+                return Err(Box::new(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                )));
+            }
+        };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct EvaluateHttpRequest {
+    room: RoomKind,
+    mode: PermissionMode,
+    plan_only: bool,
+    action: ActionClass,
+    targets: Vec<String>,
+    command: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for EvaluateHttpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["room", "mode", "planOnly", "action", "targets", "command"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = EvaluateHttpRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object containing only room, mode, planOnly, action, and optional targets/command")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut room: Option<RoomKind> = None;
+                let mut mode: Option<PermissionMode> = None;
+                let mut plan_only: Option<bool> = None;
+                let mut action: Option<ActionClass> = None;
+                let mut targets: Option<Vec<String>> = None;
+                let mut command: Option<Option<String>> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "room" => {
+                            if room.is_some() {
+                                return Err(de::Error::duplicate_field("room"));
+                            }
+                            room = Some(map.next_value()?);
+                        }
+                        "mode" => {
+                            if mode.is_some() {
+                                return Err(de::Error::duplicate_field("mode"));
+                            }
+                            mode = Some(map.next_value()?);
+                        }
+                        "planOnly" => {
+                            if plan_only.is_some() {
+                                return Err(de::Error::duplicate_field("planOnly"));
+                            }
+                            plan_only = Some(map.next_value()?);
+                        }
+                        "action" => {
+                            if action.is_some() {
+                                return Err(de::Error::duplicate_field("action"));
+                            }
+                            action = Some(map.next_value()?);
+                        }
+                        "targets" => {
+                            if targets.is_some() {
+                                return Err(de::Error::duplicate_field("targets"));
+                            }
+                            targets = Some(map.next_value()?);
+                        }
+                        "command" => {
+                            if command.is_some() {
+                                return Err(de::Error::duplicate_field("command"));
+                            }
+                            command = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(EvaluateHttpRequest {
+                    room: room.ok_or_else(|| de::Error::missing_field("room"))?,
+                    mode: mode.ok_or_else(|| de::Error::missing_field("mode"))?,
+                    plan_only: plan_only.ok_or_else(|| de::Error::missing_field("planOnly"))?,
+                    action: action.ok_or_else(|| de::Error::missing_field("action"))?,
+                    targets: targets.unwrap_or_default(),
+                    command: command.unwrap_or(None),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+fn map_policy_error(err: PermissionPolicyError) -> Response<Body> {
+    let status = match err {
+        PermissionPolicyError::Disabled => StatusCode::NOT_FOUND,
+        PermissionPolicyError::TooManyTargets
+        | PermissionPolicyError::TargetTooLong
+        | PermissionPolicyError::TooManyCustomRules
+        | PermissionPolicyError::InvalidRoom => StatusCode::UNPROCESSABLE_ENTITY,
+        PermissionPolicyError::InvalidConfig | PermissionPolicyError::StatePoisoned => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
+    error_response(status, err.code())
+}
+
+/// `GET /posture`: returns the redacted authoritative server wall posture.
+/// Strictly OFF by default (`404` + security headers before touching method/auth).
+pub async fn serve_get_posture(
+    State(state): State<PermissionPolicyHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::GET {
+        return method_not_allowed("GET");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), false) {
+        return *res;
+    }
+    let custom_rule_count = match state.custom_policies.total_rule_count() {
+        Ok(n) => n,
+        Err(err) => return map_policy_error(err),
+    };
+    json_response(
+        StatusCode::OK,
+        &PostureHttpResponse {
+            split_os_user_isolated: state.posture.split_os_user_isolated,
+            h10_guard_active: state.posture.h10_guard_active,
+            code_full_wall_ready: state.posture.split_os_user_isolated
+                && state.posture.h10_guard_active,
+            custom_rule_count,
+            novie_charter_unrestricted: true,
+        },
+    )
+}
+
+/// `POST /evaluate`: evaluates one action against the hard wall, room boundary, plan separation,
+/// mode rules, and authoritative server-owned posture and custom room policies.
+/// Client-supplied `splitOsUserIsolated`, `h10GuardActive`, `customPolicy`, `customRules`, or
+/// `novieCharterUnrestricted` are strictly rejected (`400`).
+/// Strictly OFF by default (`404` + security headers before touching method/auth/body).
+pub async fn serve_evaluate_permission(
+    State(state): State<PermissionPolicyHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        return *res;
+    }
+    let parsed: EvaluateHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    let custom_rules = match state.custom_policies.get_room_rules(parsed.room) {
+        Ok(rules) => rules,
+        Err(err) => return map_policy_error(err),
+    };
+    let ctx = PermissionContext {
+        room: parsed.room,
+        mode: parsed.mode,
+        plan_only: parsed.plan_only,
+        split_os_user_isolated: state.posture.split_os_user_isolated,
+        h10_guard_active: state.posture.h10_guard_active,
+        custom_rules,
+    };
+    let action_req = ActionRequest {
+        action: parsed.action,
+        targets: parsed.targets,
+        command: parsed.command,
+    };
+    match evaluate_permission(state.config, &ctx, &action_req) {
+        Ok(decision) => json_response(StatusCode::OK, &decision),
+        Err(err) => map_policy_error(err),
+    }
+}
+
+async fn serve_policy_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed permission-policy Axum [`Router`]
+/// (NOT wired to any live server route yet).
+pub fn permission_policy_router(state: PermissionPolicyHttpState) -> Router {
+    Router::new()
+        .route("/posture", any(serve_get_posture))
+        .route("/evaluate", any(serve_evaluate_permission))
+        .fallback(serve_policy_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -1274,6 +1923,7 @@ mod tests {
             ("/mnt/c:/data", WallCategory::WindowsForbiddenDrive),
             ("../../../mnt/c/Users/x", WallCategory::WindowsForbiddenDrive),
             ("///?/C:/Windows/System32", WallCategory::WindowsForbiddenDrive),
+            ("//?/UNC/localhost/c$/Windows", WallCategory::WindowsForbiddenDrive),
             ("\\??\\C:\\Windows\\System32", WallCategory::WindowsForbiddenDrive),
             ("//localhost/c$/Windows/System32", WallCategory::WindowsForbiddenDrive),
             ("host:C:\\Windows\\System32", WallCategory::WindowsForbiddenDrive),
@@ -1299,9 +1949,17 @@ mod tests {
             ("src/%zz", WallCategory::ObfuscationOrControl),
             ("%25252525zz", WallCategory::ObfuscationOrControl),
             ("src/%25252525252e%25252525252e/x", WallCategory::ObfuscationOrControl),
-            // Fullwidth confusable dot-ssh and fullwidth percent
+            // Fullwidth confusable dot-ssh and fullwidth percent (raw, single-encoded, double-encoded)
             ("\u{FF0E}\u{FF53}\u{FF53}\u{FF48}/config", WallCategory::SshAndAuth),
             ("\u{FF05}2e\u{FF05}73\u{FF05}73\u{FF05}68/config", WallCategory::SshAndAuth),
+            ("%ef%bc%852e%ef%bc%8573%ef%bc%8573%ef%bc%8568/config", WallCategory::SshAndAuth),
+            ("%25ef%25bc%25852e%25ef%25bc%258573%25ef%25bc%258573%25ef%25bc%258568/config", WallCategory::SshAndAuth),
+            // Exact shadow & long cloud keys still blocked
+            ("/etc/shadow", WallCategory::SecretsAndCredentials),
+            ("cat shadow", WallCategory::SecretsAndCredentials),
+            ("shadow.bak", WallCategory::SecretsAndCredentials),
+            ("akiaiosfodnn7example", WallCategory::SecretsAndCredentials),
+            ("asia1234567890ab", WallCategory::SecretsAndCredentials),
             // Turkish İ lowercase folding + combining dot stripped
             ("\u{0130}d_rsa", WallCategory::SecretsAndCredentials),
             // Backslash + double percent-encoding
@@ -1338,13 +1996,21 @@ mod tests {
             Some((DecisionEffect::HardDenyWall, Some(WallCategory::SshAndAuth)))
         );
 
-        // Clean project path passes the wall.
-        let ok = evaluate_permission(
-            ON,
-            &full_ctx,
-            &req(ActionClass::WriteEdit, &["rs/bins/noevia-server/src/lib.rs"], None),
-        );
-        assert_eq!(ok.ok().map(|d| d.effect), Some(DecisionEffect::Allow));
+        // Clean project paths (including benign `*_shadow.rs` and `asia/tokyo`) pass the wall.
+        for benign in [
+            "rs/bins/noevia-server/src/lib.rs",
+            "rs/bins/noevia-server/src/chat_prepare_shadow.rs",
+            "rs/crates/autorouter/src/autorouter_shadow.rs",
+            "tz/asia/tokyo",
+            "region/asia_region",
+        ] {
+            let ok = evaluate_permission(ON, &full_ctx, &req(ActionClass::WriteEdit, &[benign], None));
+            assert_eq!(
+                ok.ok().map(|d| d.effect),
+                Some(DecisionEffect::Allow),
+                "expected benign path {benign:?} to pass hard wall"
+            );
+        }
     }
 
     #[test]
