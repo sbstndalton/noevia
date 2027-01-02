@@ -88,6 +88,7 @@ pub mod code_net;
 pub mod code_relay;
 pub mod code_routes;
 pub mod code_worktree_helper;
+pub mod admin_checker;
 pub mod config;
 pub mod connector_routes;
 // Track R5: the chat's get_current_time in the front (NOEVIA_RUST_CURRENT_TIME).
@@ -1763,7 +1764,11 @@ async fn handle_request(
             }
             let res = match route {
                 diary_origin::AppRoute::DiaryHost => {
-                    Box::pin(diary_origin::serve_diary_origin(&app, conn, req)).await
+                    if app.config.diary_listen.is_some() {
+                        diary_origin::diary_host_on_main_not_found(&app)
+                    } else {
+                        Box::pin(diary_origin::serve_diary_origin(&app, conn, req)).await
+                    }
                 }
                 diary_origin::AppRoute::PublicHandoverMint => {
                     Box::pin(diary_origin::serve_public_handover_mint(&app, req)).await
@@ -3009,6 +3014,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             if is_next_page_html {
                 t3_bridge::allow_frame_src_on_html(&app, &mut res);
             }
+            diary_origin::allow_frame_src_on_html(&app, &mut res);
             res
         }
         // The refusal table (residual_fallback.rs TABLE): a method a route row leaves out, which Node
