@@ -441,16 +441,18 @@ fn percent_decode_bounded(raw: &str) -> String {
         let mut out = Vec::with_capacity(bytes.len());
         let mut changed = false;
         let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' && i + 2 < bytes.len() {
-                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                    out.push((hi << 4) | lo);
-                    i += 3;
-                    changed = true;
-                    continue;
+        while let Some(&b) = bytes.get(i) {
+            if b == b'%' {
+                if let (Some(&b1), Some(&b2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
+                    if let (Some(hi), Some(lo)) = (hex_val(b1), hex_val(b2)) {
+                        out.push((hi << 4) | lo);
+                        i += 3;
+                        changed = true;
+                        continue;
+                    }
                 }
             }
-            out.push(bytes[i]);
+            out.push(b);
             i += 1;
         }
         if !changed {
@@ -475,26 +477,30 @@ fn decode_simple_json_escapes(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            if bytes[i + 1] == b'/' {
-                out.push('/');
-                i += 2;
-                continue;
-            }
-            if bytes[i + 1] == b'u' && i + 6 <= bytes.len() {
-                if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6]) {
-                    if let Ok(code) = u32::from_str_radix(hex, 16) {
-                        if let Some(ch) = char::from_u32(code) {
-                            out.push(ch);
-                            i += 6;
-                            continue;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' {
+            if let Some(&next) = bytes.get(i + 1) {
+                if next == b'/' {
+                    out.push('/');
+                    i += 2;
+                    continue;
+                }
+                if next == b'u' {
+                    if let Some(hex_bytes) = bytes.get(i + 2..i + 6) {
+                        if let Ok(hex) = std::str::from_utf8(hex_bytes) {
+                            if let Ok(code) = u32::from_str_radix(hex, 16) {
+                                if let Some(ch) = char::from_u32(code) {
+                                    out.push(ch);
+                                    i += 6;
+                                    continue;
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        if let Some(ch) = raw[i..].chars().next() {
+        if let Some(ch) = raw.get(i..).and_then(|s| s.chars().next()) {
             out.push(ch);
             i += ch.len_utf8();
         } else {
@@ -790,7 +796,7 @@ async fn round_trip(
             if raw.len().saturating_add(n) > cap {
                 return Err("reply_too_large");
             }
-            raw.extend_from_slice(&chunk[..n]);
+            raw.extend_from_slice(chunk.get(..n).ok_or("read_failed")?);
         }
         parse_http_response(&raw, max_reply_bytes, method == "HEAD")
     };
@@ -809,8 +815,9 @@ fn parse_http_response(
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .ok_or("malformed_response")?;
-    let head = std::str::from_utf8(&raw[..split]).map_err(|_| "malformed_headers")?;
-    let body = &raw[split + 4..];
+    let head_bytes = raw.get(..split).ok_or("malformed_response")?;
+    let head = std::str::from_utf8(head_bytes).map_err(|_| "malformed_headers")?;
+    let body = raw.get(split + 4..).ok_or("malformed_response")?;
     if body.len() > max_body_bytes {
         return Err("reply_too_large");
     }
