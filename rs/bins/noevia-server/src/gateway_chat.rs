@@ -48,6 +48,10 @@ const ALLOWED: &[&str] = &[
 /// Documented `llama-server` `reasoning_effort` ladder values accepted inside `chat_template_kwargs`
 /// before per-model capability mapping and `<= high` clamping.
 const ALLOWED_REASONING_EFFORT: &[&str] = chat_template_caps::reasoning_effort::LADDER;
+/// Closed lowercase allowlist accepted for top-level `reasoning_effort` on the direct wire.
+const TOP_LEVEL_REASONING_EFFORT: &[&str] = &["none", "low", "medium", "high"];
+const MAX_REASONING_EFFORT_LEN: usize = 16;
+const MAX_NOEVIA_ROLE_LEN: usize = 32;
 /// `auto` picks the first of these the account has configured.
 const AUTO_ORDER: [&str; 4] = ["smart", "fast", "code", "creative"];
 
@@ -84,6 +88,54 @@ fn canonical_role_id(id: &str) -> &str {
         "noevia/creative" => "creative",
         "noevia/vision" => "vision",
         _ => id,
+    }
+}
+
+/// Strictly validates a top-level `noevia_role` value against the closed `NOEVIA_AUTO_ROLES`
+/// (`auto` + role ids) and exact `noevia/<role>` slugs. Returns `None` for any unknown,
+/// mixed-case, whitespace-padded, path-like, Diary, `local:`, or `provider:` value.
+fn canonical_noevia_role(role: &str) -> Option<&'static str> {
+    match role {
+        "auto" | "noevia/auto" => Some("auto"),
+        "fast" | "noevia/fast" => Some("fast"),
+        "smart" | "noevia/smart" => Some("smart"),
+        "code" | "noevia/code" => Some("code"),
+        "creative" | "noevia/creative" => Some("creative"),
+        "vision" | "noevia/vision" => Some("vision"),
+        _ => None,
+    }
+}
+
+/// Validates optional top-level `noevia_role` fail-closed and resolves the effective requested
+/// model id. `noevia_role` only overrides `model` when `model` is omitted, `"auto"`, or
+/// `"noevia/auto"` (keeping an explicit `"auto"` when `noevia_role` is also `"auto"`).
+fn resolve_effective_requested_model(
+    input: &Map<String, Value>,
+) -> Result<String, Box<Response<Body>>> {
+    let validated_role = match input.get("noevia_role") {
+        None => None,
+        Some(Value::String(s)) if s.len() <= MAX_NOEVIA_ROLE_LEN => {
+            match canonical_noevia_role(s) {
+                Some(role) => Some(role),
+                None => return Err(Box::new(bad("invalid_role", "Invalid `noevia_role`."))),
+            }
+        }
+        Some(_) => return Err(Box::new(bad("invalid_role", "Invalid `noevia_role`."))),
+    };
+    match input.get("model") {
+        Some(Value::String(m)) if matches!(m.as_str(), "auto" | "noevia/auto") => {
+            if let Some(role) = validated_role.filter(|r| *r != "auto") {
+                Ok(format!("noevia/{role}"))
+            } else {
+                Ok(m.clone())
+            }
+        }
+        Some(Value::String(m)) => Ok(m.clone()),
+        Some(_) => Err(Box::new(bad("missing_model", "`model` is required."))),
+        None => match validated_role {
+            Some(role) => Ok(format!("noevia/{role}")),
+            None => Err(Box::new(bad("missing_model", "`model` is required."))),
+        },
     }
 }
 
@@ -148,6 +200,35 @@ pub fn sanitize_chat_template_kwargs(v: &Value) -> Option<Map<String, Value>> {
     (!clean.is_empty()).then_some(clean)
 }
 
+/// Sanitizes `chat_template_kwargs` and fills unset keys from valid top-level direct-wire fields:
+/// - `thinking_off: true` -> `enable_thinking: false`;
+/// - `reasoning_effort` in `none|low|medium|high` -> `chat_template_kwargs.reasoning_effort`.
+///
+/// Explicit values already present in `chat_template_kwargs` win. Note: `NoeviaAdapter` sends
+/// `reasoning_effort: "off"` paired with `thinking_off: true`, so `"off"` is intentionally not
+/// forwarded as `chat_template_kwargs.reasoning_effort` (llama-server rejects it). Invalid,
+/// oversized, or wrong-type values are dropped without forwarding.
+pub fn merge_top_level_wire_kwargs(input: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let mut clean = input
+        .get("chat_template_kwargs")
+        .and_then(sanitize_chat_template_kwargs)
+        .unwrap_or_default();
+    if !clean.contains_key("enable_thinking")
+        && input.get("thinking_off") == Some(&Value::Bool(true))
+    {
+        clean.insert("enable_thinking".into(), Value::Bool(false));
+    }
+    if let Some(s) = input
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() <= MAX_REASONING_EFFORT_LEN && TOP_LEVEL_REASONING_EFFORT.contains(s))
+        .filter(|_| !clean.contains_key("reasoning_effort"))
+    {
+        clean.insert("reasoning_effort".into(), Value::String(s.to_owned()));
+    }
+    (!clean.is_empty()).then_some(clean)
+}
+
 /// Checks `raw` and builds what goes to the gate.
 pub fn plan(
     roles: &JValue,
@@ -178,9 +259,7 @@ pub(crate) fn plan_with_max_body(
             "The body must be a JSON object.",
         )));
     };
-    let Some(requested) = input.get("model").and_then(Value::as_str) else {
-        return Err(Box::new(bad("missing_model", "`model` is required.")));
-    };
+    let requested = resolve_effective_requested_model(&input)?;
     let has_messages = input
         .get("messages")
         .and_then(Value::as_array)
@@ -238,7 +317,7 @@ pub(crate) fn plan_with_max_body(
     // model_not_found without parsing or touching any provider row or the network. For a full `inference`
     // token, a listed id is not served yet (501), a syntactically valid unlisted id is 404 model_not_found,
     // and a malformed id is 400 invalid_model. Nothing here touches the network.
-    if !catalog.providers_allowed && crate::gateway::is_provider_ref(requested) {
+    if !catalog.providers_allowed && crate::gateway::is_provider_ref(&requested) {
         return Err(Box::new(error(
             StatusCode::NOT_FOUND,
             "invalid_request_error",
@@ -253,7 +332,7 @@ pub(crate) fn plan_with_max_body(
         .strip_prefix("local:")
         .filter(|n| catalog.served.iter().any(|l| l == n))
         .map(str::to_owned);
-    let Some(model) = resolve(roles, requested).or_else(|| pinned.clone()) else {
+    let Some(model) = resolve(roles, &requested).or_else(|| pinned.clone()) else {
         return Err(Box::new(error(
             StatusCode::NOT_FOUND,
             "invalid_request_error",
@@ -274,10 +353,7 @@ pub(crate) fn plan_with_max_body(
         }
     }
     let mut requested_effort = None;
-    if let Some(clean_kwargs) = input
-        .get("chat_template_kwargs")
-        .and_then(sanitize_chat_template_kwargs)
-    {
+    if let Some(clean_kwargs) = merge_top_level_wire_kwargs(&input) {
         requested_effort = clean_kwargs
             .get("reasoning_effort")
             .and_then(Value::as_str)
@@ -290,7 +366,7 @@ pub(crate) fn plan_with_max_body(
     let body = serde_json::to_vec(&Value::Object(out))
         .map_err(|_| Box::new(bad("invalid_json", "The body could not be read.")))?;
     Ok(Plan {
-        requested: requested.to_owned(),
+        requested,
         resolved_model,
         stream,
         body,
@@ -300,7 +376,8 @@ pub(crate) fn plan_with_max_body(
 }
 
 /// What the caller sees of an answer (or one stream chunk): `model` is the id it sent, no hidden reasoning, no
-/// engine timings.
+/// engine timings. Trusted-local reasoning is NOT exposed here; public/untrusted gateway routes and the
+/// single-account Unix model wire always scrub `reasoning_content`, `reasoning`, `timings`, and `system_fingerprint`.
 pub fn scrub(v: &mut Value, requested: &str) {
     let Some(obj) = v.as_object_mut() else {
         return;
@@ -1895,5 +1972,358 @@ mod tests {
             app.gateway.effort_caps.lookup("qa-model"),
             chat_template_caps::reasoning_effort::CacheLookup::NegativeHit
         );
+    }
+
+    #[test]
+    fn top_level_wire_kwargs_map_without_overriding_explicit_kwargs() {
+        let m = json!([{"role": "user", "content": "hi"}]);
+        let cat = Catalog::default();
+
+        // Top-level reasoning_effort + thinking_off map cleanly into chat_template_kwargs
+        // and are NOT leaked as top-level keys.
+        let p = plan(
+            &roles(),
+            &cat,
+            &body(json!({
+                "model": "noevia/smart",
+                "messages": m,
+                "reasoning_effort": "medium",
+                "thinking_off": true,
+                "unknown_wire_key": "drop-me"
+            })),
+        )
+        .unwrap();
+        assert_eq!(p.requested_effort.as_deref(), Some("medium"));
+        let sent: Value = serde_json::from_slice(&p.body).unwrap();
+        assert_eq!(
+            sent["chat_template_kwargs"],
+            json!({"enable_thinking": false, "reasoning_effort": "medium"})
+        );
+        for leaked in ["reasoning_effort", "thinking_off", "unknown_wire_key"] {
+            assert!(sent.get(leaked).is_none(), "leaked top-level {leaked}");
+        }
+
+        // All four allowed top-level reasoning_effort values map through.
+        for lvl in ["none", "low", "medium", "high"] {
+            let pl = plan(
+                &roles(),
+                &cat,
+                &body(json!({"model": "smart", "messages": m, "reasoning_effort": lvl})),
+            )
+            .unwrap();
+            assert_eq!(pl.requested_effort.as_deref(), Some(lvl));
+            let sv: Value = serde_json::from_slice(&pl.body).unwrap();
+            assert_eq!(sv["chat_template_kwargs"], json!({"reasoning_effort": lvl}));
+        }
+
+        // NoeviaAdapter sends effort="off" paired with thinking_off=true: enable_thinking=false
+        // is forwarded and invalid "off" is NOT forwarded to llama-server.
+        let p_off = plan(
+            &roles(),
+            &cat,
+            &body(json!({
+                "model": "noevia/fast",
+                "messages": m,
+                "reasoning_effort": "off",
+                "thinking_off": true
+            })),
+        )
+        .unwrap();
+        assert!(p_off.requested_effort.is_none());
+        let sent_off: Value = serde_json::from_slice(&p_off.body).unwrap();
+        assert_eq!(
+            sent_off["chat_template_kwargs"],
+            json!({"enable_thinking": false})
+        );
+        assert!(sent_off.get("reasoning_effort").is_none());
+        assert!(sent_off.get("thinking_off").is_none());
+
+        // Explicit chat_template_kwargs take precedence over top-level fields.
+        let p_exp = plan(
+            &roles(),
+            &cat,
+            &body(json!({
+                "model": "smart",
+                "messages": m,
+                "reasoning_effort": "low",
+                "thinking_off": true,
+                "chat_template_kwargs": {
+                    "enable_thinking": true,
+                    "reasoning_effort": "high"
+                }
+            })),
+        )
+        .unwrap();
+        assert_eq!(p_exp.requested_effort.as_deref(), Some("high"));
+        let sent_exp: Value = serde_json::from_slice(&p_exp.body).unwrap();
+        assert_eq!(
+            sent_exp["chat_template_kwargs"],
+            json!({"enable_thinking": true, "reasoning_effort": "high"})
+        );
+
+        // Explicit chat_template_kwargs missing enable_thinking still accepts thinking_off: true.
+        let p_mix = plan(
+            &roles(),
+            &cat,
+            &body(json!({
+                "model": "smart",
+                "messages": m,
+                "thinking_off": true,
+                "chat_template_kwargs": {"reasoning_effort": "minimal"}
+            })),
+        )
+        .unwrap();
+        let sent_mix: Value = serde_json::from_slice(&p_mix.body).unwrap();
+        assert_eq!(
+            sent_mix["chat_template_kwargs"],
+            json!({"enable_thinking": false, "reasoning_effort": "minimal"})
+        );
+
+        // Invalid, oversized, or wrong-type top-level values are stripped cleanly.
+        let long_effort = "l".repeat(64);
+        for bad_effort in [
+            json!("off"),
+            json!("minimal"),
+            json!("xhigh"),
+            json!("max"),
+            json!("HIGH"),
+            json!(" low "),
+            json!("unlimited"),
+            json!(long_effort),
+            json!(123),
+            json!(true),
+            json!(null),
+            json!({"level": "low"}),
+        ] {
+            let pb = plan(
+                &roles(),
+                &cat,
+                &body(json!({"model": "smart", "messages": m, "reasoning_effort": bad_effort})),
+            )
+            .unwrap();
+            assert!(pb.requested_effort.is_none());
+            let sb: Value = serde_json::from_slice(&pb.body).unwrap();
+            assert!(
+                sb.get("chat_template_kwargs").is_none(),
+                "expected stripped kwargs for reasoning_effort={bad_effort}, got {sb}"
+            );
+        }
+        for bad_off in [json!(false), json!("true"), json!(1), json!(null), json!({})] {
+            let pb = plan(
+                &roles(),
+                &cat,
+                &body(json!({"model": "smart", "messages": m, "thinking_off": bad_off})),
+            )
+            .unwrap();
+            let sb: Value = serde_json::from_slice(&pb.body).unwrap();
+            assert!(
+                sb.get("chat_template_kwargs").is_none(),
+                "expected stripped kwargs for thinking_off={bad_off}, got {sb}"
+            );
+        }
+    }
+
+    #[test]
+    fn noevia_role_field_normalizes_and_rejects_invalid_or_diary_values() {
+        let full_roles = JValue::Obj(vec![
+            ("fast".into(), JValue::from("qa-fast-real")),
+            ("smart".into(), JValue::from("qa-smart-real")),
+            ("code".into(), JValue::from("qa-code-real")),
+            ("creative".into(), JValue::from("qa-creative-real")),
+            ("vision".into(), JValue::from("qa-vision-real")),
+        ]);
+        let catalog = Catalog {
+            served: vec!["qa-local-a".to_owned()],
+            ..Default::default()
+        };
+        let m = json!([{"role": "user", "content": "hi"}]);
+
+        // When `model` is omitted, valid `noevia_role` (bare or `noevia/<role>`) normalizes to `noevia/<role>`.
+        for (raw_role, want_req, want_model) in [
+            ("auto", "noevia/auto", "qa-smart-real"),
+            ("noevia/auto", "noevia/auto", "qa-smart-real"),
+            ("code", "noevia/code", "qa-code-real"),
+            ("noevia/code", "noevia/code", "qa-code-real"),
+            ("vision", "noevia/vision", "qa-vision-real"),
+            ("noevia/fast", "noevia/fast", "qa-fast-real"),
+        ] {
+            let p = plan(
+                &full_roles,
+                &catalog,
+                &body(json!({"noevia_role": raw_role, "messages": m})),
+            )
+            .unwrap();
+            assert_eq!(p.requested, want_req);
+            assert_eq!(p.resolved_model, want_model);
+            let sent: Value = serde_json::from_slice(&p.body).unwrap();
+            assert_eq!(sent["model"], want_model);
+            assert!(sent.get("noevia_role").is_none(), "noevia_role leaked");
+        }
+
+        // When `model` is "auto" or "noevia/auto", non-auto `noevia_role` overrides it.
+        for auto_model in ["auto", "noevia/auto"] {
+            let p = plan(
+                &full_roles,
+                &catalog,
+                &body(json!({"model": auto_model, "noevia_role": "code", "messages": m})),
+            )
+            .unwrap();
+            assert_eq!(p.requested, "noevia/code");
+            assert_eq!(p.resolved_model, "qa-code-real");
+            let sent: Value = serde_json::from_slice(&p.body).unwrap();
+            assert_eq!(sent["model"], "qa-code-real");
+            assert!(sent.get("noevia_role").is_none());
+
+            // `noevia_role: "auto"` preserves caller's `auto` / `noevia/auto`.
+            let pa = plan(
+                &full_roles,
+                &catalog,
+                &body(json!({"model": auto_model, "noevia_role": "auto", "messages": m})),
+            )
+            .unwrap();
+            assert_eq!(pa.requested, auto_model);
+            assert_eq!(pa.resolved_model, "qa-smart-real");
+        }
+
+        // Explicit non-auto model or local pin is preserved; valid `noevia_role` is stripped.
+        let pf = plan(
+            &full_roles,
+            &catalog,
+            &body(json!({"model": "fast", "noevia_role": "code", "messages": m})),
+        )
+        .unwrap();
+        assert_eq!(pf.requested, "fast");
+        assert_eq!(pf.resolved_model, "qa-fast-real");
+        let sf: Value = serde_json::from_slice(&pf.body).unwrap();
+        assert!(sf.get("noevia_role").is_none());
+
+        let pp = plan(
+            &full_roles,
+            &catalog,
+            &body(json!({"model": "local:qa-local-a", "noevia_role": "code", "messages": m})),
+        )
+        .unwrap();
+        assert_eq!(pp.requested, "local:qa-local-a");
+        assert_eq!(pp.pinned.as_deref(), Some("qa-local-a"));
+        let sp: Value = serde_json::from_slice(&pp.body).unwrap();
+        assert!(sp.get("noevia_role").is_none());
+
+        // Invalid, Diary, traversal, provider, oversized, or non-string `noevia_role` fails closed with 400.
+        let long_role = "a".repeat(64);
+        for bad_role in [
+            json!("diary"),
+            json!("noevia/diary"),
+            json!("../smart"),
+            json!("noevia/../fast"),
+            json!("provider:qa-row/m"),
+            json!("local:qa-local-a"),
+            json!("unknown"),
+            json!("noevia/unknown"),
+            json!("CODE"),
+            json!("code "),
+            json!(" code"),
+            json!(""),
+            json!(long_role),
+            json!(123),
+            json!(true),
+            json!(null),
+            json!(["code"]),
+        ] {
+            let err = plan(
+                &full_roles,
+                &catalog,
+                &body(json!({"model": "auto", "noevia_role": bad_role, "messages": m})),
+            )
+            .unwrap_err();
+            assert_eq!(err.status().as_u16(), 400, "expected 400 for {bad_role}");
+        }
+
+        // Non-string `model` still fails closed with 400 even when `noevia_role` is valid.
+        let err_model = plan(
+            &full_roles,
+            &catalog,
+            &body(json!({"model": 42, "noevia_role": "code", "messages": m})),
+        )
+        .unwrap_err();
+        assert_eq!(err_model.status().as_u16(), 400);
+    }
+
+    #[test]
+    fn tool_call_fields_survive_allowlist_with_direct_wire_fields() {
+        let tools = json!([{
+            "type": "function",
+            "function": {
+                "name": "read_note",
+                "description": "Read a scoped note",
+                "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}
+            }
+        }]);
+        let tool_choice = json!({"type": "function", "function": {"name": "read_note"}});
+        let p = plan(
+            &roles(),
+            &Catalog::default(),
+            &body(json!({
+                "model": "noevia/auto",
+                "noevia_role": "smart",
+                "reasoning_effort": "low",
+                "thinking_off": false,
+                "messages": [{"role": "user", "content": "check"}],
+                "tools": tools,
+                "tool_choice": tool_choice,
+                "parallel_tool_calls": false,
+                "user": "spoofed-user",
+                "x-noevia-account": "other"
+            })),
+        )
+        .unwrap();
+        assert_eq!(p.requested, "noevia/smart");
+        assert_eq!(p.resolved_model, "qa-smart-real");
+        let sent: Value = serde_json::from_slice(&p.body).unwrap();
+        assert_eq!(sent["tools"], tools);
+        assert_eq!(sent["tool_choice"], tool_choice);
+        assert_eq!(sent["parallel_tool_calls"], false);
+        assert_eq!(sent["chat_template_kwargs"], json!({"reasoning_effort": "low"}));
+        for dropped in ["noevia_role", "reasoning_effort", "thinking_off", "user", "x-noevia-account"] {
+            assert!(sent.get(dropped).is_none(), "leaked {dropped}");
+        }
+    }
+
+    #[tokio::test]
+    async fn diary_tainted_chat_refuses_non_local_gate_with_direct_wire_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "MODEL_MANAGER_KIND" => Some("llamacpp".into()),
+            "MODEL_MANAGER_BASE_URL" => Some("http://1.1.1.1:8099".into()),
+            "INFERENCE_GATE_AGENT_TOKEN" => Some("qa-agent-secret".into()),
+            _ => None,
+        })
+        .unwrap();
+        let app = crate::App::new(config);
+        let raw = Bytes::from(body(json!({
+            "noevia_role": "smart",
+            "reasoning_effort": "low",
+            "tools": [{"type": "function", "function": {"name": "ping"}}],
+            "messages": [{"role": "user", "content": "hi"}]
+        })));
+        let res = chat_with_max_body(
+            &app,
+            "qa-acct",
+            &roles(),
+            &Catalog::default(),
+            false,
+            false,
+            crate::inference_queue::Lane::Agent,
+            true,
+            MAX_BODY,
+            &raw,
+        )
+        .await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        let bytes = axum::body::to_bytes(res.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("diary_tainted_external_refused"));
     }
 }

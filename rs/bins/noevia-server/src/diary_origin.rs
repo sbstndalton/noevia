@@ -2088,6 +2088,9 @@ pub async fn serve_public_handover_mint(
     let Credential::Session { id_hash, .. } = &id.credential else {
         return public_json_error(StatusCode::FORBIDDEN, "session_required");
     };
+    if !id.user.diary_enabled {
+        return public_json_error(StatusCode::FORBIDDEN, "diary_disabled");
+    }
     let Some(session_id_hash) = decode_hex_32(id_hash) else {
         return public_json_error(StatusCode::UNAUTHORIZED, "unauthorized");
     };
@@ -2349,8 +2352,10 @@ fn diary_parent_session_live_sync(
     let found = store
         .read(|r| {
             r.row(
-                "SELECT s.expires_at, s.last_seen_at, u.id, u.disabled_at, u.credential_epoch \
-                 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=?1",
+                "SELECT s.expires_at, s.last_seen_at, u.id, u.disabled_at, u.credential_epoch, f.diary_enabled \
+                 FROM sessions s JOIN users u ON u.id=s.user_id \
+                 LEFT JOIN user_features f ON f.user_id=u.id \
+                 WHERE s.id_hash=?1",
                 [session_id_hash_hex],
                 |row| {
                     Ok((
@@ -2359,12 +2364,13 @@ fn diary_parent_session_live_sync(
                         row.get::<_, SqlValue>(2)?,
                         row.get::<_, SqlValue>(3)?,
                         row.get::<_, SqlValue>(4)?,
+                        row.get::<_, SqlValue>(5)?,
                     ))
                 },
             )
         })
         .map_err(|_| ())?;
-    let Some((expires_at, last_seen_at, uid, disabled_at, epoch)) = found else {
+    let Some((expires_at, last_seen_at, uid, disabled_at, epoch, diary_enabled)) = found else {
         return Ok(false);
     };
     let epoch_ok = matches!(epoch, SqlValue::Integer(i) if u64::try_from(i).ok() == Some(expected_epoch));
@@ -2372,6 +2378,7 @@ fn diary_parent_session_live_sync(
     let idle_ok = js::number(&last_seen_at).is_some_and(|l| l + server_auth::identity::IDLE_MS > now);
     let live = js::text(&uid).is_some_and(|u| u == expected_user_id)
         && !js::truthy(&disabled_at)
+        && js::truthy(&diary_enabled)
         && exp_ok
         && idle_ok
         && epoch_ok;
@@ -3945,6 +3952,19 @@ frame-ancestors {PUB}"
             .is_err()
         {
             return Err(DiaryOriginError::new("test_error", "insert user failed"));
+        }
+        if db
+            .execute(
+                "INSERT INTO user_features(user_id,diary_enabled,onboarded,updated_at)
+                 VALUES('u1',1,1,?1)",
+                [now],
+            )
+            .is_err()
+        {
+            return Err(DiaryOriginError::new(
+                "test_error",
+                "insert user_features failed",
+            ));
         }
         if db
             .execute(
