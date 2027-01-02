@@ -3095,7 +3095,7 @@ impl Service {
                 return Err(Stop::Cancelled);
             }
             let f = facts.clone().unwrap_or_default();
-            let (b, source) = match brief::parse(text, &f.run_ids()) {
+            let (mut b, source) = match brief::parse(text, &f.run_ids()) {
                 Some(b) => (b, "model"),
                 None => (brief::fallback(&f), "facts"),
             };
