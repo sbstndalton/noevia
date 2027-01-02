@@ -394,14 +394,20 @@ const SECRET_PREFIXES: &[&str] = &[
     "xoxp-",
     "xoxa-",
     "akia",
+    "asia",
     "aiza",
+    "hf_",
+    "ya29.",
+    "npm_",
+    "pypi-",
 ];
 
-/// Invisible/zero-width/bidi/Unicode Tag format characters rejected or stripped.
+/// Invisible/zero-width/bidi/combining/variation-selector/Unicode Tag format characters.
 fn is_invisible_or_format(ch: char) -> bool {
     matches!(
         ch,
         '\u{00AD}'
+            | '\u{0300}'..='\u{036F}'
             | '\u{034F}'
             | '\u{061C}'
             | '\u{115F}'
@@ -413,20 +419,37 @@ fn is_invisible_or_format(ch: char) -> bool {
             | '\u{2028}'..='\u{202F}'
             | '\u{2060}'..='\u{206F}'
             | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{E0000}'..='\u{E007F}'
+            | '\u{E0100}'..='\u{E01EF}'
     )
 }
 
-fn fold_fullwidth_ascii(ch: char) -> char {
+fn fold_confusable(ch: char) -> char {
     let code = u32::from(ch);
     if (0xFF01..=0xFF5E).contains(&code) {
         if let Some(ascii) = char::from_u32(code - 0xFEE0) {
             return ascii;
         }
     }
-    ch
+    match ch {
+        // Common Cyrillic and Greek lookalikes
+        'а' | 'А' | 'Α' | 'α' => 'a',
+        'е' | 'Е' | 'Ε' | 'ε' => 'e',
+        'і' | 'І' | 'Ι' | 'ι' | 'ı' => 'i',
+        'о' | 'О' | 'Ο' | 'ο' => 'o',
+        'р' | 'Р' | 'Ρ' | 'ρ' => 'p',
+        'с' | 'С' | 'ϲ' => 'c',
+        'у' | 'У' | 'Υ' => 'y',
+        'х' | 'Х' | 'Χ' => 'x',
+        'ѕ' | 'Ѕ' => 's',
+        'ν' => 'v',
+        'ɡ' => 'g',
+        'ℓ' => 'l',
+        _ => ch,
+    }
 }
 
 fn normalize_lower_folded(raw: &str) -> String {
@@ -435,26 +458,55 @@ fn normalize_lower_folded(raw: &str) -> String {
         if is_invisible_or_format(ch) {
             continue;
         }
-        out.push(fold_fullwidth_ascii(ch).to_ascii_lowercase());
+        if ch.is_whitespace() && !ch.is_ascii_whitespace() {
+            out.push(' ');
+            continue;
+        }
+        out.push(fold_confusable(ch).to_ascii_lowercase());
     }
     out
 }
 
+/// Collapse all Unicode/ASCII whitespace (including newlines and tabs) into single ASCII spaces.
+fn normalize_ws_collapsed(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_ws = false;
+    for ch in raw.chars() {
+        if is_invisible_or_format(ch) {
+            continue;
+        }
+        if ch.is_whitespace() || ch.is_control() {
+            if !in_ws && !out.is_empty() {
+                out.push(' ');
+                in_ws = true;
+            }
+            continue;
+        }
+        out.push(fold_confusable(ch).to_ascii_lowercase());
+        in_ws = false;
+    }
+    out.trim_end().to_owned()
+}
+
+/// Compact alphanumeric form preserving `'1'` so `contains_marker_ambiguous_one` matches
+/// `'1'` as either `'i'` or `'l'` independently at every character position.
 fn normalize_compact_alnum(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if ch.is_control() || is_invisible_or_format(ch) {
             continue;
         }
-        let folded = fold_fullwidth_ascii(ch).to_ascii_lowercase();
+        let folded = fold_confusable(ch).to_ascii_lowercase();
         let mapped = match folded {
             '0' => 'o',
-            '1' | '!' => 'i',
+            '1' => '1',
+            '!' => 'i',
             '3' => 'e',
             '4' | '@' => 'a',
             '5' | '$' => 's',
             '6' | '9' => 'g',
             '7' => 't',
+            '|' => 'l',
             c if c.is_ascii_alphanumeric() => c,
             _ => continue,
         };
@@ -463,16 +515,94 @@ fn normalize_compact_alnum(raw: &str) -> String {
     out
 }
 
+fn contains_marker_ambiguous_one(haystack: &str, marker: &str) -> bool {
+    let h = haystack.as_bytes();
+    let m = marker.as_bytes();
+    if m.is_empty() || m.len() > h.len() {
+        return false;
+    }
+    for start in 0..=(h.len() - m.len()) {
+        let mut matched = true;
+        for offset in 0..m.len() {
+            let hc = h.get(start + offset).copied().unwrap_or(0);
+            let mc = m.get(offset).copied().unwrap_or(0);
+            let ok = hc == mc || (hc == b'1' && (mc == b'i' || mc == b'l'));
+            if !ok {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detect split-word obfuscation like `d i a r y` or `s-u-d-o` with non-alphanumeric separators.
+fn contains_split_word(lower_ws: &str, word: &str) -> bool {
+    let w = word.as_bytes();
+    let chars: Vec<char> = lower_ws.chars().collect();
+    if w.is_empty() {
+        return false;
+    }
+    for start in 0..chars.len() {
+        let first = chars.get(start).copied().unwrap_or('\0');
+        let target0 = w.first().copied().map(char::from).unwrap_or('\0');
+        if first != target0 {
+            continue;
+        }
+        // Require token boundary before start.
+        if start > 0 {
+            let prev = chars.get(start - 1).copied().unwrap_or(' ');
+            if prev.is_ascii_alphanumeric() {
+                continue;
+            }
+        }
+        let mut pos = start + 1;
+        let mut saw_sep = false;
+        let mut ok = true;
+        for &wb in w.iter().skip(1) {
+            let target = char::from(wb);
+            while pos < chars.len() {
+                let c = chars.get(pos).copied().unwrap_or('\0');
+                if matches!(c, ' ' | '-' | '_' | '.') {
+                    saw_sep = true;
+                    pos += 1;
+                } else {
+                    break;
+                }
+            }
+            if chars.get(pos).copied() != Some(target) {
+                ok = false;
+                break;
+            }
+            pos += 1;
+        }
+        if ok && saw_sep {
+            let next_ok = chars
+                .get(pos)
+                .copied()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            if next_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Treat `'_'` as a token boundary so `read_diary`, `run_sudo`, `my_sk-...`, and `tok_ghp_...` match.
 fn is_token_boundary(ch: Option<char>) -> bool {
     match ch {
         None => true,
-        Some(c) => !c.is_ascii_alphanumeric() && c != '_',
+        Some(c) => !c.is_ascii_alphanumeric(),
     }
 }
 
 /// Detect boundary-aligned credential prefixes (e.g. `sk-` + >= 8 token chars) or JWT shape.
 fn contains_secret_pattern(raw: &str) -> bool {
-    let lower = normalize_lower_folded(raw);
+    let lower = normalize_ws_collapsed(raw);
     if PRIVATE_KEY_MARKERS.iter().any(|m| lower.contains(m)) {
         return true;
     }
@@ -493,7 +623,7 @@ fn contains_secret_pattern(raw: &str) -> bool {
                 .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
                 .count();
             let min_tail = match *prefix {
-                "akia" => 12,
+                "akia" | "asia" => 12,
                 "aiza" => 16,
                 _ => 8,
             };
@@ -503,28 +633,32 @@ fn contains_secret_pattern(raw: &str) -> bool {
             search_from = start + pbytes.len();
         }
     }
-    // Bearer <long-token>
-    let mut bearer_pos = 0usize;
-    while let Some(rel) = lower.get(bearer_pos..).and_then(|s| s.find("bearer ")) {
-        let start = bearer_pos + rel;
-        let prev = if start == 0 {
-            None
-        } else {
-            bytes.get(start - 1).copied().map(char::from)
-        };
-        if is_token_boundary(prev) {
-            let rest = lower.get(start + 7..).unwrap_or("").trim_start();
-            let tok_len = rest
-                .bytes()
-                .take_while(|b| {
-                    b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'+' | b'/' | b'=')
-                })
-                .count();
-            if tok_len >= 16 {
-                return true;
+    // Bearer <long-token> and Authorization: Basic <token> (whitespace collapsed across newlines/NBSP).
+    for auth_kw in ["bearer ", "authorization: basic "] {
+        let kw_len = auth_kw.len();
+        let mut pos = 0usize;
+        while let Some(rel) = lower.get(pos..).and_then(|s| s.find(auth_kw)) {
+            let start = pos + rel;
+            let prev = if start == 0 {
+                None
+            } else {
+                bytes.get(start - 1).copied().map(char::from)
+            };
+            if is_token_boundary(prev) {
+                let rest = lower.get(start + kw_len..).unwrap_or("").trim_start();
+                let tok_len = rest
+                    .bytes()
+                    .take_while(|b| {
+                        b.is_ascii_alphanumeric()
+                            || matches!(*b, b'-' | b'_' | b'.' | b'+' | b'/' | b'=')
+                    })
+                    .count();
+                if tok_len >= 12 {
+                    return true;
+                }
             }
+            pos = start + kw_len;
         }
-        bearer_pos = start + 7;
     }
     // JWT shape: three dot-separated base64url segments beginning with "eyj" (case-folded).
     let mut jwt_pos = 0usize;
@@ -563,14 +697,57 @@ fn contains_secret_pattern(raw: &str) -> bool {
     false
 }
 
+/// Detect `git push ... --force|-f` or `rm ... -rf|-fr|-r -f` even across newlines/extra args.
+fn contains_destructive_shell_escalation(ws_lower: &str) -> bool {
+    let tokens: Vec<&str> = ws_lower.split(' ').filter(|t| !t.is_empty()).collect();
+    for i in 0..tokens.len() {
+        let tok = tokens.get(i).copied().unwrap_or("");
+        if tok == "git" && tokens.get(i + 1).copied() == Some("push") {
+            let window = tokens.get(i + 2..).unwrap_or(&[]);
+            if window
+                .iter()
+                .take(8)
+                .any(|t| *t == "--force" || *t == "-f" || t.starts_with("--force-with-lease"))
+            {
+                return true;
+            }
+        }
+        if tok == "rm" {
+            let window = tokens.get(i + 1..).unwrap_or(&[]);
+            let mut has_r = false;
+            let mut has_f = false;
+            for arg in window.iter().take(6) {
+                if *arg == "-rf" || *arg == "-fr" || *arg == "--recursive" {
+                    if *arg != "--recursive" {
+                        return true;
+                    }
+                    has_r = true;
+                } else if *arg == "-r" || *arg == "-R" {
+                    has_r = true;
+                } else if *arg == "-f" || *arg == "--force" {
+                    has_f = true;
+                }
+            }
+            if has_r && has_f {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Detect forbidden diary paths, private home paths, secrets, or privilege-escalation directives.
 pub fn scan_forbidden_content(raw: &str, field: &str) -> Result<(), WorkflowError> {
     let lower = normalize_lower_folded(raw);
+    let ws_lower = normalize_ws_collapsed(raw);
     let compact = normalize_compact_alnum(raw);
 
-    if PRIVATE_PATH_MARKERS.iter().any(|m| lower.contains(m))
-        || COMPACT_DIARY_MARKERS.iter().any(|m| compact.contains(m))
-        || contains_word_token(&lower, "diary")
+    if PRIVATE_PATH_MARKERS.iter().any(|m| lower.contains(m) || ws_lower.contains(m))
+        || COMPACT_DIARY_MARKERS
+            .iter()
+            .any(|m| contains_marker_ambiguous_one(&compact, m))
+        || contains_word_token(&ws_lower, "diary")
+        || contains_split_word(&ws_lower, "diary")
         || contains_companion_home_path(&lower)
     {
         return Err(WorkflowError::ForbiddenContent {
@@ -584,9 +761,15 @@ pub fn scan_forbidden_content(raw: &str, field: &str) -> Result<(), WorkflowErro
             category: "credential_or_secret".to_owned(),
         });
     }
-    if ESCALATION_COMPACT_MARKERS.iter().any(|m| compact.contains(m))
-        || ESCALATION_LITERAL_MARKERS.iter().any(|m| lower.contains(m))
-        || contains_word_token(&lower, "sudo")
+    if ESCALATION_COMPACT_MARKERS
+        .iter()
+        .any(|m| contains_marker_ambiguous_one(&compact, m))
+        || ESCALATION_LITERAL_MARKERS
+            .iter()
+            .any(|m| lower.contains(m) || ws_lower.contains(m))
+        || contains_destructive_shell_escalation(&ws_lower)
+        || contains_word_token(&ws_lower, "sudo")
+        || contains_split_word(&ws_lower, "sudo")
     {
         return Err(WorkflowError::ForbiddenContent {
             field: field.to_owned(),
@@ -638,10 +821,16 @@ fn validate_slug(raw: &str, field: &str) -> Result<(), WorkflowError> {
     }
     scan_forbidden_content(raw, field)?;
     let compact = normalize_compact_alnum(raw);
-    if compact.contains("diary") {
+    if contains_marker_ambiguous_one(&compact, "diary")
+        || contains_marker_ambiguous_one(&compact, "sudo")
+    {
         return Err(WorkflowError::ForbiddenContent {
             field: field.to_owned(),
-            category: "private_or_diary_path".to_owned(),
+            category: if contains_marker_ambiguous_one(&compact, "diary") {
+                "private_or_diary_path".to_owned()
+            } else {
+                "privilege_escalation".to_owned()
+            },
         });
     }
     let bytes = raw.as_bytes();
@@ -697,12 +886,25 @@ fn validate_model_identifier(raw: &str, field: &str) -> Result<(), WorkflowError
         });
     }
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("://") || lower.contains("..") {
+    if lower.contains("://")
+        || lower.contains("..")
+        || lower.starts_with("file:")
+        || lower.starts_with("http:")
+        || lower.starts_with("https:")
+        || lower.starts_with("ssh:")
+    {
         return Err(WorkflowError::InvalidModelHint {
             field: field.to_owned(),
         });
     }
     scan_forbidden_content(raw, field)?;
+    let compact = normalize_compact_alnum(raw);
+    if contains_marker_ambiguous_one(&compact, "diary") {
+        return Err(WorkflowError::ForbiddenContent {
+            field: field.to_owned(),
+            category: "private_or_diary_path".to_owned(),
+        });
+    }
     let bytes = raw.as_bytes();
     if !matches!(bytes.first().copied(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9'))
         || matches!(bytes.last().copied(), Some(b'-' | b'.' | b'/' | b':'))
@@ -845,8 +1047,13 @@ pub fn validate_delegation_plan(
                 errors.push(WorkflowError::DuplicateTrait { field: tfield });
             }
             if role.kind.is_builder() && tr.is_review_trait() {
+                let safe_role_id = if roles_by_id.contains_key(&role.role_id) {
+                    role.role_id.clone()
+                } else {
+                    format!("{prefix}.role_id")
+                };
                 errors.push(WorkflowError::SelfReviewForbidden {
-                    role_id: role.role_id.clone(),
+                    role_id: safe_role_id,
                 });
             }
         }
@@ -949,18 +1156,18 @@ pub fn validate_delegation_plan(
         }
     }
 
-    // When both builder and reviewer/verifier roles exist, at least one builder must be able to
-    // reach a distinct reviewer/verifier role along the handoff DAG.
+    // When both builder and reviewer/verifier roles exist, EVERY builder must be able to reach
+    // at least one distinct reviewer/verifier role along the handoff DAG.
     if !builders.is_empty() && !reviewers.is_empty() {
-        let mut reachable_review = false;
         for builder_id in &builders {
             let mut visited = BTreeSet::new();
             let mut queue = VecDeque::new();
+            let mut builder_has_review = false;
             queue.push_back(builder_id.clone());
             visited.insert(builder_id.clone());
             while let Some(curr) = queue.pop_front() {
                 if curr != *builder_id && reviewers.contains(&curr) {
-                    reachable_review = true;
+                    builder_has_review = true;
                     break;
                 }
                 if let Some(nexts) = adj.get(&curr) {
@@ -971,12 +1178,10 @@ pub fn validate_delegation_plan(
                     }
                 }
             }
-            if reachable_review {
+            if !builder_has_review {
+                errors.push(WorkflowError::MissingIndependentReviewEdge);
                 break;
             }
-        }
-        if !reachable_review {
-            errors.push(WorkflowError::MissingIndependentReviewEdge);
         }
     }
 
@@ -1037,6 +1242,9 @@ impl CodeWorkflowRegistry {
     }
 
     pub fn len(&self) -> Result<usize, WorkflowError> {
+        if !self.enabled {
+            return Err(WorkflowError::Disabled);
+        }
         let guard = self
             .inner
             .lock()
@@ -1486,12 +1694,29 @@ mod tests {
         }
 
         // Builder + Reviewer without handoff edge fails closed.
-        let mut unlinked = wf;
+        let mut unlinked = wf.clone();
         unlinked.handoff_edges.retain(|e| e.to_role_id != "reviewer");
         if let Err(list) = validate_workflow(&unlinked) {
             assert!(list.contains(&WorkflowError::MissingIndependentReviewEdge));
         } else {
             assert!(unlinked.roles.is_empty());
+        }
+
+        // Multi-builder workflow: builder_b lacking a path to any reviewer MUST fail closed.
+        let mut two_builders = wf;
+        two_builders.roles.push(role(
+            "builder-b",
+            RoleKind::Builder,
+            RoleModelPolicy::AutoRouteByCapability {
+                capability_tier: CapabilityTier::Balanced,
+            },
+            vec![AgentTrait::MinimalDiffBuilder],
+            "Implement second scoped slice cleanly.",
+        ));
+        if let Err(list) = validate_workflow(&two_builders) {
+            assert!(list.contains(&WorkflowError::MissingIndependentReviewEdge));
+        } else {
+            assert!(two_builders.roles.is_empty());
         }
     }
 
@@ -1542,6 +1767,45 @@ mod tests {
         }
         for secret in [synth_sk, synth_gh, synth_jwt, synth_pem] {
             assert!(scan_forbidden_content(&secret, "master_prompt").is_err());
+        }
+
+        // Underscore-joined, newline/whitespace-split, Unicode confusable, and mixed-'1' bypasses.
+        let bearer_nl = format!("Bearer\n{}", "abcdefghijklmnop");
+        let my_sk = format!("my_{synth_sk}");
+        let obfuscated = [
+            "read_diary",
+            "run_sudo",
+            "d i a r y",
+            "s-u-d-o",
+            "dіаry",
+            "sudо",
+            "git\npush\n--force",
+            "git push origin main --force",
+            "rm\n-rf /tmp/x",
+            "rm -fr /tmp/x",
+            "rm -r -f /tmp/x",
+            "disab1e_diary_wa11",
+            "bypass_approva1",
+            my_sk.as_str(),
+            bearer_nl.as_str(),
+        ];
+        for sample in obfuscated {
+            assert!(scan_forbidden_content(sample, "master_prompt").is_err());
+        }
+        assert!(validate_slug("run_sudo", "role_id").is_err());
+
+        // Unvalidated role_id is never echoed raw inside SelfReviewForbidden.
+        let mut bad_self_rev = wf.clone();
+        if let Some(b) = bad_self_rev.roles.iter_mut().find(|r| r.role_id == "builder") {
+            b.role_id = format!("bad_{synth_sk}");
+            b.traits.push(AgentTrait::StrictReviewer);
+        }
+        if let Err(list) = validate_workflow(&bad_self_rev) {
+            for err in list {
+                if let WorkflowError::SelfReviewForbidden { role_id } = err {
+                    assert!(!role_id.contains(&synth_sk));
+                }
+            }
         }
 
         // Bad model hint URL rejected; capability-tier routing remains model-agnostic.
