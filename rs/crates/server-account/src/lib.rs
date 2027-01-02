@@ -44,6 +44,7 @@ mod other_password;
 mod passkeys;
 mod service_tokens;
 mod sharing;
+pub mod trusted_devices;
 mod users;
 pub mod vault_mirror;
 
@@ -219,6 +220,7 @@ pub struct Account {
     decoy_key: Mutex<Option<Vec<u8>>>,
     mfa_keys: Mutex<Option<Arc<server_auth::secrets::SecretKeys>>>,
     feature_context: Option<Arc<feature_context::Controller>>,
+    trusted_device: bool,
 }
 
 /// The paths Node's open mounts answer without a session (index.cjs `publicAuthRoutes`).
@@ -259,7 +261,19 @@ impl Account {
             decoy_key: Mutex::new(None),
             mfa_keys: Mutex::new(None),
             feature_context: None,
+            trusted_device: false,
         }
+    }
+
+    /// Enables H68 Slice A trusted-device stay-signed-in routes (strictly OFF by default).
+    pub fn with_trusted_device(mut self, enabled: bool) -> Self {
+        self.trusted_device = enabled;
+        self
+    }
+
+    /// Whether H68 Slice A trusted-device stay-signed-in is enabled.
+    pub fn trusted_device_enabled(&self) -> bool {
+        self.trusted_device
     }
 
     /// Bind the exact controller used by this App's private context transport.
@@ -333,7 +347,15 @@ impl Account {
         current: &dyn Fn() -> i64,
         earlier: Option<feature_context::Admission>,
     ) -> Handled {
+        if trusted_devices::owns(&req.path) && !self.trusted_device {
+            let mut r = Reply::error(404, "not found");
+            r.headers.push(("Cache-Control".into(), "no-store".into()));
+            return Ok(r.into());
+        }
         if let Some(o) = device::open(self, req, now, current, earlier)? {
+            return Ok(o);
+        }
+        if let Some(o) = trusted_devices::open(self, req, now)? {
             return Ok(o);
         }
         if let Some(o) = open::open(self, req, now)? {
@@ -414,6 +436,9 @@ impl Account {
             return Ok(o);
         }
         if let Some(o) = mfa::handle(self, req, &authn, current)? {
+            return Ok(o);
+        }
+        if let Some(o) = trusted_devices::handle(self, req, &authn, now)? {
             return Ok(o);
         }
         if let Some(o) = account::account(self, req, &authn, now)? {

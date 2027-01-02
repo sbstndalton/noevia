@@ -323,6 +323,9 @@ pub struct Config {
     /// `NOEVIA_T3_UNIFIED_BRIDGE=1` and its settings: same-origin single-sign-in `/t3/*` bridge
     /// (t3_bridge.rs). Default off.
     pub t3_bridge: Option<crate::t3_bridge::Settings>,
+    /// `NOEVIA_DIARY_ORIGIN`: Option A separate-origin Diary vault policy (diary_origin.rs).
+    /// Strictly `None` (no-op) when unset or empty.
+    pub diary_origin: Option<crate::diary_origin::DiaryOriginPolicy>,
     /// `NOEVIA_CODE_LIGHTS=1` and its loopback Code-box upstream (`code_lights.rs`). Default off.
     pub code_lights: Option<crate::code_lights::Settings>,
     /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
@@ -340,6 +343,9 @@ pub struct Config {
     /// H55 (`NOEVIA_USAGE_ROUTER_API`, strict, off by default): admin-only read-only
     /// `GET /api/admin/usage-router` (usage_router_routes.rs).
     pub usage_router_api: bool,
+    /// H68 Slice A (`NOEVIA_TRUSTED_DEVICE`, strict, off by default): revocable stay-signed-in
+    /// trusted-device endpoints and cookie (server_account::trusted_devices).
+    pub trusted_device: bool,
     /// Sanitized QuotaHub -> `usage-snapshot.jsonl` feed (`NOEVIA_T3_USAGE_SNAPSHOT_PATH`; off by
     /// default): `t3_usage_feed.rs`.
     pub t3_usage_feed: Option<crate::t3_usage_feed::Settings>,
@@ -1511,6 +1517,8 @@ impl Config {
         }
         let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
         let t3_bridge = crate::t3_bridge::Settings::read(&get)?;
+        let diary_origin = crate::diary_origin::DiaryOriginPolicy::from_lookup(&get)
+            .map_err(|e| format!("{}: {}", crate::diary_origin::DIARY_ORIGIN_ENV, e.message))?;
         if fork_door.is_some() && t3_bridge.is_some() {
             return Err(format!(
                 "{}=1 cannot be enabled alongside {}=1",
@@ -1551,11 +1559,15 @@ impl Config {
             get(crate::usage_router_routes::SWITCH).as_deref(),
         )?;
         let default_harness = parse_default_harness(get(DEFAULT_HARNESS).as_deref())?;
+        let trusted_device = server_account::trusted_devices::parse_switch(
+            get(server_account::trusted_devices::ENV).as_deref(),
+        )?;
         let t3_usage_feed = crate::t3_usage_feed::Settings::from_env(&get)?;
         Ok(Config {
             quota_hub,
             usage_router_api,
             default_harness,
+            trusted_device,
             t3_usage_feed,
             system_one_deadline_ms,
             front_only,
@@ -1598,6 +1610,7 @@ impl Config {
             novie_door,
             fork_door,
             t3_bridge,
+            diary_origin,
             code_lights,
             mail_connect,
             live_status,
@@ -3483,6 +3496,33 @@ mod export_tests {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));
             assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn trusted_device_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().trusted_device);
+        let key = server_account::trusted_devices::ENV;
+        for v in ["", "0"] {
+            let mut off = base.to_vec();
+            off.push((key, v));
+            assert!(!lookup(&off).unwrap().trusted_device, "{v:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().trusted_device);
+        for bad in ["true", "on", "yes", "2", " 1", "01", "secret-val"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert_eq!(
+                err, "NOEVIA_TRUSTED_DEVICE must be unset, empty, 0, or 1",
+                "error must be static constant for {bad:?}"
+            );
         }
     }
 

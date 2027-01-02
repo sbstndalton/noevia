@@ -333,14 +333,100 @@ impl RustAccountDeletion {
 
 /// The tables a delete is granted in while [`RustAccountDeletion`]'s window is open: the account row
 /// and its cascade into the tables [`OWNED_TABLES`] grants no delete in.
-const DELETION_TABLES: [&str; 6] = [
+const DELETION_TABLES: [&str; 7] = [
     "users",
     "user_features",
     "user_appearance",
     "dav_settings",
     "storage_connections",
     "tool_policies",
+    "trusted_devices",
 ];
+
+/// H68 Slice A (`NOEVIA_TRUSTED_DEVICE=1`): revocable stay-signed-in device trust rows.
+/// Kept outside [`OWNED_TABLES`] so `node_guard.rs` stays aligned with Node's frozen table list;
+/// writes are opened only inside the narrow [`WriteTx`] trusted-device methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RustTrustedDevices(());
+impl RustTrustedDevices {
+    pub const fn owned() -> Self {
+        Self(())
+    }
+}
+
+/// The table [`RustTrustedDevices`] writes.
+pub const TRUSTED_DEVICES: &str = "trusted_devices";
+
+/// DDL for the additive H68 Slice A schema (applied only when `NOEVIA_TRUSTED_DEVICE=1`).
+pub const TRUSTED_DEVICES_SCHEMA_SQL: &str = r#"CREATE TABLE IF NOT EXISTS trusted_devices(
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  prev_token_hash TEXT,
+  credential_epoch INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL,
+  last_rotated_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  revoked_reason TEXT,
+  last_ip TEXT,
+  user_agent TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trusted_devices_user ON trusted_devices(user_id, revoked_at);
+CREATE INDEX IF NOT EXISTS idx_trusted_devices_expiry ON trusted_devices(expires_at);"#;
+
+/// Fields for inserting a new row into `trusted_devices`.
+#[derive(Debug, Clone, Copy)]
+pub struct NewTrustedDevice<'a> {
+    pub id: &'a str,
+    pub user_id: &'a str,
+    pub token_hash: &'a str,
+    pub credential_epoch: i64,
+    pub label: &'a str,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub last_ip: Option<&'a str>,
+    pub user_agent: Option<&'a str>,
+}
+
+/// Safe, idempotent additive migration for H68 Slice A (`NOEVIA_TRUSTED_DEVICE=1` only).
+/// Creates `trusted_devices` and its indexes and adds `sessions.trusted_device_id` and
+/// `sessions.reauth_at` if missing. Runs in one IMMEDIATE transaction on a dedicated connection
+/// (the normal [`Writer`] authorizer denies DDL).
+pub fn ensure_trusted_device_schema(data_dir: &Path) -> Result<(), StoreError> {
+    let path = db_path(data_dir);
+    if !path.is_file() {
+        return Err(StoreError::Missing);
+    }
+    let mut conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(TRUSTED_DEVICES_SCHEMA_SQL)?;
+    let has_col = |name: &str| -> Result<bool, StoreError> {
+        Ok(tx
+            .query_row(
+                "SELECT 1 FROM pragma_table_info('sessions') WHERE name=?1",
+                [name],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    };
+    if !has_col("trusted_device_id")? {
+        tx.execute_batch("ALTER TABLE sessions ADD COLUMN trusted_device_id TEXT")?;
+    }
+    if !has_col("reauth_at")? {
+        tx.execute_batch("ALTER TABLE sessions ADD COLUMN reauth_at INTEGER")?;
+    }
+    tx.commit()?;
+    Ok(())
+}
 
 /// Settings -> Connectors (sbstndalton/noevia#2190 round 7): the Rust front is the only writer of
 /// `tool_policies`, the per-account allow/ask/block of each tool. Core's guard (rust-auth.cjs
@@ -641,6 +727,7 @@ fn read_only_authorizer(ctx: AuthContext<'_>) -> Authorization {
 /// SQLite consults the authorizer when a statement is prepared (and re-prepared after a schema
 /// change), including the programs it compiles for foreign-key actions, so a cascade can only
 /// reach tables this grants too.
+#[allow(clippy::too_many_arguments)]
 fn owned_authorizer(
     owned: &'static [(&'static str, Access)],
     settings_open: Arc<AtomicBool>,
@@ -649,6 +736,7 @@ fn owned_authorizer(
     mcp_open: Arc<AtomicBool>,
     policy_open: Arc<AtomicBool>,
     delete_open: Arc<AtomicBool>,
+    trusted_devices_open: Arc<AtomicBool>,
 ) -> impl FnMut(AuthContext<'_>) -> Authorization {
     move |ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Insert { table_name }
@@ -722,6 +810,20 @@ fn owned_authorizer(
                 // sbstndalton/noevia#2190 round 7: only the upsert inside
                 // [`WriteTx::upsert_tool_policy`]; never a delete.
                 let open = policy_open.load(Ordering::SeqCst)
+                    && matches!(
+                        ctx.action,
+                        AuthAction::Insert { .. } | AuthAction::Update { .. }
+                    );
+                return if open {
+                    Authorization::Allow
+                } else {
+                    Authorization::Deny
+                };
+            }
+            if table_name == TRUSTED_DEVICES {
+                // H68 Slice A: only inside the narrow trusted-device methods; never a delete
+                // outside user-deletion cascade (handled by delete_open above).
+                let open = trusted_devices_open.load(Ordering::SeqCst)
                     && matches!(
                         ctx.action,
                         AuthAction::Insert { .. } | AuthAction::Update { .. }
@@ -841,6 +943,14 @@ pub const KNOWN_FOREIGN_KEYS: &[(&str, &str, &str, &str, &str, &str)] = &[
         "CASCADE",
     ),
     (
+        "trusted_devices",
+        "user_id",
+        "users",
+        "id",
+        "NO ACTION",
+        "CASCADE",
+    ),
+    (
         "user_appearance",
         "user_id",
         "users",
@@ -878,6 +988,7 @@ fn verify_write_topology(
         t == "settings"
             || t == STORAGE_CONNECTIONS
             || t == TOOL_POLICIES
+            || t == TRUSTED_DEVICES
             || owned.iter().any(|(o, _)| *o == t)
     };
     let mut tables = conn.prepare(
@@ -1136,6 +1247,7 @@ pub struct WriteTx<'a> {
     mcp_open: &'a AtomicBool,
     policy_open: &'a AtomicBool,
     delete_open: &'a AtomicBool,
+    trusted_devices_open: &'a AtomicBool,
 }
 
 fn former_diary_key(user_id: &str) -> String {
@@ -2040,6 +2152,117 @@ impl WriteTx<'_> {
         )
     }
 
+    /// Opens the `trusted_devices` grant for one uncached statement (INSERT/UPDATE only).
+    fn trusted_device_statement<P: Params>(
+        &self,
+        sql: &str,
+        params: P,
+    ) -> Result<usize, StoreError> {
+        self.trusted_devices_open.store(true, Ordering::SeqCst);
+        let _close = SettingsWindow(self.trusted_devices_open);
+        let mut stmt = self.conn.prepare(sql)?;
+        Ok(stmt.execute(params)?)
+    }
+
+    /// Inserts a new trusted-device row with its fixed 90-day `expires_at`.
+    pub fn insert_trusted_device(
+        &self,
+        _cap: RustTrustedDevices,
+        row: NewTrustedDevice<'_>,
+    ) -> Result<usize, StoreError> {
+        self.trusted_device_statement(
+            "INSERT INTO trusted_devices(id,user_id,token_hash,prev_token_hash,credential_epoch,label,created_at,last_used_at,last_rotated_at,expires_at,revoked_at,revoked_reason,last_ip,user_agent) VALUES(?1,?2,?3,NULL,?4,?5,?6,?6,?6,?7,NULL,NULL,?8,?9)",
+            rusqlite::params![
+                row.id,
+                row.user_id,
+                row.token_hash,
+                row.credential_epoch,
+                row.label,
+                row.created_at,
+                row.expires_at,
+                row.last_ip,
+                row.user_agent,
+            ],
+        )
+    }
+
+    /// Atomically rotates `token_hash` -> `new_hash`, shifting prior hash to `prev_token_hash`.
+    /// NEVER modifies `expires_at` (hard 90-day cap is immutable after approval).
+    #[allow(clippy::too_many_arguments)]
+    pub fn rotate_trusted_device_token(
+        &self,
+        _cap: RustTrustedDevices,
+        id: &str,
+        expected_token_hash: &str,
+        new_token_hash: &str,
+        now: i64,
+        last_ip: Option<&str>,
+        user_agent: Option<&str>,
+    ) -> Result<usize, StoreError> {
+        self.trusted_device_statement(
+            "UPDATE trusted_devices SET prev_token_hash=token_hash, token_hash=?1, last_used_at=?2, last_rotated_at=?2, last_ip=?3, user_agent=?4 WHERE id=?5 AND token_hash=?6 AND revoked_at IS NULL",
+            rusqlite::params![new_token_hash, now, last_ip, user_agent, id, expected_token_hash],
+        )
+    }
+
+    /// Revokes one active trusted device owned by `user_id`.
+    pub fn revoke_trusted_device_by_id_and_user(
+        &self,
+        _cap: RustTrustedDevices,
+        id: &str,
+        user_id: &str,
+        now: i64,
+        reason: &str,
+    ) -> Result<usize, StoreError> {
+        self.trusted_device_statement(
+            "UPDATE trusted_devices SET revoked_at=?1, revoked_reason=?2 WHERE id=?3 AND user_id=?4 AND revoked_at IS NULL",
+            rusqlite::params![now, reason, id, user_id],
+        )
+    }
+
+    /// Revokes one active trusted device by its `id` (used for replay/expiry/epoch invalidation).
+    pub fn revoke_trusted_device_by_id(
+        &self,
+        _cap: RustTrustedDevices,
+        id: &str,
+        now: i64,
+        reason: &str,
+    ) -> Result<usize, StoreError> {
+        self.trusted_device_statement(
+            "UPDATE trusted_devices SET revoked_at=?1, revoked_reason=?2 WHERE id=?3 AND revoked_at IS NULL",
+            rusqlite::params![now, reason, id],
+        )
+    }
+
+    /// Revokes one active trusted device matching the presented token hash (logout).
+    pub fn revoke_trusted_device_by_token_hash(
+        &self,
+        _cap: RustTrustedDevices,
+        user_id: &str,
+        token_hash: &str,
+        now: i64,
+        reason: &str,
+    ) -> Result<usize, StoreError> {
+        self.trusted_device_statement(
+            "UPDATE trusted_devices SET revoked_at=?1, revoked_reason=?2 WHERE user_id=?3 AND token_hash=?4 AND revoked_at IS NULL",
+            rusqlite::params![now, reason, user_id, token_hash],
+        )
+    }
+
+    /// Revokes all active trusted devices belonging to `user_id`.
+    pub fn revoke_all_trusted_devices_for_user(
+        &self,
+        _cap: RustTrustedDevices,
+        user_id: &str,
+        now: i64,
+        reason: &str,
+    ) -> Result<usize, StoreError> {
+        self.trusted_device_statement(
+            "UPDATE trusted_devices SET revoked_at=?1, revoked_reason=?2 WHERE user_id=?3 AND revoked_at IS NULL",
+            rusqlite::params![now, reason, user_id],
+        )
+    }
+
     /// Runs one statement; a write outside the owned tables fails with [`StoreError::NotOwned`].
     pub fn execute<P: Params>(&self, sql: &str, params: P) -> Result<usize, StoreError> {
         let mut stmt = self.conn.prepare_cached(sql).map_err(|e| match e {
@@ -2070,6 +2293,7 @@ pub struct Writer {
     mcp_open: Arc<AtomicBool>,
     policy_open: Arc<AtomicBool>,
     delete_open: Arc<AtomicBool>,
+    trusted_devices_open: Arc<AtomicBool>,
 }
 
 impl Writer {
@@ -2092,6 +2316,7 @@ impl Writer {
         let mcp_open = Arc::new(AtomicBool::new(false));
         let policy_open = Arc::new(AtomicBool::new(false));
         let delete_open = Arc::new(AtomicBool::new(false));
+        let trusted_devices_open = Arc::new(AtomicBool::new(false));
         // READ_WRITE without CREATE: the file must already exist (Node made it).
         let inner = open_inner(
             data_dir,
@@ -2105,6 +2330,7 @@ impl Writer {
                 Arc::clone(&mcp_open),
                 Arc::clone(&policy_open),
                 Arc::clone(&delete_open),
+                Arc::clone(&trusted_devices_open),
             ),
         )?;
         Ok(Writer {
@@ -2115,6 +2341,7 @@ impl Writer {
             mcp_open,
             policy_open,
             delete_open,
+            trusted_devices_open,
         })
     }
 
@@ -2136,6 +2363,7 @@ impl Writer {
             mcp_open: &self.mcp_open,
             policy_open: &self.policy_open,
             delete_open: &self.delete_open,
+            trusted_devices_open: &self.trusted_devices_open,
         })?;
         tx.commit()?;
         Ok(out)

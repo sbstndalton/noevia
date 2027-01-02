@@ -343,14 +343,65 @@ fn password_login(acct: &Account, req: &Request, body: &JValue, now: i64) -> Han
             return Ok(out);
         }
     }
+    let trust_device = if acct.trusted_device {
+        crate::trusted_devices::parse_trust_device_opt_in(body)?
+    } else {
+        false
+    };
     let signed_in = match (ok, usable) {
-        (true, Some((id, _, _, epoch))) => acct
-            .writer
-            .write(|tx| {
-                users::issue_session_if_current(acct, tx, req, id, epoch, now).map_err(store_fault)
-            })
-            .map_err(Fault::from)?
-            .map(|s| (id.clone(), s)),
+        (true, Some((id, _, _, epoch))) => {
+            enum LoginTx {
+                SignedIn(String, (JValue, users::Issued)),
+                None,
+                Refused(Fault),
+            }
+            let outcome = acct.writer.write(|tx| {
+                let mut device_cookie = None;
+                if trust_device {
+                    let &Value::Integer(epoch_i64) = epoch else {
+                        return Ok(LoginTx::None);
+                    };
+                    match crate::trusted_devices::approve_in_tx(
+                        acct, tx, req, id, epoch_i64, None, now,
+                    )? {
+                        crate::trusted_devices::ApproveOutcome::Approved { cookie, .. } => {
+                            device_cookie = Some(cookie);
+                        }
+                        crate::trusted_devices::ApproveOutcome::CapReached => {
+                            return Ok(LoginTx::Refused(Fault::Status(
+                                409,
+                                "Maximum of 20 active trusted devices reached.".into(),
+                            )));
+                        }
+                        crate::trusted_devices::ApproveOutcome::Insecure => {
+                            return Ok(LoginTx::Refused(Fault::Status(
+                                400,
+                                "HTTPS required for device trust".into(),
+                            )));
+                        }
+                        crate::trusted_devices::ApproveOutcome::UserUnavailable => {
+                            return Ok(LoginTx::None);
+                        }
+                    }
+                }
+                let issued = users::issue_session_if_current(acct, tx, req, id, epoch, now)
+                    .map_err(store_fault)?;
+                Ok(match issued {
+                    Some((user, mut issued)) => {
+                        if let Some(c) = device_cookie {
+                            issued.cookies.push(c);
+                        }
+                        LoginTx::SignedIn(id.clone(), (user, issued))
+                    }
+                    None => LoginTx::None,
+                })
+            })?;
+            match outcome {
+                LoginTx::SignedIn(uid, pair) => Some((uid, pair)),
+                LoginTx::None => None,
+                LoginTx::Refused(fault) => return Err(fault),
+            }
+        }
         _ => None,
     };
     let Some((id, (user, issued))) = signed_in else {
@@ -492,6 +543,7 @@ fn complete_recovery(acct: &Account, body: &JValue, now: i64) -> Result<bool, Fa
             (&password_hash, now, &user_id),
         )?;
         tx.execute("DELETE FROM sessions WHERE user_id=?1", [&user_id])?;
+        crate::trusted_devices::revoke_all_if_table_exists(tx, &user_id, now, "epoch_bump")?;
         tx.execute("DELETE FROM device_grants WHERE user_id=?1", [&user_id])?;
         tx.execute("DELETE FROM device_authorizations WHERE user_id=?1", [&user_id])?;
         let recoveries = tx.execute(

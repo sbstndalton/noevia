@@ -132,3 +132,24 @@ pub const CHATGPT_OAUTH: &str = r#"CREATE TABLE IF NOT EXISTS chatgpt_oauth_toke
 
 /// Verbatim from core server/diary-connectors.cjs ensureTable.
 pub const DIARY_CONNECTORS: &str = r#"CREATE TABLE IF NOT EXISTS diary_connectors(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL,token_hash TEXT NOT NULL,created_at INTEGER NOT NULL)"#;
+
+/// Additive H68 Slice A schema (only applied when NOEVIA_TRUSTED_DEVICE=1; never run inside the
+/// default Node-compatible boot transaction).
+pub const TRUSTED_DEVICES: &str = r#"CREATE TABLE IF NOT EXISTS trusted_devices(
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  prev_token_hash TEXT,
+  credential_epoch INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_used_at INTEGER NOT NULL,
+  last_rotated_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  revoked_at INTEGER,
+  revoked_reason TEXT,
+  last_ip TEXT,
+  user_agent TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_trusted_devices_user ON trusted_devices(user_id, revoked_at);
+CREATE INDEX IF NOT EXISTS idx_trusted_devices_expiry ON trusted_devices(expires_at);"#;
