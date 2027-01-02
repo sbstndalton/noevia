@@ -1,0 +1,1272 @@
+//! Read-only Diary diagnostics privacy boundary (Goal Item 64 Slice 1).
+//!
+//! Strictly OFF by default (`NOEVIA_DIARY_DIAG` unset or empty) and NOT wired to any live HTTP
+//! route yet. Zero filesystem reads, zero network/egress calls, zero real Diary access.
+//!
+//! Encodes Novie's exact privacy contract at the type level:
+//! - [`DiaryStructureSnapshot`]: table/schema metadata, counts, byte totals, timestamps, and
+//!   health status ONLY — structurally incapable of carrying entry bodies, titles, prompt/reply
+//!   text, default literals, usernames, or filenames/paths.
+//! - [`SanitizedErrorLogEntry`]: strict allowlisted error event metadata (`timestamp_ms`, `code`,
+//!   `subsystem`, `http_status`, `redacted_reason` from a fixed enum) — strips all arbitrary
+//!   free-text, quotes, usernames, emails, tokens, and paths.
+//! - [`SliceFixBrief`]: bounded delegate-path fix brief (`slice_scope`, `symptom_code`,
+//!   `subsystem`, `http_status`, `redacted_reason`, `expected_behavior`) enforcing a strict byte
+//!   cap and failing closed on unredacted text, paths, secrets, quotes, or multiline payloads.
+
+use serde::Serialize;
+use server_store::rusqlite::types::Value as SqlValue;
+use server_store::rusqlite::Connection;
+use std::collections::HashSet;
+use std::fmt;
+
+/// Environment switch enabling read-only Diary diagnostics (unset or empty = OFF by default).
+pub const DIARY_DIAG_ENV: &str = "NOEVIA_DIARY_DIAG";
+
+/// Hard upper bounds enforced at construction time.
+pub const MAX_TABLES: usize = 64;
+pub const MAX_COLUMNS_PER_TABLE: usize = 64;
+pub const MAX_TOKEN_LEN: usize = 64;
+pub const MAX_SLICE_SCOPE_LEN: usize = 96;
+pub const MAX_EXPECTED_BEHAVIOR_LEN: usize = 240;
+pub const MAX_BRIEF_TOTAL_BYTES: usize = 512;
+pub const MAX_LOG_ENTRIES: usize = 200;
+pub const MAX_RAW_LOG_LINE_BYTES: usize = 4096;
+
+/// Secret/token prefixes refused in codes, scopes, and fix briefs.
+const FORBIDDEN_TOKEN_PREFIXES: &[&str] = &[
+    "nvs_", "nv_", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "eyj", "akia", "xoxb-", "xoxp-",
+];
+
+/// Path/file markers refused inside `slice_scope` and `expected_behavior`.
+const FORBIDDEN_PATH_MARKERS: &[&str] = &[
+    "/home/",
+    "/var/",
+    "/mnt/",
+    "/users/",
+    "/etc/",
+    "~/",
+    "opencloud-drive",
+    "diary.db",
+    ".sqlite",
+    ".md",
+    "bearer ",
+    "bearer:",
+    "authorization",
+    "cookie",
+    "set-cookie",
+    "password",
+    "secret",
+];
+
+/// Relative root directory names refused as the leading path segment in `SafeSliceScope`.
+const FORBIDDEN_RELATIVE_ROOTS: &[&str] = &["home", "var", "mnt", "users", "etc"];
+
+/// Structured error returned by diagnostics config, snapshot, log, and brief validation.
+/// Never echoes rejected raw input values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiaryDiagError {
+    InvalidConfig,
+    SchemaInvalid,
+    PrivacyViolation,
+    Oversized,
+    InvalidLogEvent,
+    SqliteError,
+}
+
+impl DiaryDiagError {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::InvalidConfig => "invalid_config",
+            Self::SchemaInvalid => "schema_invalid",
+            Self::PrivacyViolation => "privacy_violation",
+            Self::Oversized => "oversized",
+            Self::InvalidLogEvent => "invalid_log_event",
+            Self::SqliteError => "sqlite_error",
+        }
+    }
+}
+
+impl fmt::Display for DiaryDiagError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for DiaryDiagError {}
+
+/// Feature flag configuration for read-only Diary diagnostics (strictly OFF by default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiaryDiagConfig {
+    pub enabled: bool,
+}
+
+impl DiaryDiagConfig {
+    /// Parse `NOEVIA_DIARY_DIAG` via a lookup closure.
+    /// Unset or `""` -> OFF (`enabled: false`); `"1"` -> ON; anything else -> fail closed.
+    pub fn from_lookup<F>(get: &F) -> Result<Self, DiaryDiagError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        match get(DIARY_DIAG_ENV) {
+            None => Ok(Self { enabled: false }),
+            Some(val) if val.is_empty() => Ok(Self { enabled: false }),
+            Some(val) if val == "1" => Ok(Self { enabled: true }),
+            Some(_) => Err(DiaryDiagError::InvalidConfig),
+        }
+    }
+
+    pub fn from_env() -> Result<Self, DiaryDiagError> {
+        Self::from_lookup(&|k| std::env::var(k).ok())
+    }
+}
+
+/// Coarse health status reported in [`DiaryStructureSnapshot`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiaryHealthStatus {
+    Ok,
+    Degraded,
+    Locked,
+    Unavailable,
+}
+
+/// Allowlisted SQL column storage classes (never copies arbitrary SQL DDL strings or defaults).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SafeSqlType {
+    Integer,
+    Text,
+    Real,
+    Blob,
+    Numeric,
+    Any,
+    Other,
+}
+
+impl SafeSqlType {
+    fn from_declared(raw: &str) -> Self {
+        let upper = raw.trim().to_ascii_uppercase();
+        if upper.contains("INT") {
+            Self::Integer
+        } else if upper.contains("CHAR") || upper.contains("CLOB") || upper.contains("TEXT") {
+            Self::Text
+        } else if upper.contains("BLOB") {
+            Self::Blob
+        } else if upper.contains("REAL") || upper.contains("FLOA") || upper.contains("DOUB") {
+            Self::Real
+        } else if upper.contains("NUM") || upper.contains("DEC") || upper.contains("BOOL") {
+            Self::Numeric
+        } else if upper == "ANY" {
+            Self::Any
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Fixed subsystem allowlist for sanitized error logs and slice fix briefs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiarySubsystem {
+    Vault,
+    Handover,
+    Sync,
+    Storage,
+    Connector,
+    Index,
+    Backup,
+    Auth,
+    Unknown,
+}
+
+impl DiarySubsystem {
+    fn from_raw(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "vault" => Self::Vault,
+            "handover" => Self::Handover,
+            "sync" => Self::Sync,
+            "storage" => Self::Storage,
+            "connector" => Self::Connector,
+            "index" => Self::Index,
+            "backup" => Self::Backup,
+            "auth" => Self::Auth,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Fixed safe allowlist of error reasons. Unrecognized or free-text reasons collapse to `Redacted`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RedactedReason {
+    Unauthorized,
+    ForbiddenOrigin,
+    CsrfMismatch,
+    StepUpRequired,
+    DiaryDisabled,
+    RateLimited,
+    StorageBusy,
+    StorageUnavailable,
+    Timeout,
+    SchemaMismatch,
+    IntegrityCheckFailed,
+    QuotaExceeded,
+    InvalidRequest,
+    NetworkError,
+    SerializationError,
+    Redacted,
+}
+
+impl RedactedReason {
+    pub fn from_raw_allowlist(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "unauthorized" => Self::Unauthorized,
+            "forbidden_origin" => Self::ForbiddenOrigin,
+            "csrf_mismatch" => Self::CsrfMismatch,
+            "step_up_required" => Self::StepUpRequired,
+            "diary_disabled" => Self::DiaryDisabled,
+            "rate_limited" => Self::RateLimited,
+            "storage_busy" => Self::StorageBusy,
+            "storage_unavailable" => Self::StorageUnavailable,
+            "timeout" => Self::Timeout,
+            "schema_mismatch" => Self::SchemaMismatch,
+            "integrity_check_failed" => Self::IntegrityCheckFailed,
+            "quota_exceeded" => Self::QuotaExceeded,
+            "invalid_request" => Self::InvalidRequest,
+            "network_error" => Self::NetworkError,
+            "serialization_error" => Self::SerializationError,
+            _ => Self::Redacted,
+        }
+    }
+}
+
+/// Validated strict lowercase SQL identifier (`[a-z][a-z0-9_]{0,63}`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SafeIdentifier(String);
+
+impl SafeIdentifier {
+    pub fn try_new(raw: &str) -> Result<Self, DiaryDiagError> {
+        if raw.is_empty() || raw.len() > MAX_TOKEN_LEN {
+            return Err(DiaryDiagError::SchemaInvalid);
+        }
+        let mut chars = raw.bytes();
+        let Some(first) = chars.next() else {
+            return Err(DiaryDiagError::SchemaInvalid);
+        };
+        if !first.is_ascii_lowercase() {
+            return Err(DiaryDiagError::SchemaInvalid);
+        }
+        if !chars.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            return Err(DiaryDiagError::SchemaInvalid);
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Validated bounded error/symptom code token (`[A-Za-z0-9][A-Za-z0-9_.-]{0,63}`).
+/// Rejects paths, quotes, emails, URLs, whitespace, and secret prefixes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SafeCodeToken(String);
+
+impl SafeCodeToken {
+    pub fn try_new(raw: &str) -> Result<Self, DiaryDiagError> {
+        if raw.is_empty() || raw.len() > MAX_TOKEN_LEN {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        let lower = raw.to_ascii_lowercase();
+        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m)) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if has_forbidden_token_prefix(&lower) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        let mut bytes = raw.bytes();
+        let Some(first) = bytes.next() else {
+            return Err(DiaryDiagError::PrivacyViolation);
+        };
+        if !first.is_ascii_alphanumeric() {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if contains_long_opaque_run(raw, 32) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Validated relative code/subsystem scope for a delegate-path fix brief.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SafeSliceScope(String);
+
+impl SafeSliceScope {
+    pub fn try_new(raw: &str) -> Result<Self, DiaryDiagError> {
+        if raw.is_empty() {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if raw.len() > MAX_SLICE_SCOPE_LEN {
+            return Err(DiaryDiagError::Oversized);
+        }
+        if raw.starts_with('/') || raw.starts_with('\\') || raw.contains("..") || raw.contains("://")
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        let lower = raw.to_ascii_lowercase();
+        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m)) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if let Some(first_seg) = lower.split('/').next() {
+            if FORBIDDEN_RELATIVE_ROOTS.contains(&first_seg) {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
+        // Reject Windows drive prefixes like `C:` or `D:`.
+        let mut b = raw.bytes();
+        if let (Some(first), Some(second)) = (b.next(), b.next()) {
+            if first.is_ascii_alphabetic() && second == b':' {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
+        if !raw
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'.' | b'/' | b':' | b'-'))
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        for seg in lower.split(['/', ':', '.']) {
+            if FORBIDDEN_TOKEN_PREFIXES.iter().any(|p| seg.starts_with(p)) {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
+        if contains_long_opaque_run(raw, 32) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Validated single-line ASCII summary for `SliceFixBrief::expected_behavior`.
+/// Fails closed on quotes, multiline text, paths, emails, URLs, secrets, JSON/HTML, or blobs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SafeSummaryText(String);
+
+impl SafeSummaryText {
+    pub fn try_new(raw: &str) -> Result<Self, DiaryDiagError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if trimmed.len() > MAX_EXPECTED_BEHAVIOR_LEN {
+            return Err(DiaryDiagError::Oversized);
+        }
+        // Single-line printable ASCII only; strictly forbid quotes, braces, brackets, slashes,
+        // email '@', backticks, semicolons, and equals signs.
+        if !trimmed.bytes().all(|b| {
+            (0x20..=0x7e).contains(&b)
+                && !matches!(
+                    b,
+                    b'\''
+                        | b'"'
+                        | b'`'
+                        | b'/'
+                        | b'\\'
+                        | b'@'
+                        | b'{'
+                        | b'}'
+                        | b'['
+                        | b']'
+                        | b'<'
+                        | b'>'
+                        | b';'
+                        | b'='
+                )
+        }) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if trimmed.contains("://") || trimmed.contains("..") {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        // Reject Windows drive prefixes anywhere in a whitespace-delimited token (e.g. `C:foo`).
+        for word in trimmed.split_ascii_whitespace() {
+            let mut wb = word.bytes();
+            if let (Some(first), Some(second)) = (wb.next(), wb.next()) {
+                if first.is_ascii_alphabetic() && second == b':' {
+                    return Err(DiaryDiagError::PrivacyViolation);
+                }
+            }
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m)) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        for tok in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
+            if FORBIDDEN_TOKEN_PREFIXES.iter().any(|p| tok.starts_with(p)) {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
+        if contains_long_opaque_run(trimmed, 32) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        Ok(Self(trimmed.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+fn has_forbidden_token_prefix(lower: &str) -> bool {
+    FORBIDDEN_TOKEN_PREFIXES.iter().any(|p| {
+        lower.starts_with(p)
+            || lower.contains(&format!(".{p}"))
+            || lower.contains(&format!("_{p}"))
+    })
+}
+
+fn contains_long_opaque_run(text: &str, max_run: usize) -> bool {
+    let mut run = 0usize;
+    let mut has_digit = false;
+    let mut has_alpha = false;
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric()
+            || matches!(b, b'+' | b'/' | b'-' | b'_' | b'.')
+        {
+            run = run.saturating_add(1);
+            if b.is_ascii_digit() {
+                has_digit = true;
+            }
+            if b.is_ascii_alphabetic() {
+                has_alpha = true;
+            }
+            if run >= max_run && has_digit && has_alpha {
+                return true;
+            }
+        } else {
+            run = 0;
+            has_digit = false;
+            has_alpha = false;
+        }
+    }
+    false
+}
+
+/// Column structure metadata ONLY — never includes `dflt_value` literals or sample values.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ColumnStructureMeta {
+    name: SafeIdentifier,
+    declared_type: SafeSqlType,
+    not_null: bool,
+    primary_key: bool,
+}
+
+impl ColumnStructureMeta {
+    pub fn try_new(
+        name: &str,
+        declared_type: SafeSqlType,
+        not_null: bool,
+        primary_key: bool,
+    ) -> Result<Self, DiaryDiagError> {
+        Ok(Self {
+            name: SafeIdentifier::try_new(name)?,
+            declared_type,
+            not_null,
+            primary_key,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    pub const fn declared_type(&self) -> SafeSqlType {
+        self.declared_type
+    }
+
+    pub const fn not_null(&self) -> bool {
+        self.not_null
+    }
+
+    pub const fn primary_key(&self) -> bool {
+        self.primary_key
+    }
+}
+
+/// Per-table schema & count metadata ONLY — never includes row content, titles, or filenames.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TableStructureMeta {
+    name: SafeIdentifier,
+    row_count: u64,
+    columns: Vec<ColumnStructureMeta>,
+}
+
+impl TableStructureMeta {
+    pub fn try_new(
+        name: &str,
+        row_count: u64,
+        columns: Vec<ColumnStructureMeta>,
+    ) -> Result<Self, DiaryDiagError> {
+        if columns.len() > MAX_COLUMNS_PER_TABLE {
+            return Err(DiaryDiagError::Oversized);
+        }
+        Ok(Self {
+            name: SafeIdentifier::try_new(name)?,
+            row_count,
+            columns,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    pub const fn row_count(&self) -> u64 {
+        self.row_count
+    }
+
+    pub fn columns(&self) -> &[ColumnStructureMeta] {
+        &self.columns
+    }
+}
+
+/// Aggregate numeric counts and byte totals ONLY — never contains text or paths.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DiaryCounts {
+    pub entries: u64,
+    pub attachments: u64,
+    pub tags: u64,
+    pub total_bytes: u64,
+    pub attachment_bytes: u64,
+}
+
+/// Type-level privacy-safe Diary structure & counts snapshot.
+/// Structurally incapable of storing entry bodies, titles, prompt/reply text, or filenames/paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DiaryStructureSnapshot {
+    schema_version: u32,
+    health: DiaryHealthStatus,
+    captured_at_ms: u64,
+    counts: DiaryCounts,
+    last_write_at_ms: Option<u64>,
+    tables: Vec<TableStructureMeta>,
+}
+
+impl DiaryStructureSnapshot {
+    pub fn try_new(
+        schema_version: u32,
+        health: DiaryHealthStatus,
+        captured_at_ms: u64,
+        counts: DiaryCounts,
+        last_write_at_ms: Option<u64>,
+        tables: Vec<TableStructureMeta>,
+    ) -> Result<Self, DiaryDiagError> {
+        if tables.len() > MAX_TABLES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        let mut seen = HashSet::with_capacity(tables.len());
+        for t in &tables {
+            if !seen.insert(t.name.as_str()) {
+                return Err(DiaryDiagError::SchemaInvalid);
+            }
+        }
+        Ok(Self {
+            schema_version,
+            health,
+            captured_at_ms,
+            counts,
+            last_write_at_ms,
+            tables,
+        })
+    }
+
+    pub const fn schema_version(&self) -> u32 {
+        self.schema_version
+    }
+
+    pub const fn health(&self) -> DiaryHealthStatus {
+        self.health
+    }
+
+    pub const fn captured_at_ms(&self) -> u64 {
+        self.captured_at_ms
+    }
+
+    pub const fn counts(&self) -> DiaryCounts {
+        self.counts
+    }
+
+    pub const fn last_write_at_ms(&self) -> Option<u64> {
+        self.last_write_at_ms
+    }
+
+    pub fn tables(&self) -> &[TableStructureMeta] {
+        &self.tables
+    }
+}
+
+/// Build a [`DiaryStructureSnapshot`] from an already-opened read-only SQLite connection.
+/// Never opens any filesystem path and never selects entry body, title, filename, path, or
+/// column default expressions (`dflt_value`).
+pub fn snapshot_from_sqlite(
+    conn: &Connection,
+    health: DiaryHealthStatus,
+    captured_at_ms: u64,
+) -> Result<DiaryStructureSnapshot, DiaryDiagError> {
+    let user_version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|_| DiaryDiagError::SqliteError)?;
+    let schema_version = u32::try_from(user_version).unwrap_or(0);
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .map_err(|_| DiaryDiagError::SqliteError)?;
+    let table_names: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|_| DiaryDiagError::SqliteError)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| DiaryDiagError::SqliteError)?;
+    drop(stmt);
+
+    if table_names.len() > MAX_TABLES {
+        return Err(DiaryDiagError::Oversized);
+    }
+
+    let mut tables = Vec::with_capacity(table_names.len());
+    let mut counts = DiaryCounts::default();
+    let mut last_write_at_ms: Option<u64> = None;
+
+    for raw_table in table_names {
+        let safe_table = SafeIdentifier::try_new(&raw_table)?;
+        let table_ident = safe_table.as_str();
+
+        // PRAGMA table_info reads ONLY: cid(0), name(1), type(2), notnull(3), pk(5).
+        // Column 4 (dflt_value) is intentionally never read to prevent literal leakage.
+        let pragma_sql = format!("PRAGMA table_info(\"{table_ident}\")");
+        let mut p_stmt = conn
+            .prepare(&pragma_sql)
+            .map_err(|_| DiaryDiagError::SqliteError)?;
+        let cols_raw: Vec<(String, String, i64, i64)> = p_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(|_| DiaryDiagError::SqliteError)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| DiaryDiagError::SqliteError)?;
+        drop(p_stmt);
+
+        if cols_raw.len() > MAX_COLUMNS_PER_TABLE {
+            return Err(DiaryDiagError::Oversized);
+        }
+
+        let mut col_names = HashSet::with_capacity(cols_raw.len());
+        let mut columns = Vec::with_capacity(cols_raw.len());
+        for (cname, ctype, notnull, pk) in cols_raw {
+            let meta = ColumnStructureMeta::try_new(
+                &cname,
+                SafeSqlType::from_declared(&ctype),
+                notnull != 0,
+                pk != 0,
+            )?;
+            col_names.insert(meta.name().to_owned());
+            columns.push(meta);
+        }
+
+        let count_sql = format!("SELECT COUNT(*) FROM \"{table_ident}\"");
+        let raw_count: i64 = conn
+            .query_row(&count_sql, [], |row| row.get(0))
+            .map_err(|_| DiaryDiagError::SqliteError)?;
+        let row_count = u64::try_from(raw_count).unwrap_or(0);
+
+        match table_ident {
+            "entries" => {
+                counts.entries = row_count;
+                if col_names.contains("body") {
+                    let b = query_u64_sum(conn, "SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) FROM \"entries\"")?;
+                    counts.total_bytes = counts.total_bytes.saturating_add(b);
+                } else if col_names.contains("size_bytes") {
+                    let b = query_u64_sum(conn, "SELECT COALESCE(SUM(size_bytes), 0) FROM \"entries\"")?;
+                    counts.total_bytes = counts.total_bytes.saturating_add(b);
+                }
+                if col_names.contains("updated_at") {
+                    let max_ts = query_opt_max_u64(conn, "SELECT MAX(updated_at) FROM \"entries\"")?;
+                    last_write_at_ms = match (last_write_at_ms, max_ts) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    };
+                }
+            }
+            "attachments" => {
+                counts.attachments = row_count;
+                if col_names.contains("size_bytes") {
+                    let b = query_u64_sum(conn, "SELECT COALESCE(SUM(size_bytes), 0) FROM \"attachments\"")?;
+                    counts.attachment_bytes = b;
+                    counts.total_bytes = counts.total_bytes.saturating_add(b);
+                }
+            }
+            "tags" | "entry_tags" => {
+                counts.tags = counts.tags.saturating_add(row_count);
+            }
+            _ => {}
+        }
+
+        tables.push(TableStructureMeta::try_new(table_ident, row_count, columns)?);
+    }
+
+    DiaryStructureSnapshot::try_new(
+        schema_version,
+        health,
+        captured_at_ms,
+        counts,
+        last_write_at_ms,
+        tables,
+    )
+}
+
+fn query_u64_sum(conn: &Connection, sql: &str) -> Result<u64, DiaryDiagError> {
+    let val: SqlValue = conn
+        .query_row(sql, [], |row| row.get(0))
+        .map_err(|_| DiaryDiagError::SqliteError)?;
+    Ok(match val {
+        SqlValue::Integer(n) if n >= 0 => u64::try_from(n).unwrap_or(0),
+        _ => 0,
+    })
+}
+
+fn query_opt_max_u64(conn: &Connection, sql: &str) -> Result<Option<u64>, DiaryDiagError> {
+    let val: SqlValue = conn
+        .query_row(sql, [], |row| row.get(0))
+        .map_err(|_| DiaryDiagError::SqliteError)?;
+    Ok(match val {
+        SqlValue::Integer(n) if n >= 0 => u64::try_from(n).ok(),
+        _ => None,
+    })
+}
+
+/// Allowlisted, text-free sanitized Diary error log entry.
+/// Extra fields (message, body, title, username, email, path, stack, token) are never retained.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SanitizedErrorLogEntry {
+    timestamp_ms: u64,
+    code: SafeCodeToken,
+    subsystem: DiarySubsystem,
+    http_status: Option<u16>,
+    redacted_reason: RedactedReason,
+}
+
+impl SanitizedErrorLogEntry {
+    pub fn try_new(
+        timestamp_ms: u64,
+        code: &str,
+        subsystem: DiarySubsystem,
+        http_status: Option<u16>,
+        redacted_reason: RedactedReason,
+    ) -> Result<Self, DiaryDiagError> {
+        if let Some(st) = http_status {
+            if !(100..=599).contains(&st) {
+                return Err(DiaryDiagError::InvalidLogEvent);
+            }
+        }
+        Ok(Self {
+            timestamp_ms,
+            code: SafeCodeToken::try_new(code)?,
+            subsystem,
+            http_status,
+            redacted_reason,
+        })
+    }
+
+    pub const fn timestamp_ms(&self) -> u64 {
+        self.timestamp_ms
+    }
+
+    pub fn code(&self) -> &str {
+        self.code.as_str()
+    }
+
+    pub const fn subsystem(&self) -> DiarySubsystem {
+        self.subsystem
+    }
+
+    pub const fn http_status(&self) -> Option<u16> {
+        self.http_status
+    }
+
+    pub const fn redacted_reason(&self) -> RedactedReason {
+        self.redacted_reason
+    }
+}
+
+/// Parse a single structured JSON Diary error log line into a [`SanitizedErrorLogEntry`].
+/// Strictly whitelists only `timestamp_ms`/`ts`, `code`, `subsystem`, `http_status`/`status`,
+/// and `reason` (mapped to [`RedactedReason`]; anything unrecognized collapses to `Redacted`).
+pub fn parse_sanitized_log_line(raw_line: &str) -> Result<SanitizedErrorLogEntry, DiaryDiagError> {
+    if raw_line.len() > MAX_RAW_LOG_LINE_BYTES {
+        return Err(DiaryDiagError::Oversized);
+    }
+    if raw_line.contains('\0') {
+        return Err(DiaryDiagError::InvalidLogEvent);
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_str(raw_line).map_err(|_| DiaryDiagError::InvalidLogEvent)?;
+    let Some(obj) = parsed.as_object() else {
+        return Err(DiaryDiagError::InvalidLogEvent);
+    };
+
+    let timestamp_ms = obj
+        .get("timestamp_ms")
+        .or_else(|| obj.get("ts"))
+        .and_then(serde_json::Value::as_u64)
+        .ok_or(DiaryDiagError::InvalidLogEvent)?;
+
+    let raw_code = obj
+        .get("code")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(DiaryDiagError::InvalidLogEvent)?;
+
+    let subsystem = obj
+        .get("subsystem")
+        .and_then(serde_json::Value::as_str)
+        .map_or(DiarySubsystem::Unknown, DiarySubsystem::from_raw);
+
+    let http_status = match obj.get("http_status").or_else(|| obj.get("status")) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => {
+            let n = v.as_u64().ok_or(DiaryDiagError::InvalidLogEvent)?;
+            let st = u16::try_from(n).map_err(|_| DiaryDiagError::InvalidLogEvent)?;
+            Some(st)
+        }
+    };
+
+    let redacted_reason = obj
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .map_or(RedactedReason::Redacted, RedactedReason::from_raw_allowlist);
+
+    SanitizedErrorLogEntry::try_new(timestamp_ms, raw_code, subsystem, http_status, redacted_reason)
+}
+
+/// Filter a slice of raw log lines into at most `limit.min(MAX_LOG_ENTRIES)` sanitized entries,
+/// dropping any malformed, oversized, or privacy-violating lines without echoing them.
+pub fn filter_sanitized_logs(lines: &[&str], limit: usize) -> Vec<SanitizedErrorLogEntry> {
+    let cap = limit.min(MAX_LOG_ENTRIES);
+    let mut out = Vec::with_capacity(cap.min(lines.len()));
+    for line in lines {
+        if out.len() >= cap {
+            break;
+        }
+        if let Ok(entry) = parse_sanitized_log_line(line) {
+            out.push(entry);
+        }
+    }
+    out
+}
+
+/// Slice-only cloud delegate fix brief enforcing Novie's Item 64 rule:
+/// a cloud model sees ONLY the minimal redacted slice needed for the fix and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SliceFixBrief {
+    slice_scope: SafeSliceScope,
+    symptom_code: SafeCodeToken,
+    subsystem: DiarySubsystem,
+    http_status: Option<u16>,
+    redacted_reason: RedactedReason,
+    expected_behavior: SafeSummaryText,
+}
+
+impl SliceFixBrief {
+    pub fn try_new(
+        slice_scope: &str,
+        symptom_code: &str,
+        subsystem: DiarySubsystem,
+        http_status: Option<u16>,
+        redacted_reason: RedactedReason,
+        expected_behavior: &str,
+    ) -> Result<Self, DiaryDiagError> {
+        if let Some(st) = http_status {
+            if !(100..=599).contains(&st) {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
+        let brief = Self {
+            slice_scope: SafeSliceScope::try_new(slice_scope)?,
+            symptom_code: SafeCodeToken::try_new(symptom_code)?,
+            subsystem,
+            http_status,
+            redacted_reason,
+            expected_behavior: SafeSummaryText::try_new(expected_behavior)?,
+        };
+        let encoded =
+            serde_json::to_string(&brief).map_err(|_| DiaryDiagError::PrivacyViolation)?;
+        if encoded.len() > MAX_BRIEF_TOTAL_BYTES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        Ok(brief)
+    }
+
+    pub fn slice_scope(&self) -> &str {
+        self.slice_scope.as_str()
+    }
+
+    pub fn symptom_code(&self) -> &str {
+        self.symptom_code.as_str()
+    }
+
+    pub const fn subsystem(&self) -> DiarySubsystem {
+        self.subsystem
+    }
+
+    pub const fn http_status(&self) -> Option<u16> {
+        self.http_status
+    }
+
+    pub const fn redacted_reason(&self) -> RedactedReason {
+        self.redacted_reason
+    }
+
+    pub fn expected_behavior(&self) -> &str {
+        self.expected_behavior.as_str()
+    }
+
+    /// Serialize the validated brief to compact JSON, re-checking [`MAX_BRIEF_TOTAL_BYTES`].
+    pub fn to_redacted_json(&self) -> Result<String, DiaryDiagError> {
+        let encoded = serde_json::to_string(self).map_err(|_| DiaryDiagError::PrivacyViolation)?;
+        if encoded.len() > MAX_BRIEF_TOTAL_BYTES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        Ok(encoded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_diary_db() -> Result<Connection, DiaryDiagError> {
+        let conn = Connection::open_in_memory().map_err(|_| DiaryDiagError::SqliteError)?;
+        conn.execute_batch(
+            "PRAGMA user_version = 7;
+             CREATE TABLE entries(
+                 id INTEGER PRIMARY KEY,
+                 title TEXT NOT NULL DEFAULT 'SYNTH_DEFAULT_SECRET_TITLE',
+                 body TEXT NOT NULL,
+                 updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE attachments(
+                 id INTEGER PRIMARY KEY,
+                 filename TEXT NOT NULL,
+                 size_bytes INTEGER NOT NULL
+             );
+             CREATE TABLE tags(
+                 id INTEGER PRIMARY KEY,
+                 label TEXT NOT NULL
+             );
+             INSERT INTO entries(id, title, body, updated_at) VALUES
+                 (1, 'CANARY_TITLE_ALPHA', 'CANARY_BODY_ONE_DO_NOT_LEAK', 1700000001000),
+                 (2, 'CANARY_TITLE_BETA',  'CANARY_BODY_TWO_DO_NOT_LEAK!', 1700000005000);
+             INSERT INTO attachments(id, filename, size_bytes) VALUES
+                 (1, '/var/tmp/synthetic/CANARY_FILENAME.png', 1024);
+             INSERT INTO tags(id, label) VALUES
+                 (1, 'CANARY_TAG_NAME'),
+                 (2, 'CANARY_SECOND_TAG');",
+        )
+        .map_err(|_| DiaryDiagError::SqliteError)?;
+        Ok(conn)
+    }
+
+    #[test]
+    fn config_is_strictly_off_by_default_and_fails_closed() {
+        assert!(!DiaryDiagConfig::default().enabled);
+        assert_eq!(
+            DiaryDiagConfig::from_lookup(&|_| None),
+            Ok(DiaryDiagConfig { enabled: false })
+        );
+        assert_eq!(
+            DiaryDiagConfig::from_lookup(&|_| Some(String::new())),
+            Ok(DiaryDiagConfig { enabled: false })
+        );
+        assert_eq!(
+            DiaryDiagConfig::from_lookup(&|_| Some("1".to_owned())),
+            Ok(DiaryDiagConfig { enabled: true })
+        );
+        for bad in ["true", "yes", "0", " 1", "1 "] {
+            assert_eq!(
+                DiaryDiagConfig::from_lookup(&|_| Some(bad.to_owned())),
+                Err(DiaryDiagError::InvalidConfig)
+            );
+        }
+    }
+
+    #[test]
+    fn structure_snapshot_contains_only_schema_counts_bytes_and_timestamps() -> Result<(), DiaryDiagError> {
+        let conn = synthetic_diary_db()?;
+        let snap = snapshot_from_sqlite(&conn, DiaryHealthStatus::Ok, 1_700_000_010_000)?;
+        assert_eq!(snap.schema_version(), 7);
+        assert_eq!(snap.health(), DiaryHealthStatus::Ok);
+        assert_eq!(snap.captured_at_ms(), 1_700_000_010_000);
+        assert_eq!(snap.counts().entries, 2);
+        assert_eq!(snap.counts().attachments, 1);
+        assert_eq!(snap.counts().tags, 2);
+        assert_eq!(snap.counts().attachment_bytes, 1024);
+        // 27 + 28 body bytes + 1024 attachment bytes = 1079
+        assert_eq!(snap.counts().total_bytes, 27 + 28 + 1024);
+        assert_eq!(snap.last_write_at_ms(), Some(1_700_000_005_000));
+        assert_eq!(snap.tables().len(), 3);
+
+        let json = serde_json::to_string(&snap).map_err(|_| DiaryDiagError::PrivacyViolation)?;
+        for canary in [
+            "CANARY_TITLE_ALPHA",
+            "CANARY_TITLE_BETA",
+            "CANARY_BODY_ONE_DO_NOT_LEAK",
+            "CANARY_BODY_TWO_DO_NOT_LEAK",
+            "CANARY_FILENAME",
+            "CANARY_TAG_NAME",
+            "CANARY_SECOND_TAG",
+            "SYNTH_DEFAULT_SECRET_TITLE",
+            "/var/tmp/synthetic",
+        ] {
+            assert!(
+                !json.contains(canary),
+                "snapshot leaked forbidden canary {canary}: {json}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn structure_snapshot_rejects_unsafe_table_names() -> Result<(), DiaryDiagError> {
+        let conn = Connection::open_in_memory().map_err(|_| DiaryDiagError::SqliteError)?;
+        conn.execute_batch("CREATE TABLE \"bad-name\"(id INTEGER PRIMARY KEY);")
+            .map_err(|_| DiaryDiagError::SqliteError)?;
+        assert_eq!(
+            snapshot_from_sqlite(&conn, DiaryHealthStatus::Ok, 1),
+            Err(DiaryDiagError::SchemaInvalid)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sanitized_log_parser_strips_all_extra_fields_and_collapses_free_text() -> Result<(), DiaryDiagError> {
+        let raw = r#"{
+            "timestamp_ms": 1700000009000,
+            "code": "storage_busy_503",
+            "subsystem": "storage",
+            "http_status": 503,
+            "reason": "my private entry quote 'hello world' at /var/tmp/alice/notes.md",
+            "message": "CANARY_MESSAGE_SECRET",
+            "body": "CANARY_ENTRY_BODY",
+            "title": "CANARY_TITLE",
+            "username": "alice",
+            "email": "alice@example.test",
+            "path": "/var/lib/diary-store/entry.md",
+            "token": "nvs_0123456789abcdef0123456789abcdef"
+        }"#;
+        let entry = parse_sanitized_log_line(raw)?;
+        assert_eq!(entry.timestamp_ms(), 1_700_000_009_000);
+        assert_eq!(entry.code(), "storage_busy_503");
+        assert_eq!(entry.subsystem(), DiarySubsystem::Storage);
+        assert_eq!(entry.http_status(), Some(503));
+        assert_eq!(entry.redacted_reason(), RedactedReason::Redacted);
+
+        let json = serde_json::to_string(&entry).map_err(|_| DiaryDiagError::PrivacyViolation)?;
+        for canary in [
+            "CANARY_MESSAGE_SECRET",
+            "CANARY_ENTRY_BODY",
+            "CANARY_TITLE",
+            "alice",
+            "example.test",
+            "/var/tmp/",
+            "/var/",
+            "hello world",
+            "nvs_",
+        ] {
+            assert!(!json.contains(canary), "log entry leaked {canary}: {json}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sanitized_log_parser_preserves_allowlisted_reason_and_rejects_bad_codes() -> Result<(), DiaryDiagError> {
+        let ok_line = r#"{"ts":1700000012000,"code":"vault_401","subsystem":"vault","status":401,"reason":"step_up_required"}"#;
+        let parsed = parse_sanitized_log_line(ok_line)?;
+        assert_eq!(parsed.redacted_reason(), RedactedReason::StepUpRequired);
+        assert_eq!(parsed.subsystem(), DiarySubsystem::Vault);
+
+        for bad_line in [
+            r#"{"ts":1,"code":"/etc/passwd","subsystem":"vault"}"#,
+            r#"{"ts":1,"code":"nvs_secret1234","subsystem":"auth"}"#,
+            r#"{"ts":1,"code":"err.nvs_secret1234","subsystem":"auth"}"#,
+            r#"{"ts":1,"code":"a.eyJhbGciOiJIUzI1NiJ9.eyJhIjoiYiJ9","subsystem":"auth"}"#,
+            r#"{"ts":1,"code":"diary.db","subsystem":"storage"}"#,
+            r#"{"ts":1,"code":"secret_notes.md","subsystem":"storage"}"#,
+            r#"{"ts":1,"code":"quote'bad","subsystem":"sync"}"#,
+            r#"{"ts":1,"code":"alice@example.test","subsystem":"sync"}"#,
+            r#"{"ts":1,"code":"ok","status":999}"#,
+            r#"{"ts":1,"code":"aaaaaaaaaaaaaaaaaaaa12345678901234567890"}"#,
+        ] {
+            assert!(
+                parse_sanitized_log_line(bad_line).is_err(),
+                "expected rejection for {bad_line}"
+            );
+        }
+        assert!(SafeCodeToken::try_new("disk-full").is_ok());
+
+        let huge = format!(r#"{{"ts":1,"code":"ok","pad":"{}"}}"#, "x".repeat(MAX_RAW_LOG_LINE_BYTES));
+        assert_eq!(parse_sanitized_log_line(&huge), Err(DiaryDiagError::Oversized));
+        Ok(())
+    }
+
+    #[test]
+    fn filter_sanitized_logs_enforces_limit_and_drops_bad_lines() {
+        let lines = [
+            "not json",
+            r#"{"ts":10,"code":"ok_one","subsystem":"sync","reason":"timeout"}"#,
+            r#"{"ts":11,"code":"bad/path","subsystem":"sync"}"#,
+            r#"{"ts":12,"code":"ok_two","subsystem":"backup","reason":"storage_busy"}"#,
+            r#"{"ts":13,"code":"ok_three","subsystem":"vault","reason":"unauthorized"}"#,
+        ];
+        let out = filter_sanitized_logs(&lines, 2);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out.first().map(SanitizedErrorLogEntry::code), Some("ok_one"));
+        assert_eq!(out.get(1).map(SanitizedErrorLogEntry::code), Some("ok_two"));
+    }
+
+    #[test]
+    fn slice_fix_brief_accepts_minimal_brief_and_rejects_unredacted_or_oversized() -> Result<(), DiaryDiagError> {
+        let brief = SliceFixBrief::try_new(
+            "rs/bins/noevia-server/src/diary_origin.rs:serve_diary_origin",
+            "handover_replay_401",
+            DiarySubsystem::Handover,
+            Some(401),
+            RedactedReason::Unauthorized,
+            "Return 401 with zero vault headers when parent session is missing",
+        )?;
+        let json = brief.to_redacted_json()?;
+        assert!(json.len() <= MAX_BRIEF_TOTAL_BYTES);
+        assert!(json.contains("handover_replay_401"));
+
+        // Adversarial rejections (must fail closed with zero truncation).
+        let win_path = format!("{}:\\{}\\alice\\diary.rs", "C", "Users");
+        let rel_home = format!("{}/alice/notes", "home");
+        let rel_users = format!("{}/alice/diary", "Users");
+        let bad_scopes = [
+            "/var/lib/diary-store/entry.md",
+            "rs/../secrets.rs",
+            win_path.as_str(),
+            rel_home.as_str(),
+            rel_users.as_str(),
+            "https://app.example.test/diary",
+            "OpenCloud-Drive/notes",
+            "nvs_0123456789abcdef0123456789abcdef",
+            "rs/src/sk-0123456789abcdef.rs",
+            "bearer:tok123",
+            "scope with spaces",
+        ];
+        for s in bad_scopes {
+            assert!(
+                SliceFixBrief::try_new(
+                    s,
+                    "err_500",
+                    DiarySubsystem::Sync,
+                    Some(500),
+                    RedactedReason::StorageBusy,
+                    "Retry after backoff",
+                )
+                .is_err(),
+                "expected scope rejection for {s}"
+            );
+        }
+
+        let synth_home_summary = format!("Failed reading /{}/synthetic/note.md", "home");
+        let bad_summaries = [
+            "User wrote 'dear diary synthetic secret' here",
+            "Line one\nLine two",
+            synth_home_summary.as_str(),
+            "Failed reading /srv/private/note",
+            "Array [1, 2, 3] leaked",
+            "Failed on C:private",
+            "Failed for alice@example.test",
+            "See https://evil.example.org/payload",
+            "Header contained Bearer synthetic_token_1234",
+            "Header bearer:tok123",
+            "token:nvs_0123456789abcdef0123",
+            "(sk-0123456789abcdef0123)",
+            "jwt:eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ",
+            "Token nvs_abcdef0123456789abcdef0123456789",
+            "Raw JSON {\"entry\":\"body\"} leaked",
+            "Opaque AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+        ];
+        for msg in bad_summaries {
+            assert!(
+                SliceFixBrief::try_new(
+                    "diary.sync.retry",
+                    "err_500",
+                    DiarySubsystem::Sync,
+                    Some(500),
+                    RedactedReason::StorageBusy,
+                    msg,
+                )
+                .is_err(),
+                "expected summary rejection for {msg}"
+            );
+        }
+
+        // Combined serialized length exceeding MAX_BRIEF_TOTAL_BYTES (512) even when every
+        // individual field fits within its own cap.
+        let max_scope = "a".repeat(MAX_SLICE_SCOPE_LEN);
+        let max_code = "c".repeat(MAX_TOKEN_LEN);
+        let max_summary = "ok ".repeat(80); // 240 bytes including trailing space -> 239 trimmed
+        assert_eq!(
+            SliceFixBrief::try_new(
+                &max_scope,
+                &max_code,
+                DiarySubsystem::Connector,
+                Some(503),
+                RedactedReason::IntegrityCheckFailed,
+                &max_summary,
+            ),
+            Err(DiaryDiagError::Oversized)
+        );
+
+        // Oversized summary rejected.
+        let long_summary = "a ".repeat(130);
+        assert_eq!(
+            SliceFixBrief::try_new(
+                "diary.sync.retry",
+                "err_500",
+                DiarySubsystem::Sync,
+                Some(500),
+                RedactedReason::StorageBusy,
+                &long_summary,
+            ),
+            Err(DiaryDiagError::Oversized)
+        );
+        Ok(())
+    }
+}

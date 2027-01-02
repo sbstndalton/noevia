@@ -98,6 +98,7 @@ pub mod decision_settings_routes;
 pub mod decision_state;
 pub mod delete_model;
 pub mod diary_backup;
+pub mod diary_diag;
 pub mod diary_origin;
 pub mod earlier_handoff;
 #[cfg(feature = "rust-storage-reads")]
