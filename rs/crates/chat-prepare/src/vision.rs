@@ -98,21 +98,100 @@ pub fn plain_asset_name(id: &str) -> bool {
         && !id.chars().any(|c| wtf16::lone_unit(c).is_some())
 }
 
-/// `Buffer.toString('base64')`.
-pub fn base64(bytes: &[u8]) -> String {
+/// Cached 12-bit -> 2-ASCII-byte Base64 pair table (8 KiB, L1-resident).
+fn b64_pair_table() -> &'static [[u8; 2]; 4096] {
+    static TABLE: std::sync::OnceLock<Box<[[u8; 2]; 4096]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        const ALPHABET: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut t = Box::new([[b'='; 2]; 4096]);
+        for (i, slot) in t.iter_mut().enumerate() {
+            let hi = ALPHABET.get((i >> 6) & 63).copied().unwrap_or(b'=');
+            let lo = ALPHABET.get(i & 63).copied().unwrap_or(b'=');
+            *slot = [hi, lo];
+        }
+        t
+    })
+}
+
+/// Encode `bytes` as standard Base64 directly into `out`.
+fn encode_base64_into(bytes: &[u8], out: &mut String) {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
-        for i in 0..4 {
-            let sextet = ((n >> (18 - 6 * i)) & 63) as usize;
-            let c = ALPHABET.get(sextet).map_or('=', |c| char::from(*c));
-            out.push(if i <= chunk.len() { c } else { '=' });
+    #[inline]
+    fn enc(sextet: u8) -> u8 {
+        ALPHABET
+            .get(usize::from(sextet & 63))
+            .copied()
+            .unwrap_or(b'=')
+    }
+    let pairs = b64_pair_table();
+    out.reserve(bytes.len().div_ceil(3) * 4);
+    let mut buf = [0u8; 4096];
+    let (blocks, tail_all) = bytes.as_chunks::<3072>();
+    for block in blocks {
+        let (src_chunks, _) = block.as_chunks::<3>();
+        let (dst_chunks, _) = buf.as_chunks_mut::<4>();
+        for (&[b0, b1, b2], [d0, d1, d2, d3]) in src_chunks.iter().zip(dst_chunks.iter_mut()) {
+            let n = (usize::from(b0) << 16) | (usize::from(b1) << 8) | usize::from(b2);
+            let [a, b] = pairs.get(n >> 12).copied().unwrap_or(*b"==");
+            let [c, d] = pairs.get(n & 0x0fff).copied().unwrap_or(*b"==");
+            *d0 = a;
+            *d1 = b;
+            *d2 = c;
+            *d3 = d;
+        }
+        if let Ok(s) = std::str::from_utf8(&buf) {
+            out.push_str(s);
         }
     }
+    let (tail_chunks, rem) = tail_all.as_chunks::<3>();
+    let (dst_chunks, _) = buf.as_chunks_mut::<4>();
+    let mut pos = 0usize;
+    for (&[b0, b1, b2], [d0, d1, d2, d3]) in tail_chunks.iter().zip(dst_chunks.iter_mut()) {
+        let n = (usize::from(b0) << 16) | (usize::from(b1) << 8) | usize::from(b2);
+        let [a, b] = pairs.get(n >> 12).copied().unwrap_or(*b"==");
+        let [c, d] = pairs.get(n & 0x0fff).copied().unwrap_or(*b"==");
+        *d0 = a;
+        *d1 = b;
+        *d2 = c;
+        *d3 = d;
+        pos += 4;
+    }
+    match *rem {
+        [b0] => {
+            let n = u32::from_be_bytes([0, b0, 0, 0]);
+            if let Some(dst) = buf.get_mut(pos..pos + 4) {
+                dst.copy_from_slice(&[enc((n >> 18) as u8), enc((n >> 12) as u8), b'=', b'=']);
+                pos += 4;
+            }
+        }
+        [b0, b1] => {
+            let n = u32::from_be_bytes([0, b0, b1, 0]);
+            if let Some(dst) = buf.get_mut(pos..pos + 4) {
+                dst.copy_from_slice(&[
+                    enc((n >> 18) as u8),
+                    enc((n >> 12) as u8),
+                    enc((n >> 6) as u8),
+                    b'=',
+                ]);
+                pos += 4;
+            }
+        }
+        _ => {}
+    }
+    if pos > 0 {
+        if let Some(filled) = buf.get(..pos) {
+            if let Ok(s) = std::str::from_utf8(filled) {
+                out.push_str(s);
+            }
+        }
+    }
+}
+
+/// `Buffer.toString('base64')`.
+pub fn base64(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    encode_base64_into(bytes, &mut out);
     out
 }
 
@@ -178,7 +257,13 @@ pub fn images(
         if let Some(bytes) = bytes {
             out.loaded_names.push(name.clone());
             if let Ok(mime) = string_of(asset.get("mime")) {
-                let url = format!("data:{mime};base64,{}", base64(&bytes));
+                let mut url = String::with_capacity(
+                    "data:".len() + mime.len() + ";base64,".len() + bytes.len().div_ceil(3) * 4,
+                );
+                url.push_str("data:");
+                url.push_str(&mime);
+                url.push_str(";base64,");
+                encode_base64_into(&bytes, &mut url);
                 out.attached.push(JValue::obj([
                     ("type", JValue::from("image_url")),
                     ("image_url", JValue::obj([("url", JValue::Str(url))])),
@@ -602,17 +687,15 @@ impl<'a> Pass<'a> {
 
     /// `describeImagesNow`: the cache, then the lease or the request.
     fn describe(&mut self, headers: JValue) -> Result<Step, Halt> {
-        let key = JValue::Arr(vec![
-            JValue::from(self.t.user_id),
-            self.row.get("baseUrl").clone(),
-            self.vision_model.clone(),
-            self.t.project_id.clone(),
-            headers.clone(),
-            JValue::Arr(self.t.images.attached.clone()),
-            JValue::from(self.t.message),
-        ]);
-        let text = wtf16::stringify(&key).unwrap_or_default();
-        self.key = format!("{:x}", Sha256::digest(text.as_bytes()));
+        self.key = describe_cache_key(
+            self.t.user_id,
+            self.row.get("baseUrl"),
+            &self.vision_model,
+            self.t.project_id,
+            &headers,
+            &self.t.images.attached,
+            self.t.message,
+        );
         self.headers = headers;
         if let Some(text) = self.cache.get(&self.key, self.t.now_ms) {
             self.described = Some(text.to_string());
@@ -942,4 +1025,362 @@ pub fn warning_event(text: &str) -> Option<JValue> {
             ("text", JValue::from(text)),
         ])
     })
+}
+
+/// Buffered writer streaming `wtf16::stringify` bytes straight into `Sha256` with zero heap alloc.
+struct HashBuf {
+    hasher: Sha256,
+    buf: [u8; 4096],
+    pos: usize,
+}
+
+impl HashBuf {
+    fn new() -> Self {
+        Self {
+            hasher: Sha256::new(),
+            buf: [0u8; 4096],
+            pos: 0,
+        }
+    }
+
+    #[inline]
+    fn flush(&mut self) {
+        if self.pos > 0 {
+            if let Some(filled) = self.buf.get(..self.pos) {
+                self.hasher.update(filled);
+            }
+            self.pos = 0;
+        }
+    }
+
+    #[inline]
+    fn write_byte(&mut self, b: u8) {
+        if self.pos == self.buf.len() {
+            self.flush();
+        }
+        if let Some(slot) = self.buf.get_mut(self.pos) {
+            *slot = b;
+            self.pos += 1;
+        }
+    }
+
+    #[inline]
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        if bytes.len() >= 256 {
+            self.flush();
+            self.hasher.update(bytes);
+            return;
+        }
+        if bytes.len() > self.buf.len() - self.pos {
+            self.flush();
+        }
+        if let Some(dst) = self.buf.get_mut(self.pos..self.pos + bytes.len()) {
+            dst.copy_from_slice(bytes);
+            self.pos += bytes.len();
+        } else {
+            self.hasher.update(bytes);
+        }
+    }
+
+    #[inline]
+    fn write_u_escape(&mut self, unit: u16) {
+        const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+        let hex = |n: u16| {
+            HEX_LOWER
+                .get(usize::from(n & 0x0f))
+                .copied()
+                .unwrap_or(b'0')
+        };
+        let esc = [
+            b'\\',
+            b'u',
+            hex(unit >> 12),
+            hex(unit >> 8),
+            hex(unit >> 4),
+            hex(unit),
+        ];
+        self.write_bytes(&esc);
+    }
+
+    fn finish_hex(mut self) -> String {
+        self.flush();
+        format!("{:x}", self.hasher.finalize())
+    }
+}
+
+/// Bytes needing inspection in lossless JSON strings (`< 0x20`, `"`, `\`, and UTF-8 lead `0xF4`
+/// for `U+10F800..=U+10FFFF` mapped lone surrogates), matching `js_json::NEEDS_ESCAPE_LOSSLESS`.
+#[rustfmt::skip]
+const NEEDS_ESCAPE_LOSSLESS: [bool; 256] = [
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true,
+    false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false,
+    false, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false,
+];
+
+#[inline]
+fn has_zero_byte(w: u64) -> u64 {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    w.wrapping_sub(LO) & !w & HI
+}
+
+/// Non-zero if any byte in little-endian word `w` may be `< 0x20`, `"`, `\`, or `0xF4`.
+#[inline]
+fn word_escape_mask(w: u64) -> u64 {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let has_ctrl = w.wrapping_sub(0x20 * LO) & !w & HI;
+    let has_quote = has_zero_byte(w ^ (u64::from(b'"') * LO));
+    let has_bs = has_zero_byte(w ^ (u64::from(b'\\') * LO));
+    let has_f4 = has_zero_byte(w ^ (0xF4u64 * LO));
+    has_ctrl | has_quote | has_bs | has_f4
+}
+
+/// Stream `js_json::wtf16` lossless JSON quoting of `s` directly into `out`.
+fn hash_quote(out: &mut HashBuf, s: &str) {
+    let bytes = s.as_bytes();
+    out.write_byte(b'"');
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while let Some(rest) = bytes.get(i..) {
+        let (blocks32, _) = rest.as_chunks::<32>();
+        let mut skipped = 0usize;
+        for blk in blocks32 {
+            let (w4, _) = blk.as_chunks::<8>();
+            if let [w0, w1, w2, w3] = *w4 {
+                let dirty = word_escape_mask(u64::from_le_bytes(w0))
+                    | word_escape_mask(u64::from_le_bytes(w1))
+                    | word_escape_mask(u64::from_le_bytes(w2))
+                    | word_escape_mask(u64::from_le_bytes(w3));
+                if dirty != 0 {
+                    break;
+                }
+                skipped += 32;
+            }
+        }
+        i += skipped;
+        let Some(&b) = bytes.get(i) else {
+            break;
+        };
+        if !NEEDS_ESCAPE_LOSSLESS
+            .get(usize::from(b))
+            .copied()
+            .unwrap_or(false)
+        {
+            i += 1;
+            continue;
+        }
+        if b == 0xF4 {
+            let b1 = bytes.get(i + 1).copied().unwrap_or(0);
+            let b2 = bytes.get(i + 2).copied().unwrap_or(0);
+            if b1 >= 0x8F && (b1 > 0x8F || b2 >= 0xA0) {
+                if i > start {
+                    if let Some(chunk) = bytes.get(start..i) {
+                        out.write_bytes(chunk);
+                    }
+                }
+                if let Some(unit) = s
+                    .get(i..)
+                    .and_then(|tail| tail.chars().next())
+                    .and_then(wtf16::lone_unit)
+                {
+                    out.write_u_escape(unit);
+                }
+                i += 4;
+                start = i;
+                continue;
+            }
+            // Valid 4-byte UTF-8 below U+10F800: keep inside the contiguous unescaped span.
+            i += 4;
+            continue;
+        }
+        if i > start {
+            if let Some(chunk) = bytes.get(start..i) {
+                out.write_bytes(chunk);
+            }
+        }
+        match b {
+            b'"' => out.write_bytes(b"\\\""),
+            b'\\' => out.write_bytes(b"\\\\"),
+            0x08 => out.write_bytes(b"\\b"),
+            b'\t' => out.write_bytes(b"\\t"),
+            b'\n' => out.write_bytes(b"\\n"),
+            0x0C => out.write_bytes(b"\\f"),
+            b'\r' => out.write_bytes(b"\\r"),
+            _ => out.write_u_escape(u16::from(b)),
+        }
+        i += 1;
+        start = i;
+    }
+    if start < bytes.len() {
+        if let Some(chunk) = bytes.get(start..) {
+            out.write_bytes(chunk);
+        }
+    }
+    out.write_byte(b'"');
+}
+
+#[inline]
+fn hash_num(out: &mut HashBuf, n: f64) {
+    if !n.is_finite() {
+        out.write_bytes(b"null");
+    } else if n == 0.0 {
+        out.write_byte(b'0');
+    } else {
+        out.write_bytes(js_json::number_to_string(n).as_bytes());
+    }
+}
+
+/// Iteratively stream `js_json::wtf16::stringify(v)` bytes directly into `out` (stack-safe).
+fn hash_value(out: &mut HashBuf, v: &JValue) {
+    match v {
+        JValue::Undefined | JValue::Null => {
+            out.write_bytes(b"null");
+            return;
+        }
+        JValue::Bool(b) => {
+            out.write_bytes(if *b { b"true" } else { b"false" });
+            return;
+        }
+        JValue::Num(n) => {
+            hash_num(out, *n);
+            return;
+        }
+        JValue::Str(s) => {
+            hash_quote(out, s);
+            return;
+        }
+        JValue::Arr(_) | JValue::Obj(_) => {}
+    }
+
+    enum Frame<'a> {
+        Arr {
+            items: &'a [JValue],
+            next: usize,
+        },
+        Obj {
+            items: &'a [(String, JValue)],
+            next: usize,
+            wrote_any: bool,
+        },
+    }
+
+    let mut stack: Vec<Frame<'_>> = Vec::new();
+    let mut cur = v;
+    loop {
+        match cur {
+            JValue::Undefined | JValue::Null => out.write_bytes(b"null"),
+            JValue::Bool(b) => out.write_bytes(if *b { b"true" } else { b"false" }),
+            JValue::Num(n) => hash_num(out, *n),
+            JValue::Str(s) => hash_quote(out, s),
+            JValue::Arr(items) => {
+                out.write_byte(b'[');
+                stack.push(Frame::Arr { items, next: 0 });
+            }
+            JValue::Obj(items) => {
+                out.write_byte(b'{');
+                stack.push(Frame::Obj {
+                    items,
+                    next: 0,
+                    wrote_any: false,
+                });
+            }
+        }
+
+        loop {
+            let Some(frame) = stack.last_mut() else {
+                return;
+            };
+            match frame {
+                Frame::Arr { items, next } => {
+                    if let Some(child) = items.get(*next) {
+                        if *next > 0 {
+                            out.write_byte(b',');
+                        }
+                        *next += 1;
+                        cur = child;
+                        break;
+                    }
+                    out.write_byte(b']');
+                    stack.pop();
+                }
+                Frame::Obj {
+                    items,
+                    next,
+                    wrote_any,
+                } => {
+                    let mut found = None;
+                    while let Some((k, child)) = items.get(*next) {
+                        *next += 1;
+                        if !matches!(child, JValue::Undefined) {
+                            found = Some((k, child));
+                            break;
+                        }
+                    }
+                    if let Some((k, child)) = found {
+                        if *wrote_any {
+                            out.write_byte(b',');
+                        }
+                        *wrote_any = true;
+                        hash_quote(out, k);
+                        out.write_byte(b':');
+                        cur = child;
+                        break;
+                    }
+                    out.write_byte(b'}');
+                    stack.pop();
+                }
+            }
+        }
+    }
+}
+
+/// Stream the exact SHA-256 hex digest of `wtf16::stringify(&[user_id, base_url, vision_model,
+/// project_id, headers, attached, message])` without cloning or allocating the serialized JSON.
+fn describe_cache_key(
+    user_id: &str,
+    base_url: &JValue,
+    vision_model: &JValue,
+    project_id: &JValue,
+    headers: &JValue,
+    attached: &[JValue],
+    message: &str,
+) -> String {
+    let mut out = HashBuf::new();
+    out.write_byte(b'[');
+    hash_quote(&mut out, user_id);
+    out.write_byte(b',');
+    hash_value(&mut out, base_url);
+    out.write_byte(b',');
+    hash_value(&mut out, vision_model);
+    out.write_byte(b',');
+    hash_value(&mut out, project_id);
+    out.write_byte(b',');
+    hash_value(&mut out, headers);
+    out.write_byte(b',');
+    out.write_byte(b'[');
+    for (i, item) in attached.iter().enumerate() {
+        if i > 0 {
+            out.write_byte(b',');
+        }
+        hash_value(&mut out, item);
+    }
+    out.write_byte(b']');
+    out.write_byte(b',');
+    hash_quote(&mut out, message);
+    out.write_byte(b']');
+    out.finish_hex()
 }
