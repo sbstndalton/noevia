@@ -356,7 +356,7 @@ async fn auth_origin_csrf_method_content_type_body_bounds_and_forged_fields_fail
         br#"{"analysisWindowDays":7,"sourceKind":"harness_workflow","events":[],"autoApplyAllowed":true}"#.to_vec(),
         br#"{"analysisWindowDays":7,"sourceKind":"harness_workflow","events":[],"userId":"user-alice"}"#.to_vec(),
         br#"{"analysisWindowDays":7,"analysisWindowDays":7,"sourceKind":"harness_workflow","events":[]}"#.to_vec(),
-        br#"{"analysisWindowDays":7,"\u0073ourceKind":"harness_workflow","events":[]}"#.to_vec(),
+        br#"{"analysisWindowDays":7,"sourceKind":"harness_workflow","\u0073ourceKind":"harness_workflow","events":[]}"#.to_vec(),
     ] {
         let res = app
             .clone()
