@@ -54,18 +54,49 @@ restore_all() {
 }
 trap 'restore_all; rm -rf "$TMPDIR_BAK"' EXIT
 
+run_cargo_test_expect_pass() {
+  local label="$1"
+  shift
+  local test_log="$TMPDIR_BAK/clean-${label}.log"
+  set +e
+  NOEVIA_RUST_CANON=0 cargo test "$@" 2>&1 | tee "$test_log"
+  local rc="${PIPESTATUS[0]}"
+  set -e
+  if [[ "$rc" -ne 0 ]]; then
+    echo "FAIL: baseline test $label exited $rc" >&2
+    exit "$rc"
+  fi
+  python3 - "$label" "$test_log" <<'PY'
+import re, sys
+label, path = sys.argv[1], sys.argv[2]
+text = open(path, "r", encoding="utf-8", errors="replace").read()
+running = [int(m.group(1)) for m in re.finditer(r"^running\s+(\d+)\s+tests?\s*$", text, re.M)]
+results = re.findall(r"^test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;", text, re.M)
+total_ran = sum(running)
+total_passed = sum(int(p) for _, p, _ in results)
+total_failed = sum(int(f) for _, _, f in results)
+print(f"TEST_SUMMARY[{label}]: ran={total_ran} passed={total_passed} failed={total_failed}")
+if not running or not results or total_ran < 1 or total_passed < 1 or total_failed != 0:
+    raise SystemExit(
+        f"FAIL: baseline test {label} expected >=1 executed/passed and 0 failed "
+        f"(ran={total_ran}, passed={total_passed}, failed={total_failed})"
+    )
+PY
+}
+
 run_clean_suite() {
   local with_clippy="$1"
   echo "=== Running clean cargo suite (clippy=$with_clippy, NOEVIA_RUST_CANON=$NOEVIA_RUST_CANON) ==="
   (
     cd rs
     NOEVIA_RUST_CANON=0 cargo check -p autorouter -p code-harness -p noevia-server --tests
-    NOEVIA_RUST_CANON=0 cargo test -p autorouter --lib harness_swap
-    NOEVIA_RUST_CANON=0 cargo test -p code-harness --lib
-    NOEVIA_RUST_CANON=0 cargo test -p noevia-server --lib config::tests
-    NOEVIA_RUST_CANON=0 cargo test -p noevia-server --lib code_routes
-    NOEVIA_RUST_CANON=0 cargo test -p noevia-server --lib bearer::tests
-    NOEVIA_RUST_CANON=0 cargo test -p noevia-server --test egress_chokepoint
+    run_cargo_test_expect_pass "autorouter_harness_swap" -p autorouter --lib harness_swap
+    run_cargo_test_expect_pass "code_harness_lib" -p code-harness --lib
+    run_cargo_test_expect_pass "noevia_server_config_tests" -p noevia-server --lib config::tests
+    run_cargo_test_expect_pass "noevia_server_config_default_harness" -p noevia-server --lib config::export_tests::default_harness
+    run_cargo_test_expect_pass "noevia_server_code_routes" -p noevia-server --lib code_routes
+    run_cargo_test_expect_pass "noevia_server_bearer_tests" -p noevia-server --lib bearer::tests
+    run_cargo_test_expect_pass "noevia_server_egress_chokepoint" -p noevia-server --test egress_chokepoint
     if [[ "$with_clippy" == "with-clippy" ]]; then
       echo "=== Running scoped Clippy check on H83 target files ==="
       local clippy_out
@@ -107,13 +138,29 @@ if count != 1:
 open(path, "w", encoding="utf-8").write(data.replace(needle, replacement, 1))
 PY
   touch "$target_file"
+  local fault_log="$TMPDIR_BAK/fault-${label}.log"
   set +e
-  (cd rs && NOEVIA_RUST_CANON=0 cargo test -p "$pkg" --lib "$test_filter")
-  local rc=$?
+  (cd rs && NOEVIA_RUST_CANON=0 cargo test -p "$pkg" --lib "$test_filter" -- --exact) 2>&1 | tee "$fault_log"
+  local rc="${PIPESTATUS[0]}"
   set -e
   restore_all
   touch "$target_file"
   sha256sum -c "$MANIFEST"
+  python3 - "$label" "$fault_log" <<'PY'
+import re, sys
+label, path = sys.argv[1], sys.argv[2]
+text = open(path, "r", encoding="utf-8", errors="replace").read()
+running = [int(m.group(1)) for m in re.finditer(r"^running\s+(\d+)\s+tests?\s*$", text, re.M)]
+results = re.findall(r"^test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;", text, re.M)
+total_ran = sum(running)
+total_failed = sum(int(f) for _, _, f in results)
+print(f"FAULT_SUMMARY[{label}]: ran={total_ran} failed={total_failed}")
+if not running or not results or total_ran < 1 or total_failed < 1:
+    raise SystemExit(
+        f"FAIL: Planted fault {label} did not execute >=1 test with >=1 failure "
+        f"(ran={total_ran}, failed={total_failed})"
+    )
+PY
   if [[ "$rc" -eq 0 ]]; then
     echo "FAIL: Planted fault $label unexpectedly PASSED (expected RED)" >&2
     exit 1
@@ -127,7 +174,7 @@ plant_and_verify_red \
   "FAULT1_RED_break_hermes_rollback_in_config" \
   "noevia-server" \
   "$CONFIG_RS" \
-  "config::tests::default_harness_defaults_to_opencode_and_allows_hermes_rollback" \
+  "config::export_tests::default_harness_defaults_to_opencode_and_allows_hermes_rollback" \
   $'Some("hermes") => Ok(DefaultHarness::Hermes),' \
   $'Some("hermes") => Ok(DefaultHarness::OpenCode),'
 
