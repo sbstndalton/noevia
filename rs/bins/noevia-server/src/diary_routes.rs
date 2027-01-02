@@ -385,11 +385,16 @@ fn load_vault_identity_sync(
             else {
                 return Ok(None);
             };
+            let role_parsed = match js::text(&role_v) {
+                Some("admin") => Some(server_auth::Role::Admin),
+                Some("member") => Some(server_auth::Role::Member),
+                _ => None,
+            };
             let (Some(uid), Some(username), Some(display_name), Some(role), Some(csrf_hash)) = (
                 js::text(&uid_v),
                 js::text(&username_v),
                 js::text(&display_name_v),
-                server_auth::Role::parse(&role_v),
+                role_parsed,
                 js::text(&csrf_hash_v),
             ) else {
                 return Ok(None);
