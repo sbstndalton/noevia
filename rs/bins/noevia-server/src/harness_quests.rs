@@ -1,25 +1,43 @@
-//! Pure opt-in harness quest pattern detector using structural shapes and counts only
-//! (Goal Item 57 Slice 1).
+//! Pure opt-in harness quest pattern detector, per-person opt-in registry, and fail-closed
+//! Axum handler layer using structural shapes and counts only (Goal Item 57 Slices 1–2).
 //!
 //! Strictly OFF by default (`NOEVIA_HARNESS_QUESTS` unset or empty) and NOT wired to any live
-//! route. Pure in-memory analysis logic: zero `std::fs`, zero network/cloud calls, zero
-//! auto-apply, zero Diary/private-time reads, zero raw chat text, zero quotes, zero names.
+//! route. Pure in-memory analysis and handler logic: zero `std::fs`, zero network/cloud calls,
+//! zero auto-apply, zero Diary/private-time reads, zero raw chat text, zero quotes, zero names.
 
-use serde::de::{self, Visitor};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::BTreeMap;
+use server_auth::{Credential, Identity};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Environment switch enabling the harness quest pattern detector (unset or empty = OFF).
 pub const HARNESS_QUESTS_ENV: &str = "NOEVIA_HARNESS_QUESTS";
 
-/// Hard bounds on analysis window, thresholds, token lengths, and event batch size.
+/// Hard bounds on analysis window, thresholds, token lengths, event batch size, and HTTP body.
 pub const MAX_ANALYSIS_WINDOW_DAYS: u64 = 14;
 pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MIN_REPEAT_THRESHOLD: usize = 3;
 pub const MIN_FAILURE_THRESHOLD: usize = 2;
 pub const MAX_SHAPE_TOKEN_LEN: usize = 48;
 pub const MAX_EVENTS: usize = 2048;
+pub const MAX_QUESTS_REQUEST_BYTES: usize = 64 * 1024;
+pub const MAX_OPT_IN_USERS: usize = 1024;
+pub const MAX_USER_ID_LEN: usize = 128;
+
+/// Security headers stamped on EVERY harness-quests handler response.
+pub const QUESTS_CACHE_CONTROL: &str = "no-store";
+pub const QUESTS_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const QUESTS_X_FRAME_OPTIONS: &str = "DENY";
+pub const QUESTS_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const QUESTS_REFERRER_POLICY: &str = "no-referrer";
 
 /// Feature flag configuration (strictly OFF by default).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,6 +86,9 @@ pub enum QuestError {
     InvalidShapeToken,
     InvalidTimestamp,
     TooManyEvents,
+    TooManyUsers,
+    InvalidUserId,
+    StatePoisoned,
 }
 
 impl QuestError {
@@ -81,6 +102,9 @@ impl QuestError {
             Self::InvalidShapeToken => "invalid_shape_token",
             Self::InvalidTimestamp => "invalid_timestamp",
             Self::TooManyEvents => "too_many_events",
+            Self::TooManyUsers => "too_many_users",
+            Self::InvalidUserId => "invalid_user_id",
+            Self::StatePoisoned => "state_poisoned",
         }
     }
 }
@@ -128,6 +152,9 @@ pub enum PatternOutcome {
 }
 
 /// Opt-in scope governing one analysis pass (default `user_opted_in: false`).
+/// `source_kind` authorizes the allowed source class for the pass; `detect_harness_quests`
+/// permits both `NonPrivateChat` and `HarnessWorkflow` events in the same batch while
+/// hard-refusing every forbidden/unknown source both here and per-event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QuestSourceScope {
@@ -146,51 +173,83 @@ impl Default for QuestSourceScope {
     }
 }
 
-fn has_secret_prefix_or_marker(raw: &str, folded: &str) -> bool {
-    if raw.starts_with("sk-")
-        || raw.starts_with("sk_")
-        || raw.starts_with("ghp_")
-        || raw.starts_with("gho_")
-        || raw.starts_with("github_pat_")
-        || raw.starts_with("xoxb-")
-        || raw.starts_with("xoxp-")
-        || raw.starts_with("nvs_")
-        || raw.starts_with("akia")
-        || raw.starts_with("aiza")
-    {
+fn has_opaque_hex_or_uuid(raw: &str, folded: &str) -> bool {
+    let has_digit = folded.bytes().any(|b| b.is_ascii_digit());
+    let all_hex = folded
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if folded.len() >= 24 && has_digit && all_hex {
         return true;
+    }
+    raw.split(['_', '-'])
+        .any(|seg| seg.len() >= 24 && seg.bytes().any(|b| b.is_ascii_digit()))
+}
+
+fn has_secret_prefix_or_marker(raw: &str, folded: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "sk-",
+        "sk_",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghr_",
+        "ghu_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "nvs_",
+        "akia",
+        "asia",
+        "aiza",
+    ];
+    // Catch prefixes at start of token OR embedded after `_` / `-` separators (e.g., `req_sk-123`).
+    let mut start = 0usize;
+    while let Some(tail) = raw.get(start..) {
+        if PREFIXES.iter().any(|p| tail.starts_with(p)) {
+            return true;
+        }
+        let next_sep = tail.find(['_', '-']);
+        let Some(pos) = next_sep else {
+            break;
+        };
+        start += pos + 1;
     }
     if raw.split(['_', '-']).any(|seg| {
         matches!(
             seg,
             "bearer" | "secret" | "password" | "passwd" | "apikey" | "token"
-        ) || (seg.len() >= 24 && seg.bytes().any(|b| b.is_ascii_digit()))
+        )
     }) {
+        return true;
+    }
+    if has_opaque_hex_or_uuid(raw, folded) {
         return true;
     }
     folded.contains("apikey")
         || folded.contains("privatekey")
         || folded.contains("githubpat")
+        || folded.contains("authtoken")
+        || folded.contains("mysecret")
 }
 
 fn has_sensitive_marker(raw: &str, folded: &str) -> bool {
-    if folded.contains("noeviadiary")
-        || folded.contains("diaryro")
+    if folded.contains("diary")
         || folded.contains("notestocheck")
-        || folded.contains("noviehome")
+        || folded.contains("novie")
         || folded.contains("opencloud")
         || folded.contains("privatetime")
+        || folded.contains("privatenote")
         || folded.contains("credentials")
+        || folded.contains("dreams")
+        || folded.contains("email")
+        || folded.contains("gmail")
         || folded.contains("jellyfin")
     {
         return true;
     }
-    raw.split(['_', '-']).any(|seg| {
-        matches!(
-            seg,
-            "diary" | "diaryro" | "novie" | "dreams" | "mail" | "credential" | "credentials" | "sshd"
-        )
-    })
+    raw.split(['_', '-'])
+        .any(|seg| matches!(seg, "mail" | "credential" | "sshd"))
 }
 
 /// Type-level privacy wall: accepts ONLY strict lowercase structural shape tokens
@@ -270,10 +329,11 @@ pub struct ToolPatternEvent {
     pub occurred_at_ms: u64,
 }
 
-/// Aggregated harness quest suggestion containing structural tokens and counts ONLY.
+/// Server-emitted harness quest suggestion containing structural tokens and counts ONLY.
+/// Output-only (`Serialize` only — never deserialized from untrusted input).
 /// Hard invariants: `auto_apply_allowed == false`, `novie_notified_required == true`,
 /// `local_novie_planned_only == true`, `cloud_plan_brief_sanitized == true`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuestProposal {
     pub pattern_token: SafeShapeToken,
@@ -382,6 +442,618 @@ pub fn detect_harness_quests(
     });
 
     Ok(proposals)
+}
+
+/// Authoritative server clock returning epoch milliseconds (never supplied by HTTP clients).
+pub type QuestClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Default production server clock backed by [`SystemTime::now`].
+/// Fails closed to `u64::MAX` on impossible overflow/skew.
+pub fn system_clock_ms() -> QuestClock {
+    Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(u64::MAX)
+    })
+}
+
+fn is_valid_user_id(user_id: &str) -> bool {
+    !user_id.is_empty()
+        && user_id.len() <= MAX_USER_ID_LEN
+        && user_id.trim() == user_id
+        && user_id.bytes().all(|b| (0x21..=0x7E).contains(&b))
+}
+
+/// Authoritative server-owned per-person opt-in registry (default `false` for every user).
+/// Strictly scoped to the authenticated `identity.user.id`.
+#[derive(Clone, Default)]
+pub struct QuestOptInRegistry(Arc<Mutex<HashMap<String, bool>>>);
+
+impl QuestOptInRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_opted_in(&self, user_id: &str) -> Result<bool, QuestError> {
+        if !is_valid_user_id(user_id) {
+            return Err(QuestError::InvalidUserId);
+        }
+        let guard = self.0.lock().map_err(|_| QuestError::StatePoisoned)?;
+        Ok(guard.get(user_id).copied().unwrap_or(false))
+    }
+
+    pub fn set_opt_in(&self, user_id: &str, opted_in: bool) -> Result<(), QuestError> {
+        if !is_valid_user_id(user_id) {
+            return Err(QuestError::InvalidUserId);
+        }
+        let mut guard = self.0.lock().map_err(|_| QuestError::StatePoisoned)?;
+        if !guard.contains_key(user_id) && guard.len() >= MAX_OPT_IN_USERS {
+            return Err(QuestError::TooManyUsers);
+        }
+        guard.insert(user_id.to_owned(), opted_in);
+        Ok(())
+    }
+}
+
+/// Session authenticator and authorization hook for [`harness_quests_router`].
+pub trait HarnessQuestsAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for active authenticated session users.
+    /// Per-person opt-in endpoints allow any active (non-disabled) session user to read/update
+    /// ONLY their own `identity.user.id`.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+    }
+}
+
+/// Authoritative shared state for [`harness_quests_router`]
+/// (NOT mounted to any live server route yet).
+#[derive(Clone)]
+pub struct HarnessQuestsHttpState {
+    pub config: HarnessQuestsConfig,
+    /// Exact canonical lowercase HTTPS origin permitted on `GET` and `POST` requests.
+    pub expected_origin: String,
+    pub auth: Arc<dyn HarnessQuestsAuth>,
+    /// Authoritative server-owned per-person opt-in registry.
+    pub opt_ins: QuestOptInRegistry,
+    /// Authoritative server clock for analysis window bounds.
+    pub clock: QuestClock,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OptInHttpResponse {
+    opted_in: bool,
+    auto_apply_allowed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AnalyzePatternsHttpResponse {
+    proposals: Vec<QuestProposal>,
+    auto_apply_allowed: bool,
+    novie_notified_required: bool,
+    local_novie_planned_only: bool,
+    cloud_plan_brief_sanitized: bool,
+}
+
+#[derive(Serialize)]
+struct QuestsErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(QUESTS_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(QUESTS_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(QUESTS_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(QUESTS_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(QUESTS_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&QuestsErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+fn authenticate_and_check_origin_and_csrf(
+    state: &HarnessQuestsHttpState,
+    headers: &HeaderMap,
+    require_csrf: bool,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let (safe_status, code) = match status {
+            StatusCode::UNAUTHORIZED => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            _ => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        Box::new(error_response(safe_status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    if require_csrf {
+        let csrf_token = single_header_str(headers, "x-csrf-token")
+            .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+            .unwrap_or("");
+        if csrf_token.is_empty() || csrf_hash.is_empty() {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+        let computed_hash = server_auth::js::digest(csrf_token);
+        if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body = match axum::body::to_bytes(req.into_body(), MAX_QUESTS_REQUEST_BYTES).await {
+        Ok(b) => b,
+        Err(err) => {
+            if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                return Err(Box::new(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                )));
+            }
+            return Err(Box::new(error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            )));
+        }
+    };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct SetOptInHttpRequest {
+    opted_in: bool,
+}
+
+impl<'de> Deserialize<'de> for SetOptInHttpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["optedIn"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = SetOptInHttpRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object containing only optedIn")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut opted_in: Option<bool> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "optedIn" => {
+                            if opted_in.is_some() {
+                                return Err(de::Error::duplicate_field("optedIn"));
+                            }
+                            opted_in = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+                Ok(SetOptInHttpRequest {
+                    opted_in: opted_in.ok_or_else(|| de::Error::missing_field("optedIn"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+struct AnalyzePatternsHttpRequest {
+    analysis_window_days: u64,
+    source_kind: EventSourceKind,
+    events: Vec<ToolPatternEvent>,
+}
+
+impl<'de> Deserialize<'de> for AnalyzePatternsHttpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["analysisWindowDays", "sourceKind", "events"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = AnalyzePatternsHttpRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a strict JSON object containing only analysisWindowDays, sourceKind, and events",
+                )
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut analysis_window_days: Option<u64> = None;
+                let mut source_kind: Option<EventSourceKind> = None;
+                let mut events: Option<Vec<ToolPatternEvent>> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "analysisWindowDays" => {
+                            if analysis_window_days.is_some() {
+                                return Err(de::Error::duplicate_field("analysisWindowDays"));
+                            }
+                            analysis_window_days = Some(map.next_value()?);
+                        }
+                        "sourceKind" => {
+                            if source_kind.is_some() {
+                                return Err(de::Error::duplicate_field("sourceKind"));
+                            }
+                            source_kind = Some(map.next_value()?);
+                        }
+                        "events" => {
+                            if events.is_some() {
+                                return Err(de::Error::duplicate_field("events"));
+                            }
+                            events = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(AnalyzePatternsHttpRequest {
+                    analysis_window_days: analysis_window_days
+                        .ok_or_else(|| de::Error::missing_field("analysisWindowDays"))?,
+                    source_kind: source_kind
+                        .ok_or_else(|| de::Error::missing_field("sourceKind"))?,
+                    events: events.ok_or_else(|| de::Error::missing_field("events"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+fn map_quest_error(err: QuestError) -> Response<Body> {
+    let status = match err {
+        QuestError::Disabled => StatusCode::NOT_FOUND,
+        QuestError::UserNotOptedIn | QuestError::SensitiveSourceForbidden => StatusCode::FORBIDDEN,
+        QuestError::TooManyEvents | QuestError::TooManyUsers => StatusCode::UNPROCESSABLE_ENTITY,
+        QuestError::StatePoisoned => StatusCode::INTERNAL_SERVER_ERROR,
+        QuestError::InvalidConfig
+        | QuestError::InvalidWindow
+        | QuestError::InvalidShapeToken
+        | QuestError::InvalidTimestamp
+        | QuestError::InvalidUserId => StatusCode::BAD_REQUEST,
+    };
+    error_response(status, err.code())
+}
+
+/// `GET /opt-in`: returns ONLY the authenticated user's own opt-in flag (default `false`).
+/// Strictly OFF by default (`404` + security headers before touching method/auth).
+pub async fn serve_get_opt_in(
+    State(state): State<HarnessQuestsHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::GET {
+        return method_not_allowed("GET");
+    }
+    let identity = match authenticate_and_check_origin_and_csrf(&state, req.headers(), false) {
+        Ok(id) => id,
+        Err(res) => return *res,
+    };
+    match state.opt_ins.is_opted_in(&identity.user.id) {
+        Ok(opted_in) => json_response(
+            StatusCode::OK,
+            &OptInHttpResponse {
+                opted_in,
+                auto_apply_allowed: false,
+            },
+        ),
+        Err(err) => map_quest_error(err),
+    }
+}
+
+/// `POST /opt-in`: updates ONLY the authenticated user's own opt-in flag.
+/// Client-supplied `userId` or duplicate/unknown fields are rejected (`400`).
+/// Strictly OFF by default (`404` + security headers before touching method/auth/body).
+pub async fn serve_set_opt_in(
+    State(state): State<HarnessQuestsHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    let identity = match authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        Ok(id) => id,
+        Err(res) => return *res,
+    };
+    let parsed: SetOptInHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match state.opt_ins.set_opt_in(&identity.user.id, parsed.opted_in) {
+        Ok(()) => json_response(
+            StatusCode::OK,
+            &OptInHttpResponse {
+                opted_in: parsed.opted_in,
+                auto_apply_allowed: false,
+            },
+        ),
+        Err(err) => map_quest_error(err),
+    }
+}
+
+/// `POST /analyze-patterns`: derives `user_opted_in` exclusively from [`QuestOptInRegistry`]
+/// for `identity.user.id` and `now_ms` exclusively from [`QuestClock`].
+/// Client-supplied `userOptedIn`, `nowMs`, `autoApplyAllowed`, or `userId` are rejected (`400`).
+/// Strictly OFF by default (`404` + security headers before touching method/auth/body).
+pub async fn serve_analyze_patterns(
+    State(state): State<HarnessQuestsHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    let identity = match authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        Ok(id) => id,
+        Err(res) => return *res,
+    };
+    let parsed: AnalyzePatternsHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    let user_opted_in = match state.opt_ins.is_opted_in(&identity.user.id) {
+        Ok(v) => v,
+        Err(err) => return map_quest_error(err),
+    };
+    let scope = QuestSourceScope {
+        user_opted_in,
+        analysis_window_days: parsed.analysis_window_days,
+        source_kind: parsed.source_kind,
+    };
+    let now_ms = (state.clock)();
+    match detect_harness_quests(state.config, &scope, &parsed.events, now_ms) {
+        Ok(proposals) => json_response(
+            StatusCode::OK,
+            &AnalyzePatternsHttpResponse {
+                proposals,
+                auto_apply_allowed: false,
+                novie_notified_required: true,
+                local_novie_planned_only: true,
+                cloud_plan_brief_sanitized: true,
+            },
+        ),
+        Err(err) => map_quest_error(err),
+    }
+}
+
+async fn serve_opt_in_dispatch(
+    state: State<HarnessQuestsHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    match *req.method() {
+        Method::GET => serve_get_opt_in(state, req).await,
+        Method::POST => serve_set_opt_in(state, req).await,
+        _ => method_not_allowed("GET, POST"),
+    }
+}
+
+async fn serve_quests_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed harness-quests Axum [`Router`]
+/// (NOT wired to any live server route yet).
+pub fn harness_quests_router(state: HarnessQuestsHttpState) -> Router {
+    Router::new()
+        .route("/opt-in", any(serve_opt_in_dispatch))
+        .route("/analyze-patterns", any(serve_analyze_patterns))
+        .fallback(serve_quests_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -561,6 +1233,20 @@ mod tests {
             "dreams_summary",
             "mail_inbox",
             "credentials_dump",
+            // Tightened Slice 2 checks: UUIDs, split hex, embedded prefixes, folded markers.
+            "550e8400-e29b-41d4-a716-446655440000",
+            "0123456789abcdef_0123456789abcdef",
+            "req_sk-1234567890",
+            "tok_ghp_abc123",
+            "ghs_abc123",
+            "glpat-abc123",
+            "email_retry",
+            "gmail_sync",
+            "private_note",
+            "authtoken",
+            "mysecret",
+            "diary1",
+            "novie1",
         ] {
             assert_eq!(
                 SafeShapeToken::try_new(bad),
