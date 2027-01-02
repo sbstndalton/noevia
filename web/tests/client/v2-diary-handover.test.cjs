@@ -479,7 +479,7 @@ test('visible release contract is wired cleanly with zero /version.json fetch on
 
   assert.match(
     pkg.noeviaRelease,
-    /^V[0-9]+-(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(?:\.[2-9][0-9]*)?$/,
+    /^V[0-9]+-(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(?:\.(?:[2-9]|[1-9][0-9]+))?$/,
   );
   assert.match(viteCfg, /__NOEVIA_BUILD__:\s*JSON\.stringify\(process\.env\.STAMP_VERSION \|\| pkg\.version\)/);
   assert.match(viteCfg, /__NOEVIA_RELEASE__:\s*JSON\.stringify\(process\.env\.NOEVIA_RELEASE_VERSION \|\| pkg\.noeviaRelease \|\| ''\)/);
