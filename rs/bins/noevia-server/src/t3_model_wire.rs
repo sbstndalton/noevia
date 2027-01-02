@@ -1385,11 +1385,15 @@ mod tests {
             assert_eq!(item["noevia_steer"], expected_steer, "item={item}");
         }
 
-        // Request tagged with novie_live_hermes or Diary header omits noevia_steer.
+        // Request tagged with novie_live_hermes, Diary, x-t3-*, or X-Original-Url header omits noevia_steer.
         for extra_hdr in [
             "X-Noevia-Profile: novie_live_hermes\r\n",
+            "X-Noevia-Profile: novie%E2%80%8Blive_hermes\r\n",
             "X-Noevia-Scope: diary\r\n",
             "X-Noevia-Temp-Session: 1\r\n",
+            "X-T3-Diary: 1\r\n",
+            "X-T3-Scope: diary\r\n",
+            "X-Original-Url: /api/diary\r\n",
         ] {
             let raw = format!(
                 "GET /v1/models HTTP/1.1\r\nHost: localhost\r\n{extra_hdr}Connection: close\r\n\r\n"
@@ -1425,6 +1429,8 @@ mod tests {
                 {"id": "embed", "noevia": {"kind": "role", "capabilities": ["embeddings"]}},
                 {"id": "local:qa-ok", "noevia": {"kind": "local", "capabilities": ["chat", "tools"]}},
                 {"id": "local:novie_live_hermes", "noevia": {"kind": "local", "capabilities": ["chat"]}},
+                {"id": "local:novie:live:hermes", "noevia": {"kind": "local", "capabilities": ["chat"]}},
+                {"id": "local:novie--live-hermes", "noevia": {"kind": "local", "capabilities": ["chat"]}},
                 {"id": "local:diary-x", "noevia": {"kind": "local", "capabilities": ["chat"]}},
                 {"id": "provider:r/m", "noevia": {"kind": "provider", "capabilities": ["chat"]}},
             ]
@@ -1446,6 +1452,8 @@ mod tests {
             "creative",
             "embed",
             "local:novie_live_hermes",
+            "local:novie:live:hermes",
+            "local:novie--live-hermes",
             "local:diary-x",
             "provider:r/m",
         ] {
@@ -1500,14 +1508,23 @@ mod tests {
                     }
                     let end = header_end.unwrap_or(buf.len());
                     let body_str = String::from_utf8_lossy(&buf[end..]).into_owned();
-                    *bc.lock().unwrap() = body_str;
+                    *bc.lock().unwrap() = body_str.clone();
                     hc.fetch_add(1, Ordering::SeqCst);
-                    let payload = r#"{"id":"c1","object":"chat.completion","model":"qa-secret-code.gguf","choices":[{"index":0,"message":{"role":"assistant","content":"ok","reasoning_content":"hidden"}}],"usage":{"prompt_tokens":2,"completion_tokens":1}}"#;
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                        payload.len()
-                    );
-                    let _ = s.write_all(resp.as_bytes()).await;
+                    if body_str.contains("\"stream\":true") {
+                        let sse = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"model\":\"qa-secret-code.gguf\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\",\"reasoning_content\":\"secret\"}}]}\n\ndata: [DONE]\n\n";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                            sse.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes()).await;
+                    } else {
+                        let payload = r#"{"id":"c1","object":"chat.completion","model":"qa-secret-code.gguf","choices":[{"index":0,"message":{"role":"assistant","content":"ok","reasoning_content":"hidden"}}],"usage":{"prompt_tokens":2,"completion_tokens":1}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                            payload.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes()).await;
+                    }
                 });
             }
         });
@@ -1558,14 +1575,28 @@ mod tests {
         // Response reasoning_content remains scrubbed.
         assert!(!resp_body.contains("hidden"));
 
-        // 3. Valid interrupt_restart without continue_final_message -> 200, field omitted.
+        // 3. Valid streaming steer request -> forwards continue_final_message, scrubs reasoning_content.
+        let stream_cont_payload = r#"{"model":"code","stream":true,"continue_final_message":"reasoning_content","messages":[{"role":"user","content":"hi"}]}"#;
+        let (st, head, sse_body) =
+            send_unix_http(&mw, post(valid_hdrs, stream_cont_payload).as_bytes()).await;
+        assert_eq!(st, 200, "head={head} body={sse_body}");
+        assert!(head.to_ascii_lowercase().contains("text/event-stream"));
+        assert!(sse_body.contains("data: [DONE]"));
+        assert!(!sse_body.contains("reasoning_content"));
+        assert!(!sse_body.contains("qa-secret-code"));
+        let upstream_stream: serde_json::Value =
+            serde_json::from_str(&last_body.lock().unwrap()).unwrap();
+        assert_eq!(upstream_stream["continue_final_message"], "reasoning_content");
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+
+        // 4. Valid interrupt_restart without continue_final_message -> 200, field omitted.
         let restart_hdrs = "X-Noevia-Steer-Loop: 1\r\nX-Noevia-Steer-Mode: interrupt_restart\r\n";
         let (st, _, _) = send_unix_http(&mw, post(restart_hdrs, plain_payload).as_bytes()).await;
         assert_eq!(st, 200);
-        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
         assert!(!last_body.lock().unwrap().contains("continue_final_message"));
 
-        // 4. Invalid loop cap / duplicate / bad mode / bad continue_final_message -> 400, zero upstream hits.
+        // 5. Invalid loop cap / duplicate / bad mode / bad continue_final_message -> 400, zero upstream hits.
         let bad_cases = [
             (
                 "X-Noevia-Steer-Loop: 2\r\nX-Noevia-Steer-Mode: continue_final_message\r\n",
@@ -1612,11 +1643,12 @@ mod tests {
                 "expected 400 for hdrs={hdrs:?} payload={payload} body={b}"
             );
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 3, "upstream hit on invalid steer");
+        assert_eq!(hits.load(Ordering::SeqCst), 4, "upstream hit on invalid steer");
 
-        // 5. Hard fence: novie_live_hermes header/caller/profile tag -> 403, zero upstream hits.
+        // 6. Hard fence: novie_live_hermes header/caller/profile tag -> 403 (even over 415 Content-Type).
         for novie_hdr in [
             "X-Noevia-Profile: novie_live_hermes\r\n",
+            "X-Noevia-Profile: novie:live:hermes\r\n",
             "X-Caller: novie-live-hermes\r\n",
             "X-Target-Runtime: novie_live_hermes\r\n",
         ] {
@@ -1625,23 +1657,44 @@ mod tests {
             assert_eq!(st, 403, "expected 403 for {novie_hdr}: {b}");
             assert!(b.contains("novie_live_runtime_locked"));
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        let req_403_over_415 = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nX-Target-Runtime: novie_live_hermes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{cont_payload}",
+            cont_payload.len()
+        );
+        let (st, _, b) = send_unix_http(&mw, req_403_over_415.as_bytes()).await;
+        assert_eq!(st, 403, "expected 403 over 415: {b}");
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
 
-        // 6. Hard fence: Diary / temporary-session header -> 403 (even if steer header malformed).
+        // 7. Hard fence: Diary / temporary-session / x-t3-* / X-Original-Url header -> 403 (even if steer header malformed).
         for diary_hdr in [
             "X-Noevia-Diary: 1\r\n",
             "X-Noevia-Scope: diary\r\n",
             "X-Noevia-Temp-Session: 1\r\n",
             "X-Hermes-Session-Scope: temporary\r\n",
+            "X-T3-Diary: 1\r\n",
+            "X-T3-Scope: diary\r\n",
+            "X-T3-Session-Scope: temporary\r\n",
+            "X-Original-Url: /api/diary\r\n",
+            "X-Forwarded-Uri: /diary\r\n",
         ] {
             let combined = format!("X-Noevia-Steer-Loop: 2\r\n{diary_hdr}");
             let (st, _, b) = send_unix_http(&mw, post(&combined, cont_payload).as_bytes()).await;
             assert_eq!(st, 403, "expected 403 for {diary_hdr}: {b}");
             assert!(b.contains("diary_tainted_external_refused"));
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
 
-        // 7. Hard fence: Diary-tainted account + valid steer headers -> 403, zero upstream hits.
+        // 8. strip_spoof_headers removes x-noevia-steer-* headers.
+        let mut spoof = HeaderMap::new();
+        spoof.insert("x-noevia-steer-loop", axum::http::HeaderValue::from_static("1"));
+        spoof.insert(
+            "x-noevia-steer-mode",
+            axum::http::HeaderValue::from_static("continue_final_message"),
+        );
+        strip_spoof_headers(&mut spoof);
+        assert!(spoof.is_empty(), "expected steer headers stripped: {spoof:?}");
+
+        // 9. Hard fence: Diary-tainted account + valid steer headers -> 403, zero upstream hits.
         let now = crate::identity::now_ms();
         app.hermes_diary_bridge
             .test_set_tenant_taint_times_for_verification(
@@ -1653,9 +1706,27 @@ mod tests {
         let (st, _, b) = send_unix_http(&mw, post(valid_hdrs, cont_payload).as_bytes()).await;
         assert_eq!(st, 403, "body={b}");
         assert!(b.contains("diary_tainted_external_refused"));
-        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
 
         handle.shutdown();
         mock.abort();
+
+        // 10. Non-llamacpp engine rejects continue_final_message steer mode with 400 steer_unsupported_engine.
+        let (_dir_none, app_none, _db_none) = make_test_app(None);
+        let sock_none = tempfile::tempdir().unwrap();
+        let mw_none = sock_none.path().join("mw-none-steer.sock");
+        let h_none = start_with_settings(
+            &app_none,
+            Settings {
+                socket_path: mw_none.clone(),
+                account_id: OWNER_UUID.to_owned(),
+                socket_mode: 0o600,
+            },
+        )
+        .unwrap();
+        let (st, _, b) = send_unix_http(&mw_none, post(valid_hdrs, cont_payload).as_bytes()).await;
+        assert_eq!(st, 400, "body={b}");
+        assert!(b.contains("steer_unsupported_engine"));
+        h_none.shutdown();
     }
 }

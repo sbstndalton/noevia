@@ -57,7 +57,7 @@ pub(crate) const STEER_LOOP_HEADER: &str = "x-noevia-steer-loop";
 pub(crate) const STEER_MODE_HEADER: &str = "x-noevia-steer-mode";
 pub(crate) const STEER_CONTINUE_FIELD: &str = "reasoning_content";
 pub(crate) const STEER_SINGLE_LOOP_MAX: u8 = 1;
-const MAX_STEER_DECODE_ROUNDS: usize = 4;
+const MAX_STEER_DECODE_ROUNDS: usize = 8;
 
 /// Allowlisted steering mode selected via `x-noevia-steer-mode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,53 +107,75 @@ pub(crate) fn novie_live_runtime_refused() -> Response<Body> {
     )
 }
 
-fn decode_percent_once_ascii(raw: &str) -> String {
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Strict percent-decoding matching `t3_bridge`: rejects truncated `%`, non-hex escapes,
+/// and invalid UTF-8 sequences by returning `None` (callers fail closed).
+fn decode_percent_once_strict(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes.get(i) == Some(&b'%') && i + 2 < bytes.len() {
-            if let (Some(h), Some(l)) = (
-                bytes.get(i + 1).and_then(|b| (*b as char).to_digit(16)),
-                bytes.get(i + 2).and_then(|b| (*b as char).to_digit(16)),
-            ) {
-                if let Ok(byte) = u8::try_from((h << 4) | l) {
-                    out.push(byte);
-                }
-                i += 3;
-                continue;
-            }
-        }
-        if let Some(&b) = bytes.get(i) {
+        let Some(&b) = bytes.get(i) else {
+            return None;
+        };
+        if b == b'%' {
+            let (Some(&hb), Some(&lb)) = (bytes.get(i + 1), bytes.get(i + 2)) else {
+                return None;
+            };
+            let (Some(h), Some(l)) = (decode_hex_nibble(hb), decode_hex_nibble(lb)) else {
+                return None;
+            };
+            out.push((h << 4) | l);
+            i += 3;
+        } else {
             out.push(b);
+            i += 1;
         }
-        i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).ok()
 }
 
-/// Bounded multi-pass percent decoding; returns `None` if decoding does not stabilize (fail closed).
+/// Bounded multi-pass strict percent decoding; returns `None` on malformed escapes, invalid
+/// UTF-8, or if decoding does not stabilize within `MAX_STEER_DECODE_ROUNDS` (fail closed).
 fn decode_percent_bounded(raw: &str) -> Option<String> {
     let mut cur = raw.to_owned();
     for _ in 0..MAX_STEER_DECODE_ROUNDS {
-        let next = decode_percent_once_ascii(&cur);
+        let next = decode_percent_once_strict(&cur)?;
         if next == cur {
             return Some(cur);
         }
         cur = next;
     }
-    (decode_percent_once_ascii(&cur) == cur).then_some(cur)
+    let final_pass = decode_percent_once_strict(&cur)?;
+    (final_pass == cur).then_some(cur)
 }
 
+/// Normalizes a tag/identifier using `policy_leaves::diary_scope::normalise` (strips invisible
+/// chars, folds full-width ASCII, lowercases Unicode), maps separators to `_`, and collapses
+/// consecutive `_`. Returns `None` on malformed/unstabilized percent-encoding (fail closed).
 fn normalize_tag_text(raw: &str) -> Option<String> {
     let decoded = decode_percent_bounded(raw)?;
-    let mut out = String::with_capacity(decoded.len());
-    for ch in decoded.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if matches!(lower, '-' | '/' | '.') || lower.is_whitespace() {
-            out.push('_');
+    let folded = policy_leaves::diary_scope::normalise(&decoded);
+    let mut out = String::with_capacity(folded.len());
+    let mut prev_underscore = false;
+    for ch in folded.chars() {
+        let is_sep = matches!(ch, '_' | '-' | '/' | '.' | ':' | '\\' | '+') || ch.is_whitespace();
+        if is_sep {
+            if !prev_underscore {
+                out.push('_');
+                prev_underscore = true;
+            }
         } else {
-            out.push(lower);
+            out.push(ch);
+            prev_underscore = false;
         }
     }
     Some(out)
@@ -199,6 +221,14 @@ fn header_name_may_carry_scope(lower: &str) -> bool {
             | "x-hermes-session-type"
             | "x-hermes-surface"
             | "x-hermes-room"
+            | "x-t3-scope"
+            | "x-t3-session-scope"
+            | "x-t3-session-type"
+            | "x-t3-surface"
+            | "x-t3-room"
+            | "x-t3-room-slug"
+            | "x-t3-origin"
+            | "x-t3-wall-tags"
             | "x-scope"
             | "x-session-scope"
             | "x-session-type"
@@ -229,22 +259,32 @@ fn header_name_may_carry_runtime_tag(lower: &str) -> bool {
 
 /// Returns `true` if any header indicates a Diary-tainted request or Diary/temporary-session scope.
 pub(crate) fn headers_flag_diary_or_temp_session(headers: &HeaderMap) -> bool {
+    if crate::t3_bridge::headers_target_diary(headers) {
+        return true;
+    }
     for (name, val) in headers.iter() {
         let lower = name.as_str();
         if lower.starts_with("x-noevia-diary")
             || lower.starts_with("x-hermes-diary")
+            || lower.starts_with("x-t3-diary")
             || matches!(
                 lower,
                 "x-noevia-temp-session"
                     | "x-noevia-temporary-session"
                     | "x-hermes-temp-session"
                     | "x-hermes-temporary-session"
+                    | "x-t3-temp-session"
+                    | "x-t3-temporary-session"
             )
         {
             return true;
         }
         let is_scope = header_name_may_carry_scope(lower);
-        if is_scope || lower.starts_with("x-noevia-") || lower.starts_with("x-hermes-") {
+        if is_scope
+            || lower.starts_with("x-noevia-")
+            || lower.starts_with("x-hermes-")
+            || lower.starts_with("x-t3-")
+        {
             let Ok(text) = val.to_str() else {
                 return true;
             };
@@ -307,7 +347,7 @@ pub(crate) fn parse_steer_headers(
                 "x-noevia-steer-loop must be valid UTF-8 \"1\".",
             ))
         })?;
-    if loop_str != "1" {
+    if loop_str != "1" || loop_str.parse::<u8>().ok() != Some(STEER_SINGLE_LOOP_MAX) {
         return Err(Box::new(bad(
             "invalid_steer_loop",
             "x-noevia-steer-loop must strictly equal \"1\".",
@@ -338,16 +378,19 @@ pub(crate) fn parse_steer_headers(
             )));
         }
     };
-    let _ = STEER_SINGLE_LOOP_MAX;
     Ok(Some(SteerDirective { mode }))
 }
 
 fn check_steer_body_hard_fences(input: &Map<String, Value>) -> Result<(), Box<Response<Body>>> {
-    if input.get("diary_tainted") == Some(&Value::Bool(true)) {
+    if matches!(
+        input.get("diary_tainted"),
+        Some(v) if !matches!(v, Value::Bool(false) | Value::Null)
+    ) {
         return Err(Box::new(crate::gateway::diary_tainted_refused()));
     }
     for key in [
         "model",
+        "noevia_role",
         "surface",
         "room",
         "room_slug",
@@ -362,16 +405,29 @@ fn check_steer_body_hard_fences(input: &Map<String, Value>) -> Result<(), Box<Re
             }
         }
     }
-    if let Some(Value::Array(tags)) = input.get("wall_tags") {
-        for tag in tags {
-            if let Value::String(s) = tag {
-                if value_flags_diary_or_temp(s) {
-                    return Err(Box::new(crate::gateway::diary_tainted_refused()));
+    match input.get("wall_tags") {
+        Some(Value::Array(tags)) => {
+            for tag in tags {
+                if let Value::String(s) = tag {
+                    if value_flags_diary_or_temp(s) {
+                        return Err(Box::new(crate::gateway::diary_tainted_refused()));
+                    }
                 }
             }
         }
+        Some(Value::String(s)) if value_flags_diary_or_temp(s) => {
+            return Err(Box::new(crate::gateway::diary_tainted_refused()));
+        }
+        _ => {}
     }
-    for key in ["model", "target_runtime", "runtime", "profile", "caller"] {
+    for key in [
+        "model",
+        "noevia_role",
+        "target_runtime",
+        "runtime",
+        "profile",
+        "caller",
+    ] {
         if let Some(Value::String(s)) = input.get(key) {
             if value_targets_novie_live_hermes(s) {
                 return Err(Box::new(novie_live_runtime_refused()));
@@ -2836,6 +2892,31 @@ mod tests {
             parse_steer_headers(&dup_mode).unwrap_err().status(),
             StatusCode::BAD_REQUEST
         );
+
+        // Non-UTF-8 steer header values -> 400.
+        let mut bad_utf8_loop = HeaderMap::new();
+        bad_utf8_loop.insert(
+            STEER_LOOP_HEADER,
+            HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap(),
+        );
+        bad_utf8_loop.insert(
+            STEER_MODE_HEADER,
+            HeaderValue::from_static("continue_final_message"),
+        );
+        assert_eq!(
+            parse_steer_headers(&bad_utf8_loop).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let mut bad_utf8_mode = HeaderMap::new();
+        bad_utf8_mode.insert(STEER_LOOP_HEADER, HeaderValue::from_static("1"));
+        bad_utf8_mode.insert(
+            STEER_MODE_HEADER,
+            HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap(),
+        );
+        assert_eq!(
+            parse_steer_headers(&bad_utf8_mode).unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[test]
@@ -2934,6 +3015,18 @@ mod tests {
             ("x-noevia-surface", "%64iary"),
             ("x-caller", "diary"),
             ("x-session-scope", "temp_session"),
+            ("x-t3-diary", "1"),
+            ("x-t3-temp-session", "1"),
+            ("x-t3-scope", "diary"),
+            ("x-t3-session-scope", "temporary"),
+            ("x-t3-surface", "temp%E2%80%8Borary"),
+            ("x-noevia-scope", "temp--session"),
+            ("x-noevia-scope", "%EF%BD%94%EF%BD%85%EF%BD%8D%EF%BD%90%EF%BD%8F%EF%BD%92%EF%BD%81%EF%BD%92%EF%BD%99"),
+            ("x-noevia-scope", "bad%ZZescape"),
+            ("x-noevia-scope", "trunc%2"),
+            ("x-original-url", "/api/diary"),
+            ("x-forwarded-uri", "/diary"),
+            ("referer", "https://example.test/diary"),
         ] {
             let mut h = HeaderMap::new();
             h.insert(
@@ -2954,6 +3047,16 @@ mod tests {
             ("user-agent", "client novie_live_hermes/1.0"),
             ("x-runtime", "novie%5flive%5fhermes"),
             ("x-noevia-runtime", "novie%255flive%255fhermes"),
+            ("x-noevia-profile", "novie%E2%80%8Blive_hermes"),
+            ("x-noevia-profile", "%EF%BD%8Eovie_live_hermes"),
+            ("x-noevia-profile", "novie:live:hermes"),
+            ("x-noevia-profile", "novie\\live\\hermes"),
+            ("x-noevia-profile", "novie--live--hermes"),
+            ("x-noevia-profile", "novie  live  hermes"),
+            ("x-noevia-profile", "novie+live+hermes"),
+            ("x-noevia-profile", "bad%ZZescape"),
+            ("x-noevia-profile", "trunc%2"),
+            ("x-noevia-profile", "bad%FFutf8"),
         ] {
             let mut h = HeaderMap::new();
             h.insert(
@@ -2965,6 +3068,28 @@ mod tests {
                 "expected novie_live_hermes fence for {name}: {val}"
             );
         }
+
+        // Direct Unicode invisible/full-width & separator variants in body strings.
+        for sneaky in [
+            "novie\u{200b}live_hermes",
+            "ｎｏｖｉｅ_ｌｉｖｅ_ｈｅｒｍｅｓ",
+            "novie:live:hermes",
+            "novie--live-hermes",
+            "novie\\live\\hermes",
+            "novie  live  hermes",
+        ] {
+            assert!(
+                value_targets_novie_live_hermes(sneaky),
+                "expected sneaky novie_live_hermes blocked: {sneaky:?}"
+            );
+        }
+        // Deeply nested (9-pass > MAX_STEER_DECODE_ROUNDS=8) percent-encoding fails closed.
+        let mut deep = "ok".to_owned();
+        for _ in 0..10 {
+            deep = format!("%25{}", deep.trim_start_matches('%'));
+        }
+        assert!(value_targets_novie_live_hermes(&deep));
+        assert!(value_flags_temp_session(&deep));
 
         // Benign headers are never falsely flagged.
         let mut clean = HeaderMap::new();
@@ -2983,9 +3108,14 @@ mod tests {
         });
         for diary_body in [
             json!({"model": "smart", "diary_tainted": true, "messages": m}),
+            json!({"model": "smart", "diary_tainted": "true", "messages": m}),
+            json!({"model": "smart", "diary_tainted": 1, "messages": m}),
             json!({"model": "smart", "surface": "diary", "messages": m}),
+            json!({"model": "smart", "surface": "temp\u{200b}orary", "messages": m}),
             json!({"model": "smart", "scope": "temporary", "messages": m}),
             json!({"model": "smart", "wall_tags": ["diary"], "messages": m}),
+            json!({"model": "smart", "wall_tags": "diary", "messages": m}),
+            json!({"model": "smart", "noevia_role": "diary", "messages": m}),
             json!({"model": "diary", "messages": m}),
         ] {
             assert_eq!(
