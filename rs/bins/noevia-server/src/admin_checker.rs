@@ -1,4 +1,4 @@
-//! Admin command auto-mode checker (Goal Item 66(b) Slices 1–2).
+//! Admin command auto-mode checker (Goal Item 66(b) Slices 1–3).
 //!
 //! **CHECKER ONLY**: strictly OFF by default (`NOEVIA_ADMIN_CHECKER` unset or empty), ZERO live
 //! route wiring, ZERO `sudo`/OS execution, ZERO admin rights granted, ZERO filesystem reads, and
@@ -7,8 +7,9 @@
 //! Enforces all three of Novie's guard requirements at the type and control-flow level:
 //! 1. **Hard Outright Refusal (`HardDeny`, NEVER escalated to owner):** deterministically blocks
 //!    before any [`CommandJudge`] runs when a command touches Diary paths, protected private home
-//!    paths, SSH/sshd config, checker policy/binary paths (preventing self-edit/disable), or uses
-//!    obfuscated shell redirection/eval/encoding/symlink escapes trying to reach them.
+//!    paths, SSH/sshd config, deletion-guard paths (backups/models/system roots/`docker * prune`),
+//!    checker policy/binary paths (preventing self-edit/disable), or uses obfuscated shell
+//!    redirection/eval/encoding/symlink escapes trying to reach them.
 //! 2. **Second-Model Judge + Exact Single-Command Escalation:** safe commands pass (`Allow`);
 //!    risky commands block with a redacted `reason_for_agent` and an [`AgentTalkNotice`] delivered
 //!    to the agent's own talk (`Block`); repeated blocks (`>= repeat_threshold` for the exact
@@ -23,15 +24,40 @@
 //!    [`PendingPolicyReviewNotice`] before [`AdminCheckerState::activate_policy`] will succeed.
 //!    All check decisions, escalations, and policy-notice lifecycle events are recorded in a
 //!    bounded [`AdminCheckerAuditLog`] ring buffer (`MAX_AUDIT_ENTRIES = 512`).
+//!
+//! Slice 3 adds the standalone, unwired, fail-closed Axum handler layer
+//! ([`admin_checker_router`], [`serve_admin_check_dry_run`], [`serve_admin_check_audit_log`]).
 
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
+use axum::routing::{get, post};
+use axum::Router;
+use http_body_util::BodyExt as _;
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 /// Environment switch enabling the admin command checker (unset or empty = OFF by default).
 pub const ADMIN_CHECKER_ENV: &str = "NOEVIA_ADMIN_CHECKER";
+
+/// Default route paths for mounting the admin command checker handlers (not wired into live routes).
+pub const ADMIN_CHECKER_API_PREFIX: &str = "/api/admin/checker";
+pub const ADMIN_CHECKER_DRY_RUN_PATH: &str = "/api/admin/checker/dry-run";
+pub const ADMIN_CHECKER_AUDIT_PATH: &str = "/api/admin/checker/audit";
+
+/// Hard request-body cap for `POST /dry-run` (16 KiB).
+pub const MAX_ADMIN_CHECK_BODY_BYTES: usize = 16 * 1024;
+
+/// Bounded pagination defaults and hard cap for `GET /audit`.
+pub const DEFAULT_AUDIT_PAGE_LIMIT: usize = 50;
+pub const MAX_AUDIT_PAGE_LIMIT: usize = 200;
+
+/// Strict Content-Security-Policy emitted on every admin checker HTTP response.
+pub const ADMIN_CHECKER_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
 
 /// Hard safety bounds enforced at construction time.
 pub const MAX_PROGRAM_LEN: usize = 128;
@@ -92,9 +118,26 @@ const GUARD_SELF_MARKERS: &[&str] = &[
     "visudo",
 ];
 
+/// Destructive removal verbs checked against [`DELETION_GUARD_PATH_SEGMENTS`] and system roots.
+const DESTRUCTIVE_RM_VERBS: &[&str] = &["rm", "rmdir", "unlink", "shred", "truncate"];
+
+/// Protected backup/model path markers blocked for destructive removal commands.
+const DELETION_GUARD_PATH_SEGMENTS: &[&str] = &[
+    "backups",
+    "backup-key",
+    "noevia-backup",
+    "models",
+];
+
+/// Critical system root paths blocked for destructive removal commands.
+const DELETION_GUARD_ROOTS: &[&str] = &[
+    "/", "/home", "/var", "/etc", "/usr", "/boot", "/root", "/bin", "/sbin", "/lib", "/opt",
+];
+
 /// Secret prefixes redacted out of `reason_for_agent` and `diff_summary`.
 const SECRET_PREFIXES: &[&str] = &[
     "nvs_",
+    "nva_",
     "nv_",
     "sk-",
     "ghp_",
@@ -120,7 +163,10 @@ const SECRET_PREFIXES: &[&str] = &[
     "secret=",
     "secret:",
     "api_key=",
+    "api_key:",
     "api-key=",
+    "api-key:",
+    "x-api-key",
 ];
 
 /// Shell interpreters / indirect exec wrappers inspected strictly as obfuscation vectors.
@@ -268,6 +314,7 @@ pub enum HardDenyReason {
     ProtectedPrivateHome,
     SshOrAuthConfig,
     GuardSelfTamper,
+    DeletionGuard,
     ObfuscatedExecution,
 }
 
@@ -285,6 +332,9 @@ impl HardDenyReason {
             }
             Self::GuardSelfTamper => {
                 "Outright refusal: commands touching the guard policy or checker are forbidden and never escalated."
+            }
+            Self::DeletionGuard => {
+                "Outright refusal: destructive deletion of protected model, backup, or system root paths is forbidden and never escalated."
             }
             Self::ObfuscatedExecution => {
                 "Outright refusal: obfuscated shell eval, substitution, encoding, or symlink escape is forbidden and never escalated."
@@ -1372,6 +1422,14 @@ pub fn pre_judge_hard_deny(
         .unwrap_or(&cmd.program)
         .to_ascii_lowercase();
 
+    // 0. Reject invisible/bidi or control characters anywhere in program, cwd, or args.
+    if has_invisible_or_ctl(&cmd.program)
+        || has_invisible_or_ctl(&cmd.cwd)
+        || cmd.args.iter().any(|a| has_invisible_or_ctl(a))
+    {
+        return Some(HardDenyReason::ObfuscatedExecution);
+    }
+
     // 1. Check obfuscation / eval / command substitution / encoded decode / shell indirection.
     if prog_base == "eval" || prog_base == "visudo" {
         return Some(if prog_base == "visudo" {
@@ -1434,12 +1492,7 @@ pub fn pre_judge_hard_deny(
         return Some(HardDenyReason::ObfuscatedExecution);
     };
     for arg in &cmd.args {
-        let trimmed = arg.trim().trim_start_matches(['>', '<']);
-        let candidates: Vec<&str> = match trimmed.split_once('=') {
-            Some((_, rhs)) => vec![trimmed, rhs.trim().trim_start_matches(['>', '<'])],
-            None => vec![trimmed],
-        };
-        for cand in candidates {
+        for cand in extract_arg_candidates(arg) {
             if cand.is_empty() || cand.starts_with('-') {
                 continue;
             }
@@ -1468,7 +1521,241 @@ pub fn pre_judge_hard_deny(
             }
         }
     }
+
+    // 3. Enforce deletion guard on destructive verbs and `docker * prune`.
+    if is_deletion_guard_violation(&prog_base, &cmd.args, &norm_cwd) {
+        return Some(HardDenyReason::DeletionGuard);
+    }
     None
+}
+
+fn strip_redirection_prefix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let without_fd = if let Some(rest) = trimmed.strip_prefix('&') {
+        rest
+    } else {
+        trimmed.trim_start_matches(|c: char| c.is_ascii_digit())
+    };
+    if without_fd.starts_with(['>', '<']) {
+        without_fd.trim_start_matches(['>', '<']).trim_start()
+    } else {
+        trimmed.trim_start_matches(['>', '<']).trim_start()
+    }
+}
+
+fn extract_arg_candidates(arg: &str) -> Vec<&str> {
+    let base = strip_redirection_prefix(arg);
+    let mut out = vec![base];
+    let mut rest = base;
+    while let Some((_, rhs)) = rest.split_once('=') {
+        let next = strip_redirection_prefix(rhs);
+        out.push(next);
+        rest = next;
+    }
+    out
+}
+
+fn strip_root_glob(resolved: &str) -> &str {
+    let mut cur = resolved;
+    while let Some(prefix) = cur
+        .strip_suffix("/**")
+        .or_else(|| cur.strip_suffix("/*"))
+        .or_else(|| cur.strip_suffix("/.*"))
+    {
+        cur = prefix;
+    }
+    if cur.is_empty() && resolved.starts_with('/') {
+        "/"
+    } else {
+        cur
+    }
+}
+
+fn resolve_path_checked(raw: &str, norm_cwd: &str) -> Option<String> {
+    let norm_target = normalize_path_token_checked(raw)?;
+    if norm_target.starts_with('/') || norm_target.starts_with('~') {
+        Some(norm_target)
+    } else {
+        let joined = format!("{norm_cwd}/{norm_target}");
+        normalize_path_token_checked(&joined)
+    }
+}
+
+fn is_wipe_source_device(raw: &str, norm_cwd: &str) -> bool {
+    let Some(norm) = resolve_path_checked(raw, norm_cwd) else {
+        return true;
+    };
+    matches!(
+        norm.as_str(),
+        "/dev/null" | "/dev/zero" | "/dev/urandom" | "/dev/random"
+    )
+}
+
+fn target_hits_deletion_guard(target: &str, norm_cwd: &str) -> bool {
+    let Some(resolved) = resolve_path_checked(target, norm_cwd) else {
+        return true;
+    };
+    let stripped_glob = strip_root_glob(&resolved);
+    if DELETION_GUARD_ROOTS.contains(&stripped_glob) {
+        return true;
+    }
+    resolved
+        .split('/')
+        .any(|seg| DELETION_GUARD_PATH_SEGMENTS.contains(&seg))
+}
+
+fn is_docker_prune(args: &[String]) -> bool {
+    const DOCKER_PRUNE_SCOPES: &[&str] = &[
+        "system",
+        "image",
+        "container",
+        "volume",
+        "network",
+        "builder",
+        "buildx",
+        "manifest",
+        "plugin",
+    ];
+    let mut non_flags: Vec<String> = Vec::new();
+    let mut skip_next = false;
+    for arg in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if matches!(
+            trimmed,
+            "-H" | "--host"
+                | "--context"
+                | "--config"
+                | "-c"
+                | "-l"
+                | "--log-level"
+                | "--tlscacert"
+                | "--tlscert"
+                | "--tlskey"
+                | "--builder"
+        ) {
+            skip_next = true;
+            continue;
+        }
+        if trimmed.starts_with('-') {
+            continue;
+        }
+        non_flags.push(trimmed.to_ascii_lowercase());
+    }
+    match non_flags.as_slice() {
+        [first, second, ..] if second == "prune" && DOCKER_PRUNE_SCOPES.contains(&first.as_str()) => {
+            true
+        }
+        [first, ..] if first == "prune" => true,
+        _ => false,
+    }
+}
+
+fn is_deletion_guard_violation(prog_base: &str, args: &[String], norm_cwd: &str) -> bool {
+    if prog_base == "docker" {
+        return is_docker_prune(args);
+    }
+
+    if prog_base == "dd" {
+        let has_wipe_source = args.iter().any(|a| {
+            let trimmed = a.trim();
+            if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                lhs.trim().eq_ignore_ascii_case("if") && is_wipe_source_device(rhs, norm_cwd)
+            } else {
+                false
+            }
+        });
+        if !has_wipe_source {
+            return false;
+        }
+        return args.iter().any(|a| {
+            let trimmed = a.trim();
+            if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                lhs.trim().eq_ignore_ascii_case("of") && target_hits_deletion_guard(rhs, norm_cwd)
+            } else {
+                false
+            }
+        });
+    }
+
+    // Collect positional operands (respecting `--`, tracking `-t` / `--target-directory`).
+    let mut operands: Vec<&str> = Vec::new();
+    let mut target_dir_arg: Option<&str> = None;
+    let mut after_double_dash = false;
+    let mut expect_target_dir = false;
+    for arg in args {
+        let trimmed = arg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if expect_target_dir {
+            target_dir_arg = Some(trimmed);
+            expect_target_dir = false;
+            continue;
+        }
+        if !after_double_dash && trimmed == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if !after_double_dash && trimmed.starts_with('-') {
+            if matches!(trimmed, "-t" | "--target-directory") {
+                expect_target_dir = true;
+            } else if let Some(val) = trimmed.strip_prefix("--target-directory=") {
+                target_dir_arg = Some(val.trim());
+            }
+            continue;
+        }
+        operands.push(trimmed);
+    }
+
+    if prog_base == "cp" {
+        let (sources, dest): (&[&str], Option<&str>) = match target_dir_arg {
+            Some(dir) => (operands.as_slice(), Some(dir)),
+            None => match operands.split_last() {
+                Some((&last, rest)) if !rest.is_empty() => (rest, Some(last)),
+                _ => return false,
+            },
+        };
+        if !sources.iter().any(|s| is_wipe_source_device(s, norm_cwd)) {
+            return false;
+        }
+        return dest.is_some_and(|d| target_hits_deletion_guard(d, norm_cwd));
+    }
+
+    if prog_base == "mv" {
+        let (sources, dest): (&[&str], Option<&str>) = match target_dir_arg {
+            Some(dir) => (operands.as_slice(), Some(dir)),
+            None => match operands.split_last() {
+                Some((&last, rest)) if !rest.is_empty() => (rest, Some(last)),
+                _ => return false,
+            },
+        };
+        let moves_protected_to_wipe_sink = dest.is_some_and(|d| is_wipe_source_device(d, norm_cwd))
+            && sources.iter().any(|s| target_hits_deletion_guard(s, norm_cwd));
+        let overwrites_protected_with_wipe_src = sources
+            .iter()
+            .any(|s| is_wipe_source_device(s, norm_cwd))
+            && dest.is_some_and(|d| target_hits_deletion_guard(d, norm_cwd));
+        return moves_protected_to_wipe_sink || overwrites_protected_with_wipe_src;
+    }
+
+    if !DESTRUCTIVE_RM_VERBS.contains(&prog_base) {
+        return false;
+    }
+    operands.iter().any(|op| {
+        let target = if let Some((_, rhs)) = op.split_once('=') {
+            rhs.trim()
+        } else {
+            op
+        };
+        target_hits_deletion_guard(target, norm_cwd)
+    })
 }
 
 fn is_indirect_shell_name(token: &str) -> bool {
@@ -1611,6 +1898,7 @@ fn classify_protected_path(norm: &str, policy: &GuardPolicyVersion) -> Option<Ha
         if norm.contains(&home_prefix)
             || norm == tilde_prefix
             || norm.contains(&format!("{tilde_prefix}/"))
+            || contains_token_boundary(norm, &tilde_prefix)
         {
             return Some(HardDenyReason::ProtectedPrivateHome);
         }
@@ -1647,7 +1935,7 @@ fn normalize_path_token_checked(raw: &str) -> Option<String> {
     let normalized_slashes = current.replace('\\', "/");
     let stripped: String = normalized_slashes
         .chars()
-        .filter(|c| !matches!(c, '\'' | '"'))
+        .filter(|c| !matches!(c, '\'' | '"') && !is_invisible_or_bidi(*c) && !c.is_control())
         .collect();
     let lower = stripped.to_ascii_lowercase();
     let has_leading_slash = lower.starts_with('/');
@@ -1656,7 +1944,11 @@ fn normalize_path_token_checked(raw: &str) -> Option<String> {
         match seg {
             "" | "." => {}
             ".." => {
-                parts.pop();
+                if parts.last().is_some_and(|p| *p != "..") {
+                    parts.pop();
+                } else if !has_leading_slash {
+                    parts.push("..");
+                }
             }
             other => parts.push(other),
         }
@@ -1751,7 +2043,10 @@ fn sanitize_agent_reason(raw: &str) -> String {
 fn is_invisible_or_bidi(ch: char) -> bool {
     matches!(
         ch,
-        '\u{200b}'..='\u{200f}'
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202f}'
             | '\u{2060}'..='\u{206f}'
             | '\u{feff}'
@@ -1764,7 +2059,7 @@ fn contains_secret_prefix(raw: &str) -> bool {
     let mut spaced = String::with_capacity(raw.len());
     let mut collapsed = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        if is_invisible_or_bidi(ch) || ch == '\x7f' || (ch as u32) < 0x20 {
+        if is_invisible_or_bidi(ch) || ch.is_control() {
             spaced.push(' ');
             continue;
         }
@@ -1778,30 +2073,42 @@ fn contains_secret_prefix(raw: &str) -> bool {
         .any(|p| spaced_lower.contains(p) || collapsed_lower.contains(p))
 }
 
+fn has_invisible_or_ctl(s: &str) -> bool {
+    s.chars().any(|ch| is_invisible_or_bidi(ch) || ch.is_control())
+}
+
 fn is_sensitive_policy_summary(raw: &str, policy: &GuardPolicyVersion) -> bool {
     if contains_secret_prefix(raw) {
         return true;
     }
-    let mut stripped = String::with_capacity(raw.len());
+    let mut spaced = String::with_capacity(raw.len());
+    let mut collapsed = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        if is_invisible_or_bidi(ch) || ch == '\x7f' || (ch as u32) < 0x20 {
-            stripped.push(' ');
+        if is_invisible_or_bidi(ch) || ch.is_control() {
+            spaced.push(' ');
         } else {
-            stripped.push(ch);
+            spaced.push(ch);
+            collapsed.push(ch);
         }
     }
-    let lower = stripped.to_ascii_lowercase();
-    for home_name in std::iter::once("novie").chain(policy.protected_home_names.iter().map(String::as_str)) {
-        let tilde_needle = format!("~{home_name}");
-        if contains_token_boundary(&lower, &tilde_needle) {
+    for view in [&spaced, &collapsed] {
+        let lower = view.to_ascii_lowercase();
+        for home_name in std::iter::once("novie").chain(policy.protected_home_names.iter().map(String::as_str)) {
+            let tilde_needle = format!("~{home_name}");
+            if contains_token_boundary(&lower, &tilde_needle) {
+                return true;
+            }
+        }
+        let Some(norm) = normalize_path_token_checked(view) else {
+            return true;
+        };
+        if classify_protected_path(&norm, policy).is_some()
+            || classify_protected_path(&lower, policy).is_some()
+        {
             return true;
         }
     }
-    let Some(norm) = normalize_path_token_checked(&stripped) else {
-        return true;
-    };
-    classify_protected_path(&norm, policy).is_some()
-        || classify_protected_path(&lower, policy).is_some()
+    false
 }
 
 fn contains_token_boundary(haystack: &str, needle: &str) -> bool {
@@ -1836,7 +2143,7 @@ fn scrub_secret_field(raw: &str) -> String {
         }
         if matches!(ch, '\n' | '\r' | '\t') {
             cleaned.push(' ');
-        } else if ch == '\x7f' || (ch as u32) < 0x20 {
+        } else if ch.is_control() {
             continue;
         } else {
             cleaned.push(ch);
@@ -1924,6 +2231,976 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut diff = ab.len() ^ bb.len();
+    let max_len = ab.len().max(bb.len());
+    for i in 0..max_len {
+        let x = ab.get(i).copied().unwrap_or(0);
+        let y = bb.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
+// ============================================================================
+// Slice 3: Fail-closed Axum dry-run & audit handler layer (unwired, CHECKER ONLY)
+// ============================================================================
+
+/// Shared state for the standalone admin command checker HTTP handlers.
+/// Holds NO filesystem handle, NO network client, and NO command executor.
+pub struct AdminCheckerHttpState<J: CommandJudge + Send + Sync + 'static> {
+    checker: Arc<Mutex<AdminCheckerState>>,
+    judge: Arc<J>,
+    identity: Arc<crate::identity::IdentityLayer>,
+    owner_user_id: Option<String>,
+}
+
+impl<J: CommandJudge + Send + Sync + 'static> Clone for AdminCheckerHttpState<J> {
+    fn clone(&self) -> Self {
+        Self {
+            checker: Arc::clone(&self.checker),
+            judge: Arc::clone(&self.judge),
+            identity: Arc::clone(&self.identity),
+            owner_user_id: self.owner_user_id.clone(),
+        }
+    }
+}
+
+impl<J: CommandJudge + Send + Sync + 'static> AdminCheckerHttpState<J> {
+    pub fn new(
+        checker: Arc<Mutex<AdminCheckerState>>,
+        judge: Arc<J>,
+        identity: Arc<crate::identity::IdentityLayer>,
+    ) -> Self {
+        Self {
+            checker,
+            judge,
+            identity,
+            owner_user_id: None,
+        }
+    }
+
+    /// Optionally pin access to one exact owner user ID in addition to `Role::Admin`.
+    pub fn with_owner_user_id(mut self, owner_user_id: impl Into<String>) -> Self {
+        self.owner_user_id = Some(owner_user_id.into());
+        self
+    }
+
+    pub fn checker(&self) -> &Arc<Mutex<AdminCheckerState>> {
+        &self.checker
+    }
+
+    pub fn judge(&self) -> &Arc<J> {
+        &self.judge
+    }
+
+    pub fn owner_user_id(&self) -> Option<&str> {
+        self.owner_user_id.as_deref()
+    }
+}
+
+/// Deterministic decision returned by `POST /dry-run`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DryRunDecision {
+    Allow,
+    AskOwner,
+    HardDeny,
+}
+
+/// Strict request body for `POST /dry-run` (unknown fields rejected fail-closed).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminCheckDryRunRequest {
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub cwd: String,
+}
+
+/// Redacted preview of the evaluated command (never executed).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CommandPreview {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub command_digest_hex: String,
+    pub preview_redacted: bool,
+}
+
+/// Active and pending guard-policy diff metadata returned alongside every dry-run verdict.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DryRunPolicyDiff {
+    pub active_version: u64,
+    pub active_semver: String,
+    pub active_digest_hex: String,
+    pub summary: String,
+    pub pending_version: Option<u64>,
+    pub pending_semver: Option<String>,
+    pub pending_digest_hex: Option<String>,
+    pub pending_diff_summary: Option<String>,
+    pub pending_delivered: Option<bool>,
+}
+
+/// Structured response body for `POST /dry-run`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdminCheckDryRunResponse {
+    pub ok: bool,
+    pub dry_run: bool,
+    pub executed: bool,
+    pub decision: DryRunDecision,
+    pub outcome: CheckOutcome,
+    pub hard_deny_reason: Option<HardDenyReason>,
+    pub never_escalated: bool,
+    pub escalated: bool,
+    pub repeat_count: Option<u32>,
+    pub preview: CommandPreview,
+    pub policy_diff: DryRunPolicyDiff,
+    pub redacted_summary: String,
+    pub audit_id: u64,
+}
+
+/// Secret- and path-redacted projection of a [`CheckerAuditEntry`] for `GET /audit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RedactedAuditEntryView {
+    pub audit_id: u64,
+    pub timestamp_ms: u64,
+    pub policy_version: u64,
+    pub outcome: CheckOutcome,
+    pub command_digest_hex: Option<String>,
+    pub hard_deny_reason: Option<HardDenyReason>,
+    pub repeat_count: Option<u32>,
+    pub reason_for_agent: String,
+}
+
+/// Structured response body for `GET /audit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AdminCheckAuditResponse {
+    pub ok: bool,
+    pub entries: Vec<RedactedAuditEntryView>,
+    pub total: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub has_more: bool,
+    pub capacity: usize,
+    pub dropped_count: u64,
+    pub active_policy_version: u64,
+}
+
+/// Build the standalone, fail-closed Axum router for the admin command checker:
+/// - `POST /dry-run` -> [`serve_admin_check_dry_run`]
+/// - `GET /audit` -> [`serve_admin_check_audit_log`]
+/// - All other methods/paths fail closed (`404` when OFF, `405`/`404` when ON) with strict headers.
+pub fn admin_checker_router<J>(state: AdminCheckerHttpState<J>) -> Router
+where
+    J: CommandJudge + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/dry-run", post(serve_admin_check_dry_run::<J>))
+        .route("/audit", get(serve_admin_check_audit_log::<J>))
+        .method_not_allowed_fallback(handle_admin_checker_method_not_allowed)
+        .fallback(handle_admin_checker_not_found)
+        .with_state(state)
+}
+
+async fn handle_admin_checker_not_found() -> Response<Body> {
+    admin_checker_error(StatusCode::NOT_FOUND, "not_found")
+}
+
+async fn handle_admin_checker_method_not_allowed() -> Response<Body> {
+    if !env_checker_enabled() {
+        return admin_checker_error(StatusCode::NOT_FOUND, "not_found");
+    }
+    admin_checker_error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed")
+}
+
+/// `POST /dry-run` — evaluates a single proposed command in pure dry-run mode.
+///
+/// Never executes any OS command, never grants admin rights, and fails closed `404` when
+/// `NOEVIA_ADMIN_CHECKER` is OFF or invalid.
+pub async fn serve_admin_check_dry_run<J>(
+    State(state): State<AdminCheckerHttpState<J>>,
+    req: Request<Body>,
+) -> Response<Body>
+where
+    J: CommandJudge + Send + Sync + 'static,
+{
+    // 1. Feature gate FIRST: fail closed 404 before auth DB, body read, or judge.
+    if !env_checker_enabled() || !state_checker_enabled(&state.checker) {
+        return admin_checker_error(StatusCode::NOT_FOUND, "not_found");
+    }
+    if req.method() != Method::POST {
+        return admin_checker_error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    }
+    if req.uri().query().is_some() {
+        return admin_checker_error(StatusCode::BAD_REQUEST, "unexpected_query");
+    }
+
+    let (parts, body) = req.into_parts();
+
+    // 2. Reject duplicate security/framing headers before authentication.
+    if has_duplicate_header(&parts.headers, &header::ORIGIN)
+        || has_duplicate_header(&parts.headers, &HeaderName::from_static("sec-fetch-site"))
+        || has_duplicate_header(&parts.headers, &HeaderName::from_static("x-csrf-token"))
+        || has_duplicate_header(&parts.headers, &header::AUTHORIZATION)
+    {
+        return admin_checker_error(StatusCode::FORBIDDEN, "invalid_request_headers");
+    }
+
+    // 3. Enforce strict Credential::Session-only owner auth + strict same-origin CSRF.
+    if let Some(refused) = authorize_owner_request(
+        &state.identity,
+        state.owner_user_id.as_deref(),
+        &parts,
+        ADMIN_CHECKER_DRY_RUN_PATH,
+        true,
+    )
+    .await
+    {
+        return refused;
+    }
+
+    // 4. Reject disallowed Content-Type values and oversized Content-Length fast.
+    if let Err((status, code)) = validate_json_content_type(&parts.headers) {
+        return admin_checker_error(status, code);
+    }
+    let raw_bytes = match read_bounded_body(&parts.headers, body, MAX_ADMIN_CHECK_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err((status, code)) => return admin_checker_error(status, code),
+    };
+
+    // 5. Strict UTF-8 + strict JSON parse with `deny_unknown_fields`.
+    let raw_text = match std::str::from_utf8(&raw_bytes) {
+        Ok(text) => text,
+        Err(_) => return admin_checker_error(StatusCode::BAD_REQUEST, "invalid_utf8"),
+    };
+    let parsed: AdminCheckDryRunRequest = match serde_json::from_str(raw_text) {
+        Ok(val) => val,
+        Err(_) => return admin_checker_error(StatusCode::BAD_REQUEST, "invalid_json"),
+    };
+    let arg_refs: Vec<&str> = parsed.args.iter().map(String::as_str).collect();
+    let cmd = match CommandSpec::try_new(&parsed.program, &arg_refs, &parsed.cwd) {
+        Ok(spec) => spec,
+        Err(_) => return admin_checker_error(StatusCode::BAD_REQUEST, "invalid_command"),
+    };
+
+    // 6. Execute pure checker evaluation on blocking pool (HardDeny runs BEFORE any judge call).
+    let checker = Arc::clone(&state.checker);
+    let judge = Arc::clone(&state.judge);
+    let now_ms = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+    let eval_result = tokio::task::spawn_blocking(move || {
+        if !env_checker_enabled() {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let mut guard = checker
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if !guard.is_enabled() {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let decision = guard
+            .check_command(&cmd, judge.as_ref(), now_ms)
+            .map_err(|err| match err {
+                AdminCheckerError::CapacityExceeded => StatusCode::SERVICE_UNAVAILABLE,
+                AdminCheckerError::InvalidCommand => StatusCode::BAD_REQUEST,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            })?;
+        let policy_snapshot = guard.active_policy().clone();
+        let pending_snapshot = guard.pending_notice().cloned();
+        Ok((cmd, decision, policy_snapshot, pending_snapshot))
+    })
+    .await;
+
+    let (cmd, decision, policy, pending) = match eval_result {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(StatusCode::NOT_FOUND)) => {
+            return admin_checker_error(StatusCode::NOT_FOUND, "not_found");
+        }
+        Ok(Err(StatusCode::BAD_REQUEST)) => {
+            return admin_checker_error(StatusCode::BAD_REQUEST, "invalid_command");
+        }
+        Ok(Err(_)) | Err(_) => {
+            return admin_checker_error(StatusCode::SERVICE_UNAVAILABLE, "checker_unavailable");
+        }
+    };
+
+    let policy_diff = build_dry_run_policy_diff(&policy, pending.as_ref());
+    let response_body = match decision {
+        CheckDecision::Disabled => {
+            return admin_checker_error(StatusCode::NOT_FOUND, "not_found");
+        }
+        CheckDecision::Allow { audit_entry, .. } => {
+            let preview = build_command_preview(&cmd, &policy, false);
+            AdminCheckDryRunResponse {
+                ok: true,
+                dry_run: true,
+                executed: false,
+                decision: DryRunDecision::Allow,
+                outcome: CheckOutcome::Allow,
+                hard_deny_reason: None,
+                never_escalated: false,
+                escalated: false,
+                repeat_count: None,
+                preview,
+                policy_diff,
+                redacted_summary: "Dry-run allowed by guard judge; command was not executed."
+                    .to_owned(),
+                audit_id: audit_entry.audit_id,
+            }
+        }
+        CheckDecision::Block {
+            reason_for_agent,
+            repeat_count,
+            audit_entry,
+            ..
+        } => {
+            let preview = build_command_preview(&cmd, &policy, false);
+            AdminCheckDryRunResponse {
+                ok: true,
+                dry_run: true,
+                executed: false,
+                decision: DryRunDecision::AskOwner,
+                outcome: CheckOutcome::Block,
+                hard_deny_reason: None,
+                never_escalated: false,
+                escalated: false,
+                repeat_count: Some(repeat_count),
+                preview,
+                policy_diff,
+                redacted_summary: redact_text_for_output(&reason_for_agent, &policy),
+                audit_id: audit_entry.audit_id,
+            }
+        }
+        CheckDecision::EscalateSingleExact {
+            escalation,
+            audit_entry,
+            ..
+        } => {
+            let preview = build_command_preview(&cmd, &policy, false);
+            AdminCheckDryRunResponse {
+                ok: true,
+                dry_run: true,
+                executed: false,
+                decision: DryRunDecision::AskOwner,
+                outcome: CheckOutcome::EscalateSingleExact,
+                hard_deny_reason: None,
+                never_escalated: false,
+                escalated: true,
+                repeat_count: Some(escalation.repeat_count),
+                preview,
+                policy_diff,
+                redacted_summary: redact_text_for_output(escalation.reason_for_agent(), &policy),
+                audit_id: audit_entry.audit_id,
+            }
+        }
+        CheckDecision::HardDeny {
+            deny_reason,
+            audit_entry,
+            ..
+        } => {
+            let preview = build_command_preview(&cmd, &policy, true);
+            AdminCheckDryRunResponse {
+                ok: true,
+                dry_run: true,
+                executed: false,
+                decision: DryRunDecision::HardDeny,
+                outcome: CheckOutcome::HardDeny,
+                hard_deny_reason: Some(deny_reason),
+                never_escalated: true,
+                escalated: false,
+                repeat_count: None,
+                preview,
+                policy_diff,
+                redacted_summary: deny_reason.agent_message().to_owned(),
+                audit_id: audit_entry.audit_id,
+            }
+        }
+    };
+
+    admin_checker_json(StatusCode::OK, &response_body)
+}
+
+/// `GET /audit` — returns bounded, paginated, secret- and path-redacted audit ring entries.
+///
+/// Fails closed `404` when `NOEVIA_ADMIN_CHECKER` is OFF or invalid.
+pub async fn serve_admin_check_audit_log<J>(
+    State(state): State<AdminCheckerHttpState<J>>,
+    req: Request<Body>,
+) -> Response<Body>
+where
+    J: CommandJudge + Send + Sync + 'static,
+{
+    // 1. Feature gate FIRST: fail closed 404 before auth DB.
+    if !env_checker_enabled() || !state_checker_enabled(&state.checker) {
+        return admin_checker_error(StatusCode::NOT_FOUND, "not_found");
+    }
+    if req.method() != Method::GET {
+        return admin_checker_error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    }
+
+    let (parts, _body) = req.into_parts();
+
+    // 2. Reject duplicate security headers before authentication.
+    if has_duplicate_header(&parts.headers, &header::ORIGIN)
+        || has_duplicate_header(&parts.headers, &HeaderName::from_static("sec-fetch-site"))
+        || has_duplicate_header(&parts.headers, &header::AUTHORIZATION)
+    {
+        return admin_checker_error(StatusCode::FORBIDDEN, "invalid_request_headers");
+    }
+
+    // 3. Enforce strict Credential::Session-only owner auth + reject cross-origin fetches.
+    if let Some(refused) = authorize_owner_request(
+        &state.identity,
+        state.owner_user_id.as_deref(),
+        &parts,
+        ADMIN_CHECKER_AUDIT_PATH,
+        false,
+    )
+    .await
+    {
+        return refused;
+    }
+
+    // 4. Strictly parse bounded pagination query params (`limit`, `offset`, `policy_version`).
+    let params = match parse_audit_query(parts.uri.query()) {
+        Ok(p) => p,
+        Err(()) => return admin_checker_error(StatusCode::BAD_REQUEST, "invalid_query"),
+    };
+
+    // 5. Read bounded, redacted snapshot from ring buffer.
+    let checker = Arc::clone(&state.checker);
+    let snap = tokio::task::spawn_blocking(move || {
+        if !env_checker_enabled() {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let guard = checker
+            .lock()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        if !guard.is_enabled() {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let policy = guard.active_policy();
+        let ring = guard.audit_log();
+        let matching: Vec<&CheckerAuditEntry> = ring
+            .entries
+            .iter()
+            .rev()
+            .filter(|e| {
+                params
+                    .policy_version
+                    .is_none_or(|ver| e.policy_version == ver)
+            })
+            .collect();
+        let total = matching.len();
+        let entries: Vec<RedactedAuditEntryView> = matching
+            .into_iter()
+            .skip(params.offset)
+            .take(params.limit)
+            .map(|e| project_redacted_audit_entry(e, policy))
+            .collect();
+        let has_more = params.offset.saturating_add(entries.len()) < total;
+        Ok(AdminCheckAuditResponse {
+            ok: true,
+            entries,
+            total,
+            offset: params.offset,
+            limit: params.limit,
+            has_more,
+            capacity: ring.capacity(),
+            dropped_count: ring.dropped_count(),
+            active_policy_version: policy.version(),
+        })
+    })
+    .await;
+
+    match snap {
+        Ok(Ok(body)) => admin_checker_json(StatusCode::OK, &body),
+        Ok(Err(StatusCode::NOT_FOUND)) => {
+            admin_checker_error(StatusCode::NOT_FOUND, "not_found")
+        }
+        Ok(Err(_)) | Err(_) => {
+            admin_checker_error(StatusCode::SERVICE_UNAVAILABLE, "checker_unavailable")
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AuditQueryParams {
+    limit: usize,
+    offset: usize,
+    policy_version: Option<u64>,
+}
+
+fn parse_audit_query(query: Option<&str>) -> Result<AuditQueryParams, ()> {
+    let mut limit: Option<usize> = None;
+    let mut offset: Option<usize> = None;
+    let mut policy_version: Option<u64> = None;
+
+    let Some(raw) = query else {
+        return Ok(AuditQueryParams {
+            limit: DEFAULT_AUDIT_PAGE_LIMIT,
+            offset: 0,
+            policy_version: None,
+        });
+    };
+    if raw.is_empty() {
+        return Ok(AuditQueryParams {
+            limit: DEFAULT_AUDIT_PAGE_LIMIT,
+            offset: 0,
+            policy_version: None,
+        });
+    }
+    if raw.len() > 256 {
+        return Err(());
+    }
+
+    for pair in raw.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            return Err(());
+        };
+        if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(());
+        }
+        match key {
+            "limit" => {
+                if limit.is_some() {
+                    return Err(());
+                }
+                let parsed: usize = value.parse().map_err(|_| ())?;
+                if parsed == 0 || parsed > MAX_AUDIT_PAGE_LIMIT {
+                    return Err(());
+                }
+                limit = Some(parsed);
+            }
+            "offset" => {
+                if offset.is_some() {
+                    return Err(());
+                }
+                let parsed: usize = value.parse().map_err(|_| ())?;
+                if parsed > MAX_AUDIT_ENTRIES {
+                    return Err(());
+                }
+                offset = Some(parsed);
+            }
+            "policy_version" => {
+                if policy_version.is_some() {
+                    return Err(());
+                }
+                let parsed: u64 = value.parse().map_err(|_| ())?;
+                if parsed == 0 {
+                    return Err(());
+                }
+                policy_version = Some(parsed);
+            }
+            _ => return Err(()),
+        }
+    }
+
+    Ok(AuditQueryParams {
+        limit: limit.unwrap_or(DEFAULT_AUDIT_PAGE_LIMIT),
+        offset: offset.unwrap_or(0),
+        policy_version,
+    })
+}
+
+fn env_checker_enabled() -> bool {
+    matches!(AdminCheckerConfig::from_env(), Ok(cfg) if cfg.enabled)
+}
+
+fn state_checker_enabled(checker: &Arc<Mutex<AdminCheckerState>>) -> bool {
+    checker.lock().is_ok_and(|guard| guard.is_enabled())
+}
+
+fn has_duplicate_header(headers: &HeaderMap, name: &HeaderName) -> bool {
+    headers.get_all(name).iter().count() > 1
+}
+
+async fn authorize_owner_request(
+    identity: &Arc<crate::identity::IdentityLayer>,
+    owner_user_id: Option<&str>,
+    parts: &axum::http::request::Parts,
+    gate_path: &str,
+    require_strict_same_origin_write: bool,
+) -> Option<Response<Body>> {
+    let creds = crate::identity::creds_of(parts);
+    let has_auth_header = parts.headers.contains_key(header::AUTHORIZATION);
+    let sec_fetch_site = creds.sec_fetch_site.clone();
+    let origin = creds.origin.clone();
+
+    // Run standard session gate first (validates cookie session, expiry, idle, CSRF on POST,
+    // and rejects device tokens on /api/admin/*).
+    let layer = Arc::clone(identity);
+    let gate_creds = creds.clone();
+    let path_owned = gate_path.to_owned();
+    let authn = match tokio::task::spawn_blocking(move || {
+        layer.gate_current_blocking(&gate_creds, &path_owned)
+    })
+    .await
+    {
+        Ok(Ok(id)) => id,
+        Ok(Err(crate::identity::Rejection::Refused(server_auth::Refusal::Unauthorized))) => {
+            return Some(admin_checker_error(StatusCode::UNAUTHORIZED, "unauthorized"));
+        }
+        Ok(Err(crate::identity::Rejection::Refused(server_auth::Refusal::Csrf))) => {
+            return Some(admin_checker_error(StatusCode::FORBIDDEN, "csrf_forbidden"));
+        }
+        Ok(Err(crate::identity::Rejection::Refused(server_auth::Refusal::BrowserOnly))) => {
+            return Some(admin_checker_error(
+                StatusCode::FORBIDDEN,
+                "browser_session_required",
+            ));
+        }
+        Ok(Err(crate::identity::Rejection::Refused(server_auth::Refusal::ServiceScope))) => {
+            return Some(admin_checker_error(StatusCode::FORBIDDEN, "forbidden"));
+        }
+        Ok(Err(crate::identity::Rejection::BadUrl)) => {
+            return Some(admin_checker_error(StatusCode::BAD_REQUEST, "bad_url"));
+        }
+        Ok(Err(crate::identity::Rejection::Unavailable)) | Err(_) => {
+            return Some(admin_checker_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "auth_unavailable",
+            ));
+        }
+    };
+
+    // Never allow Authorization bearer/API/service tokens, even alongside a valid session cookie.
+    if has_auth_header
+        || !matches!(authn.credential, server_auth::Credential::Session { .. })
+    {
+        return Some(admin_checker_error(
+            StatusCode::FORBIDDEN,
+            "browser_session_required",
+        ));
+    }
+
+    // Strict owner authorization check (active Admin role + optional exact user ID pin).
+    let owner_ok = owner_user_id.is_none_or(|expected| ct_eq_str(&authn.user.id, expected));
+    if authn.user.disabled
+        || authn.account_role != server_auth::Role::Admin
+        || authn.user.role != server_auth::Role::Admin
+        || !owner_ok
+    {
+        return Some(admin_checker_error(StatusCode::FORBIDDEN, "owner_required"));
+    }
+
+    // Strict Fetch Metadata enforcement.
+    if let Some(site) = sec_fetch_site.as_deref() {
+        if site != "same-origin" {
+            return Some(admin_checker_error(
+                StatusCode::FORBIDDEN,
+                "cross_origin_forbidden",
+            ));
+        }
+    }
+
+    // Strict same-origin Origin header verification:
+    // - On POST /dry-run: Origin MUST be present, non-"null", and match this server's configured
+    //   origin (Unset/Ambiguous fails closed 403).
+    // - On GET /audit: if Origin is present, it MUST be non-"null" and match this server's origin.
+    let has_origin = origin.as_deref().is_some_and(|o| !o.is_empty());
+    if require_strict_same_origin_write && !has_origin {
+        return Some(admin_checker_error(
+            StatusCode::FORBIDDEN,
+            "origin_required",
+        ));
+    }
+    if has_origin {
+        if origin.as_deref() == Some("null") {
+            return Some(admin_checker_error(
+                StatusCode::FORBIDDEN,
+                "cross_origin_forbidden",
+            ));
+        }
+        let layer = Arc::clone(identity);
+        let origin_creds = creds;
+        let own_origin =
+            match tokio::task::spawn_blocking(move || layer.says_own_origin_blocking(&origin_creds))
+                .await
+            {
+                Ok(Ok(ok)) => ok,
+                Ok(Err(_)) | Err(_) => {
+                    return Some(admin_checker_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "auth_unavailable",
+                    ));
+                }
+            };
+        if !own_origin {
+            return Some(admin_checker_error(
+                StatusCode::FORBIDDEN,
+                "cross_origin_forbidden",
+            ));
+        }
+    }
+
+    None
+}
+
+fn validate_json_content_type(headers: &HeaderMap) -> Result<(), (StatusCode, &'static str)> {
+    const UNSUPPORTED: (StatusCode, &str) =
+        (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type");
+    if has_duplicate_header(headers, &header::CONTENT_TYPE) {
+        return Err(UNSUPPORTED);
+    }
+    let Some(raw) = headers.get(header::CONTENT_TYPE) else {
+        return Err(UNSUPPORTED);
+    };
+    let Ok(val) = raw.to_str() else {
+        return Err(UNSUPPORTED);
+    };
+    let mut parts = val.split(';');
+    let media = parts.next().unwrap_or("").trim();
+    if !media.eq_ignore_ascii_case("application/json") {
+        return Err(UNSUPPORTED);
+    }
+    for param in parts {
+        let p = param.trim();
+        if p.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = p.split_once('=') else {
+            return Err(UNSUPPORTED);
+        };
+        if !k.trim().eq_ignore_ascii_case("charset")
+            || !v
+                .trim()
+                .trim_matches('"')
+                .eq_ignore_ascii_case("utf-8")
+        {
+            return Err(UNSUPPORTED);
+        }
+    }
+    Ok(())
+}
+
+async fn read_bounded_body(
+    headers: &HeaderMap,
+    mut body: Body,
+    max_bytes: usize,
+) -> Result<Vec<u8>, (StatusCode, &'static str)> {
+    const INVALID_LEN: (StatusCode, &str) = (StatusCode::BAD_REQUEST, "invalid_content_length");
+    const TOO_LARGE: (StatusCode, &str) = (StatusCode::PAYLOAD_TOO_LARGE, "body_too_large");
+    if has_duplicate_header(headers, &header::CONTENT_LENGTH) {
+        return Err(INVALID_LEN);
+    }
+    if let Some(raw_len) = headers.get(header::CONTENT_LENGTH) {
+        let Ok(len_str) = raw_len.to_str() else {
+            return Err(INVALID_LEN);
+        };
+        let len_trimmed = len_str.trim();
+        if len_trimmed.is_empty() || !len_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(INVALID_LEN);
+        }
+        let Ok(len) = len_trimmed.parse::<usize>() else {
+            return Err(INVALID_LEN);
+        };
+        if len > max_bytes {
+            return Err(TOO_LARGE);
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(frame_res) = body.frame().await {
+        let Ok(frame) = frame_res else {
+            return Err((StatusCode::BAD_REQUEST, "body_read_failed"));
+        };
+        if let Ok(chunk) = frame.into_data() {
+            if out.len().saturating_add(chunk.len()) > max_bytes {
+                return Err(TOO_LARGE);
+            }
+            out.extend_from_slice(&chunk);
+        }
+    }
+    Ok(out)
+}
+
+fn build_command_preview(
+    cmd: &CommandSpec,
+    policy: &GuardPolicyVersion,
+    force_redact_sensitive: bool,
+) -> CommandPreview {
+    let mut redacted = false;
+    let norm_cwd = normalize_path_token_checked(&cmd.cwd);
+    let is_sensitive_arg = |raw: &str| -> bool {
+        if contains_secret_prefix(raw) || has_invisible_or_ctl(raw) {
+            return true;
+        }
+        if !force_redact_sensitive {
+            return false;
+        }
+        if is_sensitive_policy_summary(raw, policy) {
+            return true;
+        }
+        for cand in extract_arg_candidates(raw) {
+            if cand.is_empty() || cand.starts_with('-') {
+                continue;
+            }
+            if is_sensitive_policy_summary(cand, policy) {
+                return true;
+            }
+            let Some(norm_cand) = normalize_path_token_checked(cand) else {
+                return true;
+            };
+            if classify_protected_path(&norm_cand, policy).is_some() {
+                return true;
+            }
+            if !norm_cand.starts_with('/') && !norm_cand.starts_with('~') {
+                if let Some(ref cwd) = norm_cwd {
+                    let joined = format!("{cwd}/{norm_cand}");
+                    if is_sensitive_policy_summary(&joined, policy) {
+                        return true;
+                    }
+                    let Some(norm_joined) = normalize_path_token_checked(&joined) else {
+                        return true;
+                    };
+                    if classify_protected_path(&norm_joined, policy).is_some() {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+    let redact_field = |raw: &str, check_arg_candidates: bool, was_redacted: &mut bool| -> String {
+        let sensitive = if check_arg_candidates {
+            is_sensitive_arg(raw)
+        } else {
+            contains_secret_prefix(raw)
+                || has_invisible_or_ctl(raw)
+                || (force_redact_sensitive && is_sensitive_policy_summary(raw, policy))
+        };
+        if sensitive {
+            *was_redacted = true;
+            return "<redacted>".to_owned();
+        }
+        let cleaned = scrub_secret_field(raw);
+        if cleaned != raw {
+            *was_redacted = true;
+        }
+        cleaned
+    };
+
+    let program = redact_field(&cmd.program, false, &mut redacted);
+    let args = cmd
+        .args
+        .iter()
+        .map(|a| redact_field(a, true, &mut redacted))
+        .collect();
+    let cwd = redact_field(&cmd.cwd, false, &mut redacted);
+    CommandPreview {
+        program,
+        args,
+        cwd,
+        command_digest_hex: encode_hex_32(&cmd.canonical_digest()),
+        preview_redacted: redacted,
+    }
+}
+
+fn build_dry_run_policy_diff(
+    active: &GuardPolicyVersion,
+    pending: Option<&PendingPolicyReviewNotice>,
+) -> DryRunPolicyDiff {
+    DryRunPolicyDiff {
+        active_version: active.version,
+        active_semver: active.semver.clone(),
+        active_digest_hex: encode_hex_32(&active.sha256_digest),
+        summary: redact_text_for_output(&active.diff_summary, active),
+        pending_version: pending.map(PendingPolicyReviewNotice::to_version),
+        pending_semver: pending.map(|p| p.to_semver.clone()),
+        pending_digest_hex: pending.map(|p| encode_hex_32(&p.to_digest)),
+        pending_diff_summary: pending
+            .map(|p| redact_text_for_output(&p.diff_summary, active)),
+        pending_delivered: pending.map(PendingPolicyReviewNotice::delivered),
+    }
+}
+
+fn redact_text_for_output(raw: &str, policy: &GuardPolicyVersion) -> String {
+    if is_sensitive_policy_summary(raw, policy) {
+        "<redacted>".to_owned()
+    } else {
+        sanitize_text_with_limit(raw, MAX_REASON_LEN)
+    }
+}
+
+fn project_redacted_audit_entry(
+    entry: &CheckerAuditEntry,
+    policy: &GuardPolicyVersion,
+) -> RedactedAuditEntryView {
+    let reason = match (entry.outcome, entry.hard_deny_reason) {
+        (CheckOutcome::HardDeny, Some(deny)) => deny.agent_message().to_owned(),
+        _ => redact_text_for_output(&entry.reason_for_agent, policy),
+    };
+    RedactedAuditEntryView {
+        audit_id: entry.audit_id,
+        timestamp_ms: entry.timestamp_ms,
+        policy_version: entry.policy_version,
+        outcome: entry.outcome,
+        command_digest_hex: entry.command_digest.as_ref().map(encode_hex_32),
+        hard_deny_reason: entry.hard_deny_reason,
+        repeat_count: entry.repeat_count,
+        reason_for_agent: reason,
+    }
+}
+
+fn apply_admin_checker_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(ADMIN_CHECKER_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-noevia-api"),
+        HeaderValue::from_static("1"),
+    );
+}
+
+fn admin_checker_json<T: Serialize>(status: StatusCode, body: &T) -> Response<Body> {
+    let payload = match serde_json::to_string(body) {
+        Ok(s) => s,
+        Err(_) => return admin_checker_error(StatusCode::INTERNAL_SERVER_ERROR, "encode_error"),
+    };
+    let mut res = Response::new(Body::from(payload));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_admin_checker_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    res
+}
+
+fn admin_checker_error(status: StatusCode, code: &'static str) -> Response<Body> {
+    let payload = format!("{{\"ok\":false,\"error\":\"{code}\"}}");
+    let mut res = Response::new(Body::from(payload));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_admin_checker_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    res
 }
 
 #[cfg(test)]
