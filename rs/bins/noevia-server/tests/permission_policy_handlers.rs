@@ -331,6 +331,21 @@ async fn auth_origin_csrf_method_content_type_body_bounds_and_forged_fields_fail
     }))
     .unwrap();
 
+    let mut missing_csrf = post_eval(COOKIE_ALICE, valid_body.clone());
+    missing_csrf.headers_mut().remove("x-csrf-token");
+    let missing_csrf_res = app.clone().oneshot(missing_csrf).await.unwrap();
+    assert_eq!(missing_csrf_res.status(), StatusCode::FORBIDDEN);
+    assert_security_headers(&missing_csrf_res);
+
+    let mut post_bearer = post_eval(COOKIE_ALICE, valid_body.clone());
+    post_bearer
+        .headers_mut()
+        .insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer nope"));
+    assert_eq!(
+        app.clone().oneshot(post_bearer).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
     let mut bad_csrf = post_eval(COOKIE_ALICE, valid_body.clone());
     bad_csrf
         .headers_mut()
@@ -573,8 +588,8 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
     assert_eq!(dec_custom_missing["effect"], "ask");
     assert_eq!(dec_custom_missing["reasonCode"], "nearest_stricter_fallback");
 
-    // Hard Wall blocks Diary/SSH/UNC without echoing raw sensitive target or command.
-    let secret_target = "//?/UNC/localhost/c$/Windows/secret-file";
+    // Hard Wall blocks UNC admin share without echoing raw target or command.
+    let unc_target = "//?/UNC/localhost/c$/Windows/win.ini";
     let (dec_wall, raw_wall) = body_json(
         open_app
             .clone()
@@ -585,7 +600,7 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
                     "mode": "full",
                     "planOnly": false,
                     "action": "read_inspect",
-                    "targets": [secret_target]
+                    "targets": [unc_target]
                 }))
                 .unwrap(),
             ))
@@ -595,8 +610,48 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
     .await;
     assert_eq!(dec_wall["effect"], "hard_deny_wall");
     assert_eq!(dec_wall["reasonCode"], "hard_deny_wall");
+    assert_eq!(dec_wall["wallCategory"], "windows_forbidden_drive");
     assert!(!raw_wall.contains("localhost"));
-    assert!(!raw_wall.contains("secret-file"));
+    assert!(!raw_wall.contains("win.ini"));
+
+    // Command-string hard-wall hit also avoids echoing the command text.
+    let (dec_cmd, raw_cmd) = body_json(
+        open_app
+            .clone()
+            .oneshot(post_eval(
+                COOKIE_ALICE,
+                serde_json::to_vec(&json!({
+                    "room": "code",
+                    "mode": "full",
+                    "planOnly": false,
+                    "action": "execute_command",
+                    "targets": ["src/lib.rs"],
+                    "command": "cat /etc/shadow"
+                }))
+                .unwrap(),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(dec_cmd["effect"], "hard_deny_wall");
+    assert_eq!(dec_cmd["wallCategory"], "secrets_and_credentials");
+    assert!(!raw_cmd.contains("shadow"));
+
+    // CustomRoomPolicyStore rejects invalid rooms and maps Unknown effect -> Deny.
+    let store_check = CustomRoomPolicyStore::new();
+    for bad_room in [RoomKind::Chat, RoomKind::Diary, RoomKind::Unknown] {
+        assert!(store_check
+            .set_rule(bad_room, ActionClass::WriteEdit, DecisionEffect::Allow)
+            .is_err());
+    }
+    store_check
+        .set_rule(RoomKind::Code, ActionClass::WriteEdit, DecisionEffect::Unknown)
+        .unwrap();
+    assert_eq!(
+        store_check.get_room_rules(RoomKind::Code).unwrap().get(&ActionClass::WriteEdit),
+        Some(&DecisionEffect::Deny)
+    );
 
     // Chat tool-free & Plan mode separation over HTTP.
     let (dec_chat, _) = body_json(

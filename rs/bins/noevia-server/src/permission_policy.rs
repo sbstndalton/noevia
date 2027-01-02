@@ -883,7 +883,6 @@ fn percent_decode_strict(input: &str) -> Option<String> {
         let bytes = current.as_bytes();
         let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
         let mut i = 0;
-        let mut changed = false;
         while i < bytes.len() {
             let b = *bytes.get(i)?;
             if b == b'%' {
@@ -893,7 +892,6 @@ fn percent_decode_strict(input: &str) -> Option<String> {
                 let lo = hex_val(h2)?;
                 out.push((hi << 4) | lo);
                 i += 3;
-                changed = true;
             } else {
                 out.push(b);
                 i += 1;
@@ -906,10 +904,6 @@ fn percent_decode_strict(input: &str) -> Option<String> {
         // Handle percent-encoded fullwidth `%` (`%ef%bc%85` / `%25ef%25bc%2585`) on every pass.
         if decoded.contains('\u{FF05}') {
             decoded = decoded.replace('\u{FF05}', "%");
-            changed = true;
-        }
-        if !changed {
-            return Some(decoded);
         }
         current = decoded;
     }
@@ -1100,7 +1094,7 @@ fn segment_matches_secret_prefix(seg: &str) -> bool {
     }
     for &prefix in CLOUD_KEY_PREFIXES {
         if let Some(rest) = seg.strip_prefix(prefix) {
-            if rest.len() >= 8 && rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            if rest.bytes().take_while(u8::is_ascii_alphanumeric).count() >= 8 {
                 return true;
             }
         }
@@ -1133,8 +1127,15 @@ fn has_exact_shadow_marker(surface: &str) -> bool {
                     | '>'
             )
     }) {
-        if seg == "shadow" || seg.starts_with("shadow.") || seg.starts_with("shadow-") {
-            return true;
+        if let Some(rest) = seg.strip_prefix("shadow") {
+            if rest.is_empty()
+                || matches!(
+                    rest.as_bytes().first(),
+                    Some(b'.' | b'-' | b'~' | b'*' | b'?' | b'$')
+                )
+            {
+                return true;
+            }
         }
     }
     false
@@ -1954,12 +1955,19 @@ mod tests {
             ("\u{FF05}2e\u{FF05}73\u{FF05}73\u{FF05}68/config", WallCategory::SshAndAuth),
             ("%ef%bc%852e%ef%bc%8573%ef%bc%8573%ef%bc%8568/config", WallCategory::SshAndAuth),
             ("%25ef%25bc%25852e%25ef%25bc%258573%25ef%25bc%258573%25ef%25bc%258568/config", WallCategory::SshAndAuth),
-            // Exact shadow & long cloud keys still blocked
+            // Exact shadow & long cloud keys (including trailing delimiters) still blocked
             ("/etc/shadow", WallCategory::SecretsAndCredentials),
             ("cat shadow", WallCategory::SecretsAndCredentials),
             ("shadow.bak", WallCategory::SecretsAndCredentials),
+            ("cat shadow~", WallCategory::SecretsAndCredentials),
+            ("cat shadow*", WallCategory::SecretsAndCredentials),
             ("akiaiosfodnn7example", WallCategory::SecretsAndCredentials),
+            ("keys/AKIAIOSFODNN7EXAMPLE_backup.txt", WallCategory::SecretsAndCredentials),
+            ("aws_akiaiosfodnn7example-old", WallCategory::SecretsAndCredentials),
             ("asia1234567890ab", WallCategory::SecretsAndCredentials),
+            ("asia1234567890ab_temp", WallCategory::SecretsAndCredentials),
+            ("akiaiosfodnn7example?v=1", WallCategory::SecretsAndCredentials),
+            ("akiaiosfodnn7example~", WallCategory::SecretsAndCredentials),
             // Turkish İ lowercase folding + combining dot stripped
             ("\u{0130}d_rsa", WallCategory::SecretsAndCredentials),
             // Backslash + double percent-encoding
