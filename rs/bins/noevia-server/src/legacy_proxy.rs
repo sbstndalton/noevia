@@ -134,6 +134,11 @@ pub const TAINTED_LOCAL_ONLY_ALLOWLIST: &[(&str, &str)] = &[
     ("/ui-v2.html", "Static v2 SPA shell HTML from local dist/; zero outbound network I/O"),
     // Reached only by the account next_page::place lets through; for everyone else the request is rewritten before this.
     ("/ui-next.html", "Static HTML of the new page from local dist/; zero outbound network I/O"),
+    // Exact-only: unauthenticated/non-owner callers fall through to 404/login shell instead of 403 taint refusal;
+    // the configured account is rewritten to /ui-next.html in next_page::place before this gate runs.
+    ("/next", "Exact new-page entry path; unauth/non-owner get normal 404, zero outbound network I/O"),
+    // Exact-only: enforces its own 401 unauth check and per-user diary_egress_tainted_for_ctx refusal before probing local bridge health.
+    ("/api/t3/status", "Exact local T3 status endpoint with own 401 auth and per-user Diary taint check; zero outbound network I/O"),
     ("/v2-boot.js", "Static v2 SPA boot script from local dist/; zero outbound network I/O"),
     ("/layout-mode.js", "Static layout-mode script from local dist/; zero outbound network I/O"),
     ("/version.json", "Static build version JSON from local dist/; zero outbound network I/O"),
@@ -525,7 +530,13 @@ pub fn is_canonical_tainted_path_allowed(raw_path: &str, allow_conditional_gatew
     };
     if TAINTED_LOCAL_ONLY_ALLOWLIST
         .iter()
-        .any(|(allowed, _reason)| matches_allowlist_entry(&norm, trimmed, allowed))
+        .any(|(allowed, _reason)| {
+            if matches!(*allowed, "/next" | "/api/t3/status") {
+                norm == *allowed
+            } else {
+                matches_allowlist_entry(&norm, trimmed, allowed)
+            }
+        })
     {
         return true;
     }
@@ -1178,6 +1189,8 @@ mod tests {
             "/api/ready",
             "/",
             "/ui-v2.html",
+            "/next",
+            "/api/t3/status",
             "/v2-boot.js",
             "/layout-mode.js",
             "/version.json",
@@ -1260,6 +1273,13 @@ mod tests {
             "/api/providers",
             "/api/mcp/servers",
             "/api/unported-future-route",
+            "/next/",
+            "/next/extra",
+            "/api/t3/status/",
+            "/api/t3/status/extra",
+            "/api/t3/handover",
+            "/t3/",
+            "/t3/api/ping",
             "/api/./models/mtp-artifact",
             "//api/models/mtp-artifact",
             "/api/workspace/../models/mtp-artifact",

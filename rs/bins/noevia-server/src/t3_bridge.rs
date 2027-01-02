@@ -100,17 +100,28 @@ const FORBIDDEN_UNIX_PATH_NEEDLES: &[&str] = &[
 ];
 const REVOKED_TTL_MS: i64 = 60_000;
 const MAX_REVOKED_ENTRIES: usize = 256;
-const HTTP_MAX_OPEN: usize = 32;
+const HTTP_MAX_OPEN: usize = 256;
+const HTTP_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_MAX_OPEN: usize = 16;
 const WS_RECHECK_INTERVAL: Duration = Duration::from_secs(15);
 const WS_HARD_CUT: Duration = Duration::from_secs(30);
 const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PERCENT_DECODE_PASSES: usize = 8;
 const IMMUTABLE_CACHE_CONTROL: &str = "private, max-age=31536000, immutable";
+const DEFAULT_T3_SCRIPT_HASHES: &[&str] = &[
+    "'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='",
+    "'sha256-h4Za2MgVUzX0lF4KWAi8AfyduIlZ19wXNTWXILDs78o='",
+    "'sha256-TP67sK0I1a5Fv92rBCq3vOH+ogdoV3MSOKWFpQ8vx/0='",
+];
+const MAX_SCRIPT_HASHES: usize = 8;
 const BRIDGE_CSP: &str =
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; \
-media-src 'self' blob:; worker-src 'self'; frame-src 'self'; frame-ancestors 'self'; \
+    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' \
+'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4=' \
+'sha256-h4Za2MgVUzX0lF4KWAi8AfyduIlZ19wXNTWXILDs78o=' \
+'sha256-TP67sK0I1a5Fv92rBCq3vOH+ogdoV3MSOKWFpQ8vx/0='; \
+style-src 'self' 'unsafe-inline'; \
+img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob:; \
+media-src 'self' data: blob:; worker-src 'self' blob:; frame-src 'self'; frame-ancestors 'self'; \
 object-src 'none'; base-uri 'self'; form-action 'self'";
 
 const DIARY_NEEDLES: &[&str] = &[
@@ -1022,9 +1033,16 @@ pub fn frame_not_found_response() -> Response<Body> {
     not_found_response()
 }
 
+/// Applies `PLAIN_CSP` as the single `Content-Security-Policy` header (replacing any prior value
+/// inserted by `reply::json` so bridge responses never carry duplicate CSP headers).
+fn apply_single_plain_security_headers(h: &mut HeaderMap) {
+    h.remove(header::CONTENT_SECURITY_POLICY);
+    apply_plain_security_headers(h);
+}
+
 fn error_json(status: StatusCode, error: &str, code: &str) -> Response<Body> {
     let mut res = reply::json(status, &json!({ "error": error, "code": code }), true);
-    apply_plain_security_headers(res.headers_mut());
+    apply_single_plain_security_headers(res.headers_mut());
     res
 }
 
@@ -1034,7 +1052,7 @@ fn unauthorized_response() -> Response<Body> {
         &json!({ "error": "unauthorized" }),
         true,
     );
-    apply_plain_security_headers(res.headers_mut());
+    apply_single_plain_security_headers(res.headers_mut());
     res.headers_mut().insert(
         header::WWW_AUTHENTICATE,
         HeaderValue::from_static("Bearer realm=\"cowork\""),
@@ -1569,18 +1587,108 @@ fn build_upstream_request_headers(
     Ok(out)
 }
 
-fn build_frame_csp(public_origin: &str) -> String {
-    let ancestors = if public_origin.is_empty() {
+fn is_valid_sha256_csp_token(tok: &str) -> bool {
+    let Some(inner) = tok.strip_prefix("'sha256-").and_then(|s| s.strip_suffix('\'')) else {
+        return false;
+    };
+    if !(inner.len() == 43 || inner.len() == 44) {
+        return false;
+    }
+    if !inner
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    {
+        return false;
+    }
+    if inner.len() == 44 {
+        let Some(body) = inner.strip_suffix('=') else {
+            return false;
+        };
+        if body.contains('=') {
+            return false;
+        }
+        match B64_STANDARD.decode(inner) {
+            Ok(bytes) => bytes.len() == 32 && B64_STANDARD.encode(&bytes) == inner,
+            Err(_) => false,
+        }
+    } else {
+        if inner.contains('=') {
+            return false;
+        }
+        let padded = format!("{inner}=");
+        match B64_STANDARD.decode(&padded) {
+            Ok(bytes) => {
+                bytes.len() == 32 && B64_STANDARD.encode(&bytes).trim_end_matches('=') == inner
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+fn extract_validated_upstream_script_hashes(csp_header: Option<&str>) -> Vec<String> {
+    let Some(raw) = csp_header else {
+        return Vec::new();
+    };
+    if raw.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for directive in raw.split(';') {
+        let mut parts = directive.split_ascii_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case("script-src") {
+            continue;
+        }
+        for tok in parts {
+            if is_valid_sha256_csp_token(tok)
+                && !out.iter().any(|existing: &String| existing == tok)
+            {
+                out.push(tok.to_owned());
+                if out.len() >= MAX_SCRIPT_HASHES {
+                    return out;
+                }
+            }
+        }
+        break;
+    }
+    out
+}
+
+fn build_csp_with_ancestors(ancestors: &str, script_hashes: &[String]) -> String {
+    let safe_ancestors = if ancestors.is_empty() || ancestors == "*" {
+        "'none'"
+    } else {
+        ancestors
+    };
+    let validated: Vec<String> = script_hashes
+        .iter()
+        .filter(|h| is_valid_sha256_csp_token(h))
+        .take(MAX_SCRIPT_HASHES)
+        .cloned()
+        .collect();
+    let hashes = if validated.is_empty() {
+        DEFAULT_T3_SCRIPT_HASHES.join(" ")
+    } else {
+        validated.join(" ")
+    };
+    format!(
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' {hashes}; \
+style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
+connect-src 'self' blob:; media-src 'self' data: blob:; worker-src 'self' blob:; \
+frame-src 'self'; frame-ancestors {safe_ancestors}; \
+object-src 'none'; base-uri 'self'; form-action 'self'"
+    )
+}
+
+fn build_frame_csp(public_origin: &str, script_hashes: &[String]) -> String {
+    let ancestors = if public_origin.is_empty() || public_origin == "*" {
         "'none'"
     } else {
         public_origin
     };
-    format!(
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; \
-media-src 'self' blob:; worker-src 'self'; frame-src 'self'; frame-ancestors {ancestors}; \
-object-src 'none'; base-uri 'self'; form-action 'self'"
-    )
+    build_csp_with_ancestors(ancestors, script_hashes)
 }
 
 fn sanitize_bridge_response_headers(
@@ -1588,7 +1696,7 @@ fn sanitize_bridge_response_headers(
     status: StatusCode,
     upstream_path: &str,
     has_query: bool,
-    csp: &str,
+    csp_ancestors: &str,
     remove_xfo: bool,
 ) -> Result<(), &'static str> {
     // Unconditionally strip every Set-Cookie so T3 can NEVER plant a second browser cookie.
@@ -1609,10 +1717,20 @@ fn sanitize_bridge_response_headers(
     } else {
         "no-store"
     };
+    let upstream_hashes = h
+        .get_all(header::CONTENT_SECURITY_POLICY)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|s| {
+            let hs = extract_validated_upstream_script_hashes(Some(s));
+            (!hs.is_empty()).then_some(hs)
+        })
+        .unwrap_or_default();
+    let effective_csp = build_csp_with_ancestors(csp_ancestors, &upstream_hashes);
     let mut filtered = HeaderMap::new();
     for (name, val) in h.iter() {
         let n = name.as_str();
-        if !ALLOWED_RESPONSE_HEADERS.contains(&n) {
+        if !ALLOWED_RESPONSE_HEADERS.contains(&n) || n == "content-security-policy" {
             continue;
         }
         if n == "content-security-policy-report-only" {
@@ -1631,7 +1749,7 @@ fn sanitize_bridge_response_headers(
         filtered.append(name.clone(), val.clone());
     }
     *h = filtered;
-    apply_response_security_headers(h, csp, true, cache_control);
+    apply_response_security_headers(h, &effective_csp, true, cache_control);
     if remove_xfo {
         h.remove(header::X_FRAME_OPTIONS);
     }
@@ -1833,11 +1951,17 @@ pub async fn serve_status(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
             }),
             true,
         );
-        apply_plain_security_headers(res.headers_mut());
+        apply_single_plain_security_headers(res.headers_mut());
         return res;
     };
     if let Err(res) = require_person_session(&id, &settings.allowed_accounts) {
         return *res;
+    }
+    if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, &id.user.id).await {
+        if let Some(ctx) = egress::current_context() {
+            ctx.mark_refused();
+        }
+        return crate::hermes_diary_bridge::diary_tainted_refused_response();
     }
     let ready = probe_upstream_ready(&settings.upstream_target, &settings.upstream_host).await;
     let payload = if let Some(origin) = settings.frame_origin.as_deref() {
@@ -1860,7 +1984,7 @@ pub async fn serve_status(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
         })
     };
     let mut res = reply::json(StatusCode::OK, &payload, true);
-    apply_plain_security_headers(res.headers_mut());
+    apply_single_plain_security_headers(res.headers_mut());
     res
 }
 
@@ -2174,7 +2298,7 @@ pub async fn serve_handover(app: &Arc<App>, req: Request<Body>) -> Response<Body
         }),
         true,
     );
-    apply_plain_security_headers(res.headers_mut());
+    apply_single_plain_security_headers(res.headers_mut());
     res
 }
 
@@ -2452,7 +2576,7 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
         upstream_query.as_deref(),
         &user_id,
         &session_id_hash,
-        BRIDGE_CSP,
+        "'self'",
         false,
     )
     .await
@@ -2584,7 +2708,12 @@ pub async fn serve_frame_host(app: &Arc<App>, req: Request<Body>) -> Response<Bo
         )
         .await;
     }
-    let csp = build_frame_csp(public_origin);
+    let csp_ancestors = if public_origin.is_empty() || public_origin == "*" {
+        "'none'"
+    } else {
+        public_origin
+    };
+    let csp = build_frame_csp(public_origin, &[]);
     if let Some(assets_dir) = settings.assets_dir.as_ref() {
         if matches!(*req.method(), Method::GET | Method::HEAD)
             && !upstream_path.starts_with("/api/")
@@ -2607,7 +2736,7 @@ pub async fn serve_frame_host(app: &Arc<App>, req: Request<Body>) -> Response<Bo
         upstream_query.as_deref(),
         &user_id,
         &session_id_hash,
-        &csp,
+        csp_ancestors,
         true,
     )
     .await
@@ -2737,7 +2866,7 @@ async fn serve_frame_handover_exchange(
         &json!({ "ok": true, "redirectTo": ticket.target_path }),
         true,
     );
-    apply_plain_security_headers(res.headers_mut());
+    apply_single_plain_security_headers(res.headers_mut());
     set_frame_cookie_header(&mut res, frame_token.as_str(), false);
     res
 }
@@ -2759,10 +2888,10 @@ async fn serve_http_proxy(
     upstream_query: Option<&str>,
     user_id: &str,
     session_id_hash: &str,
-    csp: &str,
+    csp_ancestors: &str,
     remove_xfo: bool,
 ) -> Response<Body> {
-    let Ok(slot) = Arc::clone(&state.http_slots).try_acquire_owned() else {
+    let Ok(Ok(slot)) = timeout(HTTP_ACQUIRE_TIMEOUT, Arc::clone(&state.http_slots).acquire_owned()).await else {
         return error_json(StatusCode::TOO_MANY_REQUESTS, "Too many connections.", "too_many");
     };
     let has_query = upstream_query.is_some();
@@ -2812,7 +2941,7 @@ async fn serve_http_proxy(
     if rparts.status == StatusCode::SWITCHING_PROTOCOLS {
         return error_json(StatusCode::BAD_GATEWAY, "Unsafe response refused.", "bad_upstream");
     }
-    if sanitize_bridge_response_headers(&mut rparts.headers, rparts.status, upstream_path, has_query, csp, remove_xfo).is_err() {
+    if sanitize_bridge_response_headers(&mut rparts.headers, rparts.status, upstream_path, has_query, csp_ancestors, remove_xfo).is_err() {
         return error_json(StatusCode::BAD_GATEWAY, "Unsafe response refused.", "bad_upstream");
     }
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(16);
@@ -5918,5 +6047,315 @@ mod tests {
         }
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn h64_http_concurrency_queue_waits_and_times_out() {
+        assert!(HTTP_MAX_OPEN >= 128);
+        assert_eq!(HTTP_MAX_OPEN, 256);
+        assert_eq!(WS_MAX_OPEN, 16);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let Ok(_) = sock.read(&mut buf).await else { continue };
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        let fx = build_fixture(true, Some(&format!("http://{addr}")), None);
+        let settings = fx.app.config.t3_bridge.as_ref().unwrap();
+        let limited_state = Arc::new(State {
+            ws_registry: Mutex::new(WsRegistry::new()),
+            http_slots: Arc::new(Semaphore::new(1)),
+            ws_slots: Arc::new(Semaphore::new(WS_MAX_OPEN)),
+        });
+
+        // 1. Holding the sole permit for 25ms queues cleanly and succeeds 200 (no instant 429 storm).
+        let held = Arc::clone(&limited_state.http_slots).acquire_owned().await.unwrap();
+        let releaser = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            drop(held);
+        });
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/t3/api/ping")
+            .body(Body::empty())
+            .unwrap();
+        let res = serve_http_proxy(
+            settings,
+            &limited_state,
+            req,
+            "/api/ping",
+            None,
+            OWNER_ID,
+            "sid-hash",
+            "'self'",
+            false,
+        )
+        .await;
+        releaser.await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "queued request should wait and succeed 200");
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body.as_ref(), b"ok");
+
+        // 2. Holding the sole permit past HTTP_ACQUIRE_TIMEOUT returns 429 too_many cleanly.
+        let _held_long = Arc::clone(&limited_state.http_slots).acquire_owned().await.unwrap();
+        let req2 = Request::builder()
+            .method(Method::GET)
+            .uri("/t3/api/ping")
+            .body(Body::empty())
+            .unwrap();
+        let res2 = serve_http_proxy(
+            settings,
+            &limited_state,
+            req2,
+            "/api/ping",
+            None,
+            OWNER_ID,
+            "sid-hash",
+            "'self'",
+            false,
+        )
+        .await;
+        assert_eq!(res2.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            res2.headers().get_all(header::CONTENT_SECURITY_POLICY).iter().count(),
+            1
+        );
+        let body2 = res2.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&body2).unwrap()["code"], "too_many");
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn h64_frame_csp_preserves_wasm_workers_blobs_and_validates_hashes() {
+        const PUBLIC_ORIGIN: &str = "https://noevia.example.test";
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+        const FRAME_HOST: &str = "next.example.test";
+        const ALT_HASH: &str = "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='";
+        const UNPADDED_HASH: &str = "'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU'";
+
+        // Default fallback preserves WASM, workers, blobs, media data:, frame-ancestors, and the 3 default boot hashes.
+        let default_csp = build_frame_csp(PUBLIC_ORIGIN, &[]);
+        for want in [
+            "script-src 'self' 'wasm-unsafe-eval'",
+            DEFAULT_T3_SCRIPT_HASHES[0],
+            DEFAULT_T3_SCRIPT_HASHES[1],
+            DEFAULT_T3_SCRIPT_HASHES[2],
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:",
+            "font-src 'self' data:",
+            "connect-src 'self' blob:",
+            "media-src 'self' data: blob:",
+            "worker-src 'self' blob:",
+            "frame-src 'self'",
+            "frame-ancestors https://noevia.example.test",
+            "object-src 'none'",
+            "base-uri 'self'",
+            "form-action 'self'",
+        ] {
+            assert!(default_csp.contains(want), "missing {want} in {default_csp}");
+            assert!(BRIDGE_CSP.contains(want.replace(PUBLIC_ORIGIN, "'self'").as_str()), "missing {want} in {BRIDGE_CSP}");
+        }
+        let script_dir = default_csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src "))
+            .unwrap();
+        assert!(!script_dir.contains("'unsafe-inline'"), "unsafe-inline forbidden in script-src: {script_dir}");
+        assert!(!script_dir.contains("'unsafe-eval'"), "unsafe-eval forbidden in script-src: {script_dir}");
+
+        // Empty or wildcard origin collapses strictly to frame-ancestors 'none'.
+        assert!(build_frame_csp("", &[]).contains("frame-ancestors 'none'"));
+        assert!(build_frame_csp("*", &[]).contains("frame-ancestors 'none'"));
+
+        // Strict upstream script-src hash extractor accepts valid canonical sha256 tokens and rejects hostile values.
+        let hostile_upstream = format!(
+            "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://evil.example \
+javascript:alert(1) 'sha256-bad!' 'sha256-short=' 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q5=' \
+\"sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=\" {ALT_HASH} {UNPADDED_HASH} {ALT_HASH}; \
+img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
+        );
+        assert_eq!(
+            extract_validated_upstream_script_hashes(Some(&hostile_upstream)),
+            vec![ALT_HASH.to_owned(), UNPADDED_HASH.to_owned()]
+        );
+        assert!(extract_validated_upstream_script_hashes(Some("script-src 'self' 'sha256-ok\n'")).is_empty());
+        assert!(extract_validated_upstream_script_hashes(Some("script-src 'self' 'unsafe-inline' https://evil.example")).is_empty());
+        assert!(extract_validated_upstream_script_hashes(None).is_empty());
+
+        // Capped at MAX_SCRIPT_HASHES (8).
+        let many_hashes = (0u8..12)
+            .map(|i| format!("'sha256-{}'", B64_STANDARD.encode([i; 32])))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let many_csp = format!("script-src 'self' {many_hashes}");
+        assert_eq!(
+            extract_validated_upstream_script_hashes(Some(&many_csp)).len(),
+            MAX_SCRIPT_HASHES
+        );
+
+        // sanitize_bridge_response_headers emits exactly 1 CSP header using extracted valid upstream hashes.
+        let mut h = HeaderMap::new();
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_str(&format!(
+                "default-src 'self'; script-src 'self' 'unsafe-inline' https://evil.example {ALT_HASH}"
+            ))
+            .unwrap(),
+        );
+        sanitize_bridge_response_headers(&mut h, StatusCode::OK, "/", false, PUBLIC_ORIGIN, true).unwrap();
+        let all_csp: Vec<&str> = h
+            .get_all(header::CONTENT_SECURITY_POLICY)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(all_csp.len(), 1, "expected single CSP header, got {all_csp:?}");
+        assert!(all_csp[0].contains(ALT_HASH));
+        assert!(!all_csp[0].contains("https://evil.example"));
+        assert!(!all_csp[0].contains("script-src 'self' 'unsafe-inline'"));
+        assert!(all_csp[0].contains("script-src 'self' 'wasm-unsafe-eval'"));
+        assert!(all_csp[0].contains("connect-src 'self' blob:"));
+        assert!(all_csp[0].contains("media-src 'self' data: blob:"));
+        assert!(all_csp[0].contains("worker-src 'self' blob:"));
+        assert!(all_csp[0].contains(&format!("frame-ancestors {PUBLIC_ORIGIN}")));
+
+        // Unauthenticated 401 from frame_host /t3/ carries EXACTLY 1 Content-Security-Policy header.
+        let fx = build_fixture_with_extra(
+            true,
+            Some("http://127.0.0.1:1"),
+            None,
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+                (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+            ],
+        );
+        let (st, hdrs, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/")
+                .header(header::HOST, FRAME_HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            hdrs.get_all(header::CONTENT_SECURITY_POLICY).iter().count(),
+            1,
+            "unauth /t3/ must emit exactly 1 CSP header"
+        );
+    }
+
+    #[tokio::test]
+    async fn h64_unauth_next_and_t3_status_not_taint_blocked_while_handover_and_t3_fail_closed() {
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+        const FRAME_HOST: &str = "next.example.test";
+        let fx = build_fixture_with_extra(
+            true,
+            Some("http://127.0.0.1:1"),
+            None,
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+                (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+                ("NOEVIA_NEXT_PAGE_ACCOUNT", OWNER_ID),
+                ("NOEVIA_DIARY_TAINT_SCOPE", "token"),
+            ],
+        );
+        // Activate Diary taint for OWNER_ID in the store.
+        let now = identity::now_ms();
+        fx.app.hermes_diary_bridge.test_set_tenant_taint_times_for_verification(
+            &fx._dir.path().join("data"),
+            OWNER_ID,
+            now,
+            now + 86_400_000,
+        );
+
+        // 1. Unauthenticated GET /api/t3/status -> 401 (NOT 403 diary_tainted_external_refused), single CSP.
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::HOST, "noevia.example.test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "unauth status body={body}");
+        assert!(!body.contains("diary_tainted_external_refused"));
+        assert_eq!(hdrs.get_all(header::CONTENT_SECURITY_POLICY).iter().count(), 1);
+
+        // 2. Unauthenticated GET /next -> normal unauth response (NOT 403 diary_tainted_external_refused).
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/next")
+                .header(header::HOST, "noevia.example.test")
+                .header("sec-fetch-dest", "document")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_ne!(st, StatusCode::FORBIDDEN, "unauth /next must not 403 under taint: body={body}");
+        assert!(!body.contains("diary_tainted_external_refused"));
+
+        // 3. Authenticated tainted GET /api/t3/status still fails closed 403 diary_tainted_external_refused.
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(STATUS_PATH)
+                .header(header::HOST, "noevia.example.test")
+                .header(header::COOKIE, format!("__Host-noevia_session={OWNER_SESSION}"))
+                .header("sec-fetch-site", "same-origin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "tainted auth status body={body}");
+        assert!(body.contains("diary_tainted_external_refused"), "body={body}");
+
+        // 4. POST /api/t3/handover, /t3/*, and subpaths of /next & /api/t3/status STILL fail closed 403 under taint.
+        for (method, uri, host) in [
+            (Method::POST, HANDOVER_PATH, "noevia.example.test"),
+            (Method::GET, "/t3/api/ping", "noevia.example.test"),
+            (Method::GET, "/api/t3/status/extra", "noevia.example.test"),
+            (Method::GET, "/next/extra", "noevia.example.test"),
+        ] {
+            let (st, _, body) = send_oneshot(
+                &fx.app,
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{uri} body={body}");
+            assert!(body.contains("diary_tainted_external_refused"), "{uri} body={body}");
+        }
+        // Frame host unauth /t3/ carries single CSP and rejects without cookie.
+        let (st, hdrs, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/ping")
+                .header(header::HOST, FRAME_HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert_eq!(hdrs.get_all(header::CONTENT_SECURITY_POLICY).iter().count(), 1);
     }
 }
