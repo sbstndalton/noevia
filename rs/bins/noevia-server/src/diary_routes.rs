@@ -30,14 +30,39 @@
 use crate::{chat_edge, identity, reply, App};
 use axum::body::Body;
 use axum::http::request::Parts;
-use axum::http::{header, HeaderValue, Method, Request, Response, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use axum::response::IntoResponse;
 use js_json::{wtf16, JValue};
 use server_diary::connector::{self, Fault, Verified};
 use server_diary::{Ctx, Held, ReplyBody, Route, StorageIdentity, StorageLatch};
+use sha2::{Digest as _, Sha256};
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Verified separate-origin Diary vault principal passed strictly by `diary_origin::serve_diary_origin`
+/// after validating `__Host-noevia_diary_vault`, live parent session, `credential_epoch`, and
+/// origin/fetch-metadata guards. Never constructed when `NOEVIA_DIARY_ORIGIN` is unset.
+#[derive(Clone)]
+pub struct VerifiedVaultAuth {
+    pub user_id: String,
+    pub session_id_hash_hex: String,
+    pub credential_epoch: u64,
+    pub diary_origin: String,
+    pub csrf_hash: [u8; 32],
+}
+
+impl fmt::Debug for VerifiedVaultAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifiedVaultAuth")
+            .field("user_id", &self.user_id)
+            .field("credential_epoch", &self.credential_epoch)
+            .field("diary_origin", &self.diary_origin)
+            .field("csrf_hash", &"<redacted>")
+            .finish()
+    }
+}
 
 /// `connectorRate`: unknown credentials share a bucket per address (or one, without TRUST_PROXY); a
 /// credential has its own.
@@ -162,23 +187,265 @@ impl StorageLatch for NativeLatch {
 }
 
 /// The request gate for a session or token route, in Node's order. `Err` is the answer to send.
-async fn gate(
+/// When `vault` is `None` (default OFF, or public-origin route), runs the exact existing
+/// `gate_blocking` check unchanged. When `vault` is `Some(v)`, authenticates strictly from the
+/// verified Diary vault session bound to `v` (refusing conflicting bearer/session credentials and
+/// enforcing `Origin == v.diary_origin`, `Sec-Fetch-Site: same-origin`, and double-submit
+/// `__Host-noevia_diary_csrf` on mutations).
+async fn gate_with_vault(
     app: &Arc<App>,
     parts: &Parts,
     path: &str,
+    vault: Option<&VerifiedVaultAuth>,
 ) -> Result<(server_auth::Identity, PathBuf, i64), Box<Response<Body>>> {
     let Some(data_dir) = app.config.data_dir.clone() else {
         return Err(Box::new(identity::Rejection::Unavailable.into_response()));
     };
-    let creds = identity::creds_of(parts);
-    let layer = Arc::clone(&app.identity);
     let now = identity::now_ms();
-    let gate_path = path.to_owned();
-    match tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &gate_path, now)).await {
-        Ok(Ok(id)) => Ok((id, data_dir, now)),
-        Ok(Err(rejection)) => Err(Box::new(rejection.into_response())),
-        Err(_) => Err(Box::new(identity::Rejection::Unavailable.into_response())),
+    let Some(v) = vault else {
+        let creds = identity::creds_of(parts);
+        let layer = Arc::clone(&app.identity);
+        let gate_path = path.to_owned();
+        return match tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &gate_path, now))
+            .await
+        {
+            Ok(Ok(id)) => Ok((id, data_dir, now)),
+            Ok(Err(rejection)) => Err(Box::new(rejection.into_response())),
+            Err(_) => Err(Box::new(identity::Rejection::Unavailable.into_response())),
+        };
+    };
+
+    // Anti-confusion: never accept bearer or public-origin session cookies beside a Diary vault.
+    if has_conflicting_non_vault_creds(&parts.headers) {
+        return Err(Box::new(error(401, "unauthorized")));
     }
+
+    // Reconcile Origin / Sec-Fetch-Site / CSRF strictly against `v.diary_origin` without
+    // widening `ADDITIONAL_TRUSTED_ORIGINS` (so `diary_origin` can never mutate `public_origin`).
+    check_vault_origin_and_csrf(&parts.method, &parts.headers, v)?;
+
+    let layer = Arc::clone(&app.identity);
+    let v_c = v.clone();
+    let loaded = tokio::task::spawn_blocking(move || load_vault_identity_sync(&layer, &v_c, now))
+        .await;
+    match loaded {
+        Ok(Ok(Some(id))) => Ok((id, data_dir, now)),
+        Ok(Ok(None)) => Err(Box::new(error(401, "unauthorized"))),
+        Ok(Err(())) | Err(_) => Err(Box::new(identity::Rejection::Unavailable.into_response())),
+    }
+}
+
+fn single_hdr<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut it = headers.get_all(name).iter();
+    let Some(first) = it.next() else {
+        return Ok(None);
+    };
+    if it.next().is_some() {
+        return Err(());
+    }
+    let val = first.to_str().map_err(|_| ())?;
+    if val.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(());
+    }
+    Ok(Some(val))
+}
+
+fn has_conflicting_non_vault_creds(headers: &HeaderMap) -> bool {
+    if headers.get(header::AUTHORIZATION).is_some() {
+        return true;
+    }
+    for raw in headers.get_all(header::COOKIE) {
+        let Ok(s) = raw.to_str() else {
+            return true;
+        };
+        for pair in s.split(';') {
+            if let Some((name, _)) = pair.trim().split_once('=') {
+                let n = name.trim();
+                if matches!(n, "__Host-noevia_session" | "cowork_session") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn extract_single_cookie_value(headers: &HeaderMap, target: &str) -> Result<Option<String>, ()> {
+    let mut found: Option<String> = None;
+    for raw in headers.get_all(header::COOKIE) {
+        let s = raw.to_str().map_err(|_| ())?;
+        if s.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err(());
+        }
+        for pair in s.split(';') {
+            if let Some((name, val)) = pair.trim().split_once('=') {
+                if name.trim() == target {
+                    if found.is_some() {
+                        return Err(());
+                    }
+                    let v = val.trim();
+                    if v.is_empty() {
+                        return Err(());
+                    }
+                    found = Some(v.to_owned());
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn check_vault_origin_and_csrf(
+    method: &Method,
+    headers: &HeaderMap,
+    vault: &VerifiedVaultAuth,
+) -> Result<(), Box<Response<Body>>> {
+    let origin = single_hdr(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error(403, "invalid origin")))?;
+    if matches!(*method, Method::GET | Method::HEAD) {
+        if let Some(o) = origin {
+            if o != vault.diary_origin {
+                return Err(Box::new(error(403, "forbidden origin")));
+            }
+        }
+        return Ok(());
+    }
+
+    // Mutating requests on `diary_origin` require exact Origin == diary_origin,
+    // Sec-Fetch-Site: same-origin, and double-submit __Host-noevia_diary_csrf.
+    if origin != Some(vault.diary_origin.as_str()) {
+        return Err(Box::new(error(403, "forbidden origin")));
+    }
+    let fetch_site = single_hdr(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error(403, "invalid fetch metadata")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error(403, "forbidden fetch metadata")));
+    }
+    let csrf_hdr = single_hdr(headers, "x-csrf-token")
+        .map_err(|_| Box::new(error(403, "invalid CSRF token")))?
+        .unwrap_or("");
+    let csrf_cookie =
+        extract_single_cookie_value(headers, crate::diary_origin::DIARY_CSRF_COOKIE)
+            .map_err(|_| Box::new(error(403, "invalid CSRF token")))?
+            .unwrap_or_default();
+    let digest = Sha256::digest(csrf_hdr.as_bytes());
+    let mut digest_arr = [0u8; 32];
+    digest_arr.copy_from_slice(digest.as_slice());
+    let same_pair = server_auth::js::ct_eq(csrf_hdr, &csrf_cookie);
+    let matches_hash = crate::fork_door::ct_eq_32(&digest_arr, &vault.csrf_hash);
+    if csrf_hdr.is_empty() || !same_pair || !matches_hash {
+        return Err(Box::new(error(403, "invalid CSRF token")));
+    }
+    Ok(())
+}
+
+fn load_vault_identity_sync(
+    layer: &identity::IdentityLayer,
+    vault: &VerifiedVaultAuth,
+    now_ms: i64,
+) -> Result<Option<server_auth::Identity>, ()> {
+    use server_auth::js;
+    use server_store::rusqlite::types::Value as SqlValue;
+    let store = layer.store_blocking().map_err(|_| ())?;
+    let now_f = now_ms as f64;
+    let found = store
+        .read(|r| {
+            let row = r.row(
+                "SELECT s.csrf_hash, s.expires_at, s.last_seen_at, u.id, u.username, \
+                 u.display_name, u.role, u.disabled_at, u.credential_epoch \
+                 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=?1",
+                [vault.session_id_hash_hex.as_str()],
+                |row| {
+                    Ok((
+                        row.get::<_, SqlValue>(0)?,
+                        row.get::<_, SqlValue>(1)?,
+                        row.get::<_, SqlValue>(2)?,
+                        row.get::<_, SqlValue>(3)?,
+                        row.get::<_, SqlValue>(4)?,
+                        row.get::<_, SqlValue>(5)?,
+                        row.get::<_, SqlValue>(6)?,
+                        row.get::<_, SqlValue>(7)?,
+                        row.get::<_, SqlValue>(8)?,
+                    ))
+                },
+            )?;
+            let Some((
+                csrf_hash_v,
+                expires_at,
+                last_seen_at,
+                uid_v,
+                username_v,
+                display_name_v,
+                role_v,
+                disabled_at,
+                epoch_v,
+            )) = row
+            else {
+                return Ok(None);
+            };
+            let role_parsed = match js::text(&role_v) {
+                Some("admin") => Some(server_auth::Role::Admin),
+                Some("member") => Some(server_auth::Role::Member),
+                _ => None,
+            };
+            let (Some(uid), Some(username), Some(display_name), Some(role), Some(csrf_hash)) = (
+                js::text(&uid_v),
+                js::text(&username_v),
+                js::text(&display_name_v),
+                role_parsed,
+                js::text(&csrf_hash_v),
+            ) else {
+                return Ok(None);
+            };
+            let epoch_ok = matches!(
+                epoch_v,
+                SqlValue::Integer(e) if u64::try_from(e).ok() == Some(vault.credential_epoch)
+            );
+            let live = uid == vault.user_id
+                && !js::truthy(&disabled_at)
+                && epoch_ok
+                && js::number(&expires_at).is_some_and(|e| e > now_f)
+                && js::number(&last_seen_at)
+                    .is_some_and(|l| l + server_auth::identity::IDLE_MS > now_f);
+            if !live {
+                return Ok(None);
+            }
+            let feature = r.row(
+                "SELECT diary_enabled, onboarded FROM user_features WHERE user_id=?1",
+                [uid],
+                |row| Ok((row.get::<_, SqlValue>(0)?, row.get::<_, SqlValue>(1)?)),
+            )?;
+            let (diary_enabled, onboarded) = match feature {
+                Some((d, o)) => (
+                    js::truthy(&d),
+                    matches!(o, SqlValue::Null) || js::truthy(&o),
+                ),
+                None => (false, true),
+            };
+            let epoch_opt = match epoch_v {
+                SqlValue::Integer(e) => Some(e),
+                _ => None,
+            };
+            Ok(Some(server_auth::Identity {
+                user: server_auth::PublicUser {
+                    id: uid.to_owned(),
+                    username: username.to_owned(),
+                    display_name: display_name.to_owned(),
+                    role,
+                    disabled: false,
+                    diary_enabled,
+                    onboarded,
+                },
+                account_role: role,
+                credential: server_auth::Credential::Session {
+                    id_hash: vault.session_id_hash_hex.clone(),
+                    csrf_hash: csrf_hash.to_owned(),
+                    credential_epoch: epoch_opt,
+                },
+            }))
+        })
+        .map_err(|_| ())?;
+    Ok(found)
 }
 
 /// Node claims a pre-multi-user data dir for the administrator before any route (core index.cjs
@@ -212,13 +479,29 @@ pub async fn serve(
     req: Request<Body>,
     path: String,
 ) -> Response<Body> {
+    serve_with_vault(app, conn, req, path, None).await
+}
+
+/// Same as [`serve`], but accepts an optional [`VerifiedVaultAuth`] injected strictly by
+/// `diary_origin::serve_diary_origin` when `NOEVIA_DIARY_ORIGIN` is active.
+pub async fn serve_with_vault(
+    app: &Arc<App>,
+    conn: crate::serve::Conn,
+    req: Request<Body>,
+    path: String,
+    vault: Option<VerifiedVaultAuth>,
+) -> Response<Body> {
     match path.as_str() {
         "/api/diary-connector" => return connector_endpoint(app, conn, req).await,
-        CONNECTORS => return connectors(app, conn, req, path, None).await,
-        "/api/diary" => return bare(app, req, path).await,
-        "/api/diary/context" => return context(app, conn, req, path).await,
-        "/api/diary/local-exchange" => return local_exchange(app, req, path).await,
-        "/api/diary/tag-suggestions" => return tag_suggestions(app, req, path).await,
+        CONNECTORS => return connectors(app, conn, req, path, None, vault.as_ref()).await,
+        "/api/diary" => return bare(app, req, path, vault.as_ref()).await,
+        "/api/diary/context" => return context(app, conn, req, path, vault.as_ref()).await,
+        "/api/diary/local-exchange" => {
+            return local_exchange(app, req, path, vault.as_ref()).await
+        }
+        "/api/diary/tag-suggestions" => {
+            return tag_suggestions(app, req, path, vault.as_ref()).await
+        }
         _ => {}
     }
     if let Some(id) = path
@@ -226,22 +509,30 @@ pub async fn serve(
         .filter(|id| !id.contains('/') && !id.is_empty())
     {
         let id = id.to_owned();
-        return connectors(app, conn, req, path, Some(id)).await;
+        return connectors(app, conn, req, path, Some(id), vault.as_ref()).await;
     }
     // The route table matches a trailing slash; core's `p === '/api/diary/...'` does not.
     let Some(route) = Route::from_path(&path) else {
+        if vault.is_some() {
+            return error(404, "not found");
+        }
         return app.proxy.forward(conn.peer, req).await;
     };
-    proxied(app, req, path, route).await
+    proxied(app, req, path, route, vault.as_ref()).await
 }
 
 /// `POST /api/diary/tag-suggestions {path}`: tags for one saved Diary file of the signed-in person
 /// (diary_tag_suggest.rs). The file is read through the same per-account Diary read as
 /// `POST /api/diary/file`, so a path is only ever looked up in the caller's own Diary: another
 /// person's file is not found, never answered. Read-only, nothing is written or sent anywhere.
-async fn tag_suggestions(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
+async fn tag_suggestions(
+    app: &Arc<App>,
+    req: Request<Body>,
+    path: String,
+    vault: Option<&VerifiedVaultAuth>,
+) -> Response<Body> {
     let (parts, body) = req.into_parts();
-    let (diary, ctx, request) = match diary_ctx(app, &parts, &path).await {
+    let (diary, ctx, request) = match diary_ctx(app, &parts, &path, vault).await {
         Ok(found) => found,
         Err(answer) => return *answer,
     };
@@ -316,9 +607,14 @@ async fn tag_suggestions(app: &Arc<App>, req: Request<Body>, path: String) -> Re
 }
 
 /// `/api/diary`: no handler in Node. Past the gate it is the unknown-path answer.
-async fn bare(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
+async fn bare(
+    app: &Arc<App>,
+    req: Request<Body>,
+    path: String,
+    vault: Option<&VerifiedVaultAuth>,
+) -> Response<Body> {
     let (parts, _body) = req.into_parts();
-    match gate(app, &parts, &path).await {
+    match gate_with_vault(app, &parts, &path, vault).await {
         Ok(_) => error(404, "not found"),
         Err(rejection) => *rejection,
     }
@@ -329,8 +625,9 @@ async fn diary_ctx(
     app: &Arc<App>,
     parts: &Parts,
     path: &str,
+    vault: Option<&VerifiedVaultAuth>,
 ) -> Result<(Arc<server_diary::Diary>, Ctx, server_diary::Request), Box<Response<Body>>> {
-    let (id, data_dir, _now) = gate(app, parts, path).await?;
+    let (id, data_dir, _now) = gate_with_vault(app, parts, path, vault).await?;
     // R9-1: When the tenant is Diary-tainted:
     //   1. Refuse `/api/diary/storage-import` unconditionally.
     //   2. Require `storage.kind == Kind::Local` for EVERY Diary op so no remote WebDAV/S3
@@ -404,9 +701,14 @@ async fn diary_ctx(
 /// `/api/diary/local-exchange`, every method (core answered its own 405 after the add-on gate).
 /// Core took the inference gate before authentication for any non-GET; here nothing is held for a
 /// request that is not signed in, has no add-on, or is not a POST.
-async fn local_exchange(app: &Arc<App>, req: Request<Body>, path: String) -> Response<Body> {
+async fn local_exchange(
+    app: &Arc<App>,
+    req: Request<Body>,
+    path: String,
+    vault: Option<&VerifiedVaultAuth>,
+) -> Response<Body> {
     let (parts, body) = req.into_parts();
-    let (diary, ctx, request) = match diary_ctx(app, &parts, &path).await {
+    let (diary, ctx, request) = match diary_ctx(app, &parts, &path, vault).await {
         Ok(found) => found,
         Err(answer) => return *answer,
     };
@@ -455,9 +757,15 @@ async fn local_exchange(app: &Arc<App>, req: Request<Body>, path: String) -> Res
 }
 
 /// The routes crates/server-diary answers from the sidecar and the person's files.
-async fn proxied(app: &Arc<App>, req: Request<Body>, path: String, route: Route) -> Response<Body> {
+async fn proxied(
+    app: &Arc<App>,
+    req: Request<Body>,
+    path: String,
+    route: Route,
+    vault: Option<&VerifiedVaultAuth>,
+) -> Response<Body> {
     let (parts, body) = req.into_parts();
-    let (diary, ctx, request) = match diary_ctx(app, &parts, &path).await {
+    let (diary, ctx, request) = match diary_ctx(app, &parts, &path, vault).await {
         Ok(found) => found,
         Err(answer) => return *answer,
     };
@@ -493,33 +801,45 @@ async fn context(
     conn: crate::serve::Conn,
     req: Request<Body>,
     path: String,
+    vault: Option<&VerifiedVaultAuth>,
 ) -> Response<Body> {
     let create = match *req.method() {
         Method::GET => false,
         Method::POST => true,
         // Neither: core's route matches nothing and the unknown-path answer follows the gate, which
         // routes.toml (GET and POST only) keeps from reaching here.
-        _ => return app.proxy.forward(conn.peer, req).await,
+        _ => {
+            if vault.is_some() {
+                return error(405, "method not allowed");
+            }
+            return app.proxy.forward(conn.peer, req).await;
+        }
     };
     let (parts, _body) = req.into_parts();
-    let (id, data_dir, now) = match gate(app, &parts, &path).await {
+    let (id, data_dir, now) = match gate_with_vault(app, &parts, &path, vault).await {
         Ok(g) => g,
         Err(rejection) => return *rejection,
     };
     // The project routes' account claim: Node makes the person's directory on their first request.
-    let creds = identity::creds_of(&parts);
-    if let Err(response) = crate::project_routes::ensure_account(
-        app,
-        &data_dir,
-        &creds,
-        &path,
-        now,
-        &id.user.id,
-        id.account_role == server_auth::Role::Admin,
-    )
-    .await
-    {
-        return *response;
+    if vault.is_some() {
+        if let Some(response) = claim_pending(&data_dir, &id.user.id).await {
+            return response;
+        }
+    } else {
+        let creds = identity::creds_of(&parts);
+        if let Err(response) = crate::project_routes::ensure_account(
+            app,
+            &data_dir,
+            &creds,
+            &path,
+            now,
+            &id.user.id,
+            id.account_role == server_auth::Role::Admin,
+        )
+        .await
+        {
+            return *response;
+        }
     }
     if !id.user.diary_enabled {
         return error(404, "Diary add-on is disabled");
@@ -595,9 +915,10 @@ async fn connectors(
     req: Request<Body>,
     path: String,
     id: Option<String>,
+    vault: Option<&VerifiedVaultAuth>,
 ) -> Response<Body> {
     let (parts, body) = req.into_parts();
-    let (identity, _data_dir, now) = match gate(app, &parts, &path).await {
+    let (identity, _data_dir, now) = match gate_with_vault(app, &parts, &path, vault).await {
         Ok(g) => g,
         Err(rejection) => return *rejection,
     };
@@ -692,11 +1013,12 @@ async fn connector_endpoint(
     if parts.method != Method::POST {
         return error(405, "POST required");
     }
-    // `if (req.headers.origin)`: a header with no value is no origin.
+    // `if (req.headers.origin)`: inspect ALL Origin headers so empty + non-empty duplicate cannot bypass.
     if parts
         .headers
-        .get(header::ORIGIN)
-        .is_some_and(|v| !v.is_empty())
+        .get_all(header::ORIGIN)
+        .iter()
+        .any(|v| !v.is_empty())
     {
         return error(403, "Use the authenticated connector client");
     }
