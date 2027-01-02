@@ -1,0 +1,1707 @@
+//! Pure workflow-closet template engine, integer accuracy/speed benchmark comparator, and
+//! opt-in 5-outcome activity audit classifier (Goal Item 78 Slice 1).
+//!
+//! Strictly OFF by default (`NOEVIA_WORKFLOW_CLOSET` unset or empty) and NOT wired to any live
+//! route. Pure in-memory planning and classification logic: zero `std::fs`, zero
+//! `std::process::Command`, zero network calls, zero `std::net` DNS lookups, zero auto-execution,
+//! and zero floating-point arithmetic (integer basis points only).
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Environment switch enabling the workflow closet engine (unset or empty = OFF).
+pub const WORKFLOW_CLOSET_ENV: &str = "NOEVIA_WORKFLOW_CLOSET";
+
+/// Hard bounds on text blanks, URLs, activity fields, and fixed-step thinking token budgets.
+pub const MAX_TEXT_BLANK_LEN: usize = 160;
+pub const MAX_URL_LEN: usize = 512;
+pub const MAX_ACTIVITY_LABEL_LEN: usize = 120;
+pub const MAX_ACTIVITY_NOTES_LEN: usize = 240;
+pub const MAX_BLANKS_PER_REQUEST: usize = 16;
+pub const DEFAULT_MAX_GAP_THINKING_TOKENS: u32 = 2_048;
+pub const MAX_BPS: u16 = 10_000;
+
+/// Fail-closed sensitive/Diary/private/secret markers rejected from blanks and activity audits.
+const FORBIDDEN_PRIVACY_MARKERS: &[&str] = &[
+    "noevia-diary",
+    "noevia_diary",
+    "diaryro",
+    "cowork/state/diary",
+    "notes to check",
+    "notes-to-check",
+    "notes_to_check",
+    "diary.db",
+    "diary.sqlite",
+    "diary-vault",
+    "diary_vault",
+    "diary-origin",
+    "diary/entries",
+    "var/lib/diary",
+    "novie-home",
+    "novie_home",
+    "home/novie",
+    "novie-memory",
+    "novie_memory",
+    "novie/dreams",
+    "novie-dreams",
+    "her-dreams",
+    "her_dreams",
+    "private-time",
+    "private_time",
+    "privatetime",
+    "opencloud-drive",
+    "opencloud_drive",
+    "opencloud drive",
+    ".ssh",
+    "sshd",
+    "sudoers",
+    ".env",
+    "id_rsa",
+    "id_ed25519",
+    "authorized_keys",
+    "password",
+    "passwd",
+    "credentials",
+    "private_key",
+    "api_key",
+    "apikey",
+    "access_token",
+    "auth_token",
+    "refresh_token",
+    "-----begin",
+    "sk-",
+    "sk_",
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghr_",
+    "ghu_",
+    "github_pat_",
+    "glpat-",
+    "xoxb-",
+    "xoxp-",
+    "nvs_",
+    "nva_",
+    "aiza",
+];
+
+/// Template injection substrings rejected from user-supplied text blanks.
+const TEMPLATE_INJECTION_MARKERS: &[&str] = &["{{", "}}", "${", "$(", "<%", "%>", "`"];
+
+/// Parse `NOEVIA_WORKFLOW_CLOSET` strictly from an optional string value.
+/// Returns `true` ONLY for `"1"` or `"true"` (case-insensitive, ASCII whitespace trimmed).
+pub fn workflow_closet_enabled_from_str(raw: Option<&str>) -> bool {
+    let Some(val) = raw else {
+        return false;
+    };
+    let trimmed = val.trim_matches(|c: char| c.is_ascii_whitespace());
+    trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+}
+
+/// Parse `NOEVIA_WORKFLOW_CLOSET` from the process environment (non-UTF-8 fails closed to `false`).
+pub fn workflow_closet_enabled_from_env() -> bool {
+    match std::env::var_os(WORKFLOW_CLOSET_ENV) {
+        None => false,
+        Some(os_val) => workflow_closet_enabled_from_str(os_val.to_str()),
+    }
+}
+
+/// Structured fail-closed error returned by the workflow closet engine.
+/// Never echoes raw blank values, URLs, or private text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkflowClosetError {
+    Disabled,
+    UnknownTemplate,
+    TooManyBlanks,
+    MissingBlank,
+    UnknownBlank,
+    BlankTypeMismatch,
+    InvalidBlankValue,
+    UnsafeBlankContent,
+    UnsafeUrl,
+    InvalidDimension,
+    InvalidDuration,
+    InvalidChoice,
+    InvalidBenchmarkInput,
+    OptInRequired,
+    SensitiveActivityForbidden,
+    InvalidActivityInput,
+}
+
+impl WorkflowClosetError {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::UnknownTemplate => "unknown_template",
+            Self::TooManyBlanks => "too_many_blanks",
+            Self::MissingBlank => "missing_blank",
+            Self::UnknownBlank => "unknown_blank",
+            Self::BlankTypeMismatch => "blank_type_mismatch",
+            Self::InvalidBlankValue => "invalid_blank_value",
+            Self::UnsafeBlankContent => "unsafe_blank_content",
+            Self::UnsafeUrl => "unsafe_url",
+            Self::InvalidDimension => "invalid_dimension",
+            Self::InvalidDuration => "invalid_duration",
+            Self::InvalidChoice => "invalid_choice",
+            Self::InvalidBenchmarkInput => "invalid_benchmark_input",
+            Self::OptInRequired => "opt_in_required",
+            Self::SensitiveActivityForbidden => "sensitive_activity_forbidden",
+            Self::InvalidActivityInput => "invalid_activity_input",
+        }
+    }
+}
+
+/// Curated built-in workflow template identifiers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltInWorkflowId {
+    Make3dPrintedPart,
+    MakeMould,
+    MakeVideo,
+    WatchLink,
+    #[serde(other)]
+    Unknown,
+}
+
+impl BuiltInWorkflowId {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Make3dPrintedPart => "make_3d_printed_part",
+            Self::MakeMould => "make_mould",
+            Self::MakeVideo => "make_video",
+            Self::WatchLink => "watch_link",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Typed schema for a single fill-in-the-blank slot inside a workflow sentence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkflowBlankKind {
+    Text { max_len: usize },
+    DimensionMm { min_mm: u32, max_mm: u32 },
+    Material { choices: Vec<String> },
+    DurationSec { min_sec: u32, max_sec: u32 },
+    SafeUrl,
+    Choice { choices: Vec<String> },
+}
+
+/// Definition of a single mad-libs blank in a [`WorkflowTemplate`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowBlank {
+    pub id: String,
+    pub label: String,
+    pub kind: WorkflowBlankKind,
+    pub required: bool,
+}
+
+/// Ordered workflow step separating zero-thinking deterministic tools from bounded model gaps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkflowStep {
+    DeterministicCodeOrTool {
+        tool_id: String,
+        fixed_action: String,
+    },
+    BoundedModelGap {
+        gap_name: String,
+        max_thinking_tokens: u32,
+    },
+    NovelProblem {
+        gap_name: String,
+        allow_full_thinking: bool,
+    },
+}
+
+/// Thinking-budget policy selected when rendering a workflow plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowExecutionMode {
+    /// Fixed steps strictly enforce their capped thinking budget; novel steps stay capped too.
+    FixedStepsOnly,
+    /// Fixed steps remain capped; only explicitly marked `NovelProblem` steps allow full thinking.
+    AllowFullThinkingForNovel,
+}
+
+/// Sentence segment making up a template's mad-libs prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SentenceSegment {
+    Literal { text: String },
+    Blank { blank_id: String },
+}
+
+/// Premade workflow template definition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTemplate {
+    pub template_id: BuiltInWorkflowId,
+    pub title: String,
+    pub sentence_segments: Vec<SentenceSegment>,
+    pub blanks: Vec<WorkflowBlank>,
+    pub steps: Vec<WorkflowStep>,
+    pub commercial_licence_check_required: bool,
+    pub ram_only_no_disk_download: bool,
+    pub uses_real_tools_only: bool,
+}
+
+/// Typed value supplied by the user to fill a blank.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum BlankValue {
+    Text(String),
+    DimensionMm(u32),
+    Material(String),
+    DurationSec(u32),
+    SafeUrl(String),
+    Choice(String),
+}
+
+/// Rendered step carrying its effective thinking-token cap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderedWorkflowStep {
+    pub step_index: u32,
+    pub step_kind: &'static str,
+    pub tool_or_gap_id: String,
+    pub action: String,
+    pub max_thinking_tokens: Option<u32>,
+    pub full_thinking_allowed: bool,
+}
+
+/// Validated, deterministic task plan produced by [`render_workflow_plan`].
+/// Never auto-executes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderedWorkflowPlan {
+    pub template_id: BuiltInWorkflowId,
+    pub title: String,
+    pub mode: WorkflowExecutionMode,
+    pub rendered_sentence: String,
+    pub steps: Vec<RenderedWorkflowStep>,
+    pub deterministic_step_count: u32,
+    pub total_step_count: u32,
+    pub commercial_licence_check_required: bool,
+    pub ram_only_no_disk_download: bool,
+    pub uses_real_tools_only: bool,
+    pub auto_execute_allowed: bool,
+    pub requires_user_confirmation: bool,
+}
+
+/// Return the curated first-4 built-in workflow templates.
+pub fn built_in_workflow_templates() -> Vec<WorkflowTemplate> {
+    vec![
+        WorkflowTemplate {
+            template_id: BuiltInWorkflowId::Make3dPrintedPart,
+            title: "Make a 3D-printed part".to_owned(),
+            sentence_segments: vec![
+                SentenceSegment::Literal {
+                    text: "Design a ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "part_name".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " sized ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "width_mm".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " mm in ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "material".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " for ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "use_case".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: ".".to_owned(),
+                },
+            ],
+            blanks: vec![
+                WorkflowBlank {
+                    id: "part_name".to_owned(),
+                    label: "Part name".to_owned(),
+                    kind: WorkflowBlankKind::Text { max_len: 80 },
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "width_mm".to_owned(),
+                    label: "Target width (mm)".to_owned(),
+                    kind: WorkflowBlankKind::DimensionMm {
+                        min_mm: 5,
+                        max_mm: 400,
+                    },
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "material".to_owned(),
+                    label: "Filament material".to_owned(),
+                    kind: WorkflowBlankKind::Material {
+                        choices: vec!["pla".to_owned(), "petg".to_owned(), "abs".to_owned(), "tpu".to_owned()],
+                    },
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "use_case".to_owned(),
+                    label: "Intended use".to_owned(),
+                    kind: WorkflowBlankKind::Choice {
+                        choices: vec!["personal_home".to_owned(), "workshop_jig".to_owned(), "commercial_check".to_owned()],
+                    },
+                    required: true,
+                },
+            ],
+            steps: vec![
+                WorkflowStep::BoundedModelGap {
+                    gap_name: "parametric_feature_sketch".to_owned(),
+                    max_thinking_tokens: 1_536,
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "cad_param_model".to_owned(),
+                    fixed_action: "generate_parametric_solid_and_export_step".to_owned(),
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "mesh_validator".to_owned(),
+                    fixed_action: "check_manifold_thickness_and_overhangs".to_owned(),
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "slicer_profile".to_owned(),
+                    fixed_action: "slice_with_material_preset_and_estimate_time".to_owned(),
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "licence_check_reminder".to_owned(),
+                    fixed_action: "remind_tool_licence_check_before_commercial_use".to_owned(),
+                },
+            ],
+            commercial_licence_check_required: true,
+            ram_only_no_disk_download: false,
+            uses_real_tools_only: true,
+        },
+        WorkflowTemplate {
+            template_id: BuiltInWorkflowId::MakeMould,
+            title: "Make a mould".to_owned(),
+            sentence_segments: vec![
+                SentenceSegment::Literal {
+                    text: "Build a ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "mould_style".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " mould for ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "part_name".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " with a ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "cavity_mm".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " mm cavity in ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "material".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: ".".to_owned(),
+                },
+            ],
+            blanks: vec![
+                WorkflowBlank {
+                    id: "mould_style".to_owned(),
+                    label: "Mould style".to_owned(),
+                    kind: WorkflowBlankKind::Choice {
+                        choices: vec!["one_part".to_owned(), "two_part_split".to_owned()],
+                    },
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "part_name".to_owned(),
+                    label: "Part name".to_owned(),
+                    kind: WorkflowBlankKind::Text { max_len: 80 },
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "cavity_mm".to_owned(),
+                    label: "Cavity span (mm)".to_owned(),
+                    kind: WorkflowBlankKind::DimensionMm {
+                        min_mm: 10,
+                        max_mm: 350,
+                    },
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "material".to_owned(),
+                    label: "Casting material".to_owned(),
+                    kind: WorkflowBlankKind::Material {
+                        choices: vec!["silicone".to_owned(), "resin".to_owned(), "plaster".to_owned()],
+                    },
+                    required: true,
+                },
+            ],
+            steps: vec![
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "cad_cavity_offset".to_owned(),
+                    fixed_action: "subtract_master_solid_with_wall_offset".to_owned(),
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "draft_angle_check".to_owned(),
+                    fixed_action: "verify_demould_draft_angles_and_undercuts".to_owned(),
+                },
+                WorkflowStep::NovelProblem {
+                    gap_name: "complex_parting_line_layout".to_owned(),
+                    allow_full_thinking: true,
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "parting_line_export".to_owned(),
+                    fixed_action: "add_registration_keys_sprue_and_export_halves".to_owned(),
+                },
+            ],
+            commercial_licence_check_required: true,
+            ram_only_no_disk_download: false,
+            uses_real_tools_only: true,
+        },
+        WorkflowTemplate {
+            template_id: BuiltInWorkflowId::MakeVideo,
+            title: "Make a video".to_owned(),
+            sentence_segments: vec![
+                SentenceSegment::Literal {
+                    text: "Produce a ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "duration_sec".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " s ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "style".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " video about ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "topic".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " in ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "aspect".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: ".".to_owned(),
+                },
+            ],
+            blanks: vec![
+                WorkflowBlank {
+                    id: "duration_sec".to_owned(),
+                    label: "Duration (seconds)".to_owned(),
+                    kind: WorkflowBlankKind::DurationSec {
+                        min_sec: 5,
+                        max_sec: 3_600,
+                    },
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "style".to_owned(),
+                    label: "Video style".to_owned(),
+                    kind: WorkflowBlankKind::Choice {
+                        choices: vec!["explainer".to_owned(), "demo".to_owned(), "timelapse".to_owned()],
+                    },
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "topic".to_owned(),
+                    label: "Topic".to_owned(),
+                    kind: WorkflowBlankKind::Text { max_len: 120 },
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "aspect".to_owned(),
+                    label: "Aspect ratio".to_owned(),
+                    kind: WorkflowBlankKind::Choice {
+                        choices: vec!["16x9".to_owned(), "9x16".to_owned(), "1x1".to_owned()],
+                    },
+                    required: true,
+                },
+            ],
+            steps: vec![
+                WorkflowStep::BoundedModelGap {
+                    gap_name: "shot_list_outline".to_owned(),
+                    max_thinking_tokens: 1_024,
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "timeline_compositor".to_owned(),
+                    fixed_action: "assemble_scene_clips_in_real_compositor_tool".to_owned(),
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "audio_level_normalize".to_owned(),
+                    fixed_action: "normalize_audio_loudness_and_sync_captions".to_owned(),
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "codec_render_export".to_owned(),
+                    fixed_action: "render_final_video_with_real_encoder_no_custom_3d_engine".to_owned(),
+                },
+            ],
+            commercial_licence_check_required: false,
+            ram_only_no_disk_download: false,
+            uses_real_tools_only: true,
+        },
+        WorkflowTemplate {
+            template_id: BuiltInWorkflowId::WatchLink,
+            title: "Watch a link (RAM-only)".to_owned(),
+            sentence_segments: vec![
+                SentenceSegment::Literal {
+                    text: "Watch ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "link_url".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: " in RAM-only mode and summarize ".to_owned(),
+                },
+                SentenceSegment::Blank {
+                    blank_id: "focus_note".to_owned(),
+                },
+                SentenceSegment::Literal {
+                    text: ".".to_owned(),
+                },
+            ],
+            blanks: vec![
+                WorkflowBlank {
+                    id: "link_url".to_owned(),
+                    label: "Video URL".to_owned(),
+                    kind: WorkflowBlankKind::SafeUrl,
+                    required: true,
+                },
+                WorkflowBlank {
+                    id: "focus_note".to_owned(),
+                    label: "Focus".to_owned(),
+                    kind: WorkflowBlankKind::Text { max_len: 120 },
+                    required: true,
+                },
+            ],
+            steps: vec![
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "ram_stream_fetch".to_owned(),
+                    fixed_action: "stream_metadata_and_media_into_bounded_ram_zero_disk".to_owned(),
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "caption_extract".to_owned(),
+                    fixed_action: "extract_timestamped_captions_in_memory".to_owned(),
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "audio_transcript_slice".to_owned(),
+                    fixed_action: "transcribe_missing_audio_segments_in_memory".to_owned(),
+                },
+                WorkflowStep::DeterministicCodeOrTool {
+                    tool_id: "scene_frame_sample".to_owned(),
+                    fixed_action: "sample_deduplicated_scene_change_keyframes_in_ram".to_owned(),
+                },
+                WorkflowStep::BoundedModelGap {
+                    gap_name: "timeline_synthesis".to_owned(),
+                    max_thinking_tokens: 1_024,
+                },
+            ],
+            commercial_licence_check_required: false,
+            ram_only_no_disk_download: true,
+            uses_real_tools_only: true,
+        },
+    ]
+}
+
+/// Look up a built-in template by identifier.
+pub fn get_workflow_template(id: BuiltInWorkflowId) -> Option<WorkflowTemplate> {
+    if matches!(id, BuiltInWorkflowId::Unknown) {
+        return None;
+    }
+    built_in_workflow_templates()
+        .into_iter()
+        .find(|t| t.template_id == id)
+}
+
+fn is_forbidden_control_or_format(ch: char) -> bool {
+    if ch == '\0' {
+        return true;
+    }
+    let code = ch as u32;
+    if code < 0x20 || code == 0x7F || (0x80..=0x9F).contains(&code) {
+        return true;
+    }
+    matches!(
+        code,
+        0x00AD
+            | 0x034F
+            | 0x0600..=0x0605
+            | 0x061C
+            | 0x070F
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x2069
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0xE0100..=0xE01EF
+    )
+}
+
+fn fold_privacy_surface(raw: &str, strip_backslash: bool) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_ws = false;
+    for ch in raw.chars() {
+        let code = ch as u32;
+        if (0xFF01..=0xFF5E).contains(&code) {
+            if let Some(ascii) = char::from_u32(code - 0xFEE0) {
+                if ascii == '\\' {
+                    if !strip_backslash {
+                        out.push('/');
+                        in_ws = false;
+                    }
+                    continue;
+                }
+                if ascii.is_ascii_whitespace() {
+                    if !in_ws {
+                        out.push(' ');
+                        in_ws = true;
+                    }
+                } else {
+                    out.push(ascii.to_ascii_lowercase());
+                    in_ws = false;
+                }
+                continue;
+            }
+        }
+        match ch {
+            '\\' => {
+                if !strip_backslash {
+                    out.push('/');
+                    in_ws = false;
+                }
+            }
+            c if c.is_whitespace() => {
+                if !in_ws {
+                    out.push(' ');
+                    in_ws = true;
+                }
+            }
+            _ => {
+                for lc in ch.to_lowercase() {
+                    if lc != '\u{0307}' {
+                        out.push(lc);
+                    }
+                }
+                in_ws = false;
+            }
+        }
+    }
+    out
+}
+
+fn contains_forbidden_privacy_marker(raw: &str) -> bool {
+    if raw.chars().any(is_forbidden_control_or_format) {
+        return true;
+    }
+    let slash_view = fold_privacy_surface(raw, false);
+    let strip_view = fold_privacy_surface(raw, true);
+    for view in [slash_view.as_str(), strip_view.as_str()] {
+        for &m in FORBIDDEN_PRIVACY_MARKERS {
+            if view.contains(m) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn validate_safe_text(raw: &str, max_len: usize) -> Result<String, WorkflowClosetError> {
+    if raw.chars().any(is_forbidden_control_or_format) {
+        return Err(WorkflowClosetError::UnsafeBlankContent);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > max_len {
+        return Err(WorkflowClosetError::InvalidBlankValue);
+    }
+    for &inj in TEMPLATE_INJECTION_MARKERS {
+        if trimmed.contains(inj) {
+            return Err(WorkflowClosetError::UnsafeBlankContent);
+        }
+    }
+    if contains_forbidden_privacy_marker(trimmed) {
+        return Err(WorkflowClosetError::UnsafeBlankContent);
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn parse_u8_octets_strict(host: &str) -> Option<[u8; 4]> {
+    let mut parts = host.split('.');
+    let a = parts.next()?.parse::<u8>().ok()?;
+    let b = parts.next()?.parse::<u8>().ok()?;
+    let c = parts.next()?.parse::<u8>().ok()?;
+    let d = parts.next()?.parse::<u8>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some([a, b, c, d])
+}
+
+fn is_non_public_ipv4(octets: [u8; 4]) -> bool {
+    let [a, b, _, _] = octets;
+    a == 0
+        || a == 10
+        || (a == 100 && (64..=127).contains(&b))
+        || a == 127
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 168)
+        || (224..=255).contains(&a)
+}
+
+fn looks_like_numeric_ipv4_shorthand(host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    // Reject single-integer decimal/hex/octal IPs (`2130706433`, `0x7f000001`, `0177.0.0.1`).
+    if host.starts_with("0x") || host.starts_with("0X") {
+        return true;
+    }
+    host.split('.')
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_blocked_ipv6_host(host: &str) -> bool {
+    let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return host.contains('[' ) || host.contains(']');
+    };
+    let lower = inner.to_ascii_lowercase();
+    if lower == "::" || lower == "::1" || lower.contains('%') {
+        return true;
+    }
+    if lower.starts_with("fc")
+        || lower.starts_with("fd")
+        || lower.starts_with("fe8")
+        || lower.starts_with("fe9")
+        || lower.starts_with("fea")
+        || lower.starts_with("feb")
+        || lower.starts_with("ff")
+        || lower.starts_with("::ffff:")
+        || lower.starts_with("0:0:0:0:0:ffff:")
+    {
+        return true;
+    }
+    // Fail closed on any IPv6 literal for SafeUrl (avoid DNS-less bypass ambiguities).
+    lower.contains(':')
+}
+
+fn validate_safe_url(raw: &str) -> Result<String, WorkflowClosetError> {
+    if raw.chars().any(is_forbidden_control_or_format) {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_URL_LEN {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    if trimmed.contains(['\\', ' ', '\t']) || contains_forbidden_privacy_marker(trimmed) {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    };
+    // Reject authority userinfo (`https://user:pass@host`) and empty hosts.
+    let authority = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    let host = if authority.starts_with('[') {
+        let end = authority.find(']').ok_or(WorkflowClosetError::UnsafeUrl)?;
+        authority
+            .get(..=end)
+            .ok_or(WorkflowClosetError::UnsafeUrl)?
+    } else {
+        match authority.split_once(':') {
+            Some((h, port)) => {
+                if port.is_empty()
+                    || !port.bytes().all(|b| b.is_ascii_digit())
+                    || port.parse::<u16>().ok().is_none_or(|p| p == 0)
+                {
+                    return Err(WorkflowClosetError::UnsafeUrl);
+                }
+                h
+            }
+            None => authority,
+        }
+    };
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    if is_blocked_ipv6_host(host) {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    if let Some(octets) = parse_u8_octets_strict(host) {
+        if is_non_public_ipv4(octets) {
+            return Err(WorkflowClosetError::UnsafeUrl);
+        }
+        return Ok(trimmed.to_owned());
+    }
+    if looks_like_numeric_ipv4_shorthand(host) {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    // Reject loopback, link-local, internal, mDNS, and bare single-label hostnames.
+    if !host.contains('.')
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.ends_with(".home.arpa")
+        || host.ends_with(".ts.net")
+        || host == "ip6-localhost"
+        || host == "ip6-loopback"
+        || host.contains('%')
+    {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_blank_value(
+    def: &WorkflowBlank,
+    val: &BlankValue,
+) -> Result<String, WorkflowClosetError> {
+    match (&def.kind, val) {
+        (WorkflowBlankKind::Text { max_len }, BlankValue::Text(s)) => {
+            validate_safe_text(s, (*max_len).min(MAX_TEXT_BLANK_LEN))
+        }
+        (WorkflowBlankKind::DimensionMm { min_mm, max_mm }, BlankValue::DimensionMm(v)) => {
+            if (*min_mm..=*max_mm).contains(v) {
+                Ok(v.to_string())
+            } else {
+                Err(WorkflowClosetError::InvalidDimension)
+            }
+        }
+        (WorkflowBlankKind::DurationSec { min_sec, max_sec }, BlankValue::DurationSec(v)) => {
+            if (*min_sec..=*max_sec).contains(v) {
+                Ok(v.to_string())
+            } else {
+                Err(WorkflowClosetError::InvalidDuration)
+            }
+        }
+        (WorkflowBlankKind::Material { choices }, BlankValue::Material(s))
+        | (WorkflowBlankKind::Choice { choices }, BlankValue::Choice(s)) => {
+            let trimmed = s.trim();
+            if choices.iter().any(|c| c == trimmed) {
+                Ok(trimmed.to_owned())
+            } else {
+                Err(WorkflowClosetError::InvalidChoice)
+            }
+        }
+        (WorkflowBlankKind::SafeUrl, BlankValue::SafeUrl(s)) => validate_safe_url(s),
+        _ => Err(WorkflowClosetError::BlankTypeMismatch),
+    }
+}
+
+/// Deterministically validate blanks and render a task plan for `template_id`.
+/// Fails closed when `enabled == false`. Never auto-executes.
+pub fn render_workflow_plan(
+    enabled: bool,
+    template_id: BuiltInWorkflowId,
+    filled_blanks: &BTreeMap<String, BlankValue>,
+    mode: WorkflowExecutionMode,
+) -> Result<RenderedWorkflowPlan, WorkflowClosetError> {
+    if !enabled {
+        return Err(WorkflowClosetError::Disabled);
+    }
+    if filled_blanks.len() > MAX_BLANKS_PER_REQUEST {
+        return Err(WorkflowClosetError::TooManyBlanks);
+    }
+    let template =
+        get_workflow_template(template_id).ok_or(WorkflowClosetError::UnknownTemplate)?;
+
+    // Reject unknown blank keys before rendering.
+    for key in filled_blanks.keys() {
+        if !template.blanks.iter().any(|b| b.id == *key) {
+            return Err(WorkflowClosetError::UnknownBlank);
+        }
+    }
+
+    let mut validated: BTreeMap<String, String> = BTreeMap::new();
+    for def in &template.blanks {
+        match filled_blanks.get(&def.id) {
+            Some(val) => {
+                let rendered = validate_blank_value(def, val)?;
+                validated.insert(def.id.clone(), rendered);
+            }
+            None if def.required => return Err(WorkflowClosetError::MissingBlank),
+            None => {}
+        }
+    }
+
+    let mut rendered_sentence = String::new();
+    for seg in &template.sentence_segments {
+        match seg {
+            SentenceSegment::Literal { text } => rendered_sentence.push_str(text),
+            SentenceSegment::Blank { blank_id } => {
+                if let Some(val) = validated.get(blank_id) {
+                    rendered_sentence.push_str(val);
+                }
+            }
+        }
+    }
+
+    let mut steps: Vec<RenderedWorkflowStep> = Vec::with_capacity(template.steps.len());
+    let mut deterministic_step_count: u32 = 0;
+    for (idx, step) in template.steps.iter().enumerate() {
+        let step_index = u32::try_from(idx).unwrap_or(u32::MAX);
+        match step {
+            WorkflowStep::DeterministicCodeOrTool {
+                tool_id,
+                fixed_action,
+            } => {
+                deterministic_step_count = deterministic_step_count.saturating_add(1);
+                steps.push(RenderedWorkflowStep {
+                    step_index,
+                    step_kind: "deterministic_code_or_tool",
+                    tool_or_gap_id: tool_id.clone(),
+                    action: fixed_action.clone(),
+                    max_thinking_tokens: Some(0),
+                    full_thinking_allowed: false,
+                });
+            }
+            WorkflowStep::BoundedModelGap {
+                gap_name,
+                max_thinking_tokens,
+            } => {
+                steps.push(RenderedWorkflowStep {
+                    step_index,
+                    step_kind: "bounded_model_gap",
+                    tool_or_gap_id: gap_name.clone(),
+                    action: "fill_bounded_model_gap".to_owned(),
+                    max_thinking_tokens: Some((*max_thinking_tokens).min(DEFAULT_MAX_GAP_THINKING_TOKENS)),
+                    full_thinking_allowed: false,
+                });
+            }
+            WorkflowStep::NovelProblem {
+                gap_name,
+                allow_full_thinking,
+            } => {
+                let full_ok = *allow_full_thinking
+                    && matches!(mode, WorkflowExecutionMode::AllowFullThinkingForNovel);
+                steps.push(RenderedWorkflowStep {
+                    step_index,
+                    step_kind: "novel_problem",
+                    tool_or_gap_id: gap_name.clone(),
+                    action: "solve_novel_step".to_owned(),
+                    max_thinking_tokens: if full_ok {
+                        None
+                    } else {
+                        Some(DEFAULT_MAX_GAP_THINKING_TOKENS)
+                    },
+                    full_thinking_allowed: full_ok,
+                });
+            }
+        }
+    }
+
+    let total_step_count = u32::try_from(steps.len()).unwrap_or(u32::MAX);
+    Ok(RenderedWorkflowPlan {
+        template_id: template.template_id,
+        title: template.title,
+        mode,
+        rendered_sentence,
+        steps,
+        deterministic_step_count,
+        total_step_count,
+        commercial_licence_check_required: template.commercial_licence_check_required,
+        ram_only_no_disk_download: template.ram_only_no_disk_download,
+        uses_real_tools_only: template.uses_real_tools_only,
+        auto_execute_allowed: false,
+        requires_user_confirmation: true,
+    })
+}
+
+/// Integer-only run metrics for comparing an unassisted baseline against a workflow-guided run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BenchmarkMetrics {
+    /// Accuracy in integer basis points (`0..=10_000`, where `10_000` = 100.00%).
+    pub accuracy_bps: u16,
+    pub thinking_tokens: u64,
+    pub wall_ms: u64,
+    pub deterministic_steps: u32,
+    pub total_steps: u32,
+}
+
+/// Exact integer-basis-point comparison between baseline and workflow-guided runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowBenchmarkComparison {
+    pub baseline_accuracy_bps: u16,
+    pub guided_accuracy_bps: u16,
+    pub accuracy_delta_bps: i32,
+    /// Positive means guided used fewer thinking tokens; negative means regression.
+    pub thinking_token_reduction_bps: i64,
+    /// Positive means guided finished faster; negative means slower.
+    pub wall_time_reduction_bps: i64,
+    pub baseline_deterministic_coverage_bps: u16,
+    pub guided_deterministic_coverage_bps: u16,
+    pub meets_promotion_bar: bool,
+}
+
+fn reduction_bps(baseline: u64, guided: u64) -> i64 {
+    if baseline == 0 {
+        return if guided == 0 { 0 } else { -10_000 };
+    }
+    let diff = i128::from(baseline) - i128::from(guided);
+    let scaled = diff.saturating_mul(i128::from(MAX_BPS)) / i128::from(baseline);
+    i64::try_from(scaled).unwrap_or(if scaled < 0 { i64::MIN } else { i64::MAX })
+}
+
+fn coverage_bps(det: u32, total: u32) -> u16 {
+    if total == 0 {
+        return 0;
+    }
+    let scaled = u128::from(det).saturating_mul(u128::from(MAX_BPS)) / u128::from(total);
+    u16::try_from(scaled).unwrap_or(MAX_BPS)
+}
+
+/// Compare baseline vs workflow-guided metrics strictly with integer basis points (zero floats).
+pub fn compare_workflow_benchmark(
+    baseline: BenchmarkMetrics,
+    guided: BenchmarkMetrics,
+) -> Result<WorkflowBenchmarkComparison, WorkflowClosetError> {
+    if baseline.accuracy_bps > MAX_BPS
+        || guided.accuracy_bps > MAX_BPS
+        || baseline.total_steps == 0
+        || guided.total_steps == 0
+        || baseline.deterministic_steps > baseline.total_steps
+        || guided.deterministic_steps > guided.total_steps
+    {
+        return Err(WorkflowClosetError::InvalidBenchmarkInput);
+    }
+
+    let accuracy_delta_bps = i32::from(guided.accuracy_bps) - i32::from(baseline.accuracy_bps);
+    let thinking_token_reduction_bps =
+        reduction_bps(baseline.thinking_tokens, guided.thinking_tokens);
+    let wall_time_reduction_bps = reduction_bps(baseline.wall_ms, guided.wall_ms);
+    let baseline_deterministic_coverage_bps =
+        coverage_bps(baseline.deterministic_steps, baseline.total_steps);
+    let guided_deterministic_coverage_bps =
+        coverage_bps(guided.deterministic_steps, guided.total_steps);
+
+    let meets_promotion_bar = accuracy_delta_bps >= 0
+        && (thinking_token_reduction_bps > 0
+            || wall_time_reduction_bps > 0
+            || guided_deterministic_coverage_bps > baseline_deterministic_coverage_bps);
+
+    Ok(WorkflowBenchmarkComparison {
+        baseline_accuracy_bps: baseline.accuracy_bps,
+        guided_accuracy_bps: guided.accuracy_bps,
+        accuracy_delta_bps,
+        thinking_token_reduction_bps,
+        wall_time_reduction_bps,
+        baseline_deterministic_coverage_bps,
+        guided_deterministic_coverage_bps,
+        meets_promotion_bar,
+    })
+}
+
+/// Declared source class for an opt-in activity audit record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivitySourceKind {
+    WorkflowSummary,
+    ManualChecklist,
+    Diary,
+    PrivateTime,
+    Dreams,
+    Credentials,
+    RawPersonalTranscript,
+    #[serde(other)]
+    Unknown,
+}
+
+impl ActivitySourceKind {
+    pub const fn is_allowed(self) -> bool {
+        matches!(self, Self::WorkflowSummary | Self::ManualChecklist)
+    }
+}
+
+/// Opt-in input describing one repeatable activity for the 5-outcome job audit.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ActivityAuditInput {
+    pub source_kind: ActivitySourceKind,
+    pub activity_label: String,
+    #[serde(default)]
+    pub notes_summary: String,
+    pub is_repeatable: bool,
+    pub has_fixed_io: bool,
+    pub deterministic_possible: bool,
+    pub needs_judgment_or_coordination: bool,
+    pub requires_physical_only_step: bool,
+    pub personal_creative_or_sensitive: bool,
+    pub has_physical_improvement_opportunity: bool,
+}
+
+/// Five deterministic outcomes for the opt-in activity / job audit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityAuditOutcome {
+    CodeCanDoIt,
+    NovieCanDoIt,
+    UserWithHelp,
+    KeepUserOwned,
+    BuildToolJigPartOrBoard,
+}
+
+/// Proposed workflow candidate attached to actionable audit outcomes (never auto-created/run).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowCandidateSpec {
+    pub candidate_kind: &'static str,
+    pub suggested_template: Option<BuiltInWorkflowId>,
+    pub title: String,
+    pub auto_create_allowed: bool,
+    pub auto_run_allowed: bool,
+}
+
+/// Output plan from [`classify_activity_audit`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityAuditPlan {
+    pub outcome: ActivityAuditOutcome,
+    pub summary_reason: &'static str,
+    pub recommended_workflow_candidate: Option<WorkflowCandidateSpec>,
+    pub auto_create_allowed: bool,
+    pub auto_run_allowed: bool,
+}
+
+/// Classify one opt-in repeatable activity into one of the 5 deterministic audit outcomes.
+/// Fails closed when `enabled == false`, `opt_in_enabled == false`, or any sensitive source/text
+/// is detected. Never auto-creates or auto-runs any workflow.
+pub fn classify_activity_audit(
+    enabled: bool,
+    opt_in_enabled: bool,
+    input: &ActivityAuditInput,
+) -> Result<ActivityAuditPlan, WorkflowClosetError> {
+    if !enabled {
+        return Err(WorkflowClosetError::Disabled);
+    }
+    if !opt_in_enabled {
+        return Err(WorkflowClosetError::OptInRequired);
+    }
+    if !input.source_kind.is_allowed() {
+        return Err(WorkflowClosetError::SensitiveActivityForbidden);
+    }
+    let label = input.activity_label.trim();
+    if label.is_empty() || label.len() > MAX_ACTIVITY_LABEL_LEN {
+        return Err(WorkflowClosetError::InvalidActivityInput);
+    }
+    let notes = input.notes_summary.trim();
+    if notes.len() > MAX_ACTIVITY_NOTES_LEN {
+        return Err(WorkflowClosetError::InvalidActivityInput);
+    }
+    if contains_forbidden_privacy_marker(label) || contains_forbidden_privacy_marker(notes) {
+        return Err(WorkflowClosetError::SensitiveActivityForbidden);
+    }
+
+    if input.personal_creative_or_sensitive {
+        return Ok(ActivityAuditPlan {
+            outcome: ActivityAuditOutcome::KeepUserOwned,
+            summary_reason: "personal_creative_or_sensitive_activity_stays_user_owned",
+            recommended_workflow_candidate: None,
+            auto_create_allowed: false,
+            auto_run_allowed: false,
+        });
+    }
+
+    if input.has_physical_improvement_opportunity {
+        return Ok(ActivityAuditPlan {
+            outcome: ActivityAuditOutcome::BuildToolJigPartOrBoard,
+            summary_reason: "physical_ergonomic_safety_or_cost_improvement_candidate",
+            recommended_workflow_candidate: Some(WorkflowCandidateSpec {
+                candidate_kind: "tool_jig_part_or_board",
+                suggested_template: Some(BuiltInWorkflowId::Make3dPrintedPart),
+                title: format!("Prototype helper for {label}"),
+                auto_create_allowed: false,
+                auto_run_allowed: false,
+            }),
+            auto_create_allowed: false,
+            auto_run_allowed: false,
+        });
+    }
+
+    if input.is_repeatable
+        && input.has_fixed_io
+        && input.deterministic_possible
+        && !input.requires_physical_only_step
+        && !input.needs_judgment_or_coordination
+    {
+        return Ok(ActivityAuditPlan {
+            outcome: ActivityAuditOutcome::CodeCanDoIt,
+            summary_reason: "repeatable_fixed_io_deterministic_workflow_candidate",
+            recommended_workflow_candidate: Some(WorkflowCandidateSpec {
+                candidate_kind: "deterministic_code_workflow",
+                suggested_template: None,
+                title: format!("Automate {label}"),
+                auto_create_allowed: false,
+                auto_run_allowed: false,
+            }),
+            auto_create_allowed: false,
+            auto_run_allowed: false,
+        });
+    }
+
+    if !input.requires_physical_only_step && input.needs_judgment_or_coordination {
+        return Ok(ActivityAuditPlan {
+            outcome: ActivityAuditOutcome::NovieCanDoIt,
+            summary_reason: "needs_judgment_or_coordination_without_physical_only_step",
+            recommended_workflow_candidate: None,
+            auto_create_allowed: false,
+            auto_run_allowed: false,
+        });
+    }
+
+    Ok(ActivityAuditPlan {
+        outcome: ActivityAuditOutcome::UserWithHelp,
+        summary_reason: "human_in_the_loop_assisted_activity",
+        recommended_workflow_candidate: None,
+        auto_create_allowed: false,
+        auto_run_allowed: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part_blanks() -> BTreeMap<String, BlankValue> {
+        let mut m = BTreeMap::new();
+        m.insert("part_name".to_owned(), BlankValue::Text("cable clip".to_owned()));
+        m.insert("width_mm".to_owned(), BlankValue::DimensionMm(42));
+        m.insert("material".to_owned(), BlankValue::Material("petg".to_owned()));
+        m.insert("use_case".to_owned(), BlankValue::Choice("workshop_jig".to_owned()));
+        m
+    }
+
+    #[test]
+    fn feature_flag_is_strictly_off_by_default_and_fails_closed() {
+        assert!(!workflow_closet_enabled_from_str(None));
+        assert!(!workflow_closet_enabled_from_str(Some("")));
+        assert!(!workflow_closet_enabled_from_str(Some("0")));
+        assert!(!workflow_closet_enabled_from_str(Some("false")));
+        assert!(!workflow_closet_enabled_from_str(Some("yes")));
+        assert!(!workflow_closet_enabled_from_str(Some("on")));
+        assert!(workflow_closet_enabled_from_str(Some("1")));
+        assert!(workflow_closet_enabled_from_str(Some("  1  ")));
+        assert!(workflow_closet_enabled_from_str(Some("TRUE")));
+        assert!(workflow_closet_enabled_from_str(Some("\tTrUe\n")));
+
+        assert_eq!(
+            render_workflow_plan(
+                false,
+                BuiltInWorkflowId::Make3dPrintedPart,
+                &part_blanks(),
+                WorkflowExecutionMode::FixedStepsOnly,
+            ),
+            Err(WorkflowClosetError::Disabled)
+        );
+    }
+
+    #[test]
+    fn renders_all_four_templates_with_bounded_budgets_and_never_auto_executes() {
+        let templates = built_in_workflow_templates();
+        assert_eq!(templates.len(), 4);
+
+        let part = render_workflow_plan(
+            true,
+            BuiltInWorkflowId::Make3dPrintedPart,
+            &part_blanks(),
+            WorkflowExecutionMode::FixedStepsOnly,
+        );
+        assert!(part.is_ok());
+        let p = part.ok();
+        assert_eq!(
+            p.as_ref().map(|r| r.rendered_sentence.as_str()),
+            Some("Design a cable clip sized 42 mm in petg for workshop_jig.")
+        );
+        assert_eq!(
+            p.as_ref().map(|r| (
+                r.commercial_licence_check_required,
+                r.uses_real_tools_only,
+                r.auto_execute_allowed,
+                r.requires_user_confirmation,
+            )),
+            Some((true, true, false, true))
+        );
+
+        // Mould novel step stays capped under FixedStepsOnly, unlocked only under AllowFullThinkingForNovel.
+        let mut mould_blanks = BTreeMap::new();
+        mould_blanks.insert("mould_style".to_owned(), BlankValue::Choice("two_part_split".to_owned()));
+        mould_blanks.insert("part_name".to_owned(), BlankValue::Text("knob".to_owned()));
+        mould_blanks.insert("cavity_mm".to_owned(), BlankValue::DimensionMm(60));
+        mould_blanks.insert("material".to_owned(), BlankValue::Material("silicone".to_owned()));
+
+        let capped = render_workflow_plan(
+            true,
+            BuiltInWorkflowId::MakeMould,
+            &mould_blanks,
+            WorkflowExecutionMode::FixedStepsOnly,
+        );
+        let novel_capped = capped
+            .ok()
+            .and_then(|r| r.steps.into_iter().find(|s| s.step_kind == "novel_problem"));
+        assert_eq!(
+            novel_capped.map(|s| (s.max_thinking_tokens, s.full_thinking_allowed)),
+            Some((Some(DEFAULT_MAX_GAP_THINKING_TOKENS), false))
+        );
+
+        let full = render_workflow_plan(
+            true,
+            BuiltInWorkflowId::MakeMould,
+            &mould_blanks,
+            WorkflowExecutionMode::AllowFullThinkingForNovel,
+        );
+        let novel_full = full
+            .ok()
+            .and_then(|r| r.steps.into_iter().find(|s| s.step_kind == "novel_problem"));
+        assert_eq!(
+            novel_full.map(|s| (s.max_thinking_tokens, s.full_thinking_allowed)),
+            Some((None, true))
+        );
+
+        // Video template renders cleanly with real tools flag.
+        let mut video_blanks = BTreeMap::new();
+        video_blanks.insert("duration_sec".to_owned(), BlankValue::DurationSec(90));
+        video_blanks.insert("style".to_owned(), BlankValue::Choice("demo".to_owned()));
+        video_blanks.insert("topic".to_owned(), BlankValue::Text("bench power supply".to_owned()));
+        video_blanks.insert("aspect".to_owned(), BlankValue::Choice("16x9".to_owned()));
+        let video = render_workflow_plan(
+            true,
+            BuiltInWorkflowId::MakeVideo,
+            &video_blanks,
+            WorkflowExecutionMode::FixedStepsOnly,
+        );
+        assert_eq!(
+            video.ok().map(|r| (r.uses_real_tools_only, r.auto_execute_allowed)),
+            Some((true, false))
+        );
+
+        // WatchLink renders RAM-only with public HTTPS URL.
+        let mut watch_blanks = BTreeMap::new();
+        watch_blanks.insert(
+            "link_url".to_owned(),
+            BlankValue::SafeUrl("https://example.org/video/42".to_owned()),
+        );
+        watch_blanks.insert("focus_note".to_owned(), BlankValue::Text("key steps".to_owned()));
+        let watch = render_workflow_plan(
+            true,
+            BuiltInWorkflowId::WatchLink,
+            &watch_blanks,
+            WorkflowExecutionMode::FixedStepsOnly,
+        );
+        assert_eq!(
+            watch.ok().map(|r| (r.ram_only_no_disk_download, r.auto_execute_allowed)),
+            Some((true, false))
+        );
+    }
+
+    #[test]
+    fn blank_validation_blocks_injection_privacy_leaks_and_ssrf_urls() {
+        let mut bad_text = part_blanks();
+        bad_text.insert(
+            "part_name".to_owned(),
+            BlankValue::Text("{{evil}}".to_owned()),
+        );
+        assert_eq!(
+            render_workflow_plan(
+                true,
+                BuiltInWorkflowId::Make3dPrintedPart,
+                &bad_text,
+                WorkflowExecutionMode::FixedStepsOnly,
+            ),
+            Err(WorkflowClosetError::UnsafeBlankContent)
+        );
+
+        for forbidden in [
+            "var/lib/noevia-diary/x",
+            "novie-home/notes",
+            "Notes  to  check",
+            "tok_sk-123456",
+            "bad\0null",
+            "bidi\u{202E}name",
+            "$(whoami)",
+        ] {
+            let mut m = part_blanks();
+            m.insert("part_name".to_owned(), BlankValue::Text(forbidden.to_owned()));
+            assert_eq!(
+                render_workflow_plan(
+                    true,
+                    BuiltInWorkflowId::Make3dPrintedPart,
+                    &m,
+                    WorkflowExecutionMode::FixedStepsOnly,
+                ),
+                Err(WorkflowClosetError::UnsafeBlankContent),
+                "expected UnsafeBlankContent for {forbidden:?}"
+            );
+        }
+
+        // Dimension, choice, missing, and unknown blanks fail closed.
+        let mut bad_dim = part_blanks();
+        bad_dim.insert("width_mm".to_owned(), BlankValue::DimensionMm(999));
+        assert_eq!(
+            render_workflow_plan(
+                true,
+                BuiltInWorkflowId::Make3dPrintedPart,
+                &bad_dim,
+                WorkflowExecutionMode::FixedStepsOnly,
+            ),
+            Err(WorkflowClosetError::InvalidDimension)
+        );
+
+        let mut missing = part_blanks();
+        missing.remove("material");
+        assert_eq!(
+            render_workflow_plan(
+                true,
+                BuiltInWorkflowId::Make3dPrintedPart,
+                &missing,
+                WorkflowExecutionMode::FixedStepsOnly,
+            ),
+            Err(WorkflowClosetError::MissingBlank)
+        );
+
+        let mut extra = part_blanks();
+        extra.insert("extra".to_owned(), BlankValue::Text("x".to_owned()));
+        assert_eq!(
+            render_workflow_plan(
+                true,
+                BuiltInWorkflowId::Make3dPrintedPart,
+                &extra,
+                WorkflowExecutionMode::FixedStepsOnly,
+            ),
+            Err(WorkflowClosetError::UnknownBlank)
+        );
+
+        // SafeUrl blocks non-HTTP schemes, userinfo, private/loopback/link-local IPs, shorthand IPs, IPv6, and local hosts.
+        let bad_urls = [
+            "file:///etc/passwd".to_owned(),
+            "javascript:alert(1)".to_owned(),
+            "data:text/html,hi".to_owned(),
+            "https://user:pass@example.org/v".to_owned(),
+            "http://127.0.0.1/v".to_owned(),
+            format!("https://{}.{}.{}.{}/v", 10, 0, 0, 5),
+            format!("https://{}.{}.{}.{}/v", 172, 16, 1, 2),
+            format!("https://{}.{}.{}.{}/v", 192, 168, 1, 1),
+            format!("https://{}.{}.{}.{}/latest/meta-data", 169, 254, 169, 254),
+            format!("https://{}.{}.{}.{}/v", 100, 64, 0, 1),
+            "https://2130706433/v".to_owned(),
+            "https://0x7f000001/v".to_owned(),
+            "https://[::1]/v".to_owned(),
+            format!("https://[{}00::1]/v", "fc"),
+            "https://localhost/v".to_owned(),
+            format!("https://nas.{}/v", "local"),
+            "https://intranet/v".to_owned(),
+            format!("https://box.{}.{}/v", "ts", "net"),
+            "https://example.org/noevia-diary".to_owned(),
+        ];
+        for bad_url in bad_urls {
+            let mut m = BTreeMap::new();
+            m.insert("link_url".to_owned(), BlankValue::SafeUrl(bad_url.clone()));
+            m.insert("focus_note".to_owned(), BlankValue::Text("ok".to_owned()));
+            assert_eq!(
+                render_workflow_plan(
+                    true,
+                    BuiltInWorkflowId::WatchLink,
+                    &m,
+                    WorkflowExecutionMode::FixedStepsOnly,
+                ),
+                Err(WorkflowClosetError::UnsafeUrl),
+                "expected UnsafeUrl for {bad_url:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn benchmark_comparator_uses_exact_integer_basis_points() {
+        let baseline = BenchmarkMetrics {
+            accuracy_bps: 8_000,
+            thinking_tokens: 10_000,
+            wall_ms: 20_000,
+            deterministic_steps: 1,
+            total_steps: 5,
+        };
+        let guided = BenchmarkMetrics {
+            accuracy_bps: 8_500,
+            thinking_tokens: 2_500,
+            wall_ms: 10_000,
+            deterministic_steps: 4,
+            total_steps: 5,
+        };
+        let cmp = compare_workflow_benchmark(baseline, guided);
+        assert_eq!(
+            cmp,
+            Ok(WorkflowBenchmarkComparison {
+                baseline_accuracy_bps: 8_000,
+                guided_accuracy_bps: 8_500,
+                accuracy_delta_bps: 500,
+                thinking_token_reduction_bps: 7_500,
+                wall_time_reduction_bps: 5_000,
+                baseline_deterministic_coverage_bps: 2_000,
+                guided_deterministic_coverage_bps: 8_000,
+                meets_promotion_bar: true,
+            })
+        );
+
+        // Accuracy regression fails promotion bar even when faster.
+        let regressed = BenchmarkMetrics {
+            accuracy_bps: 7_999,
+            ..guided
+        };
+        assert_eq!(
+            compare_workflow_benchmark(baseline, regressed)
+                .ok()
+                .map(|c| c.meets_promotion_bar),
+            Some(false)
+        );
+
+        // Invalid inputs fail closed.
+        let bad = BenchmarkMetrics {
+            accuracy_bps: 10_001,
+            ..guided
+        };
+        assert_eq!(
+            compare_workflow_benchmark(baseline, bad),
+            Err(WorkflowClosetError::InvalidBenchmarkInput)
+        );
+        let bad_steps = BenchmarkMetrics {
+            deterministic_steps: 6,
+            total_steps: 5,
+            ..guided
+        };
+        assert_eq!(
+            compare_workflow_benchmark(baseline, bad_steps),
+            Err(WorkflowClosetError::InvalidBenchmarkInput)
+        );
+    }
+
+    #[test]
+    fn activity_audit_is_opt_in_private_and_sorts_all_five_outcomes() {
+        let base = ActivityAuditInput {
+            source_kind: ActivitySourceKind::WorkflowSummary,
+            activity_label: "weekly cable sorting".to_owned(),
+            notes_summary: "repeatable bench setup".to_owned(),
+            is_repeatable: true,
+            has_fixed_io: true,
+            deterministic_possible: true,
+            needs_judgment_or_coordination: false,
+            requires_physical_only_step: false,
+            personal_creative_or_sensitive: false,
+            has_physical_improvement_opportunity: false,
+        };
+
+        assert_eq!(
+            classify_activity_audit(false, true, &base),
+            Err(WorkflowClosetError::Disabled)
+        );
+        assert_eq!(
+            classify_activity_audit(true, false, &base),
+            Err(WorkflowClosetError::OptInRequired)
+        );
+
+        for bad_src in [
+            ActivitySourceKind::Diary,
+            ActivitySourceKind::PrivateTime,
+            ActivitySourceKind::Dreams,
+            ActivitySourceKind::Credentials,
+            ActivitySourceKind::RawPersonalTranscript,
+            ActivitySourceKind::Unknown,
+        ] {
+            let mut inp = base.clone();
+            inp.source_kind = bad_src;
+            assert_eq!(
+                classify_activity_audit(true, true, &inp),
+                Err(WorkflowClosetError::SensitiveActivityForbidden)
+            );
+        }
+
+        let mut leaky = base.clone();
+        leaky.notes_summary = "check noevia-diary logs".to_owned();
+        assert_eq!(
+            classify_activity_audit(true, true, &leaky),
+            Err(WorkflowClosetError::SensitiveActivityForbidden)
+        );
+
+        // 1. CodeCanDoIt
+        assert_eq!(
+            classify_activity_audit(true, true, &base)
+                .ok()
+                .map(|p| (p.outcome, p.auto_create_allowed, p.auto_run_allowed)),
+            Some((ActivityAuditOutcome::CodeCanDoIt, false, false))
+        );
+
+        // 2. NovieCanDoIt
+        let mut novie = base.clone();
+        novie.deterministic_possible = false;
+        novie.needs_judgment_or_coordination = true;
+        assert_eq!(
+            classify_activity_audit(true, true, &novie)
+                .ok()
+                .map(|p| p.outcome),
+            Some(ActivityAuditOutcome::NovieCanDoIt)
+        );
+
+        // 3. UserWithHelp
+        let mut user_help = base.clone();
+        user_help.requires_physical_only_step = true;
+        assert_eq!(
+            classify_activity_audit(true, true, &user_help)
+                .ok()
+                .map(|p| p.outcome),
+            Some(ActivityAuditOutcome::UserWithHelp)
+        );
+
+        // 4. KeepUserOwned
+        let mut personal = base.clone();
+        personal.personal_creative_or_sensitive = true;
+        assert_eq!(
+            classify_activity_audit(true, true, &personal)
+                .ok()
+                .map(|p| p.outcome),
+            Some(ActivityAuditOutcome::KeepUserOwned)
+        );
+
+        // 5. BuildToolJigPartOrBoard
+        let mut jig = base;
+        jig.has_physical_improvement_opportunity = true;
+        let jig_plan = classify_activity_audit(true, true, &jig).ok();
+        assert_eq!(
+            jig_plan.as_ref().map(|p| p.outcome),
+            Some(ActivityAuditOutcome::BuildToolJigPartOrBoard)
+        );
+        assert_eq!(
+            jig_plan
+                .and_then(|p| p.recommended_workflow_candidate)
+                .map(|c| (c.suggested_template, c.auto_create_allowed, c.auto_run_allowed)),
+            Some((Some(BuiltInWorkflowId::Make3dPrintedPart), false, false))
+        );
+    }
+}
