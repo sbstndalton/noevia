@@ -343,13 +343,13 @@ fn password_login(acct: &Account, req: &Request, body: &JValue, now: i64) -> Han
             return Ok(out);
         }
     }
-    let trust_device = if acct.trusted_device {
-        crate::trusted_devices::parse_trust_device_opt_in(body)?
-    } else {
-        false
-    };
     let signed_in = match (ok, usable) {
         (true, Some((id, _, _, epoch))) => {
+            let trust_device = if acct.trusted_device {
+                crate::trusted_devices::parse_trust_device_opt_in(body)?
+            } else {
+                false
+            };
             enum LoginTx {
                 SignedIn(String, (JValue, users::Issued)),
                 None,
@@ -586,4 +586,109 @@ fn complete_recovery(acct: &Account, body: &JValue, now: i64) -> Result<bool, Fa
         crate::mfa::clear(acct, &user_id);
     }
     Ok(revoked.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use server_auth::{AuthConfig, Authenticator, Creds};
+    use server_store::rusqlite::Connection;
+    use server_store::{RustAuth, Writer};
+    use std::sync::Arc;
+
+    type TestError = Box<dyn std::error::Error>;
+
+    #[test]
+    fn password_login_validates_trust_device_after_password_check() -> Result<(), TestError> {
+        let dir = tempfile::tempdir()?;
+        let db = Connection::open(server_store::db_path(dir.path()))?;
+        db.execute_batch(include_str!(
+            "../../server-store/tests/fixtures/node-schema.sql"
+        ))?;
+        server_store::ensure_trusted_device_schema(dir.path())?;
+        let now = 1_800_000_000_000i64;
+        let uid = "11111111-1111-4111-8111-111111111199";
+        let pw_hash = hash_password("synthetic password 0001")
+            .map_err(|_| "failed to hash synthetic password")?;
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at,credential_epoch) VALUES(?1,'alice','alice','Alice','member',?2,'wa-alice',?3,?3,0)",
+            (uid, &pw_hash, now),
+        )?;
+        let origin = "https://noevia.example.test";
+        let writer = Arc::new(Writer::open(dir.path(), RustAuth::owned())?);
+        let auth = Arc::new(Authenticator::new(AuthConfig {
+            public_origin: origin.into(),
+            additional_origins: vec![],
+            legacy_token: String::new(),
+            legacy_compat: false,
+            trust_proxy: false,
+            native_client_auth_env: Some(false),
+            origin_from_settings: true,
+            old_cookie_names: false,
+        }));
+        let settings = crate::Settings {
+            public_origin: origin.into(),
+            webauthn_rp_id: String::new(),
+            trust_proxy: false,
+            data_dir: dir.path().to_path_buf(),
+            dav_available: false,
+            dav: crate::DavEnv::default(),
+        };
+        let acct = Account::new(writer, auth, settings, RustAuth::owned(), now)
+            .with_trusted_device(true);
+        let login_req = |body: &str| Request {
+            method: "POST".into(),
+            path: "/api/auth/login/password".into(),
+            creds: Creds::from_headers(
+                "POST",
+                [
+                    ("origin", origin.as_bytes()),
+                    ("content-type", b"application/json".as_slice()),
+                    ("sec-fetch-site", b"same-origin".as_slice()),
+                ],
+            ),
+            user_agent: "TestBrowser/1.0".into(),
+            content_type: "application/json".into(),
+            client_ip: "203.0.113.20".into(),
+            body: crate::Body {
+                bytes: body.as_bytes().to_vec(),
+                over: false,
+            },
+        };
+        let reply_status = |out: Outcome| -> Result<u16, TestError> {
+            match out {
+                Outcome::Reply(r) => Ok(r.status),
+                Outcome::Pass => Err("expected Reply, got Pass".into()),
+            }
+        };
+
+        // OBS-3: Wrong password + non-boolean trustDevice MUST return 401 (never 400).
+        let wrong_pw = acct.handle(
+            &login_req(
+                r#"{"username":"alice","password":"wrong password 000000","trustDevice":"yes"}"#,
+            ),
+            now,
+        );
+        assert_eq!(reply_status(wrong_pw)?, 401);
+
+        // Unknown username + non-boolean trustDevice MUST also return 401 (never 400).
+        let unknown_user = acct.handle(
+            &login_req(
+                r#"{"username":"nobody","password":"wrong password 000000","trustDevice":"yes"}"#,
+            ),
+            now + 1000,
+        );
+        assert_eq!(reply_status(unknown_user)?, 401);
+
+        // Valid password + non-boolean trustDevice returns 400.
+        let valid_pw_bad_field = acct.handle(
+            &login_req(
+                r#"{"username":"alice","password":"synthetic password 0001","trustDevice":"yes"}"#,
+            ),
+            now + 2000,
+        );
+        assert_eq!(reply_status(valid_pw_bad_field)?, 400);
+
+        Ok(())
+    }
 }

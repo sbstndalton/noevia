@@ -90,6 +90,42 @@ pub(crate) async fn read_body(body: Body, limit: usize) -> Result<server_account
     Ok(out)
 }
 
+fn is_trusted_device_revoke_request(trusted_device: bool, method: &str, path: &str) -> bool {
+    trusted_device
+        && ((method == "DELETE"
+            && path.starts_with(server_account::trusted_devices::DEVICES_PREFIX))
+            || (method == "POST" && path == server_account::trusted_devices::REVOKE_ALL_PATH))
+}
+
+fn is_trusted_device_refresh_request(trusted_device: bool, method: &str, path: &str) -> bool {
+    trusted_device
+        && method == "POST"
+        && path == server_account::trusted_devices::REFRESH_PATH
+}
+
+fn should_snapshot_sessions_ended(trusted_device: bool, method: &str, path: &str) -> bool {
+    is_trusted_device_revoke_request(trusted_device, method, path)
+        || is_trusted_device_refresh_request(trusted_device, method, path)
+}
+
+fn should_sweep_streams_after_reply(
+    trusted_device: bool,
+    method: &str,
+    path: &str,
+    status: u16,
+) -> bool {
+    !is_trusted_device_refresh_request(trusted_device, method, path) || status == 401
+}
+
+fn should_sweep_notices_after_reply(
+    trusted_device: bool,
+    method: &str,
+    path: &str,
+    status: u16,
+) -> bool {
+    status == 200 || (is_trusted_device_refresh_request(trusted_device, method, path) && status == 401)
+}
+
 /// One request for a Rust-owned account route; `path` is the WHATWG pathname.
 pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String) -> Response<Body> {
     let request_started = std::time::Instant::now();
@@ -293,18 +329,15 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         } else {
             None
         };
-    let is_trusted_device_revoke = app.config.trusted_device
-        && ((parts.method == "DELETE"
-            && path.starts_with(server_account::trusted_devices::DEVICES_PREFIX))
-            || (parts.method == "POST"
-                && path == server_account::trusted_devices::REVOKE_ALL_PATH));
+    let is_trusted_device_session_cut =
+        should_snapshot_sessions_ended(app.config.trusted_device, parts.method.as_str(), &path);
     let notices_check_dead = app.notices.is_some()
         && ((parts.method == "PUT"
             && path.starts_with("/api/admin/users/")
             && path.ends_with("/disabled"))
             || (parts.method == "POST" && path == "/api/auth/recovery/complete")
             || (parts.method == "DELETE" && path.starts_with("/api/auth/sessions/"))
-            || is_trusted_device_revoke);
+            || is_trusted_device_session_cut);
     let fork_door_sid = if path == crate::fork_door::SIGN_OUT_PATH && parts.method == "POST" {
         crate::fork_door::before_sign_out(app, &request.creds).await
     } else {
@@ -318,7 +351,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     // Ending a sign-in by hand does the same for that sign-in's fork-door streams.
     let fork_door_ending = if (parts.method == "DELETE"
         && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX))
-        || is_trusted_device_revoke
+        || is_trusted_device_session_cut
     {
         crate::fork_door::before_sessions_ended(app).await
     } else {
@@ -330,7 +363,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             && path.starts_with("/api/admin/users/")
             && path.ends_with("/disabled"))
         || (parts.method == "POST" && path == "/api/auth/recovery/complete")
-        || is_trusted_device_revoke
+        || is_trusted_device_session_cut
     {
         crate::t3_bridge::before_sessions_ended(app)
     } else {
@@ -376,11 +409,26 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     if request.method != "GET" && request.path.starts_with("/api/admin/service-tokens") {
         app.hermes_limits.forget_grants();
     }
-    if let Some(before) = fork_door_ending {
-        crate::fork_door::after_sessions_ended(app, before).await;
-    }
-    if let Some(before) = t3_bridge_ending {
-        crate::t3_bridge::after_sessions_ended(app, before).await;
+    let sweep_streams_after = match &outcome {
+        Outcome::Reply(r) => should_sweep_streams_after_reply(
+            app.config.trusted_device,
+            &request.method,
+            &request.path,
+            r.status,
+        ),
+        Outcome::Pass => !is_trusted_device_refresh_request(
+            app.config.trusted_device,
+            &request.method,
+            &request.path,
+        ),
+    };
+    if sweep_streams_after {
+        if let Some(before) = fork_door_ending {
+            crate::fork_door::after_sessions_ended(app, before).await;
+        }
+        if let Some(before) = t3_bridge_ending {
+            crate::t3_bridge::after_sessions_ended(app, before).await;
+        }
     }
     match outcome {
         Outcome::Reply(r) => {
@@ -569,20 +617,26 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let signed_out = r.status == 200;
+            let sweep_notices_now = should_sweep_notices_after_reply(
+                app.config.trusted_device,
+                &request.method,
+                &request.path,
+                r.status,
+            );
             let mut res = account_response(r);
             if let Some(pass) = novie_pass.filter(|_| signed_out) {
                 crate::novie_tab::after_sign_out(app, pass, &mut res);
             }
-            if signed_out {
-                if request.path == crate::novie_tab::SIGN_OUT && request.method == "POST" {
-                    if let Some(hash) = ending_session_hash {
-                        crate::notices::on_session_ended_async(app, hash).await;
-                    }
-                } else if notices_check_dead {
-                    // Sessions ended from another device, account disabled, or password recovered:
-                    // sweep removes every subscription whose session/user is no longer live.
-                    crate::notices::sweep_dead_async(app, crate::identity::now_ms()).await;
+            if signed_out && request.path == crate::novie_tab::SIGN_OUT && request.method == "POST"
+            {
+                if let Some(hash) = ending_session_hash {
+                    crate::notices::on_session_ended_async(app, hash).await;
                 }
+            } else if notices_check_dead && sweep_notices_now {
+                // Sessions ended from another device, account disabled, password recovered,
+                // or a trusted-device refresh failed (replay/expiry/disabled/epoch bump):
+                // sweep removes every subscription whose session/user is no longer live.
+                crate::notices::sweep_dead_async(app, crate::identity::now_ms()).await;
             }
             if let Some(sid) = fork_door_sid.filter(|_| signed_out) {
                 crate::fork_door::after_sign_out(app, sid);
@@ -1445,6 +1499,180 @@ mod tests {
                 .is_none(),
             "Credential::Legacy must not receive workspaceHermes: {legacy_body}"
         );
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn trusted_device_refresh_401_triggers_session_ended_sweep_predicates(
+    ) -> Result<(), Error> {
+        let refresh = server_account::trusted_devices::REFRESH_PATH;
+        let revoke_all = server_account::trusted_devices::REVOKE_ALL_PATH;
+        let revoke_one = "/api/auth/trusted-devices/dev-0001";
+
+        // OFF by default: no trusted-device route snapshots or sweeps.
+        assert!(!should_snapshot_sessions_ended(false, "POST", refresh));
+        assert!(!should_sweep_notices_after_reply(false, "POST", refresh, 401));
+        assert!(!should_snapshot_sessions_ended(false, "DELETE", revoke_one));
+        assert!(!should_snapshot_sessions_ended(false, "POST", revoke_all));
+
+        // ON: POST /api/auth/device-trust/refresh snapshots before and sweeps on 401 only.
+        assert!(should_snapshot_sessions_ended(true, "POST", refresh));
+        assert!(should_sweep_streams_after_reply(true, "POST", refresh, 401));
+        assert!(should_sweep_notices_after_reply(true, "POST", refresh, 401));
+        for non_401 in [200u16, 403, 405, 429] {
+            assert!(
+                !should_sweep_streams_after_reply(true, "POST", refresh, non_401),
+                "streams sweep must not run for refresh status {non_401}"
+            );
+            if non_401 != 200 {
+                assert!(
+                    !should_sweep_notices_after_reply(true, "POST", refresh, non_401),
+                    "notices sweep must not run for refresh status {non_401}"
+                );
+            }
+        }
+        assert!(!should_sweep_notices_after_reply(true, "POST", refresh, 200));
+
+        // Wrong method on refresh does not snapshot or trigger refresh-401 sweep.
+        assert!(!should_snapshot_sessions_ended(true, "GET", refresh));
+        assert!(!should_sweep_notices_after_reply(true, "GET", refresh, 401));
+
+        // Revoke routes keep their existing 200 sweep behavior.
+        assert!(should_snapshot_sessions_ended(true, "DELETE", revoke_one));
+        assert!(should_snapshot_sessions_ended(true, "POST", revoke_all));
+        assert!(should_sweep_streams_after_reply(true, "DELETE", revoke_one, 200));
+        assert!(should_sweep_notices_after_reply(true, "DELETE", revoke_one, 200));
+        assert!(!should_sweep_notices_after_reply(true, "DELETE", revoke_one, 403));
+
+        // End-to-end replay detection via serve() returns 401 and deletes the linked session.
+        let dir = tempfile::tempdir()?;
+        let db = Connection::open(db_path(dir.path()))?;
+        db.execute_batch(include_str!(
+            "../../../crates/server-store/tests/fixtures/node-schema.sql"
+        ))?;
+        server_store::ensure_trusted_device_schema(dir.path())?;
+        let now = crate::identity::now_ms();
+        let uid = "00000000-0000-4000-8000-000000000099";
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at,credential_epoch) VALUES(?1,'Synthetic','synthetic','Synthetic','member','unused','wa',?2,?2,0)",
+            (uid, now),
+        )?;
+        db.execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip,reauth_at) VALUES(?1,?2,?3,?4,?4,?5,'Synthetic','127.0.0.1',?4)",
+            (
+                server_auth::js::digest("td-init-session"),
+                uid,
+                server_auth::js::digest("td-init-csrf"),
+                now,
+                now + 60_000,
+            ),
+        )?;
+        let config = crate::config::Config::from_lookup(|key| match key {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(dir.path().to_string_lossy().into_owned()),
+            "NOEVIA_START_ID" => Some("33333333333333333333333333333333".into()),
+            "PUBLIC_ORIGIN" => Some("https://noevia.example.test".into()),
+            "TRUST_PROXY" => Some("true".into()),
+            "NOEVIA_TRUSTED_DEVICE" => Some("1".into()),
+            _ => None,
+        })?;
+        let app = App::new(config);
+        let extract_cookie = |res: &Response<Body>, name: &str| -> Option<String> {
+            let prefix = format!("{name}=");
+            res.headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .find_map(|v| {
+                    let s = v.to_str().ok()?;
+                    let rest = s.strip_prefix(&prefix)?;
+                    Some(rest.split(';').next()?.to_string())
+                })
+        };
+
+        let approve_req = Request::post(server_account::trusted_devices::APPROVE_PATH)
+            .header("origin", "https://noevia.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json")
+            .header(
+                "cookie",
+                "__Host-noevia_session=td-init-session; __Host-noevia_csrf=td-init-csrf",
+            )
+            .header("x-csrf-token", "td-init-csrf")
+            .body(Body::from(r#"{"label":"SweepTest"}"#))?;
+        let approve_res = serve(
+            &app,
+            connection()?,
+            approve_req,
+            server_account::trusted_devices::APPROVE_PATH.into(),
+        )
+        .await;
+        assert_eq!(approve_res.status(), StatusCode::CREATED);
+        let tok0 = extract_cookie(&approve_res, server_account::trusted_devices::DEVICE_COOKIE)
+            .ok_or("missing device cookie after approve")?;
+        let approve_body: serde_json::Value =
+            serde_json::from_slice(&approve_res.into_body().collect().await?.to_bytes())?;
+        let dev_id = approve_body
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("missing device id")?
+            .to_string();
+
+        // First refresh rotates tok0 -> tok1 and inserts a linked silent session.
+        let ref1_req = Request::post(refresh)
+            .header("origin", "https://noevia.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json")
+            .header(
+                "cookie",
+                format!("{}={tok0}", server_account::trusted_devices::DEVICE_COOKIE),
+            )
+            .body(Body::from("{}"))?;
+        let ref1_res = serve(&app, connection()?, ref1_req, refresh.into()).await;
+        assert_eq!(ref1_res.status(), StatusCode::OK);
+        let linked_before: i64 = db.query_row(
+            "SELECT count(*) FROM sessions WHERE trusted_device_id=?1",
+            [&dev_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(linked_before, 1);
+
+        // Replaying tok0 returns 401 (covered by the sweep predicates) and deletes linked sessions.
+        let replay_req = Request::post(refresh)
+            .header("origin", "https://noevia.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header("content-type", "application/json")
+            .header(
+                "cookie",
+                format!("{}={tok0}", server_account::trusted_devices::DEVICE_COOKIE),
+            )
+            .body(Body::from("{}"))?;
+        let replay_res = serve(&app, connection()?, replay_req, refresh.into()).await;
+        assert_eq!(replay_res.status(), StatusCode::UNAUTHORIZED);
+        assert!(should_sweep_streams_after_reply(
+            app.config.trusted_device,
+            "POST",
+            refresh,
+            replay_res.status().as_u16()
+        ));
+        assert!(should_sweep_notices_after_reply(
+            app.config.trusted_device,
+            "POST",
+            refresh,
+            replay_res.status().as_u16()
+        ));
+        let reason: String = db.query_row(
+            "SELECT revoked_reason FROM trusted_devices WHERE id=?1",
+            [&dev_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(reason, "replay_detected");
+        let linked_after: i64 = db.query_row(
+            "SELECT count(*) FROM sessions WHERE trusted_device_id=?1",
+            [&dev_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(linked_after, 0);
 
         Ok(())
     }
