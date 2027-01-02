@@ -642,6 +642,33 @@ impl Ports for ServerPorts<'_> {
                         ));
                     }
                 }
+            } else if self.trigger != "manual" {
+                #[cfg(unix)]
+                if let Some(plugin_cfg) = agents.agent_plugin() {
+                    let payload = crate::agent_plugin_switch::decide_flow_payload(
+                        "tasks",
+                        "flow_notify",
+                        "flow-note",
+                        "flow_notify:flow-note",
+                        title,
+                        body,
+                        "update",
+                        false,
+                        agents.local_minute_of_day(now),
+                    );
+                    if let Some(false) = crate::agent_plugin_switch::decide_flow(
+                        plugin_cfg,
+                        self.user,
+                        "tasks",
+                        "flow_notify",
+                        false,
+                        payload,
+                    )
+                    .await
+                    {
+                        return Ok(());
+                    }
+                }
             }
             let body = json!({ "body": body });
             agents

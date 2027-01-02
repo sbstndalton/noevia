@@ -489,6 +489,9 @@ pub struct Config {
     /// off (those paths are not the front's and go to Node like any unlisted one, and nothing of the
     /// agents code runs: no store, no task); `1` is on; any other value refuses startup.
     pub agents_feed: bool,
+    /// Optional external agent-plugin Unix-socket switch (`NOEVIA_AGENT_PLUGIN_SOCKET`, strictly
+    /// OFF when unset/empty; zero autonomy/heartbeat logic in public `noevia`).
+    pub agent_plugin: Option<crate::agent_plugin_switch::Config>,
     /// Wave 4 Mechanic 1 (`NOEVIA_RHYTHM_TICK_V1=1`, strict, off by default): admin-only server
     /// config for the background zero-LLM rhythm tick scheduler. Requires `NOEVIA_BRAIN_HANDOVER_V1=1`,
     /// `NOEVIA_AGENTS_FEED=1`, valid compiled tick constants, a non-system/non-Diary absolute
@@ -1068,6 +1071,7 @@ impl Config {
         )?;
         let agents_feed =
             crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
+        let agent_plugin = crate::agent_plugin_switch::Config::from_lookup(&get)?;
         let decide_speak_v1 =
             crate::node_presence::parse_strict(DECIDE_SPEAK_V1, get(DECIDE_SPEAK_V1).as_deref())?;
         if decide_speak_v1 {
@@ -1787,6 +1791,7 @@ impl Config {
             inference_budget,
             project_text_search,
             agents_feed,
+            agent_plugin,
             rhythm_tick,
             decide_speak_v1,
             attention_waiting_room_v1,
