@@ -1,4 +1,4 @@
-//! Read-only Diary diagnostics privacy boundary (Goal Item 64 Slices 1 & 2).
+//! Read-only Diary diagnostics privacy boundary (Goal Item 64 Slices 1–3).
 //!
 //! Strictly OFF by default (`NOEVIA_DIARY_DIAG` unset or empty) and NOT wired to any live HTTP
 //! route yet. Zero filesystem reads, zero network/egress calls, zero real Diary access.
@@ -376,13 +376,12 @@ impl SafeSliceScope {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         let lower = raw.to_ascii_lowercase();
-        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m)) {
+        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m))
+            || FORBIDDEN_REPO_CODE_MARKERS
+                .iter()
+                .any(|m| lower.contains(m))
+        {
             return Err(DiaryDiagError::PrivacyViolation);
-        }
-        if let Some(first_seg) = lower.split('/').next() {
-            if FORBIDDEN_RELATIVE_ROOTS.contains(&first_seg) {
-                return Err(DiaryDiagError::PrivacyViolation);
-            }
         }
         // Reject Windows drive prefixes like `C:` or `D:`.
         let mut b = raw.bytes();
@@ -398,7 +397,11 @@ impl SafeSliceScope {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         for seg in lower.split(['/', ':']) {
-            if has_forbidden_token_prefix(seg) || contains_long_opaque_run(seg, 32) {
+            if seg == "ssh"
+                || FORBIDDEN_RELATIVE_ROOTS.contains(&seg)
+                || has_forbidden_token_prefix(seg)
+                || contains_long_opaque_run(seg, 32)
+            {
                 return Err(DiaryDiagError::PrivacyViolation);
             }
         }
@@ -1468,9 +1471,28 @@ fn is_valid_https_origin(origin: &str) -> bool {
     let Some(rest) = origin.strip_prefix("https://") else {
         return false;
     };
-    !rest.is_empty()
-        && !rest.contains(['/', '?', '#', '@', ' ', '\\'])
-        && rest.bytes().all(|b| b.is_ascii_graphic())
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+    {
+        return false;
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
 }
 
 fn parse_logs_limit(raw_query: Option<&str>) -> Result<usize, DiaryDiagError> {
@@ -1582,7 +1604,7 @@ fn authenticate_and_check_origin(
         _ => return Err(diag_error(StatusCode::FORBIDDEN, "session_required")),
     };
 
-    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+    if identity.user.disabled || !identity.user.diary_enabled || !state.auth.is_authorized(&identity) {
         return Err(diag_error(StatusCode::FORBIDDEN, "forbidden"));
     }
 

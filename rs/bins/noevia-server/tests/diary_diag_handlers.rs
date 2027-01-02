@@ -74,6 +74,7 @@ impl DiaryDiagAuth for StubAuth {
                 false,
                 false,
             ),
+            "diag_session=legacy-cred" => (Credential::Legacy, Role::Admin, false, true),
             "diag_session=device-cred" => (
                 Credential::Device {
                     grant_id: "dev-1".to_owned(),
@@ -300,9 +301,10 @@ async fn auth_and_csrf_fail_closed_with_security_headers() {
         assert_security_headers(&res);
     }
 
-    // 3. Non-session credential, member role, disabled user, and diary_enabled=false -> 403.
+    // 3. Non-session credential (Device/Legacy), member role, disabled user, and diary_enabled=false -> 403.
     for bad_cookie in [
         "diag_session=device-cred",
+        "diag_session=legacy-cred",
         "diag_session=member-session",
         "diag_session=disabled-session",
         "diag_session=diary-off-session",
@@ -360,6 +362,7 @@ async fn auth_and_csrf_fail_closed_with_security_headers() {
         (None, Some("same-origin"), Some(CSRF_TOKEN)),
         (Some("https://evil.example.test"), Some("same-origin"), Some(CSRF_TOKEN)),
         (Some(ORIGIN), Some("cross-site"), Some(CSRF_TOKEN)),
+        (Some(ORIGIN), Some("none"), Some(CSRF_TOKEN)),
         (Some(ORIGIN), None, Some(CSRF_TOKEN)),
         (Some(ORIGIN), Some("same-origin"), None),
         (Some(ORIGIN), Some("same-origin"), Some("wrong-csrf")),
@@ -372,6 +375,37 @@ async fn auth_and_csrf_fail_closed_with_security_headers() {
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "origin={o:?} site={s:?} csrf={c:?}");
         assert_security_headers(&res);
     }
+
+    // 6b. Duplicate Origin / Sec-Fetch-Site / X-CSRF-Token headers -> 403.
+    let dup_origin = Request::builder()
+        .method(Method::POST)
+        .uri("/delegate-brief")
+        .header(header::COOKIE, SESSION_COOKIE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, ORIGIN)
+        .header(header::ORIGIN, "https://evil.example.test")
+        .header("sec-fetch-site", "same-origin")
+        .header("x-csrf-token", CSRF_TOKEN)
+        .body(Body::from(payload.clone()))
+        .unwrap();
+    let res_dup_o = app.clone().oneshot(dup_origin).await.unwrap();
+    assert_eq!(res_dup_o.status(), StatusCode::FORBIDDEN);
+    assert_security_headers(&res_dup_o);
+
+    let dup_csrf = Request::builder()
+        .method(Method::POST)
+        .uri("/delegate-brief")
+        .header(header::COOKIE, SESSION_COOKIE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header("x-csrf-token", CSRF_TOKEN)
+        .header("x-csrf-token", "other")
+        .body(Body::from(payload))
+        .unwrap();
+    let res_dup_c = app.clone().oneshot(dup_csrf).await.unwrap();
+    assert_eq!(res_dup_c.status(), StatusCode::FORBIDDEN);
+    assert_security_headers(&res_dup_c);
 
     // 7. Wrong HTTP method -> 405 with Allow + security headers.
     let bad_method = app
@@ -495,6 +529,8 @@ async fn structure_logs_and_delegate_brief_enforce_privacy_wall() {
         &format!("/logs?limit={}", MAX_LOG_ENTRIES + 1),
         "/logs?limit=1&limit=2",
         "/logs?limit=abc",
+        "/logs?limit=%31",
+        "/logs?limit=+1",
         "/logs?extra=1",
     ] {
         let res_lq = app
@@ -607,8 +643,26 @@ async fn structure_logs_and_delegate_brief_enforce_privacy_wall() {
             "actor": "novie"
         }))
         .unwrap(),
-        // Duplicate key.
+        // Duplicate key (literal and JSON-escaped).
         br#"{"slice_scope":"a","slice_scope":"b","symptom_code":"x","subsystem":"vault","redacted_reason":"timeout","expected_behavior":"ok","allowed_files":["rs/a.rs"],"synthetic_first":true,"testing_mode":false,"audit_id":"audit-1234","timestamp_ms":1}"#.to_vec(),
+        br#"{"slice_scope":"a","\u0073lice_scope":"b","symptom_code":"x","subsystem":"vault","redacted_reason":"timeout","expected_behavior":"ok","allowed_files":["rs/a.rs"],"synthetic_first":true,"testing_mode":false,"audit_id":"audit-1234","timestamp_ms":1}"#.to_vec(),
+        // Colon-prefixed forbidden relative root in slice_scope.
+        serde_json::to_vec(&json!({
+            "slice_scope": format!("pkg:{}/alice", "home"),
+            "symptom_code": "err_500",
+            "subsystem": "vault",
+            "http_status": 500,
+            "redacted_reason": "timeout",
+            "expected_behavior": "Fail closed",
+            "allowed_files": ["rs/bins/noevia-server/src/diary_diag.rs"],
+            "synthetic_first": true,
+            "testing_mode": false,
+            "audit_id": "audit-20270102-0048",
+            "timestamp_ms": 1u64
+        }))
+        .unwrap(),
+        // Raw NUL byte in body.
+        b"{\"slice_scope\":\"a\0b\"}".to_vec(),
         // Oversized body.
         vec![b' '; 2049],
     ];
