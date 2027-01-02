@@ -296,6 +296,7 @@ pub mod code_lights;
 pub mod constitution_routes;
 pub mod egress;
 pub mod fork_door;
+pub mod harness_quests;
 pub mod t3_bridge;
 pub mod t3_model_wire;
 pub mod t3_usage_feed;
