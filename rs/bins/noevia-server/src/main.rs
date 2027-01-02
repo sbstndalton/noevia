@@ -593,6 +593,19 @@ async fn server_main(
             return ExitCode::from(1);
         }
     };
+    let diary_listener = match config.diary_listen {
+        Some(addr) => match tokio::net::TcpListener::bind(addr).await {
+            Ok(l) => Some((addr, l)),
+            Err(e) => {
+                eprintln!(
+                    "noevia-server: cannot listen on {addr} for {}: {e}",
+                    noevia_server::diary_origin::DIARY_LISTEN_ENV
+                );
+                return ExitCode::from(1);
+            }
+        },
+        None => None,
+    };
     if !config.dist.join("index.html").is_file() {
         eprintln!(
             "noevia-server: warning: {} has no index.html; the web client will not load",
@@ -606,6 +619,10 @@ async fn server_main(
         config.upstream.authority(),
         config.trust_proxy
     );
+    if let Some((addr, _)) = &diary_listener {
+        let diary_host = config.diary_origin.as_ref().map_or("", |p| p.diary_host());
+        println!("noevia-server: dedicated diary listener on http://{addr} (host {diary_host})");
+    }
     let app = App::new(config);
     // noevia#2791: the key a later secrets rotation must still find on disk.
     #[cfg(feature = "rust-storage-reads")]
@@ -918,10 +935,30 @@ async fn server_main(
         }
     };
     let turn_log = std::sync::Arc::clone(&app.turn_log);
-    let server = serve::serve(listener, app, serve::Limits::default(), async move {
-        let mut rx = stop_rx;
+    let main_stop = stop_rx.clone();
+    let app_for_main = std::sync::Arc::clone(&app);
+    let main_server = serve::serve(listener, app_for_main, serve::Limits::default(), async move {
+        let mut rx = main_stop;
         let _ = rx.wait_for(|s| *s).await;
     });
+    let server = async move {
+        if let Some((_addr, diary_tcp)) = diary_listener {
+            let diary_router = noevia_server::diary_origin::diary_listener_router(app);
+            let diary_stop = stop_rx;
+            let diary_server = serve::serve_router(
+                diary_tcp,
+                diary_router,
+                serve::Limits::default(),
+                async move {
+                    let mut rx = diary_stop;
+                    let _ = rx.wait_for(|s| *s).await;
+                },
+            );
+            tokio::join!(main_server, diary_server);
+        } else {
+            main_server.await;
+        }
+    };
     let worker_stop = stop_tx.clone();
     let backup_stop_on_term = backup_stop.clone();
     tokio::spawn(async move {

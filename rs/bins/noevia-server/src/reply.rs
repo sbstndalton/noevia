@@ -23,6 +23,40 @@ pub fn csp_with_form_action(door_origin: &str) -> String {
     )
 }
 
+/// Returns `base_csp` with the single exact `allowed_origin` permitted in `frame-src`.
+/// Leaves [`CSP`] byte-for-byte unchanged when disabled and never introduces wildcards.
+pub fn csp_with_frame_src(base_csp: &str, allowed_origin: &str) -> String {
+    let mut found = false;
+    let mut directives: Vec<String> = base_csp
+        .split(';')
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| {
+            let mut parts = d.split_whitespace();
+            if parts
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("frame-src"))
+            {
+                found = true;
+                let rest: Vec<&str> = parts.collect();
+                if rest.contains(&allowed_origin) {
+                    d.to_owned()
+                } else if matches!(rest.as_slice(), [only] if only.eq_ignore_ascii_case("'none'")) {
+                    format!("frame-src 'self' {allowed_origin}")
+                } else {
+                    format!("{d} {allowed_origin}")
+                }
+            } else {
+                d.to_owned()
+            }
+        })
+        .collect();
+    if !found {
+        directives.push(format!("frame-src 'self' {allowed_origin}"));
+    }
+    directives.join("; ")
+}
+
 /// index.cjs handleRequestScoped / handleRequest: set before any route answers.
 pub fn security_headers(h: &mut HeaderMap, api: bool) {
     h.insert(
@@ -147,5 +181,38 @@ mod tests {
             PERMISSIONS_POLICY
         );
         assert_eq!(PERMISSIONS_POLICY_HEARS.matches("(self)").count(), 1);
+    }
+
+    #[test]
+    fn csp_with_frame_src_appends_single_exact_origin_without_mutating_base() {
+        assert!(!CSP.contains("frame-src"));
+        let updated = csp_with_frame_src(CSP, "https://diary.example.test");
+        assert_eq!(
+            updated,
+            format!("{CSP}; frame-src 'self' https://diary.example.test")
+        );
+        assert!(!updated.contains('*'));
+
+        let merged = csp_with_frame_src(
+            "default-src 'self'; frame-src 'self' https://next.example.test",
+            "https://diary.example.test",
+        );
+        assert_eq!(
+            merged,
+            "default-src 'self'; frame-src 'self' https://next.example.test https://diary.example.test"
+        );
+        assert_eq!(merged.matches("frame-src").count(), 1);
+
+        let idempotent = csp_with_frame_src(&updated, "https://diary.example.test");
+        assert_eq!(idempotent, updated);
+
+        let from_none = csp_with_frame_src(
+            "default-src 'self'; frame-src 'none'",
+            "https://diary.example.test",
+        );
+        assert_eq!(
+            from_none,
+            "default-src 'self'; frame-src 'self' https://diary.example.test"
+        );
     }
 }

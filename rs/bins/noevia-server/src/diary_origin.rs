@@ -22,7 +22,7 @@ use server_auth::{Creds, Credential};
 use sha2::{Digest as _, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
@@ -34,8 +34,52 @@ const MAX_HANDOVER_BODY_BYTES: usize = 4096;
 
 /// Environment variable enabling the separate Diary origin (unset or empty = OFF by default).
 pub const DIARY_ORIGIN_ENV: &str = "NOEVIA_DIARY_ORIGIN";
+/// Environment variable binding an optional dedicated listener for `NOEVIA_DIARY_ORIGIN`
+/// (`127.0.0.1:<port>`, `[::1]:<port>`, `0.0.0.0:<port>`, or `[::]:<port>`;
+/// unset or empty = OFF by default).
+pub const DIARY_LISTEN_ENV: &str = "NOEVIA_DIARY_LISTEN";
 /// Environment variable holding the canonical app origin allowed to frame the Diary origin.
 pub const PUBLIC_ORIGIN_ENV: &str = "PUBLIC_ORIGIN";
+
+/// Parse and validate `NOEVIA_DIARY_LISTEN`.
+///
+/// Strictly OFF by default: returns `Ok(None)` when unset or empty (`""`).
+/// Allows loopback (`127.0.0.1`, `::1`) for tests/host-network runs and unspecified wildcard
+/// (`0.0.0.0`, `::`) for bridged Docker containers where Compose pins host publishing to
+/// `127.0.0.1:<port>:<port>`.
+/// Fails closed on whitespace, malformed addresses, any explicit non-loopback non-unspecified IP
+/// (e.g. LAN/public IPs or IPv4-mapped IPv6 addresses), or port `0`.
+pub fn parse_diary_listen_addr(raw: Option<&str>) -> Result<Option<SocketAddr>, DiaryOriginError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let addr: SocketAddr = raw.parse().map_err(|_| {
+        DiaryOriginError::new(
+            "invalid_diary_listen",
+            format!(
+                "{DIARY_LISTEN_ENV} must be a loopback or wildcard socket address (<ip>:<port>)"
+            ),
+        )
+    })?;
+    if !addr.ip().is_loopback() && !addr.ip().is_unspecified() {
+        return Err(DiaryOriginError::new(
+            "diary_listen_invalid_ip",
+            format!(
+                "{DIARY_LISTEN_ENV} must bind to a loopback (127.0.0.1 / ::1) or unspecified (0.0.0.0 / ::) IP"
+            ),
+        ));
+    }
+    if addr.port() == 0 {
+        return Err(DiaryOriginError::new(
+            "diary_listen_zero_port",
+            format!("{DIARY_LISTEN_ENV} must specify a non-zero port"),
+        ));
+    }
+    Ok(Some(addr))
+}
 
 /// Prefix required on all cookies emitted by the separate Diary origin.
 pub const DIARY_COOKIE_PREFIX: &str = "__Host-noevia_diary_";
@@ -1867,6 +1911,127 @@ pub fn public_diary_not_found() -> Response<Body> {
     res
 }
 
+fn diary_listener_not_found() -> Response<Body> {
+    let mut res = crate::reply::json(
+        StatusCode::NOT_FOUND,
+        &serde_json::json!({ "error": "not_found", "code": "not_found" }),
+        true,
+    );
+    apply_diary_headers_inner(res.headers_mut(), &build_diary_error_csp(), Some("DENY"));
+    res
+}
+
+/// Fail-closed `404` returned by the main listener when `NOEVIA_DIARY_LISTEN` is enabled and a
+/// request arrives with `Host == diary_origin.host` (enforcing strict physical port separation).
+pub fn diary_host_on_main_not_found(app: &crate::App) -> Response<Body> {
+    match app.config.diary_origin.as_ref() {
+        Some(policy) => diary_json_error(policy, StatusCode::NOT_FOUND, "not_found"),
+        None => diary_listener_not_found(),
+    }
+}
+
+/// Append the single exact `NOEVIA_DIARY_ORIGIN` to `frame-src` on `public_origin` HTML shell
+/// responses so the shell can mount `<iframe src="<diary_origin>/diary/_handover#<ticket>">`.
+///
+/// 100% no-op when `NOEVIA_DIARY_ORIGIN` is unset/empty. Always emits a single
+/// `Content-Security-Policy` header and never introduces wildcards.
+pub fn allow_frame_src_on_html(app: &crate::App, res: &mut Response<Body>) {
+    let Some(policy) = app.config.diary_origin.as_ref() else {
+        return;
+    };
+    let is_html = res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html"));
+    if !is_html {
+        return;
+    }
+    let existing = res
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or(crate::reply::CSP);
+    let updated = crate::reply::csp_with_frame_src(existing, policy.diary_origin());
+    if let Ok(hv) = HeaderValue::from_str(&updated) {
+        res.headers_mut().remove(header::CONTENT_SECURITY_POLICY);
+        res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, hv);
+    }
+}
+
+/// Dedicated router for the optional `NOEVIA_DIARY_LISTEN` listener.
+///
+/// Enforces `code_net`, service-scope, taint context, and strict `diary_origin`-only routing:
+/// only `DiaryOriginDecision::{DiaryApi, DiaryPage, DiaryStatic}` on exact `diary_origin` host
+/// pass; `public_origin`, `POST /api/diary/handover`, `/t3/*`, `/api/auth/*`, invalid/unknown
+/// hosts, and unknown paths all fail closed with `404` + strict `default-src 'none'` CSP +
+/// `X-Frame-Options: DENY` + `Cache-Control: no-store`.
+pub fn diary_listener_router(app: Arc<crate::App>) -> axum::Router {
+    axum::Router::new()
+        .fallback(handle_diary_listener_request)
+        .with_state(app)
+}
+
+async fn handle_diary_listener_request(
+    axum::extract::State(app): axum::extract::State<Arc<crate::App>>,
+    axum::extract::ConnectInfo(conn): axum::extract::ConnectInfo<crate::serve::Conn>,
+    req: Request<Body>,
+) -> Response<Body> {
+    if app.config.diary_origin.is_none() {
+        return diary_listener_not_found();
+    }
+    let egress_ctx = crate::egress::EgressContext::for_app(&app);
+    let lineage_hdr = crate::hermes_diary_bridge::extract_lineage_header(req.headers());
+    egress_ctx.set_lineage(lineage_hdr);
+    let ctx_check = egress_ctx.clone();
+    crate::egress::scope_context(egress_ctx, async move {
+        let Some(policy) = app.config.diary_origin.as_ref() else {
+            return diary_listener_not_found();
+        };
+        if app.code_net.enabled() {
+            let local = conn.local; // host-hygiene: allow local-hostname -- Rust field access conn.local, not a hostname
+            let refused = match local {
+                Some(local) => app.code_net.refuses(local).await,
+                None => true,
+            };
+            if refused {
+                return app.code_net.deny();
+            }
+        }
+        match crate::identity::service_scope_pre(&req) {
+            crate::identity::Pre::Pass => {}
+            crate::identity::Pre::Deny => return crate::identity::forbidden(),
+            crate::identity::Pre::Check(creds, path, method) => {
+                if let Some(refused) =
+                    crate::identity::service_scope_check(&app, *creds, path, method).await
+                {
+                    return refused;
+                }
+            }
+        }
+        let raw_path = req.uri().path();
+        let raw_query = req.uri().query();
+        let decision = policy.classify_request(req.headers(), raw_path, raw_query);
+        if !matches!(
+            decision,
+            DiaryOriginDecision::DiaryApi
+                | DiaryOriginDecision::DiaryPage
+                | DiaryOriginDecision::DiaryStatic
+        ) || raw_path == DIARY_HANDOVER_MINT_PATH
+            || raw_path.starts_with("/api/diary/handover/")
+            || raw_path.starts_with("/diary/_handover/")
+        {
+            return diary_json_error(policy, StatusCode::NOT_FOUND, "not_found");
+        }
+        let res = Box::pin(serve_diary_origin(&app, conn, req)).await;
+        if ctx_check.was_taint_refused() && res.status() != StatusCode::FORBIDDEN {
+            return crate::hermes_diary_bridge::diary_tainted_refused_response();
+        }
+        res
+    })
+    .await
+}
+
 fn diary_json_error(
     policy: &DiaryOriginPolicy,
     status: StatusCode,
@@ -3229,7 +3394,12 @@ fn is_diary_page_path(path: &str) -> bool {
 fn is_diary_static_path(path: &str) -> bool {
     if matches!(
         path,
-        "/favicon.ico" | "/favicon.svg" | "/manifest.webmanifest"
+        "/favicon.ico"
+            | "/favicon.svg"
+            | "/manifest.webmanifest"
+            | "/v2-boot.js"
+            | "/layout-mode.js"
+            | "/viewport.js"
     ) {
         return true;
     }
