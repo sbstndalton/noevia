@@ -1235,7 +1235,6 @@ impl Service {
                     }
                     let now = crate::identity::now_ms();
                     let _ = svc.store.finish(&user, &run, "failed", Some("panic"), now);
-                    svc.finalize_tick_outcome(&user, &run, false, now);
                 }
             }
         });
@@ -1640,7 +1639,6 @@ impl Service {
                     }
                 }
             }
-            svc.finalize_tick_outcome(&user, &run, outcome.is_ok(), now);
             if let Ok(mut c) = svc.cancels.lock() {
                 c.remove(&run);
             }
@@ -2901,6 +2899,13 @@ impl Service {
                 ),
             );
 
+            let task_tools_active = spec.is_some()
+                && self
+                    .store
+                    .admin()
+                    .is_ok_and(|a| a.allows(user) && a.task_tools_enabled)
+                && self.tool_host.get().is_some();
+
             let text_owned: String;
             if let (Some(spec_ref), Some(host)) = (
                 spec.as_ref().filter(|_| task_tools_active),
@@ -3066,7 +3071,7 @@ impl Service {
                 return Err(Stop::Cancelled);
             }
             let f = facts.clone().unwrap_or_default();
-            let (mut b, source) = match brief::parse(text, &f.run_ids()) {
+            let (b, source) = match brief::parse(text, &f.run_ids()) {
                 Some(b) => (b, "model"),
                 None => (brief::fallback(&f), "facts"),
             };

@@ -2560,9 +2560,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             };
             brain_routes::serve(&app, req, p).await
         }
-
-            brain_harness::serve(&app, req, p).await
-        }
         Some(routes::Native::EngineDevices) => {
             let Some(p) = whatwg else {
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
