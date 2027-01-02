@@ -24,7 +24,10 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), rootIsV2Page(), pageCode()],
   // Baked into the bundle so the running page can tell whether it is the build the server would serve now (src/shared/stale-shell-guard.ts, #311).
   // Same value as scripts/stamp-icons.cjs (which writes version.json): STAMP_VERSION, else the package version.
-  define: { __NOEVIA_BUILD__: JSON.stringify(process.env.STAMP_VERSION || pkg.version) },
+  define: {
+    __NOEVIA_BUILD__: JSON.stringify(process.env.STAMP_VERSION || pkg.version),
+    __NOEVIA_RELEASE__: JSON.stringify(process.env.NOEVIA_RELEASE_VERSION || pkg.noeviaRelease || ''),
+  },
   server: {
     port: 5174,
     proxy: {

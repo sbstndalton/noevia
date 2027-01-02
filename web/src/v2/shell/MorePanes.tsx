@@ -123,6 +123,7 @@ export function AboutPane() {
     <div data-about-pane="" className="flex flex-col gap-6">
       <p className="text-sm text-fg-muted">{t('settings.about.hint')}</p>
       <Section title="Noevia">
+        <Row label={t('settings.about.release')}><Build data-about-release="" id={(typeof __NOEVIA_RELEASE__ !== 'undefined' && __NOEVIA_RELEASE__) || t('settings.about.unknown')} /></Row>
         <Row label={t('settings.about.build')}><Build data-about-build="" id={(typeof __NOEVIA_BUILD__ !== 'undefined' && __NOEVIA_BUILD__) || t('settings.about.unknown')} /></Row>
         <Row label={t('settings.about.server')} hint={t('settings.about.serverHint')}><Build data-about-served="" id={served === null ? '…' : served || t('settings.about.unknown')} /></Row>
       </Section>
