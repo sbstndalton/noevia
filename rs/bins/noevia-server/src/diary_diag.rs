@@ -1626,9 +1626,9 @@ pub fn validate_returned_patch(
             DiaryDiagError::Oversized
         });
     }
-        if has_disallowed_patch_chars(diff) {
-            return Err(DiaryDiagError::PrivacyViolation);
-        }
+    if has_disallowed_patch_chars(diff) {
+        return Err(DiaryDiagError::PrivacyViolation);
+    }
     let lines: Vec<&str> = diff.lines().collect();
     if lines.is_empty() || lines.len() > MAX_PATCH_LINES {
         return Err(DiaryDiagError::Oversized);
@@ -1675,7 +1675,7 @@ pub fn validate_returned_patch(
     let mut added_lines: u64 = 0;
     let mut removed_lines: u64 = 0;
 
-    let parse_diff_git = |line: &str| -> Result<String, DiaryDiagError> {
+    let mut parse_diff_git = |line: &str| -> Result<String, DiaryDiagError> {
         let Some(rest) = line.strip_prefix("diff --git a/") else {
             return Err(DiaryDiagError::SchemaInvalid);
         };
@@ -1698,7 +1698,9 @@ pub fn validate_returned_patch(
         if validated_paths.len() >= MAX_PATCH_FILES {
             return Err(DiaryDiagError::Oversized);
         }
-        Ok(safe.as_str().to_owned())
+        let owned = safe.as_str().to_owned();
+        validated_paths.push(owned.clone());
+        Ok(owned)
     };
 
     for line in lines {
@@ -1720,7 +1722,6 @@ pub fn validate_returned_patch(
         state = match state {
             SectionState::ExpectDiffGit => {
                 let path = parse_diff_git(line)?;
-                validated_paths.push(path.clone());
                 SectionState::ExtendedOrMinus {
                     path,
                     is_new: false,
@@ -1823,7 +1824,6 @@ pub fn validate_returned_patch(
                         return Err(DiaryDiagError::SchemaInvalid);
                     }
                     let next_path = parse_diff_git(line)?;
-                    validated_paths.push(next_path.clone());
                     SectionState::ExtendedOrMinus {
                         path: next_path,
                         is_new: false,
