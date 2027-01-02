@@ -12,7 +12,10 @@ class PlainSound extends AudioWorkletProcessor {
   }
 
   give() {
-    if (this.filled) this.port.postMessage(this.piece.slice(0, this.filled));
+    if (this.filled) {
+      const copy = this.piece.slice(0, this.filled);
+      this.port.postMessage(copy, [copy.buffer]);
+    }
     this.filled = 0;
   }
 
