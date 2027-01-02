@@ -6,8 +6,16 @@
 //! `std::process::Command`, zero network calls, zero auto-spawning, and zero floating-point
 //! arithmetic. All guardrails govern delegated worker roles only and never restrict Novie.
 
-use serde::{Deserialize, Serialize};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
 /// Environment switch enabling the code workflows registry (unset or empty = OFF).
@@ -29,6 +37,16 @@ pub const MAX_MASTER_PROMPT_LEN: usize = 8_192;
 pub const MAX_TASK_SUMMARY_LEN: usize = 1_024;
 pub const MIN_CONCURRENT_INSTANCES: u8 = 1;
 pub const MAX_CONCURRENT_INSTANCES: u8 = 4;
+
+/// Maximum accepted JSON request body size for workflow HTTP handlers (128 KiB).
+pub const MAX_CODE_WORKFLOWS_REQUEST_BYTES: usize = 128 * 1024;
+
+/// Standard security headers stamped on every code workflows HTTP response.
+pub const WORKFLOWS_CACHE_CONTROL: &str = "no-store";
+pub const WORKFLOWS_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const WORKFLOWS_X_FRAME_OPTIONS: &str = "DENY";
+pub const WORKFLOWS_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const WORKFLOWS_REFERRER_POLICY: &str = "no-referrer";
 
 /// Parse `NOEVIA_CODE_WORKFLOWS` strictly from an optional string value.
 /// Returns `true` ONLY for `"1"` or `"true"` (case-insensitive, ASCII whitespace trimmed).
@@ -1469,6 +1487,637 @@ impl CodeWorkflowRegistry {
             review_separation_verified,
             edges: wf.handoff_edges,
         })
+    }
+}
+
+/// Session authenticator and authorization hook for [`code_workflows_router`].
+pub trait CodeWorkflowsAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for active authenticated session users.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+    }
+}
+
+/// Authoritative server-owned shared state for [`code_workflows_router`]
+/// (NOT mounted to any live server route yet).
+#[derive(Clone)]
+pub struct CodeWorkflowsHttpState {
+    /// Authoritative feature flag (from `NOEVIA_CODE_WORKFLOWS`; strictly `false` by default).
+    pub enabled: bool,
+    /// Thread-safe bounded workflow registry (zero auto-spawning).
+    pub registry: CodeWorkflowRegistry,
+    /// Exact canonical lowercase HTTPS origin permitted on `GET` and `POST`.
+    pub expected_origin: String,
+    pub auth: Arc<dyn CodeWorkflowsAuth>,
+}
+
+impl CodeWorkflowsHttpState {
+    /// Effective enablement fails closed unless BOTH state and registry are enabled.
+    pub const fn is_effectively_enabled(&self) -> bool {
+        self.enabled && self.registry.is_enabled()
+    }
+}
+
+/// Safe role summary returned by `GET /workflows` (omits raw `master_prompt` text).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowRoleSummary {
+    pub role_id: String,
+    pub display_name: String,
+    pub kind: RoleKind,
+    pub model_policy: RoleModelPolicy,
+    pub max_concurrent_instances: u8,
+    pub persistence: RolePersistence,
+}
+
+/// Safe workflow summary returned by list/create/archive handlers (never echoes raw secrets/prompts).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowSummary {
+    pub workflow_id: String,
+    pub scope: WorkflowScope,
+    pub title: String,
+    pub status: WorkflowStatus,
+    pub novie_charter_unrestricted: bool,
+    pub role_count: usize,
+    pub edge_count: usize,
+    pub roles: Vec<WorkflowRoleSummary>,
+}
+
+impl WorkflowSummary {
+    fn from_workflow(wf: &CodeWorkflowV1) -> Self {
+        Self {
+            workflow_id: wf.workflow_id.clone(),
+            scope: wf.scope.clone(),
+            title: wf.title.clone(),
+            status: wf.status,
+            novie_charter_unrestricted: wf.novie_charter_unrestricted,
+            role_count: wf.roles.len(),
+            edge_count: wf.handoff_edges.len(),
+            roles: wf
+                .roles
+                .iter()
+                .map(|r| WorkflowRoleSummary {
+                    role_id: r.role_id.clone(),
+                    display_name: r.display_name.clone(),
+                    kind: r.kind,
+                    model_policy: r.model_policy.clone(),
+                    max_concurrent_instances: r.max_concurrent_instances,
+                    persistence: r.persistence,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ListWorkflowsResponse {
+    novie_charter_unrestricted: bool,
+    max_workflows: usize,
+    count: usize,
+    workflows: Vec<WorkflowSummary>,
+}
+
+#[derive(Serialize)]
+struct WorkflowErrorBody<'a> {
+    error: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    category: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BuildPlanHttpRequest {
+    workflow_id: String,
+    task_summary: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArchiveWorkflowHttpRequest {
+    workflow_id: String,
+}
+
+/// Serde visitor that recursively rejects duplicate JSON object keys (including unicode-escaped
+/// duplicates decoded by `serde_json`).
+struct NoDuplicateJsonKeys;
+
+impl<'de> Deserialize<'de> for NoDuplicateJsonKeys {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct DupVisitor;
+
+        impl<'de> Visitor<'de> for DupVisitor {
+            type Value = NoDuplicateJsonKeys;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON value without duplicate object keys")
+            }
+
+            fn visit_bool<E>(self, _v: bool) -> Result<Self::Value, E> {
+                Ok(NoDuplicateJsonKeys)
+            }
+            fn visit_i64<E>(self, _v: i64) -> Result<Self::Value, E> {
+                Ok(NoDuplicateJsonKeys)
+            }
+            fn visit_u64<E>(self, _v: u64) -> Result<Self::Value, E> {
+                Ok(NoDuplicateJsonKeys)
+            }
+            fn visit_str<E>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(NoDuplicateJsonKeys)
+            }
+            fn visit_string<E>(self, _v: String) -> Result<Self::Value, E> {
+                Ok(NoDuplicateJsonKeys)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(NoDuplicateJsonKeys)
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                while seq.next_element::<NoDuplicateJsonKeys>()?.is_some() {}
+                Ok(NoDuplicateJsonKeys)
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut seen = BTreeSet::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key) {
+                        return Err(de::Error::custom("duplicate_key"));
+                    }
+                    let _: NoDuplicateJsonKeys = map.next_value()?;
+                }
+                Ok(NoDuplicateJsonKeys)
+            }
+        }
+
+        deserializer.deserialize_any(DupVisitor)
+    }
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(WORKFLOWS_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(WORKFLOWS_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(WORKFLOWS_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(WORKFLOWS_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(WORKFLOWS_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response_with_category(
+    status: StatusCode,
+    code: &'static str,
+    category: Option<&'static str>,
+) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&WorkflowErrorBody {
+        error: code,
+        category,
+    })
+    .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    error_response_with_category(status, code, None)
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+fn has_forbidden_context_header(headers: &HeaderMap) -> bool {
+    for (name, val) in headers {
+        let lower_name = name.as_str().to_ascii_lowercase();
+        if lower_name.contains("diary")
+            || lower_name.contains("private-time")
+            || lower_name.contains("private_time")
+            || lower_name.contains("temp-session")
+            || lower_name.contains("temp_session")
+            || lower_name.contains("testing-mode")
+            || lower_name.contains("testing_mode")
+        {
+            return true;
+        }
+        if name == header::COOKIE {
+            let Ok(raw_cookie) = val.to_str() else {
+                return true;
+            };
+            let low = raw_cookie.to_ascii_lowercase();
+            if low.contains("diary")
+                || low.contains("private-time")
+                || low.contains("private_time")
+                || low.contains("temp-session")
+                || low.contains("temp_session")
+                || low.contains("testing-mode")
+                || low.contains("testing_mode")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn authenticate_and_check_origin_and_csrf(
+    state: &CodeWorkflowsHttpState,
+    headers: &HeaderMap,
+    require_csrf: bool,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    if has_forbidden_context_header(headers) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_context",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let (safe_status, code) = match status {
+            StatusCode::UNAUTHORIZED => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            _ => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        Box::new(error_response(safe_status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    if require_csrf {
+        let csrf_token = single_header_str(headers, "x-csrf-token")
+            .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+            .unwrap_or("");
+        if csrf_token.is_empty() || csrf_hash.is_empty() {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+        let computed_hash = server_auth::js::digest(csrf_token);
+        if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body =
+        match axum::body::to_bytes(req.into_body(), MAX_CODE_WORKFLOWS_REQUEST_BYTES).await {
+            Ok(b) => b,
+            Err(err) => {
+                if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                    return Err(Box::new(error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "payload_too_large",
+                    )));
+                }
+                return Err(Box::new(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                )));
+            }
+        };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    // Reject duplicate keys (including unicode-escaped duplicates) before typed deserialization.
+    let _: NoDuplicateJsonKeys = serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))?;
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+fn map_workflow_error(err: &WorkflowError) -> Response<Body> {
+    let (status, category) = match err {
+        WorkflowError::Disabled | WorkflowError::WorkflowNotFound => (StatusCode::NOT_FOUND, None),
+        WorkflowError::DuplicateWorkflowId
+        | WorkflowError::WorkflowArchived
+        | WorkflowError::RegistryFull { .. } => (StatusCode::CONFLICT, None),
+        WorkflowError::ForbiddenContent { category, .. } => {
+            let safe_cat = match category.as_str() {
+                "private_or_diary_path" => Some("private_or_diary_path"),
+                "credential_or_secret" => Some("credential_or_secret"),
+                "privilege_escalation" => Some("privilege_escalation"),
+                _ => None,
+            };
+            (StatusCode::FORBIDDEN, safe_cat)
+        }
+        WorkflowError::CharterRestrictionRefused | WorkflowError::SelfReviewForbidden { .. } => {
+            (StatusCode::FORBIDDEN, None)
+        }
+        WorkflowError::StatePoisoned => (StatusCode::INTERNAL_SERVER_ERROR, None),
+        _ => (StatusCode::BAD_REQUEST, None),
+    };
+    error_response_with_category(status, err.code(), category)
+}
+
+/// `GET /workflows`: lists stored workflows as safe summaries without exposing raw `master_prompt` text.
+pub async fn serve_list_workflows(
+    State(state): State<CodeWorkflowsHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.is_effectively_enabled() {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::GET {
+        return method_not_allowed("GET");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), false) {
+        return *res;
+    }
+    let workflows = match state.registry.list(None) {
+        Ok(list) => list,
+        Err(err) => return map_workflow_error(&err),
+    };
+    let summaries: Vec<WorkflowSummary> = workflows
+        .iter()
+        .map(WorkflowSummary::from_workflow)
+        .collect();
+    let count = summaries.len();
+    json_response(
+        StatusCode::OK,
+        &ListWorkflowsResponse {
+            novie_charter_unrestricted: true,
+            max_workflows: MAX_WORKFLOWS,
+            count,
+            workflows: summaries,
+        },
+    )
+}
+
+/// `POST /workflows`: validates and stores a new `CodeWorkflowV1` (never auto-spawns workers).
+pub async fn serve_create_workflow(
+    State(state): State<CodeWorkflowsHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.is_effectively_enabled() {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        return *res;
+    }
+    let workflow: CodeWorkflowV1 = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match state.registry.create(workflow) {
+        Ok(stored) => json_response(StatusCode::CREATED, &WorkflowSummary::from_workflow(&stored)),
+        Err(err) => map_workflow_error(&err),
+    }
+}
+
+/// `POST /workflows/plan`: returns a deterministic topological [`DelegationPlan`] for an active
+/// workflow and bounded `task_summary` (never auto-spawns workers).
+pub async fn serve_build_delegation_plan(
+    State(state): State<CodeWorkflowsHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.is_effectively_enabled() {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        return *res;
+    }
+    let parsed: BuildPlanHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match state
+        .registry
+        .build_delegation_plan(&parsed.workflow_id, &parsed.task_summary)
+    {
+        Ok(plan) => json_response(StatusCode::OK, &plan),
+        Err(err) => map_workflow_error(&err),
+    }
+}
+
+/// `POST /workflows/archive`: archives an active workflow by validated `workflow_id`.
+pub async fn serve_archive_workflow(
+    State(state): State<CodeWorkflowsHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.is_effectively_enabled() {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        return *res;
+    }
+    let parsed: ArchiveWorkflowHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match state.registry.archive(&parsed.workflow_id) {
+        Ok(archived) => json_response(StatusCode::OK, &WorkflowSummary::from_workflow(&archived)),
+        Err(err) => map_workflow_error(&err),
+    }
+}
+
+async fn serve_workflows_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed code workflows Axum [`Router`]
+/// (NOT wired to any live server route yet).
+pub fn code_workflows_router(state: CodeWorkflowsHttpState) -> Router {
+    Router::new()
+        .route("/workflows", any(serve_list_workflows_or_create))
+        .route("/workflows/plan", any(serve_build_delegation_plan))
+        .route("/workflows/archive", any(serve_archive_workflow))
+        .fallback(serve_workflows_not_found)
+        .with_state(state)
+}
+
+async fn serve_list_workflows_or_create(
+    state: State<CodeWorkflowsHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.is_effectively_enabled() {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    match *req.method() {
+        Method::GET => serve_list_workflows(state, req).await,
+        Method::POST => serve_create_workflow(state, req).await,
+        _ => method_not_allowed("GET, POST"),
     }
 }
 
