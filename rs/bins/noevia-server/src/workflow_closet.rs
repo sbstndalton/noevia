@@ -69,6 +69,11 @@ const FORBIDDEN_PRIVACY_MARKERS: &[&str] = &[
     "auth_token",
     "refresh_token",
     "-----begin",
+];
+
+/// Secret token prefixes checked strictly on token/delimiter boundaries so benign words like
+/// `desk-lamp`, `mask-holder`, `task-list`, or `disk_tray` remain allowed.
+const FORBIDDEN_SECRET_PREFIXES: &[&str] = &[
     "sk-",
     "sk_",
     "ghp_",
@@ -646,13 +651,21 @@ fn is_forbidden_control_or_format(ch: char) -> bool {
             | 0x0600..=0x0605
             | 0x061C
             | 0x070F
+            | 0x115F
+            | 0x1160
             | 0x180E
             | 0x200B..=0x200F
+            | 0x2028
+            | 0x2029
             | 0x202A..=0x202E
             | 0x2060..=0x2069
+            | 0x2800
+            | 0x3164
             | 0xFE00..=0xFE0F
             | 0xFEFF
+            | 0xFFA0
             | 0xFFF9..=0xFFFB
+            | 0xE0000..=0xE007F
             | 0xE0100..=0xE01EF
     )
 }
@@ -709,6 +722,69 @@ fn fold_privacy_surface(raw: &str, strip_backslash: bool) -> String {
     out
 }
 
+fn has_secret_prefix_boundary(view: &str) -> bool {
+    for seg in view.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '/' | '\\'
+                    | '='
+                    | ':'
+                    | ';'
+                    | '|'
+                    | '&'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | ','
+                    | '<'
+                    | '>'
+                    | '.'
+                    | '$'
+                    | '?'
+            )
+    }) {
+        if seg.is_empty() {
+            continue;
+        }
+        for &prefix in FORBIDDEN_SECRET_PREFIXES {
+            if seg.starts_with(prefix) {
+                return true;
+            }
+        }
+        let mut rest = seg;
+        while let Some(idx) = rest.find(['_', '-']) {
+            if let Some(next) = rest.get(idx + 1..) {
+                for &prefix in FORBIDDEN_SECRET_PREFIXES {
+                    if next.starts_with(prefix) {
+                        return true;
+                    }
+                }
+                rest = next;
+            } else {
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn contains_template_injection(raw: &str) -> bool {
+    let slash_view = fold_privacy_surface(raw, false);
+    let strip_view = fold_privacy_surface(raw, true);
+    for view in [raw, slash_view.as_str(), strip_view.as_str()] {
+        for &inj in TEMPLATE_INJECTION_MARKERS {
+            if view.contains(inj) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn contains_forbidden_privacy_marker(raw: &str) -> bool {
     if raw.chars().any(is_forbidden_control_or_format) {
         return true;
@@ -721,8 +797,67 @@ fn contains_forbidden_privacy_marker(raw: &str) -> bool {
                 return true;
             }
         }
+        if has_secret_prefix_boundary(view) {
+            return true;
+        }
     }
     false
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decode valid `%XX` escapes up to 4 passes for privacy/injection inspection of URLs.
+/// Fails closed (returns `None`) if decoded bytes contain invalid UTF-8 or forbidden control/bidi chars.
+fn decode_percent_for_scan(raw: &str) -> Option<String> {
+    let mut current = raw.replace('\u{FF05}', "%");
+    for _ in 0..4 {
+        if !current.contains('%') {
+            return Some(current);
+        }
+        let bytes = current.as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        let mut changed = false;
+        while i < bytes.len() {
+            let b = *bytes.get(i)?;
+            if b == b'%' {
+                if let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
+                    if let (Some(hi), Some(lo)) = (hex_val(h1), hex_val(h2)) {
+                        out.push((hi << 4) | lo);
+                        i += 3;
+                        changed = true;
+                        continue;
+                    }
+                }
+            }
+            out.push(b);
+            i += 1;
+        }
+        let mut decoded = String::from_utf8(out).ok()?;
+        if decoded.chars().any(is_forbidden_control_or_format) {
+            return None;
+        }
+        if decoded.contains('\u{FF05}') {
+            decoded = decoded.replace('\u{FF05}', "%");
+            changed = true;
+        }
+        if !changed {
+            return Some(decoded);
+        }
+        current = decoded;
+    }
+    if current.contains('%') {
+        None
+    } else {
+        Some(current)
+    }
 }
 
 fn validate_safe_text(raw: &str, max_len: usize) -> Result<String, WorkflowClosetError> {
@@ -733,23 +868,28 @@ fn validate_safe_text(raw: &str, max_len: usize) -> Result<String, WorkflowClose
     if trimmed.is_empty() || trimmed.len() > max_len {
         return Err(WorkflowClosetError::InvalidBlankValue);
     }
-    for &inj in TEMPLATE_INJECTION_MARKERS {
-        if trimmed.contains(inj) {
-            return Err(WorkflowClosetError::UnsafeBlankContent);
-        }
-    }
-    if contains_forbidden_privacy_marker(trimmed) {
+    if contains_template_injection(trimmed) || contains_forbidden_privacy_marker(trimmed) {
         return Err(WorkflowClosetError::UnsafeBlankContent);
     }
     Ok(trimmed.to_owned())
 }
 
+fn parse_strict_decimal_octet(s: &str) -> Option<u8> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if s.len() > 1 && s.starts_with('0') {
+        return None;
+    }
+    s.parse::<u8>().ok()
+}
+
 fn parse_u8_octets_strict(host: &str) -> Option<[u8; 4]> {
     let mut parts = host.split('.');
-    let a = parts.next()?.parse::<u8>().ok()?;
-    let b = parts.next()?.parse::<u8>().ok()?;
-    let c = parts.next()?.parse::<u8>().ok()?;
-    let d = parts.next()?.parse::<u8>().ok()?;
+    let a = parse_strict_decimal_octet(parts.next()?)?;
+    let b = parse_strict_decimal_octet(parts.next()?)?;
+    let c = parse_strict_decimal_octet(parts.next()?)?;
+    let d = parse_strict_decimal_octet(parts.next()?)?;
     if parts.next().is_some() {
         return None;
     }
@@ -757,51 +897,70 @@ fn parse_u8_octets_strict(host: &str) -> Option<[u8; 4]> {
 }
 
 fn is_non_public_ipv4(octets: [u8; 4]) -> bool {
-    let [a, b, _, _] = octets;
+    let [a, b, c, _] = octets;
     a == 0
         || a == 10
         || (a == 100 && (64..=127).contains(&b))
         || a == 127
         || (a == 169 && b == 254)
         || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 192 && b == 88 && c == 99)
         || (a == 192 && b == 168)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
         || (224..=255).contains(&a)
+}
+
+fn is_numeric_octal_or_hex_label(label: &str) -> bool {
+    if label.is_empty() {
+        return false;
+    }
+    if let Some(hex) = label.strip_prefix("0x").or_else(|| label.strip_prefix("0X")) {
+        return !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    label.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn looks_like_numeric_ipv4_shorthand(host: &str) -> bool {
     if host.is_empty() {
         return false;
     }
-    // Reject single-integer decimal/hex/octal IPs (`2130706433`, `0x7f000001`, `0177.0.0.1`).
-    if host.starts_with("0x") || host.starts_with("0X") {
-        return true;
-    }
+    // Reject decimal, octal, leading-`+`, single-integer, and per-label `0x` hex IPv4 forms.
     host.split('.')
-        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        .all(|p| is_numeric_octal_or_hex_label(p) || p.starts_with('+'))
 }
 
-fn is_blocked_ipv6_host(host: &str) -> bool {
-    let Some(inner) = host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
-        return host.contains('[' ) || host.contains(']');
-    };
-    let lower = inner.to_ascii_lowercase();
-    if lower == "::" || lower == "::1" || lower.contains('%') {
-        return true;
+fn is_valid_public_dns_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || !host.is_ascii() || !host.contains('.') {
+        return false;
     }
-    if lower.starts_with("fc")
-        || lower.starts_with("fd")
-        || lower.starts_with("fe8")
-        || lower.starts_with("fe9")
-        || lower.starts_with("fea")
-        || lower.starts_with("feb")
-        || lower.starts_with("ff")
-        || lower.starts_with("::ffff:")
-        || lower.starts_with("0:0:0:0:0:ffff:")
-    {
-        return true;
+    let mut last_label = "";
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !first.is_ascii_alphanumeric()
+            || !last.is_ascii_alphanumeric()
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+        last_label = label;
     }
-    // Fail closed on any IPv6 literal for SafeUrl (avoid DNS-less bypass ambiguities).
-    lower.contains(':')
+    // Require at least one ASCII letter in the final label (blocks numeric/hex TLDs like `0x1`).
+    last_label.bytes().any(|b| b.is_ascii_lowercase())
 }
 
 fn validate_safe_url(raw: &str) -> Result<String, WorkflowClosetError> {
@@ -812,7 +971,15 @@ fn validate_safe_url(raw: &str) -> Result<String, WorkflowClosetError> {
     if trimmed.is_empty() || trimmed.len() > MAX_URL_LEN {
         return Err(WorkflowClosetError::UnsafeUrl);
     }
-    if trimmed.contains(['\\', ' ', '\t']) || contains_forbidden_privacy_marker(trimmed) {
+    if trimmed.chars().any(|c| c.is_whitespace() || c == '\\') {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    // Scan both raw and percent-decoded views for privacy markers and template injection.
+    if contains_template_injection(trimmed) || contains_forbidden_privacy_marker(trimmed) {
+        return Err(WorkflowClosetError::UnsafeUrl);
+    }
+    let decoded = decode_percent_for_scan(trimmed).ok_or(WorkflowClosetError::UnsafeUrl)?;
+    if contains_template_injection(&decoded) || contains_forbidden_privacy_marker(&decoded) {
         return Err(WorkflowClosetError::UnsafeUrl);
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -823,37 +990,28 @@ fn validate_safe_url(raw: &str) -> Result<String, WorkflowClosetError> {
     } else {
         return Err(WorkflowClosetError::UnsafeUrl);
     };
-    // Reject authority userinfo (`https://user:pass@host`) and empty hosts.
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
+    // Reject authority userinfo (`https://user:pass@host`), non-ASCII authority (fullwidth `＠`/`。`),
+    // bracketed IPv6/non-IPv6 literals, and empty hosts.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || !authority.is_ascii()
+        || authority.contains(['@', '[', ']'])
+    {
         return Err(WorkflowClosetError::UnsafeUrl);
     }
-    let host = if authority.starts_with('[') {
-        let end = authority.find(']').ok_or(WorkflowClosetError::UnsafeUrl)?;
-        authority
-            .get(..=end)
-            .ok_or(WorkflowClosetError::UnsafeUrl)?
-    } else {
-        match authority.split_once(':') {
-            Some((h, port)) => {
-                if port.is_empty()
-                    || !port.bytes().all(|b| b.is_ascii_digit())
-                    || port.parse::<u16>().ok().is_none_or(|p| p == 0)
-                {
-                    return Err(WorkflowClosetError::UnsafeUrl);
-                }
-                h
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port.is_empty()
+                || !port.bytes().all(|b| b.is_ascii_digit())
+                || port.parse::<u16>().ok().is_none_or(|p| p == 0)
+            {
+                return Err(WorkflowClosetError::UnsafeUrl);
             }
-            None => authority,
+            h
         }
+        None => authority,
     };
     if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
-        return Err(WorkflowClosetError::UnsafeUrl);
-    }
-    if is_blocked_ipv6_host(host) {
         return Err(WorkflowClosetError::UnsafeUrl);
     }
     if let Some(octets) = parse_u8_octets_strict(host) {
@@ -862,12 +1020,11 @@ fn validate_safe_url(raw: &str) -> Result<String, WorkflowClosetError> {
         }
         return Ok(trimmed.to_owned());
     }
-    if looks_like_numeric_ipv4_shorthand(host) {
+    if looks_like_numeric_ipv4_shorthand(host) || !is_valid_public_dns_hostname(host) {
         return Err(WorkflowClosetError::UnsafeUrl);
     }
-    // Reject loopback, link-local, internal, mDNS, and bare single-label hostnames.
-    if !host.contains('.')
-        || host == "localhost"
+    // Reject loopback, link-local, internal, and mDNS hostnames.
+    if host == "localhost"
         || host.ends_with(".localhost")
         || host.ends_with(".local")
         || host.ends_with(".internal")
@@ -875,7 +1032,6 @@ fn validate_safe_url(raw: &str) -> Result<String, WorkflowClosetError> {
         || host.ends_with(".ts.net")
         || host == "ip6-localhost"
         || host == "ip6-loopback"
-        || host.contains('%')
     {
         return Err(WorkflowClosetError::UnsafeUrl);
     }
@@ -1211,6 +1367,11 @@ pub fn classify_activity_audit(
     if !input.source_kind.is_allowed() {
         return Err(WorkflowClosetError::SensitiveActivityForbidden);
     }
+    if input.activity_label.chars().any(is_forbidden_control_or_format)
+        || input.notes_summary.chars().any(is_forbidden_control_or_format)
+    {
+        return Err(WorkflowClosetError::SensitiveActivityForbidden);
+    }
     let label = input.activity_label.trim();
     if label.is_empty() || label.len() > MAX_ACTIVITY_LABEL_LEN {
         return Err(WorkflowClosetError::InvalidActivityInput);
@@ -1219,7 +1380,11 @@ pub fn classify_activity_audit(
     if notes.len() > MAX_ACTIVITY_NOTES_LEN {
         return Err(WorkflowClosetError::InvalidActivityInput);
     }
-    if contains_forbidden_privacy_marker(label) || contains_forbidden_privacy_marker(notes) {
+    if contains_template_injection(label)
+        || contains_template_injection(notes)
+        || contains_forbidden_privacy_marker(label)
+        || contains_forbidden_privacy_marker(notes)
+    {
         return Err(WorkflowClosetError::SensitiveActivityForbidden);
     }
 
@@ -1448,6 +1613,8 @@ mod tests {
             "tok_sk-123456",
             "bad\0null",
             "bidi\u{202E}name",
+            "tag\u{E0061}smuggle",
+            "\u{FF5B}\u{FF5B}evil\u{FF5D}\u{FF5D}",
             "$(whoami)",
         ] {
             let mut m = part_blanks();
@@ -1522,6 +1689,22 @@ mod tests {
             "https://intranet/v".to_owned(),
             format!("https://box.{}.{}/v", "ts", "net"),
             "https://example.org/noevia-diary".to_owned(),
+            "https://example.org/noevia%2ddiary".to_owned(),
+            "https://example.org/notes%20to%20check".to_owned(),
+            "https://example.org/{{evil}}".to_owned(),
+            "http://0177.0.0.1/".to_owned(),
+            "http://+0177.0.0.1/".to_owned(),
+            format!("http://0{}.{}.{}.{}/", 12, 0, 0, 1),
+            "http://127.0.0.0x1/".to_owned(),
+            format!("http://{}.{}.{}.0xfe/", 169, 254, 169),
+            format!("http://{}.{}.0x1.0x1/", 192, 168),
+            format!("https://{}.{}.{}.{}/v", 198, 18, 0, 1),
+            format!("https://{}.{}.{}.{}/v", 203, 0, 113, 1),
+            "https://127.0.0.1\u{3002}/v".to_owned(),
+            "https://example.org\u{FF20}127.0.0.1/".to_owned(),
+            "https://a.b;id/".to_owned(),
+            "https://[example.org]foo/v".to_owned(),
+            "https://example.org/v\u{00A0}x".to_owned(),
         ];
         for bad_url in bad_urls {
             let mut m = BTreeMap::new();
@@ -1649,6 +1832,34 @@ mod tests {
             classify_activity_audit(true, true, &leaky),
             Err(WorkflowClosetError::SensitiveActivityForbidden)
         );
+        let mut tab_label = base.clone();
+        tab_label.activity_label = "\tweekly sorting".to_owned();
+        assert_eq!(
+            classify_activity_audit(true, true, &tab_label),
+            Err(WorkflowClosetError::SensitiveActivityForbidden)
+        );
+        let mut inj_label = base.clone();
+        inj_label.activity_label = "{{evil}}".to_owned();
+        assert_eq!(
+            classify_activity_audit(true, true, &inj_label),
+            Err(WorkflowClosetError::SensitiveActivityForbidden)
+        );
+
+        // Benign words containing "sk-"/"sk_" substrings pass cleanly.
+        for benign in ["desk-lamp", "mask-holder", "task-list", "disk_tray"] {
+            let mut m = part_blanks();
+            m.insert("part_name".to_owned(), BlankValue::Text(benign.to_owned()));
+            assert!(
+                render_workflow_plan(
+                    true,
+                    BuiltInWorkflowId::Make3dPrintedPart,
+                    &m,
+                    WorkflowExecutionMode::FixedStepsOnly,
+                )
+                .is_ok(),
+                "expected benign blank {benign:?} to pass"
+            );
+        }
 
         // 1. CodeCanDoIt
         assert_eq!(
