@@ -253,6 +253,6 @@ To deliver the largest interactive latency win immediately with minimal risk, im
 
 ### Shared-Contract Seams Affected
 Any implementation PR following this design touches:
-- **Inference-gate slot & queue contract** (`rs/crates/inference-admission`, `rs/bins/noevia-inference-gate`): affects Web interactive chat, Hermes agent lane, `noevia-server` background/DreamDrill callers, and Diary read-only inference.
+- **Inference-gate slot & queue contract** (`rs/crates/inference-admission`, `rs/bins/noevia-inference-gate`): affects Web interactive chat, Hermes agent lane, `noevia-server` background callers, and Diary read-only inference.
 - **Engine `/props` & `models.ini` contract** (`total_slots`, `parallel`, `kv-unified`, `--kv-unified-per-slot`): must preserve the strict `>= 1.5 GiB`/GPU VRAM headroom preflight and zero cross-slot KV bleed invariants.
 - **Agent SSE continuation contract** (Hermes / `noevia-harness`): must preserve tool-call JSON validity and avoid duplicate non-idempotent tool execution on `finish_reason: "length"`.

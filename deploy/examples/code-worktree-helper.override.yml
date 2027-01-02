@@ -6,7 +6,7 @@
 # Replaces deploy/examples/web-code-root.override.yml (reduced-root) so `web` runs fully as
 # 10001:10001 with cap_drop: [ALL] and no-new-privileges:true while Code mode is enabled.
 #
-# Security boundary (same sealed-sidecar pattern as compose.tick-executor.yaml):
+# Security boundary (sealed-sidecar pattern):
 # - `code-worktree-helper` runs as `0:${NOEVIA_WEB_GID:-10001}` with `network_mode: none`,
 #   `read_only: true`, `cap_drop: [ALL]`, `cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]`,
 #   `no-new-privileges:true`, creates `helper.sock` as `0:10001` mode `0660`, and enforces

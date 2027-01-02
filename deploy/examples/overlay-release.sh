@@ -176,8 +176,7 @@ COPY contracts /app/contracts
 COPY web-supervisor.sh /app/web-supervisor.sh
 RUN getent group 10001 >/dev/null || groupadd --gid 10001 noevia; getent passwd 10001 >/dev/null || useradd --uid 10001 --gid 10001 --no-create-home --home-dir /srv/noevia-home --shell /usr/sbin/nologin noevia
 RUN install -d -o 10001 -g 10001 -m 0700 /srv/noevia-home /var/lib/noevia-owner-loop \
- && install -d -o 10001 -g 10001 -m 0750 /app/server/ui-data \
- && install -d -o 0 -g 10001 -m 0750 /run/tick-executor
+ && install -d -o 10001 -g 10001 -m 0750 /app/server/ui-data
 USER 10001:10001
 DOCKER
 docker build -q -t "cowork-web:$NEW" "$work" >/dev/null

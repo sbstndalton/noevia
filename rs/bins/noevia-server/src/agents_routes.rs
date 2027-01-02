@@ -2797,8 +2797,8 @@ async fn archive(svc: Arc<Service>, user: String, id: String, body: Body) -> Ans
     }
 }
 
-fn settings_json(s: &Settings, used: i64, include_attention: bool) -> Value {
-    let mut obj = json!({
+fn settings_json(s: &Settings, used: i64) -> Value {
+    json!({
         "paused": s.paused,
         "fullAuto": s.full_auto,
         "dailyTokenCap": s.daily_token_cap,
@@ -2807,23 +2807,11 @@ fn settings_json(s: &Settings, used: i64, include_attention: bool) -> Value {
         "maxRunSecs": s.max_run_secs,
         "quietStartHour": s.quiet_start_hour,
         "quietEndHour": s.quiet_end_hour,
-    });
-    if include_attention {
-        if let Some(m) = obj.as_object_mut() {
-            m.insert("maxProactivePerDay".into(), json!(s.max_proactive_per_day));
-            m.insert("minProactiveGapSecs".into(), json!(s.min_proactive_gap_secs));
-            m.insert("quietStartMin".into(), json!(s.quiet_start_min));
-            m.insert("quietEndMin".into(), json!(s.quiet_end_min));
-            m.insert("waitingFadeHours".into(), json!(s.waiting_fade_hours));
-            m.insert("maxPromises".into(), json!(s.max_promises));
-        }
-    }
-    obj
+    })
 }
 
 async fn settings_get(svc: Arc<Service>, user: String) -> Answer {
     let now = identity::now_ms();
-    let include_attention = false;
     let (s, used) = blocking(move || {
         Ok((
             svc.store.settings(&user)?,
@@ -2832,7 +2820,7 @@ async fn settings_get(svc: Arc<Service>, user: String) -> Answer {
         ))
     })
     .await?;
-    Ok(ok(settings_json(&s, used, include_attention)))
+    Ok(ok(settings_json(&s, used)))
 }
 
 async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
@@ -2846,12 +2834,6 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
                 | "confirm"
                 | "quietStartHour"
                 | "quietEndHour"
-                | "maxProactivePerDay"
-                | "minProactiveGapSecs"
-                | "quietStartMin"
-                | "quietEndMin"
-                | "waitingFadeHours"
-                | "maxPromises"
         )
     }) {
         return Err(Box::new(bad("unknown setting", "bad_body")));
@@ -2910,100 +2892,7 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
             }
         },
     };
-    let max_proactive = match o.get("maxProactivePerDay") {
-        None => None,
-        Some(v) => match v
-            .as_u64()
-            .and_then(|n| u8::try_from(n).ok())
-            .filter(|&n| (1..=24).contains(&n))
-        {
-            Some(n) => Some(n),
-            None => {
-                return Err(Box::new(bad(
-                    "maxProactivePerDay must be an integer 1..=24",
-                    "bad_body",
-                )));
-            }
-        },
-    };
-    let min_gap_secs = match o.get("minProactiveGapSecs") {
-        None => None,
-        Some(v) => match v.as_i64().filter(|n| (60..=86_400).contains(n)) {
-            Some(n) => Some(n),
-            None => {
-                return Err(Box::new(bad(
-                    "minProactiveGapSecs must be an integer 60..=86400",
-                    "bad_body",
-                )));
-            }
-        },
-    };
-    let quiet_start_min = match o.get("quietStartMin") {
-        None => None,
-        Some(v) => match v
-            .as_u64()
-            .and_then(|n| u16::try_from(n).ok())
-            .filter(|&n| n < 1_440)
-        {
-            Some(n) => Some(n),
-            None => {
-                return Err(Box::new(bad(
-                    "quietStartMin must be an integer 0..=1439",
-                    "bad_body",
-                )));
-            }
-        },
-    };
-    let quiet_end_min = match o.get("quietEndMin") {
-        None => None,
-        Some(v) => match v
-            .as_u64()
-            .and_then(|n| u16::try_from(n).ok())
-            .filter(|&n| n < 1_440)
-        {
-            Some(n) => Some(n),
-            None => {
-                return Err(Box::new(bad(
-                    "quietEndMin must be an integer 0..=1439",
-                    "bad_body",
-                )));
-            }
-        },
-    };
-    let waiting_fade_hours = match o.get("waitingFadeHours") {
-        None => None,
-        Some(v) => match v
-            .as_u64()
-            .and_then(|n| u16::try_from(n).ok())
-            .filter(|&n| (1..=720).contains(&n))
-        {
-            Some(n) => Some(n),
-            None => {
-                return Err(Box::new(bad(
-                    "waitingFadeHours must be an integer 1..=720",
-                    "bad_body",
-                )));
-            }
-        },
-    };
-    let max_promises = match o.get("maxPromises") {
-        None => None,
-        Some(v) => match v
-            .as_u64()
-            .and_then(|n| u8::try_from(n).ok())
-            .filter(|&n| (1..=10).contains(&n))
-        {
-            Some(n) => Some(n),
-            None => {
-                return Err(Box::new(bad(
-                    "maxPromises must be an integer 1..=10",
-                    "bad_body",
-                )));
-            }
-        },
-    };
     let now = identity::now_ms();
-    let include_attention = false;
     let (s, used) = blocking(move || {
         let mut s = svc.store.settings(&user)?;
         if let Some(p) = paused {
@@ -3021,29 +2910,8 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
                 s.quiet_end_hour = qe;
             }
         }
-        let allow_attention = false;
-        if allow_attention {
-            if let Some(n) = max_proactive {
-                s.max_proactive_per_day = n;
-            }
-            if let Some(n) = min_gap_secs {
-                s.min_proactive_gap_secs = n;
-            }
-            if let Some(n) = quiet_start_min {
-                s.quiet_start_min = n;
-            }
-            if let Some(n) = quiet_end_min {
-                s.quiet_end_min = n;
-            }
-            if let Some(n) = waiting_fade_hours {
-                s.waiting_fade_hours = n;
-            }
-            if let Some(n) = max_promises {
-                s.max_promises = n;
-            }
-        }
         svc.store
-            .put_settings_with_flags(&user, &s, allow_quiet, allow_attention)?;
+            .put_settings_with_quiet(&user, &s, allow_quiet)?;
         let code = format!(
             "paused:{}{}",
             if s.paused { "on" } else { "off" },
@@ -3067,7 +2935,7 @@ async fn settings_put(svc: Arc<Service>, user: String, body: Body) -> Answer {
         Ok((s, used))
     })
     .await?;
-    Ok(ok(settings_json(&s, used, include_attention)))
+    Ok(ok(settings_json(&s, used)))
 }
 
 async fn stop(app: Option<&Arc<App>>, svc: Arc<Service>, user: String, body: Body) -> Answer {
