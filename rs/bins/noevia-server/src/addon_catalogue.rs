@@ -275,6 +275,7 @@ fn parse_pinned_sha256(raw: &str) -> Option<String> {
     if !hex_part
         .bytes()
         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        || hex_part.bytes().all(|b| b == b'0')
     {
         return None;
     }
@@ -296,7 +297,9 @@ fn is_forbidden_char(ch: char) -> bool {
                 | 0x180E
                 | 0x2000..=0x200F
                 | 0x2028..=0x202F
+                | 0x2044 // fraction slash lookalike
                 | 0x205F..=0x2069
+                | 0x2215 // division slash lookalike
                 | 0x3000
                 | 0x3164
                 | 0xFE00..=0xFE0F
@@ -317,7 +320,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn percent_decode_once(input: &str) -> String {
+fn percent_decode_once(input: &str) -> Result<String, AddonError> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
@@ -334,13 +337,13 @@ fn percent_decode_once(input: &str) -> String {
         out.push(b);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).map_err(|_| AddonError::ForbiddenMountPath)
 }
 
 fn percent_decode_fixed_point(input: &str) -> Result<String, AddonError> {
     let mut current = input.to_owned();
     for _ in 0..8 {
-        let next = percent_decode_once(&current);
+        let next = percent_decode_once(&current)?;
         if next == current {
             return Ok(next);
         }
@@ -349,46 +352,92 @@ fn percent_decode_fixed_point(input: &str) -> Result<String, AddonError> {
     Err(AddonError::ForbiddenMountPath)
 }
 
+fn is_single_ascii_letter(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 1 && bytes.first().is_some_and(u8::is_ascii_lowercase)
+}
+
+fn is_forbidden_segment(seg: &str) -> bool {
+    if matches!(
+        seg,
+        ".ssh"
+            | "sshd"
+            | "authorized_keys"
+            | "id_rsa"
+            | "id_ed25519"
+            | ".gnupg"
+            | ".aws"
+            | ".kube"
+            | "diary"
+            | "diaryro"
+            | "novie"
+            | "opencloud"
+    ) {
+        return true;
+    }
+    // Check separator-folded form (strips '-', '_', and space) for concatenated/variant forms.
+    let folded: String = seg
+        .chars()
+        .filter(|c| !matches!(*c, '-' | '_' | ' '))
+        .collect();
+    if folded.contains("noeviadiary")
+        || folded.contains("diaryro")
+        || folded.contains("noviehome")
+        || folded.contains("openclouddrive")
+        || folded.contains("openclouddata")
+        || folded.contains("notestocheck")
+    {
+        return true;
+    }
+    // Check word tokens split on '-', '_', '.', and space so `my-diary` / `diary-backup` fail closed.
+    seg.split(['-', '_', '.', ' ']).any(|tok| {
+        matches!(
+            tok,
+            "diary" | "diaryro" | "novie" | "opencloud" | "sshd"
+        )
+    })
+}
+
 fn is_forbidden_mount_path(raw: &str) -> bool {
-    if raw.trim().is_empty() || raw.len() > MAX_MOUNT_PATH_BYTES {
+    if raw.is_empty() || raw != raw.trim() || raw.len() > MAX_MOUNT_PATH_BYTES {
         return true;
     }
     let decoded = match percent_decode_fixed_point(raw) {
         Ok(d) => d,
         Err(_) => return true,
     };
-    if decoded.chars().any(is_forbidden_char) {
+    if decoded != decoded.trim() || decoded.chars().any(is_forbidden_char) {
+        return true;
+    }
+    // Reject colons anywhere (blocks C:/D: drives, /c:/..., and Docker bind-spec injection `/a:/b:rw`).
+    if decoded.contains(':') {
         return true;
     }
     let norm = decoded.replace('\\', "/").to_ascii_lowercase();
 
-    // Reject Windows C:/D: drive mounts (direct, UNC, WSL /mnt/c|d, Cygwin /cygdrive/c|d).
-    let bytes = norm.as_bytes();
-    if let (Some(&drive), Some(&colon)) = (bytes.first(), bytes.get(1)) {
-        if colon == b':' && matches!(drive, b'c' | b'd') {
-            return true;
-        }
-    }
-    // Reject tilde paths to protected dirs (`~/.ssh`, `~/OpenCloud-Drive`, etc.) or relative paths.
-    if !norm.starts_with('/') {
+    // Must be a single-leading-slash absolute path; rejects relative paths, `~`, and UNC/device `//`.
+    if !norm.starts_with('/') || norm.starts_with("//") {
         return true;
     }
 
-    // Collapse repeated slashes and split into segments.
     let segments: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
     if segments.is_empty() {
         return true; // root `/`
     }
-    if segments.iter().any(|s| *s == ".." || *s == ".") {
-        return true;
+    for seg in &segments {
+        if *seg != seg.trim() || seg.ends_with('.') || *seg == ".." || *seg == "." {
+            return true;
+        }
     }
 
-    // WSL / Cygwin Windows drive aliases.
-    if matches!(
-        (segments.first().copied(), segments.get(1).copied()),
-        (Some("mnt" | "cygdrive"), Some("c" | "d"))
-    ) {
+    // Reject Windows drive aliases: `/c/...`, `/d/...`, `/mnt/<a-z>/...`, `/cygdrive/<a-z>/...`, `/host_mnt/<a-z>/...`.
+    if matches!(segments.first().copied(), Some("c" | "d")) {
         return true;
+    }
+    if let (Some(&first), Some(&second)) = (segments.first(), segments.get(1)) {
+        if matches!(first, "mnt" | "cygdrive" | "host_mnt") && is_single_ascii_letter(second) {
+            return true;
+        }
     }
 
     // Forbidden sensitive system roots.
@@ -397,42 +446,14 @@ fn is_forbidden_mount_path(raw: &str) -> bool {
             return true;
         }
     }
-    if norm.contains("docker.sock") {
+    if norm.contains("docker.sock")
+        || norm.contains("podman.sock")
+        || norm.contains("containerd.sock")
+    {
         return true;
     }
 
-    // Forbidden Diary, Novie home, SSH, and owner cloud-drive segments/markers.
-    for seg in &segments {
-        if matches!(
-            *seg,
-            ".ssh"
-                | "sshd"
-                | "authorized_keys"
-                | "id_rsa"
-                | "id_ed25519"
-                | "diary"
-                | "noevia-diary"
-                | "diaryro"
-                | "novie"
-                | "novie-home"
-                | "novie_home"
-                | "opencloud-drive"
-                | "opencloud_drive"
-                | "opencloud"
-                | "notes to check"
-                | "notes-to-check"
-                | "notes_to_check"
-        ) || seg.contains("noevia-diary")
-            || seg.contains("diaryro")
-            || seg.contains("opencloud-drive")
-            || seg.contains("novie-home")
-            || seg.contains("notes to check")
-        {
-            return true;
-        }
-    }
-
-    false
+    segments.iter().any(|seg| is_forbidden_segment(seg))
 }
 
 /// Fail-closed gate governing any future installation of a curated add-on.
@@ -476,6 +497,20 @@ impl AddonInstallGate {
             .iter()
             .find(|s| s.addon_id == req.addon_id)
             .ok_or(AddonError::AddonNotInCatalogue)?;
+
+        // Fail closed on tampered catalogue spec invariants too.
+        if spec.diary_mount_allowed
+            || spec.novie_home_mount_allowed
+            || spec.captcha_bypass_allowed
+        {
+            return Err(AddonError::BoundaryViolation);
+        }
+        if spec.isolation_mode != IsolationMode::IsolatedSidecarOrSubprocess {
+            if spec.license.is_copyleft() {
+                return Err(AddonError::CopyleftLinkForbidden);
+            }
+            return Err(AddonError::IsolationRequired);
+        }
 
         // Never link copyleft (GPL/AGPL) add-ons into the MIT core; enforce isolation on all entries.
         if req.requested_isolation != IsolationMode::IsolatedSidecarOrSubprocess {
@@ -750,6 +785,8 @@ mod tests {
             "sha256:012345",
             "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
             "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ",
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+            "docker.io/foo:latest@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
         ] {
             let mut req = ok_req.clone();
             req.pinned_ref = bad_ref.to_owned();
@@ -760,28 +797,57 @@ mod tests {
             );
         }
 
-        // Sealed / forbidden mount paths rejected (including traversal & percent-encoding).
+        // Sealed / forbidden mount paths rejected (including traversal, UNC/device, colons, variants, percent-encoding).
         for bad_path in [
             "/",
             "/var/lib/noevia-diary",
+            "/srv/noevia_diary/data",
+            "/srv/my-diary/foo",
+            "/srv/diary-backup",
+            "/srv/diary_ro",
+            "/srv/diary ",
+            "/srv/diary.",
+            "/srv/ diary",
             "/mnt/docker/appdata/cowork/state/diary",
             "/var/lib/diaryro",
             "/srv/notes to check",
+            "/srv/notes_to_check_2",
+            "/srv/notestocheck",
             "/srv/novie-home",
+            "/srv/novie_home_dir",
             "/srv/users/novie",
+            "/srv/novie ",
             "/srv/keys/.ssh",
+            "/srv/keys/.gnupg",
             "/srv/OpenCloud-Drive",
+            "/srv/opencloud_drive_2",
+            "/srv/opencloud-data",
+            "/srv/ok:/diary:rw",
             "C:\\Windows\\System32",
             "D:\\models",
             "c:/data",
+            "/c:/Windows",
+            "//c:/Windows",
+            "/c/users",
+            "/d/data",
+            "\\\\?\\C:\\Windows\\System32",
+            "//?/C:/Windows/System32",
+            "\\\\.\\C:\\Windows",
+            "\\\\server\\c$\\Windows",
             "/mnt/c/users",
             "/mnt/d/data",
+            "/cygdrive/c/users",
+            "/host_mnt/c/users",
             "~/.ssh",
             "/srv/addons/../diary",
             "/srv/%64iary/data",
+            "/srv/%ff/data",
+            "/srv/%c0%af/data",
             "/etc/passwd",
             "/var/run/docker.sock",
+            "/var/run/podman.sock",
             "/srv/a\u{202E}b",
+            "/srv/a\u{2044}b",
         ] {
             let mut req = ok_req.clone();
             req.mount_paths = vec![bad_path.to_owned()];
@@ -791,6 +857,37 @@ mod tests {
                 "expected mount reject for {bad_path:?}"
             );
         }
+
+        // Too many mount paths rejected.
+        let mut too_many = ok_req.clone();
+        too_many.mount_paths = (0..=MAX_MOUNT_PATHS)
+            .map(|i| format!("/srv/addons/dir-{i}"))
+            .collect();
+        assert_eq!(
+            gate.evaluate_install_request(on_cfg(), &too_many),
+            Err(AddonError::TooManyMountPaths)
+        );
+
+        // Bare 64-hex digest accepted and normalized.
+        let mut bare_req = ok_req.clone();
+        bare_req.pinned_ref = PINNED_SHA.to_owned();
+        assert!(gate.evaluate_install_request(on_cfg(), &bare_req).is_ok());
+
+        // Unknown JSON field on AddonInstallRequest rejected.
+        let extra_json: Result<AddonInstallRequest, _> = serde_json::from_str(
+            r#"{"addonId":"himalaya","securityApproved":true,"securityReviewReceiptId":"sec-1","ownerExplicitYes":true,"pinnedRef":"abc","requestedIsolation":"isolated_sidecar_or_subprocess","mountPaths":[],"extra":true}"#,
+        );
+        assert!(extra_json.is_err());
+
+        // Tampered catalogue spec fails closed in install gate.
+        let mut tampered_cat = curated_first_five();
+        if let Some(h) = tampered_cat.first_mut() {
+            h.diary_mount_allowed = true;
+        }
+        assert_eq!(
+            AddonInstallGate::new(tampered_cat).evaluate_install_request(on_cfg(), &ok_req),
+            Err(AddonError::BoundaryViolation)
+        );
 
         // Happy path returns strict decision record with all sealed borders false.
         let approved = gate.evaluate_install_request(on_cfg(), &ok_req);
@@ -841,8 +938,10 @@ mod tests {
         }
 
         // Only when installed AND security-approved does it return UseInstalledAddon.
-        if let Some(blender) = cat.iter_mut().find(|s| s.addon_id == AddonId::Blender) {
-            blender.installed = true;
+        if let Some(idx) = cat.iter().position(|s| s.addon_id == AddonId::Blender) {
+            if let Some(b) = cat.get_mut(idx) {
+                b.installed = true;
+            }
             assert_eq!(
                 resolve_real_tool_for_intent(on_cfg(), &cat, ToolIntent::CadOr3dModeling),
                 Ok(ToolResolution::AddonRequiredAskOwner {
@@ -850,7 +949,9 @@ mod tests {
                     hand_coded_substitute_allowed: false,
                 })
             );
-            blender.security_approved = true;
+            if let Some(b) = cat.get_mut(idx) {
+                b.security_approved = true;
+            }
             assert_eq!(
                 resolve_real_tool_for_intent(on_cfg(), &cat, ToolIntent::CadOr3dModeling),
                 Ok(ToolResolution::UseInstalledAddon {
@@ -861,13 +962,17 @@ mod tests {
             );
 
             // Tampered diary mount or copyleft in-process link fails closed loudly.
-            blender.diary_mount_allowed = true;
+            if let Some(b) = cat.get_mut(idx) {
+                b.diary_mount_allowed = true;
+            }
             assert_eq!(
                 resolve_real_tool_for_intent(on_cfg(), &cat, ToolIntent::CadOr3dModeling),
                 Err(AddonError::BoundaryViolation)
             );
-            blender.diary_mount_allowed = false;
-            blender.isolation_mode = IsolationMode::InProcessLink;
+            if let Some(b) = cat.get_mut(idx) {
+                b.diary_mount_allowed = false;
+                b.isolation_mode = IsolationMode::InProcessLink;
+            }
             assert_eq!(
                 resolve_real_tool_for_intent(on_cfg(), &cat, ToolIntent::CadOr3dModeling),
                 Err(AddonError::CopyleftLinkForbidden)
