@@ -27,8 +27,12 @@ commit inside this repo's history (an ancestor of the release): `core/server/dav
 `rs-pins/<ref>/`; `build/web.Dockerfile` copies the dav-parse snapshot instead of downloading it. Moving such a pin
 to the current `rs/` means rebuilding the module and updating its `*_WASM_SHA256` in the same change.
 
-Commits from before the consolidation keep their own lock with the cross-repo pins and assemble exactly as before
-(rollback). `build-web-release.sh` passes the `gh_read` BuildKit secret only to a tree whose Dockerfile mounts it.
+Commits from before the consolidation keep their own lock with the cross-repo pins. `deploy/tools/assemble-release.sh`
+no longer downloads from GitHub: it exports pre-consolidation split-repo pins from local bare `.git` mirrors via
+`NOEVIA_SPLIT_MIRROR_ROOT` (checking `<root>/<repo>/<repo>.git` or `<root>/<repo>.git` with
+`git -C <mirror> archive --format=tar.gz --prefix=<repo>-<ref>/ <ref>` and verifying the exact SHA-256 against
+`release/versions.lock`), failing closed if `NOEVIA_SPLIT_MIRROR_ROOT`, the mirror, or the commit is missing.
+`build-web-release.sh` passes the `gh_read` BuildKit secret only to a tree whose Dockerfile mounts it.
 
 ## Image build contexts (phase 2)
 
@@ -55,9 +59,11 @@ to one copy (`release-refs` lists them as `NOEVIA_CONTEXT_PINS`), and `deploy/ex
 Rust stage from the release's `services/diary/rs-pins/<ref>.tar`. Moving a pin means updating its checksum in the same
 change (`git archive ... | sha256sum`, or run the stager and read its refusal).
 
-Kept on purpose (rollback only): `assemble-release.sh` still downloads the split repositories' tarballs when it
-re-assembles a commit from before the consolidation (its lock has no `NOEVIA_LAYOUT`), and a monorepo commit from
-before phase 2 still builds its sidecars with the `gh_read` secret. `deploy/tools/lib/gh-read.sh` stays for those.
+Rollback for pre-consolidation commits (locks with no `NOEVIA_LAYOUT`): `assemble-release.sh` makes zero network
+calls and never contacts GitHub; set `NOEVIA_SPLIT_MIRROR_ROOT` to a local directory containing the bare mirrors
+(`<root>/<repo>/<repo>.git` or `<root>/<repo>.git`) for `noevia-web`, `noevia-core`, `noevia-services`, and
+`noevia-rs`. A monorepo commit from before phase 2 still builds its sidecars with the `gh_read` secret, so
+`deploy/tools/lib/gh-read.sh` stays for those.
 
 ## Cutover housekeeping (phase 3)
 
