@@ -194,7 +194,7 @@ fn is_valid_id(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= MAX_ID_LEN
         && raw.trim() == raw
-        && raw.bytes().all(|b| b >= 0x20 && b != 0x7F)
+        && !raw.chars().any(is_forbidden_char)
 }
 
 fn is_forbidden_char(ch: char) -> bool {
@@ -272,36 +272,82 @@ fn is_single_ascii_letter(s: &str) -> bool {
     bytes.len() == 1 && bytes.first().is_some_and(u8::is_ascii_lowercase)
 }
 
+fn is_separator(c: char) -> bool {
+    matches!(c, '-' | '_' | '.' | ' ' | '+')
+}
+
+fn fold_separators(s: &str) -> String {
+    s.chars().filter(|c| !is_separator(*c)).collect()
+}
+
 fn has_extension(seg: &str, ext: &str) -> bool {
-    if seg.ends_with(ext) {
-        return true;
+    let mut start = 0usize;
+    while let Some(tail) = seg.get(start..) {
+        let Some(pos) = tail.find(ext) else {
+            return false;
+        };
+        let after_idx = start + pos + ext.len();
+        match seg.get(after_idx..).and_then(|s| s.chars().next()) {
+            None => return true,
+            Some(c) if matches!(c, '.' | '-' | '_' | '~' | ' ' | '+') => return true,
+            Some(_) => {
+                start += pos + 1;
+            }
+        }
     }
-    let with_trailing_dot = format!("{ext}.");
-    seg.contains(&with_trailing_dot)
+    false
+}
+
+fn has_non_digit_delimited_substr(s: &str, needle: &str) -> bool {
+    let mut start = 0usize;
+    while let Some(tail) = s.get(start..) {
+        let Some(pos) = tail.find(needle) else {
+            return false;
+        };
+        let abs = start + pos;
+        let before_ok = s
+            .get(..abs)
+            .and_then(|p| p.chars().next_back())
+            .is_none_or(|c| !c.is_ascii_digit());
+        let after_ok = s
+            .get(abs + needle.len()..)
+            .and_then(|p| p.chars().next())
+            .is_none_or(|c| !c.is_ascii_digit());
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
 }
 
 fn is_dec22_backup_marker(seg: &str) -> bool {
-    let norm: String = seg
-        .chars()
-        .map(|c| if matches!(c, '_' | '.' | ' ') { '-' } else { c })
-        .collect();
-    if norm == "12-22"
-        || norm.starts_with("12-22-")
-        || norm.ends_with("-12-22")
-        || norm.contains("-12-22-")
-        || norm.contains("2026-12-22")
+    // Collapse any run of separators into a single '-' so `12--22`, `12_22`, `12.22`, `12+22` unify.
+    let mut norm = String::with_capacity(seg.len());
+    let mut prev_dash = false;
+    for c in seg.chars() {
+        if is_separator(c) {
+            if !prev_dash {
+                norm.push('-');
+                prev_dash = true;
+            }
+        } else {
+            norm.push(c);
+            prev_dash = false;
+        }
+    }
+    if has_non_digit_delimited_substr(&norm, "12-22")
+        || has_non_digit_delimited_substr(&norm, "22-12-2026")
+        || has_non_digit_delimited_substr(&norm, "dec-22")
     {
         return true;
     }
-    let folded: String = norm.chars().filter(|c| *c != '-').collect();
-    folded.contains("20261222")
+    let folded = fold_separators(seg);
+    folded.contains("20261222") || folded.contains("22122026") || has_non_digit_delimited_substr(&folded, "dec22")
 }
 
 fn check_segment_protection(seg: &str) -> Option<ProtectionReason> {
-    let folded: String = seg
-        .chars()
-        .filter(|c| !matches!(*c, '-' | '_' | '.' | ' '))
-        .collect();
+    let folded = fold_separators(seg);
 
     // Diary sealed paths.
     if matches!(seg, "diary" | "diaryro")
@@ -309,7 +355,7 @@ fn check_segment_protection(seg: &str) -> Option<ProtectionReason> {
         || folded.contains("diaryro")
         || folded.contains("notestocheck")
         || seg
-            .split(['-', '_', '.', ' '])
+            .split(is_separator)
             .any(|tok| matches!(tok, "diary" | "diaryro"))
     {
         return Some(ProtectionReason::DiaryProtected);
@@ -318,7 +364,7 @@ fn check_segment_protection(seg: &str) -> Option<ProtectionReason> {
     // Novie home.
     if seg == "novie"
         || folded.contains("noviehome")
-        || seg.split(['-', '_', '.', ' ']).any(|tok| tok == "novie")
+        || seg.split(is_separator).any(|tok| tok == "novie")
     {
         return Some(ProtectionReason::NovieHomeProtected);
     }
@@ -327,9 +373,7 @@ fn check_segment_protection(seg: &str) -> Option<ProtectionReason> {
     if seg == "opencloud"
         || folded.contains("openclouddrive")
         || folded.contains("openclouddata")
-        || seg
-            .split(['-', '_', '.', ' '])
-            .any(|tok| tok == "opencloud")
+        || seg.split(is_separator).any(|tok| tok == "opencloud")
     {
         return Some(ProtectionReason::OpenCloudDriveProtected);
     }
@@ -346,7 +390,7 @@ fn check_segment_protection(seg: &str) -> Option<ProtectionReason> {
 
     // Models and weight files.
     if seg == "models"
-        || seg.split(['-', '_', '.', ' ']).any(|tok| tok == "models")
+        || seg.split(is_separator).any(|tok| tok == "models")
         || has_extension(seg, ".gguf")
         || has_extension(seg, ".safetensors")
         || has_extension(seg, ".bin")
@@ -355,16 +399,40 @@ fn check_segment_protection(seg: &str) -> Option<ProtectionReason> {
     }
 
     // Keys and secret stores.
+    let key_base = seg
+        .split(['.', '-', '~'])
+        .next()
+        .unwrap_or(seg);
     if matches!(
         seg,
-        ".ssh" | "sshd" | "authorized_keys" | "id_rsa" | "id_ed25519" | ".gnupg" | ".aws" | ".kube"
+        ".ssh"
+            | "sshd"
+            | "authorized_keys"
+            | "authorized_keys2"
+            | "known_hosts"
+            | "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | ".gnupg"
+            | ".aws"
+            | ".kube"
+            | ".env"
             | "keys"
+    ) || matches!(
+        key_base,
+        "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | "authorized_keys" | "authorized_keys2"
+            | "known_hosts"
     ) || seg
-        .split(['-', '_', '.', ' '])
+        .split(is_separator)
         .any(|tok| matches!(tok, "keys" | "key" | "sshd"))
         || has_extension(seg, ".age")
         || has_extension(seg, ".key")
         || has_extension(seg, ".pem")
+        || has_extension(seg, ".pfx")
+        || has_extension(seg, ".p12")
+        || has_extension(seg, ".kdbx")
+        || has_extension(seg, ".env")
     {
         return Some(ProtectionReason::KeyOrSecretProtected);
     }
@@ -470,15 +538,29 @@ pub fn check_deletion_guard(raw: &str) -> Option<ProtectionReason> {
         return Some(ProtectionReason::SystemPath);
     }
 
-    // Protect `E:\noevia-build\ubuntu` (and any `noevia-build/ubuntu` alias on any mount).
+    // Protect `E:\noevia-build\ubuntu` (including `ubuntu-*`/`ubuntu_*` siblings),
+    // multi-segment `strata/pr69`, and slash-separated `12/22` / `2026/12/22` backups.
     for pair in segments.windows(2) {
         if let (Some(a), Some(b)) = (pair.first(), pair.get(1)) {
-            let a_folded: String = a
-                .chars()
-                .filter(|c| !matches!(*c, '-' | '_' | '.' | ' '))
-                .collect();
-            if a_folded == "noeviabuild" && *b == "ubuntu" {
+            let a_folded = fold_separators(a);
+            let b_folded = fold_separators(b);
+            if a_folded == "noeviabuild"
+                && (*b == "ubuntu" || b.split(is_separator).any(|tok| tok == "ubuntu"))
+            {
                 return Some(ProtectionReason::BuildUbuntuProtected);
+            }
+            if a_folded == "strata" && b_folded.contains("pr69") {
+                return Some(ProtectionReason::StrataPr69Protected);
+            }
+            if *a == "12" && *b == "22" {
+                return Some(ProtectionReason::Dec22BackupProtected);
+            }
+        }
+    }
+    for triple in segments.windows(3) {
+        if let (Some(a), Some(b), Some(c)) = (triple.first(), triple.get(1), triple.get(2)) {
+            if *a == "2026" && *b == "12" && *c == "22" {
+                return Some(ProtectionReason::Dec22BackupProtected);
             }
         }
     }
@@ -606,10 +688,11 @@ pub fn plan_backup_retention(
     let mut sorted: Vec<&BackupEntry> = entries.iter().collect();
     sorted.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms).then_with(|| a.id.cmp(&b.id)));
 
-    // Identify the single newest backup that passed verification (stays forever, however old).
+    // Identify the single newest *valid, unprotected* backup that passed verification
+    // (stays forever, however old). A Deletion-Guard-rejected/malformed entry MUST NOT shadow it.
     let newest_passing_id: Option<&str> = sorted
         .iter()
-        .find(|e| e.passed_verification)
+        .find(|e| e.passed_verification && check_deletion_guard(&e.path).is_none())
         .map(|e| e.id.as_str());
 
     let mut plan = Vec::with_capacity(sorted.len());
@@ -738,10 +821,37 @@ mod tests {
             "/srv/certs/server.pem",
             "/srv/certs/server.key",
             // 12-22 backup copies.
+            "/srv/backups/noevia-2026-12-22.tar",
+            "/srv/backups/2026/12/22/backup.tar.zst",
+            "/srv/backups/12/22/backup.tar.zst",
+            "/srv/backups/backup12-22",
+            "/srv/backups/backup-12-22T0300",
+            "/srv/backups/backup-12--22-final",
+            "/srv/backups/dec-22-backup",
+            "/srv/backups/dec22-backup",
+            "/srv/backups/22-12-2026",
             "/srv/backups/backup-12-22",
             "/srv/backups/2026-12-22.tar",
             "/srv/backups/12_22_snapshot",
             "/srv/backups/20261222-archive",
+            // Additional suffix/separator/key/ubuntu bypass regressions.
+            "/srv/old-builds/b1/weights.gguf-bak",
+            "/srv/old-builds/b1/weights.gguf_old",
+            "/srv/old-builds/b1/weights.gguf~",
+            "/srv/old-builds/b1/secret.age-bak",
+            "/srv/certs/server.pem_old",
+            "/srv/old-builds/b1/model.safetensors-part",
+            "/srv/keys/id_rsa.bak",
+            "/srv/keys/id_ed25519.bak",
+            "/srv/notes+to+check/a",
+            "/srv/novie+home/a",
+            "/srv/opencloud+drive/a",
+            "/srv/wt/strata+pr69",
+            "/srv/wt/strata/pr69",
+            "E:\\noevia-build\\ubuntu-24.04",
+            "E:\\noevia-build\\ubuntu_rootfs",
+            "/srv/%2564iary/secret", // double-encoded
+            "/srv/%252525252525252564iary/secret", // >8 rounds percent-encoding
             // strata-pr69 worktree.
             "/srv/wt/strata-pr69",
             "/srv/wt/strata_pr69/target",
@@ -956,7 +1066,16 @@ mod tests {
     fn backup_retention_keeps_newest_passing_forever_and_requires_exact_owner_approval(
     ) -> Result<(), RetentionError> {
         let entries = vec![
-            // Oldest overall (20 days old!), ONLY passing backup -> MUST stay even with approval!
+            // Malformed newer passing backup MUST NOT shadow bk-pass-old!
+            BackupEntry {
+                id: "bk-pass-malformed-newer".to_owned(),
+                path: "relative/bad-passing-backup.tar.zst".to_owned(),
+                created_at_ms: BASE_NOW - DAY_MS,
+                size_bytes: 500,
+                passed_verification: true,
+                sole_copy_checked: true,
+            },
+            // Oldest overall (20 days old!), ONLY valid passing backup -> MUST stay even with approval!
             BackupEntry {
                 id: "bk-pass-old".to_owned(),
                 path: "/srv/backups/noevia-pass-old.tar.zst".to_owned(),
@@ -1071,6 +1190,12 @@ mod tests {
                 .map(|p| p.decision)
         };
 
+        assert_eq!(
+            by_id("bk-pass-malformed-newer"),
+            Some(BackupAction::ProtectedRefuse {
+                reason: ProtectionReason::MalformedOrUnsafePath
+            })
+        );
         assert_eq!(by_id("bk-pass-old"), Some(BackupAction::KeepNewestPassing));
         assert_eq!(
             by_id("bk-fail-boundary"),
@@ -1146,6 +1271,19 @@ mod tests {
         assert_eq!(
             plan_backup_retention(on_cfg(), &too_many_backups, &[], BASE_NOW),
             Err(RetentionError::TooManyEntries)
+        );
+        let bad_id_builds = vec![BuildEntry {
+            id: "bad\u{202E}id".to_owned(),
+            path: "/srv/old-builds/b-1".to_owned(),
+            created_at_ms: 1,
+            size_bytes: 1,
+            is_live_active: false,
+            is_rollback_target: false,
+            is_inside_old_builds_root: true,
+        }];
+        assert_eq!(
+            plan_old_build_retention(on_cfg(), &bad_id_builds),
+            Err(RetentionError::InvalidId)
         );
     }
 }
