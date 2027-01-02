@@ -1,12 +1,20 @@
-//! Sandboxed read-only mail quarantine and Novie read-only money alert filter
-//! (Goal Item 74(a)/(b) Slice 1).
+//! Sandboxed read-only mail quarantine, Novie read-only money alert filter, and fail-closed
+//! Axum handler layer (Goal Item 74(a)/(b) Slices 1–2).
 //!
 //! Strictly OFF by default (`NOEVIA_MAIL_QUARANTINE` unset or empty) and NOT wired to any live
-//! route, mailbox, or credential. Pure in-memory policy and extraction code: zero `std::fs`,
-//! zero network/IMAP/SMTP/HTTP calls, zero live Novie edits.
+//! route, mailbox, or credential. Pure in-memory policy, extraction, and handler code: zero
+//! `std::fs`, zero network/IMAP/SMTP/HTTP calls, zero live Novie edits.
 
-use serde::{Deserialize, Serialize};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity, Role};
 use std::fmt;
+use std::sync::Arc;
 
 /// Environment switch enabling mail quarantine and money-view parsing (unset or empty = OFF).
 pub const MAIL_QUARANTINE_ENV: &str = "NOEVIA_MAIL_QUARANTINE";
@@ -18,6 +26,14 @@ pub const MAX_SUBJECT_BYTES: usize = 512;
 pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_SNIPPET_BYTES: usize = 1024;
 pub const MAX_MERCHANT_BYTES: usize = 64;
+pub const MAX_MAIL_REQUEST_BYTES: usize = 64 * 1024;
+
+/// Security headers stamped on EVERY mail quarantine handler response.
+pub const MAIL_QUARANTINE_CACHE_CONTROL: &str = "no-store";
+pub const MAIL_QUARANTINE_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const MAIL_QUARANTINE_X_FRAME_OPTIONS: &str = "DENY";
+pub const MAIL_QUARANTINE_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const MAIL_QUARANTINE_REFERRER_POLICY: &str = "no-referrer";
 
 const OTP_WINDOW_BYTES: usize = 96;
 const SHORT_PIN_WINDOW_BYTES: usize = 32;
@@ -1225,6 +1241,425 @@ impl BankAlertFilter {
             local_model_only: true,
         })
     }
+}
+
+/// Session authenticator and authorization hook for [`mail_quarantine_router`].
+pub trait MailQuarantineAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for authenticated browser sessions.
+    /// Defaults to active Admin owner session only.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+            && identity.user.role == Role::Admin
+            && identity.account_role == Role::Admin
+    }
+}
+
+/// Shared state for [`mail_quarantine_router`] (NOT mounted to any live server route yet).
+#[derive(Clone)]
+pub struct MailQuarantineHttpState {
+    pub config: MailQuarantineConfig,
+    /// Exact canonical lowercase HTTPS origin permitted on `POST` requests.
+    /// Empty or non-HTTPS fails closed (`403`).
+    pub expected_origin: String,
+    pub auth: Arc<dyn MailQuarantineAuth>,
+}
+
+#[derive(Serialize)]
+struct MailErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(MAIL_QUARANTINE_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(MAIL_QUARANTINE_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(MAIL_QUARANTINE_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(MAIL_QUARANTINE_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(MAIL_QUARANTINE_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&MailErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+fn authenticate_and_check_csrf(
+    state: &MailQuarantineHttpState,
+    headers: &HeaderMap,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let code = match status {
+            StatusCode::UNAUTHORIZED => "unauthorized",
+            StatusCode::FORBIDDEN => "forbidden",
+            _ => "auth_error",
+        };
+        Box::new(error_response(status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let csrf_token = single_header_str(headers, "x-csrf-token")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+        .unwrap_or("");
+    if csrf_token.is_empty() || csrf_hash.is_empty() {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "csrf_mismatch",
+        )));
+    }
+    let computed_hash = server_auth::js::digest(csrf_token);
+    if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "csrf_mismatch",
+        )));
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body = match axum::body::to_bytes(req.into_body(), MAX_MAIL_REQUEST_BYTES).await {
+        Ok(b) => b,
+        Err(err) => {
+            if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                return Err(Box::new(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                )));
+            }
+            return Err(Box::new(error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            )));
+        }
+    };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct MailHandlerRequest {
+    target: MailModelTarget,
+    envelope: QuarantinedMailEnvelope,
+}
+
+impl<'de> Deserialize<'de> for MailHandlerRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["target", "envelope"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = MailHandlerRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object with target and envelope")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut target: Option<MailModelTarget> = None;
+                let mut envelope: Option<QuarantinedMailEnvelope> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "target" => {
+                            if target.is_some() {
+                                return Err(de::Error::duplicate_field("target"));
+                            }
+                            target = Some(map.next_value()?);
+                        }
+                        "envelope" => {
+                            if envelope.is_some() {
+                                return Err(de::Error::duplicate_field("envelope"));
+                            }
+                            envelope = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(MailHandlerRequest {
+                    target: target.ok_or_else(|| de::Error::missing_field("target"))?,
+                    envelope: envelope.ok_or_else(|| de::Error::missing_field("envelope"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+/// `POST /extract-facts`: sandboxed read-only mail fact extraction.
+/// Strictly OFF by default (`404` + all 5 security headers before touching method/auth/body).
+/// Returns redacted static reason codes only (never echoes sensitive input).
+pub async fn serve_mail_extract_facts(
+    State(state): State<MailQuarantineHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_csrf(&state, req.headers()) {
+        return *res;
+    }
+    let parsed: MailHandlerRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match parsed.envelope.extract_facts(state.config, parsed.target) {
+        Ok(facts) => json_response(StatusCode::OK, &facts),
+        Err(err @ MailPolicyError::Disabled) => error_response(StatusCode::NOT_FOUND, err.code()),
+        Err(err @ (MailPolicyError::CloudModelForbidden | MailPolicyError::CapabilityViolation)) => {
+            error_response(StatusCode::FORBIDDEN, err.code())
+        }
+        Err(err @ MailPolicyError::PayloadTooLarge) => {
+            error_response(StatusCode::PAYLOAD_TOO_LARGE, err.code())
+        }
+        Err(
+            err @ (MailPolicyError::SensitiveMaterialDetected
+            | MailPolicyError::ObfuscationDetected
+            | MailPolicyError::UntrustedInstructionBlocked),
+        ) => error_response(StatusCode::UNPROCESSABLE_ENTITY, err.code()),
+        Err(err) => error_response(StatusCode::BAD_REQUEST, err.code()),
+    }
+}
+
+/// `POST /bank-alert`: read-only dedicated bank-alert extraction.
+/// Strictly OFF by default (`404` + all 5 security headers before touching method/auth/body).
+/// Enforces `MailboxRole::DedicatedBankAlerts` (`403`) and `LocalOnly` (`403`), and returns
+/// redacted static reason codes only (`422` on sensitive creds/PAN/CVV/PIN/payment link).
+pub async fn serve_mail_bank_alert(
+    State(state): State<MailQuarantineHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_csrf(&state, req.headers()) {
+        return *res;
+    }
+    let parsed: MailHandlerRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match BankAlertFilter.filter(state.config, parsed.target, &parsed.envelope) {
+        Ok(alert) => json_response(StatusCode::OK, &alert),
+        Err(err @ MoneyAlertRejected::Disabled) => {
+            error_response(StatusCode::NOT_FOUND, err.code())
+        }
+        Err(
+            err @ (MoneyAlertRejected::MailboxRoleForbidden
+            | MoneyAlertRejected::CloudModelForbidden),
+        ) => error_response(StatusCode::FORBIDDEN, err.code()),
+        Err(
+            err @ (MoneyAlertRejected::SensitiveCredentialOrCode
+            | MoneyAlertRejected::ObfuscationDetected
+            | MoneyAlertRejected::ActionablePaymentLinkForbidden
+            | MoneyAlertRejected::UntrustedInstructionBlocked
+            | MoneyAlertRejected::UnrecognizedAlert),
+        ) => error_response(StatusCode::UNPROCESSABLE_ENTITY, err.code()),
+        Err(err) => error_response(StatusCode::BAD_REQUEST, err.code()),
+    }
+}
+
+async fn serve_mail_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed mail quarantine Axum [`Router`] (NOT wired to any live server route yet).
+pub fn mail_quarantine_router(state: MailQuarantineHttpState) -> Router {
+    Router::new()
+        .route("/extract-facts", any(serve_mail_extract_facts))
+        .route("/bank-alert", any(serve_mail_bank_alert))
+        .fallback(serve_mail_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
