@@ -45,12 +45,12 @@ fn fold(key: &str) -> &str {
 /// prefixed spellings, case-insensitive). These flags bypass `X-Noevia-No-Persist` and must never
 /// appear in `models.ini`.
 pub fn banned_disk_cache_key(key: &str) -> Option<&'static str> {
-    let trimmed = key.trim();
-    let without_env = trimmed
+    let stripped = key.trim().trim_start_matches('-');
+    let without_env = stripped
         .get(..4)
         .filter(|p| p.eq_ignore_ascii_case("env."))
-        .and_then(|_| trimmed.get(4..))
-        .unwrap_or(trimmed);
+        .and_then(|_| stripped.get(4..))
+        .unwrap_or(stripped);
     let norm = without_env.trim_start_matches('-');
     if norm.eq_ignore_ascii_case("cache-disk")
         || norm.eq_ignore_ascii_case("cdisk")
@@ -317,6 +317,7 @@ mod tests {
             ("cdisk =", "cache-disk"),
             ("LLAMA_ARG_CACHE_DISK = /tmp/kv", "cache-disk"),
             ("env.LLAMA_ARG_CACHE_DISK = /tmp/kv", "cache-disk"),
+            ("--env.LLAMA_ARG_CACHE_DISK = /tmp/kv", "cache-disk"),
             ("env.llama_arg_cache_disk = 1", "cache-disk"),
             ("slot-save-path = /tmp/slots", "slot-save-path"),
             ("--slot-save-path = /tmp/slots", "slot-save-path"),

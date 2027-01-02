@@ -132,7 +132,7 @@ async fn run_with(app: &Arc<App>, verb: Verb, raw: &str, only_if_free: bool) -> 
         };
         match verified_rows {
             Some(matched) => is_pinned_unload = matched,
-            None if !allow_pinned_unload => {
+            None => {
                 return answer(
                     409,
                     &[
@@ -142,7 +142,6 @@ async fn run_with(app: &Arc<App>, verb: Verb, raw: &str, only_if_free: bool) -> 
                     ],
                 );
             }
-            None => {}
         }
     }
     if is_pinned_unload && !allow_pinned_unload {
@@ -761,6 +760,18 @@ mod tests {
         let app = App::new(cfg);
 
         let reply = run(&app, Verb::Unload, r#"{"name":"possible-brain-alias"}"#).await;
+        assert_eq!(reply.status, 409);
+        let parsed: Value = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(parsed["code"], "pinned_model_protected");
+        assert_eq!(parsed["retryable"], true);
+        // Even with allowPinnedUnload:true, fail closed when /models fails so break-glass headers
+        // are never silently stripped and forwarded against an unverified alias.
+        let reply = run(
+            &app,
+            Verb::Unload,
+            r#"{"name":"possible-brain-alias","allowPinnedUnload":true}"#,
+        )
+        .await;
         assert_eq!(reply.status, 409);
         let parsed: Value = serde_json::from_str(&reply.body).unwrap();
         assert_eq!(parsed["code"], "pinned_model_protected");

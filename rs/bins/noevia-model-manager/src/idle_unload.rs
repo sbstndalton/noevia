@@ -99,8 +99,9 @@ fn is_key_line(line: &str) -> bool {
 }
 
 /// Matches either `sleep-idle-seconds` (with optional leading dashes) or the env-var spelling
-/// `LLAMA_ARG_SLEEP_IDLE_SECONDS` inside a pinned section, so pinning replaces any conflicting
-/// idle-sleep directive with a single `sleep-idle-seconds = -1`.
+/// `LLAMA_ARG_SLEEP_IDLE_SECONDS` (with optional leading dashes / case-insensitive `env.` prefix)
+/// inside a pinned section, so pinning replaces any conflicting idle-sleep directive with a single
+/// `sleep-idle-seconds = -1`.
 fn is_pinned_key_line(line: &str) -> bool {
     if is_key_line(line) {
         return true;
@@ -108,8 +109,13 @@ fn is_pinned_key_line(line: &str) -> bool {
     let Some((key, _)) = line.trim_start().split_once('=') else {
         return false;
     };
-    let key = key.trim_end();
-    key == "LLAMA_ARG_SLEEP_IDLE_SECONDS"
+    let stripped = key.trim_end().trim_start_matches('-');
+    let without_env = stripped
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("env."))
+        .and_then(|_| stripped.get(4..))
+        .unwrap_or(stripped);
+    without_env.trim_start_matches('-') == "LLAMA_ARG_SLEEP_IDLE_SECONDS"
 }
 
 /// Parses [`PINNED_ENV`] (comma-separated model section names, trimmed, ignoring blanks and the
@@ -1505,6 +1511,7 @@ sleep-idle-seconds = 1800
             "[Brain-35B]\n",
             "model = brain.gguf\n",
             "LLAMA_ARG_SLEEP_IDLE_SECONDS = 600\n",
+            "env.LLAMA_ARG_SLEEP_IDLE_SECONDS = 600\n",
             "--sleep-idle-seconds = 300\n",
             "[Other]\n",
             "model = other.gguf\n",

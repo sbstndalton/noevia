@@ -77,11 +77,18 @@ fn is_router_reserved_key(canonical_key: &str) -> bool {
 }
 
 /// Strictly forbidden disk-cache / slot-save keys (`--cache-disk`, `-cdisk`,
-/// `LLAMA_ARG_CACHE_DISK`, `--slot-save-path`, `LLAMA_ARG_SLOT_SAVE_PATH`).
+/// `LLAMA_ARG_CACHE_DISK`, `--slot-save-path`, `LLAMA_ARG_SLOT_SAVE_PATH`, including
+/// case-insensitive `env.` prefixed spellings).
 /// Reload verification always fails closed if any of these appear in `models.ini` or in the
 /// router's reported `status.preset`.
 fn is_banned_disk_cache_key(key: &str) -> bool {
-    let norm = key.trim().trim_start_matches('-');
+    let stripped = key.trim().trim_start_matches('-');
+    let without_env = stripped
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("env."))
+        .and_then(|_| stripped.get(4..))
+        .unwrap_or(stripped);
+    let norm = without_env.trim_start_matches('-');
     norm.eq_ignore_ascii_case("cache-disk")
         || norm.eq_ignore_ascii_case("cdisk")
         || norm.eq_ignore_ascii_case("llama_arg_cache_disk")
@@ -851,9 +858,11 @@ threads-batch = 16
             "cdisk = /tmp/kv",
             "LLAMA_ARG_CACHE_DISK = /tmp/kv",
             "env.LLAMA_ARG_CACHE_DISK = /tmp/kv",
+            "ENV.LLAMA_ARG_CACHE_DISK = /tmp/kv",
             "slot-save-path = /tmp/slots",
             "LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots",
             "env.LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots",
+            "Env.LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots",
         ] {
             let cur = format!("{INI_BASE}{line}\n");
             assert!(

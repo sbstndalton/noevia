@@ -1472,20 +1472,27 @@ impl Gate {
         }
     }
 
-    /// Like [`Self::known_within`], but returns `None` both on timeout and when the router listing
-    /// refresh fails while `model` is still unknown, so callers resolving pinned-model aliases
-    /// fail closed instead of treating a failed refresh as "not an alias".
+    /// Refreshes the router listing (coalesced via `self.unknown_read`, bounded by `limit`) and
+    /// checks whether `model` appears in that fresh listing (`Scheduler::lists`, never
+    /// `Scheduler::knows`, so a missing initial listing fails closed). Returns `None` on timeout
+    /// or when the refresh fails, preventing startup-race and stale/reassigned-alias bypasses on
+    /// pinned-model unloads.
     pub(crate) async fn confirm_known_within(
         self: &Arc<Self>,
         model: &str,
         limit: Duration,
     ) -> Option<bool> {
-        if self.lock().sched.knows(model) {
-            return Some(true);
-        }
         let gate = Arc::clone(self);
-        match tokio::time::timeout(limit, async move { gate.refresh_listing().await }).await {
-            Ok(true) => Some(self.lock().sched.knows(model)),
+        let before = gate.lock().sched.listing_ticket();
+        let refresh = async move {
+            let _guard = gate.unknown_read.lock().await;
+            if gate.lock().sched.listing_ticket() > before {
+                return true;
+            }
+            gate.refresh_listing().await
+        };
+        match tokio::time::timeout(limit, refresh).await {
+            Ok(true) => Some(self.lock().sched.lists(model)),
             Ok(false) | Err(_) => None,
         }
     }

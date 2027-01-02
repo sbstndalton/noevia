@@ -47,10 +47,10 @@ def fold(key):
 
 def banned_disk_cache_key(key):
     """Canonical name of a forbidden disk-cache / slot-save key, or None."""
-    trimmed = key.strip()
-    if trimmed[:4].lower() == "env.":
-        trimmed = trimmed[4:]
-    norm = trimmed.lstrip("-").lower()
+    stripped = key.strip().lstrip("-")
+    if stripped[:4].lower() == "env.":
+        stripped = stripped[4:]
+    norm = stripped.lstrip("-").lower()
     if norm in ("cache-disk", "cdisk", "llama_arg_cache_disk"):
         return "cache-disk"
     if norm in ("slot-save-path", "llama_arg_slot_save_path"):
