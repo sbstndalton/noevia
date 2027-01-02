@@ -299,6 +299,7 @@ pub mod t3_model_wire;
 pub mod t3_usage_feed;
 pub mod hermes_diary_bridge;
 pub mod mail_connect;
+pub mod mail_quarantine;
 pub mod node_presence;
 pub mod notices;
 pub mod novie_door;
