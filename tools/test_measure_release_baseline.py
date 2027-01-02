@@ -449,10 +449,20 @@ class RenderNotesAndLeakGuardTests(unittest.TestCase):
                 ("bearer-auth", "Header: Bearer " + ("z" * 24)),
                 ("url-credentials", "URL: https://" + "alice" + ":" + "hunter2" + "@example.com/repo"),
                 ("credential-assignment", "api_" + "key=" + "supersecret99"),
+                ("credential-assignment", '{"api_' + 'key": "supersecret99"}'),
                 ("diary-token", "Includes " + "Di" + "ary text excerpt."),
+                ("diary-token", "Includes " + "diar" + "ies index."),
+                ("diary-token", "Field " + "my_" + "diary here."),
+                ("diary-token", "Field " + "diary_" + "entry here."),
+                ("diary-token", "Path " + "noevia-diary" + "-private"),
+                ("diary-token", "Path " + "noevia-diary" + "/entries/1"),
                 ("private-diary-path", "Path: /var/lib/" + "diaryro/entry"),
                 ("novie-private", "Read from " + "OpenCloud-" + "Drive"),
+                ("novie-private", "Read from " + "OpenCloud " + "Drive"),
                 ("novie-private", "Copied from " + "novie-" + "home"),
+                ("novie-private", "Copied from " + "novie_" + "home"),
+                ("novie-private", "Copied from " + "novie-" + "memory"),
+                ("novie-private", "Copied from " + "novie-" + "dreams"),
             ]
             for expected_rule, line in cases:
                 findings = mrb.scan_public_text(line, denylist_file=str(deny), require_denylist=True)
@@ -522,6 +532,123 @@ class RenderNotesAndLeakGuardTests(unittest.TestCase):
         baseline = _make_baseline("V3-0102", semver="3.0.1")
         with self.assertRaises(mrb.BaselineError):
             mrb.render_release_notes(manifest, baseline)
+
+    def test_render_notes_rejects_mismatched_comparison_release(self) -> None:
+        manifest = _make_manifest("V3-0103")
+        prev = _make_baseline("V3-0101")
+        curr_wrong = _make_baseline("V3-0102")
+        curr_right = _make_baseline("V3-0103")
+        comparison = mrb.compare_baselines(prev, curr_wrong)
+        with self.assertRaises(mrb.BaselineError):
+            mrb.render_release_notes(manifest, curr_right, comparison=comparison)
+
+    def test_cli_check_end_to_end_and_missing_web_override(self) -> None:
+        proc_ok = subprocess.run(
+            [sys.executable, str(TOOL_PATH), "--root", str(REPO_ROOT), "--check"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+        self.assertIn("measure-release-baseline: OK (release=V3-0102)", proc_ok.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_repo_fixture(root)
+            missing_web = root / "does-not-exist-package.json"
+            errs = mrb.check_repo(root, web_package_path=missing_web)
+            self.assertTrue(any("override file does not exist" in e for e in errs))
+
+    def test_baseline_missing_semver_fails_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            baseline = _make_baseline("V3-0102")
+            del baseline["semver"]
+            _write_repo_fixture(root, baseline=baseline)
+            errs = mrb.check_repo(root)
+            self.assertTrue(any("release/baseline-metrics.json: semver" in e for e in errs))
+
+    def test_load_json_strict_rejects_invalid_utf8_and_duplicate_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_utf8 = pathlib.Path(tmp) / "bad-utf8.json"
+            bad_utf8.write_bytes(b"\xff\xfe{}")
+            with self.assertRaises(mrb.BaselineError):
+                mrb.load_json_strict(bad_utf8, "bad-utf8")
+
+            dup_json = pathlib.Path(tmp) / "dup.json"
+            dup_json.write_text('{"release": "V3-0102", "release": "V3-0103"}\n', encoding="utf-8")
+            with self.assertRaises(mrb.BaselineError):
+                mrb.load_json_strict(dup_json, "dup")
+
+    def test_compare_rejects_bool_huge_int_and_preserves_tiny_float_delta_and_omitted_key(self) -> None:
+        prev = _make_baseline("V3-0102")
+        curr = _make_baseline("V3-0103")
+        del curr["metrics"]["context_used"]["target_window_tokens"]
+        curr["metrics"]["context_used"]["new_metric"] = 42
+        curr["metrics"]["engine_tok_s"]["tiny"] = 2e-8
+        prev["metrics"]["engine_tok_s"]["tiny"] = 1e-8
+        res = mrb.compare_baselines(prev, curr)
+        self.assertEqual(res["groups"]["context_used"]["target_window_tokens"]["status"], "missing")
+        self.assertEqual(res["groups"]["context_used"]["new_metric"]["status"], "added")
+        self.assertNotEqual(res["groups"]["engine_tok_s"]["tiny"]["delta"], 0)
+        self.assertEqual(res["groups"]["engine_tok_s"]["tiny"]["pct_change"], 100.0)
+
+        bad_bool = copy.deepcopy(prev)
+        bad_bool["metrics"]["tests"]["rust"]["passed"] = False
+        with self.assertRaises(mrb.BaselineError):
+            mrb.compare_baselines(prev, bad_bool)
+
+        huge = copy.deepcopy(prev)
+        huge["metrics"]["size"]["kit_tar_bytes"] = 10**400
+        with self.assertRaises(mrb.BaselineError):
+            mrb.compare_baselines(prev, huge)
+
+    def test_mixed_nested_tests_and_plural_notes_render_cleanly(self) -> None:
+        manifest = _make_manifest("V3-0102")
+        baseline = _make_baseline("V3-0102")
+        baseline["metrics"]["tests"]["total_assertions"] = 999
+        baseline["metrics"]["tests"]["nested_suite"] = {"sub": {"passed": 7, "failed": 0}}
+        baseline["metrics"]["tests"]["notes"] = "Plural note line."
+        notes = mrb.render_release_notes(manifest, baseline)
+        self.assertIn("total_assertions", notes)
+        self.assertIn("999", notes)
+        self.assertIn("sub.passed=7", notes)
+        self.assertNotIn("{'passed':", notes)
+        self.assertIn("Note: Plural note line.", notes)
+
+    def test_denylist_env_empty_warning_and_missing_scanner_fail_closed(self) -> None:
+        with mock.patch.dict(os.environ, {"HOST_DENYLIST": "envsentinel-42"}, clear=False):
+            os.environ.pop("HOST_DENYLIST_FILE", None)
+            with mock.patch("os.path.isfile", return_value=False):
+                findings = mrb.scan_public_text("from envsentinel-42 host", require_denylist=True)
+                self.assertIn("denylist", {r for _, r in findings})
+
+        with mock.patch.dict(os.environ, {"HOST_HYGIENE_REQUIRE": "1"}, clear=False):
+            os.environ.pop("HOST_DENYLIST_FILE", None)
+            os.environ.pop("HOST_DENYLIST", None)
+            with mock.patch("os.path.isfile", return_value=False):
+                with self.assertRaises(mrb.BaselineError):
+                    mrb.scan_public_text("clean text")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_deny = pathlib.Path(tmp) / "empty.txt"
+            empty_deny.write_text("# comment only\n", encoding="utf-8")
+            with self.assertRaises(mrb.BaselineError):
+                mrb.scan_public_text("clean text", denylist_file=str(empty_deny))
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HOST_DENYLIST_FILE", None)
+            os.environ.pop("HOST_DENYLIST", None)
+            os.environ.pop("HOST_HYGIENE_REQUIRE", None)
+            import io
+            buf = io.StringIO()
+            with mock.patch("os.path.isfile", return_value=False), mock.patch("sys.stderr", buf):
+                mrb._load_denylist_regex(None, False)
+            self.assertIn("WARNING no private denylist found", buf.getvalue())
+
+        with mock.patch.object(pathlib.Path, "is_file", return_value=False):
+            with self.assertRaises(mrb.BaselineError):
+                mrb._load_host_hygiene_scanner(None)
 
 
 if __name__ == "__main__":

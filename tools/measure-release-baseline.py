@@ -27,7 +27,7 @@ import os
 import pathlib
 import re
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 RELEASE_RE = re.compile(
     r"^V[0-9]+-(0[1-9]|1[0-2])(0[1-9]|[12][0-9]|3[01])(\.([2-9]|[1-9][0-9]+))?\Z"
@@ -103,9 +103,14 @@ _SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     (
         "credential-assignment",
         re.compile(
-            r"(?i)\b(?:password|passwd|api_?key|secret_?key|access_?token|client_?secret)\s*[:=]\s*['\"]?[^\s'\",;]{6,}"
+            r"(?i)['\"]?\b(?:password|passwd|api_?key|secret_?key|access_?token|client_?secret)['\"]?\s*[:=]\s*['\"]?[^\s'\",;]{6,}"
         ),
     ),
+)
+
+_DIARY_WORD_RE = re.compile(r"(?i)diar(?:y|ies)")
+_NOEVIA_DIARY_CRATE_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_/-])" + "noevia-" + "diary" + r"(?![A-Za-z0-9_/-])"
 )
 
 _PRIVATE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
@@ -125,33 +130,21 @@ _PRIVATE_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
-        "diary-token",
-        re.compile(r"(?i)(?<!noevia-)\b" + "diary" + r"\b"),
-    ),
-    (
         "novie-private",
         re.compile(
             r"(?i)(?:"
             + "|".join(
                 [
-                    "novie-" + "home",
-                    "novie's " + "home",
-                    "novie/" + "memory",
-                    "novie/" + "dreams?",
-                    "novie " + "private",
-                    "OpenCloud-" + "Drive",
+                    "novie(?:[-_/\\s]+|'s\\s+)" + "home",
+                    "novie(?:[-_/\\s]+|'s\\s+)" + "memory",
+                    "novie(?:[-_/\\s]+|'s\\s+)" + "dreams?",
+                    "novie[-_/\\s]+" + "private",
+                    "OpenCloud[-_/\\s]+" + "Drive",
                 ]
             )
             + r")"
         ),
     ),
-)
-
-# Fallback patterns used only if tools/host-hygiene/scan.py cannot be loaded.
-_FALLBACK_HOST_RE = re.compile(
-    r"(?<![\w.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+"
-    r"(?:local|lan|home|internal|home\.arpa|ts\.net))(?![\w-])(?!\.\w)",
-    re.I,
 )
 
 
@@ -182,14 +175,27 @@ def _reject_json_constant(token: str) -> Any:
     raise BaselineError(f"non-standard JSON numeric constant rejected: {token}")
 
 
+def _reject_duplicate_keys(pairs: List[Tuple[str, Any]]) -> dict:
+    obj: Dict[str, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise BaselineError(f"duplicate JSON key rejected: {key!r}")
+        obj[key] = value
+    return obj
+
+
 def load_json_strict(path: pathlib.Path, label: str) -> dict:
-    """Load a JSON object strictly, rejecting NaN, Infinity, and -Infinity."""
+    """Load a JSON object strictly, rejecting NaN, Infinity, -Infinity, and duplicate keys."""
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise BaselineError(f"{label}: unreadable ({exc})") from exc
     try:
-        data = json.loads(raw, parse_constant=_reject_json_constant)
+        data = json.loads(
+            raw,
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_reject_duplicate_keys,
+        )
     except BaselineError as exc:
         raise BaselineError(f"{label}: {exc}") from exc
     except json.JSONDecodeError as exc:
@@ -215,7 +221,7 @@ def _validate_metric_node(node: Any, path_label: str, errors: List[str]) -> None
         errors.append(f"{path_label}: boolean is not a valid metric value")
         return
     if _is_number(node):
-        if not math.isfinite(float(node)):
+        if isinstance(node, float) and not math.isfinite(node):
             errors.append(f"{path_label}: non-finite numeric value rejected")
             return
         if node < 0:
@@ -352,12 +358,14 @@ def check_repo(
             errors.append(
                 f"{EXPECTED_BASELINE_FILE}: release {baseline.get('release')!r} != VERSION {release!r}"
             )
-        if semver is not None and "semver" in baseline and baseline.get("semver") != semver:
+        if semver is not None and baseline.get("semver") != semver:
             errors.append(
                 f"{EXPECTED_BASELINE_FILE}: semver {baseline.get('semver')!r} != {semver!r}"
             )
 
-    if w_path.exists():
+    if web_package_path is not None and not w_path.exists():
+        errors.append(f"web/package.json: override file does not exist ({w_path})")
+    elif w_path.exists():
         try:
             web_pkg = load_json_strict(w_path, "web/package.json")
         except BaselineError as exc:
@@ -392,18 +400,26 @@ def _is_missing_or_unmeasured(value: Any, present: bool) -> bool:
 
 
 def _compute_numeric_delta(prev_val: int | float, curr_val: int | float) -> Tuple[int | float, Optional[float]]:
-    if not math.isfinite(float(prev_val)) or not math.isfinite(float(curr_val)):
+    try:
+        prev_f = float(prev_val)
+        curr_f = float(curr_val)
+    except OverflowError as exc:
+        raise BaselineError("numeric value overflowed float range during delta calculation") from exc
+    if not math.isfinite(prev_f) or not math.isfinite(curr_f):
         raise BaselineError("non-finite numeric value encountered during delta calculation")
     if isinstance(prev_val, int) and isinstance(curr_val, int):
         delta: int | float = curr_val - prev_val
     else:
-        delta = round(float(curr_val) - float(prev_val), 6)
-    if not math.isfinite(float(delta)):
+        raw_delta = curr_f - prev_f
+        if not math.isfinite(raw_delta):
+            raise BaselineError("delta overflow produced non-finite value")
+        delta = round(raw_delta, 6) if abs(raw_delta) >= 1e-6 or raw_delta == 0 else raw_delta
+    if isinstance(delta, float) and not math.isfinite(delta):
         raise BaselineError("delta overflow produced non-finite value")
     if prev_val == 0:
         pct_change: Optional[float] = None
     else:
-        pct = ((float(curr_val) - float(prev_val)) / float(prev_val)) * 100.0
+        pct = ((curr_f - prev_f) / prev_f) * 100.0
         if not math.isfinite(pct):
             raise BaselineError("percentage change overflow produced non-finite value")
         pct_change = round(pct, 2)
@@ -553,30 +569,38 @@ def render_delta_markdown(comparison: dict) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _render_notes_lines(section: dict) -> List[str]:
+    out: List[str] = []
+    for note_key in ("note", "notes"):
+        val = section.get(note_key)
+        if isinstance(val, str) and val.strip():
+            out.extend(["", f"Note: {val.strip()}"])
+    return out
+
+
 def _render_tests_section(section: dict) -> List[str]:
     lines = ["### Tests", ""]
-    flat = _flatten_metrics(section)
-    nested_keys = [k for k in section.keys() if isinstance(section[k], dict)]
+    nested_keys = sorted(k for k in section.keys() if isinstance(section[k], dict))
+    scalar_keys = sorted(
+        k for k in section.keys() if k not in METADATA_KEYS and not isinstance(section[k], dict)
+    )
     if nested_keys:
         lines.append("| Suite | Details |")
         lines.append("| --- | --- |")
-        for suite in sorted(nested_keys):
-            info = section[suite]
-            parts = []
-            for k in sorted(info.keys()):
-                if k in METADATA_KEYS:
-                    continue
-                parts.append(f"{k}={_format_number(info[k])}")
+        for suite in nested_keys:
+            flat_info = _flatten_metrics(section[suite])
+            parts = [f"{k}={_format_number(flat_info[k])}" for k in sorted(flat_info.keys())]
             lines.append(
                 f"| {_escape_md_cell(suite)} | {_escape_md_cell(', '.join(parts) if parts else UNMEASURED_SENTINEL)} |"
             )
-    else:
+    if scalar_keys:
+        if nested_keys:
+            lines.append("")
         lines.append("| Metric | Value |")
         lines.append("| --- | ---: |")
-        for k, v in flat.items():
-            lines.append(f"| {_escape_md_cell(k)} | {_escape_md_cell(_format_number(v))} |")
-    if isinstance(section.get("note"), str) and section["note"].strip():
-        lines.extend(["", f"Note: {section['note'].strip()}"])
+        for k in scalar_keys:
+            lines.append(f"| {_escape_md_cell(k)} | {_escape_md_cell(_format_number(section[k]))} |")
+    lines.extend(_render_notes_lines(section))
     lines.append("")
     return lines
 
@@ -611,8 +635,7 @@ def _render_kv_section(section_name: str, section: dict) -> List[str]:
             meta_bits.append(f"{label}: `{val.strip()}`")
     if meta_bits:
         lines.extend(["", " | ".join(meta_bits)])
-    if isinstance(section.get("note"), str) and section["note"].strip():
-        lines.extend(["", f"Note: {section['note'].strip()}"])
+    lines.extend(_render_notes_lines(section))
     lines.append("")
     return lines
 
@@ -697,6 +720,10 @@ def render_release_notes(
         lines.extend(_render_kv_section(sec, metrics[sec]))
 
     if comparison is not None:
+        if comparison.get("currentRelease") != release:
+            raise BaselineError(
+                f"comparison currentRelease {comparison.get('currentRelease')!r} != release {release!r}"
+            )
         lines.append(render_delta_markdown(comparison).rstrip())
         lines.append("")
 
@@ -739,6 +766,7 @@ def _load_denylist_regex(explicit: Optional[str], require: bool) -> Optional[re.
     if names is None:
         if require:
             raise BaselineError("a private denylist is required but not available")
+        sys.stderr.write("measure-release-baseline: WARNING no private denylist found; generic rules only\n")
         return None
 
     for entry in names:
@@ -751,15 +779,20 @@ def _load_denylist_regex(explicit: Optional[str], require: bool) -> Optional[re.
     )
 
 
-def _load_host_hygiene_scanner(deny_rx: Optional[re.Pattern[str]]) -> Optional[Any]:
+def _load_host_hygiene_scanner(deny_rx: Optional[re.Pattern[str]]) -> Any:
     scan_path = pathlib.Path(__file__).resolve().parent / "host-hygiene" / "scan.py"
     if not scan_path.is_file():
-        return None
+        raise BaselineError("host-hygiene scanner unavailable; refusing to emit public release notes")
     spec = importlib.util.spec_from_file_location("_noevia_host_hygiene_scan", scan_path)
     if spec is None or spec.loader is None:
-        return None
+        raise BaselineError("host-hygiene scanner could not be loaded; refusing to emit public release notes")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        raise BaselineError(
+            f"host-hygiene scanner failed to load ({type(exc).__name__}); refusing to emit public release notes"
+        ) from exc
     return module.Scanner(deny_rx, [])
 
 
@@ -775,19 +808,11 @@ def scan_public_text(
 
     findings: List[Tuple[int, str]] = []
     for lineno, line in enumerate(text.splitlines(), 1):
-        seen_rules: set[str] = set()
-        if hh_scanner is not None:
-            for rule, _tok in hh_scanner.hits(line):
-                if rule not in seen_rules:
-                    seen_rules.add(rule)
-                    findings.append((lineno, rule))
-        else:
-            if deny_rx is not None and deny_rx.search(line):
-                seen_rules.add("denylist")
-                findings.append((lineno, "denylist"))
-            if _FALLBACK_HOST_RE.search(line):
-                seen_rules.add("local-hostname")
-                findings.append((lineno, "local-hostname"))
+        seen_rules: Set[str] = set()
+        for rule, _tok in hh_scanner.hits(line):
+            if rule not in seen_rules:
+                seen_rules.add(rule)
+                findings.append((lineno, rule))
         for rule, pattern in _SECRET_PATTERNS:
             if rule not in seen_rules and pattern.search(line):
                 seen_rules.add(rule)
@@ -796,6 +821,10 @@ def scan_public_text(
             if rule not in seen_rules and pattern.search(line):
                 seen_rules.add(rule)
                 findings.append((lineno, rule))
+        sanitized = _NOEVIA_DIARY_CRATE_RE.sub("", line)
+        if "diary-token" not in seen_rules and _DIARY_WORD_RE.search(sanitized):
+            seen_rules.add("diary-token")
+            findings.append((lineno, "diary-token"))
     return findings
 
 
@@ -899,8 +928,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.render_notes:
             m_path = args.manifest or (args.root / "release/version.json")
             b_path = args.baseline or (args.root / EXPECTED_BASELINE_FILE)
-            manifest = load_json_strict(m_path, "release/version.json")
-            baseline = load_json_strict(b_path, EXPECTED_BASELINE_FILE)
+            m_label = str(args.manifest) if args.manifest else "release/version.json"
+            b_label = str(args.baseline) if args.baseline else EXPECTED_BASELINE_FILE
+            manifest = load_json_strict(m_path, m_label)
+            baseline = load_json_strict(b_path, b_label)
             notes = render_release_notes(manifest, baseline, comparison=comparison)
             findings = scan_public_text(
                 notes,
