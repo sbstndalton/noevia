@@ -123,7 +123,11 @@ fn should_sweep_notices_after_reply(
     path: &str,
     status: u16,
 ) -> bool {
-    status == 200 || (is_trusted_device_refresh_request(trusted_device, method, path) && status == 401)
+    if is_trusted_device_refresh_request(trusted_device, method, path) {
+        status == 401
+    } else {
+        status == 200
+    }
 }
 
 /// One request for a Rust-owned account route; `path` is the WHATWG pathname.
