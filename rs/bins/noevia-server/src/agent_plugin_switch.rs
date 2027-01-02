@@ -1625,91 +1625,105 @@ mod tests {
         let sock = dir.path().join("plugin.sock");
         let cfg = Config::new(sock.clone(), Zeroizing::new(TEST_TOKEN.to_owned()), None);
         let server = spawn_mock_plugin(sock.clone(), 0).await;
+        // Scope a clean untainted EgressContext so parallel taint tests cannot poison this test.
+        let clean_dir = tempfile::tempdir().unwrap();
+        let clean_bridge = Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+        let clean_src = crate::egress::TaintSource::from_bridge(
+            clean_bridge,
+            Some(clean_dir.path().to_path_buf()),
+            "default".into(),
+            None,
+            Vec::new(),
+        );
+        let clean_ctx = crate::egress::EgressContext::for_source(clean_src, Some("user-1".into()));
 
-        // 1. Health, decide_flow (decision string + x-noevia-user), and brief_line (lines[0]) work on clean inputs.
-        assert!(health(&cfg).await);
-        assert_eq!(
-            decide_flow(
-                &cfg,
-                "user-1",
-                "tasks",
-                "flow",
-                false,
-                decide_flow_payload(
+        crate::egress::scope_context(clean_ctx, async {
+            // 1. Health, decide_flow (decision string + x-noevia-user), and brief_line (lines[0]) work on clean inputs.
+            assert!(health(&cfg).await);
+            assert_eq!(
+                decide_flow(
+                    &cfg,
+                    "user-1",
                     "tasks",
                     "flow",
-                    "t1",
-                    "sig",
-                    "Hello",
-                    "World",
-                    "update",
                     false,
-                    720,
-                ),
-            )
-            .await,
-            Some(true)
-        );
-        assert_eq!(
-            brief_line(&cfg, "user-1", false).await.as_deref(),
-            Some("One queued update ready.")
-        );
-
-        // 2. Diary/temporary inputs AND Diary payloads short-circuit BEFORE touching the socket.
-        assert_eq!(
-            decide_flow(&cfg, "user-1", "diary", "flow", true, json!({})).await,
-            None
-        );
-        assert_eq!(
-            decide_flow(
-                &cfg,
-                "user-1",
-                "tasks",
-                "flow",
-                false,
-                json!({"note": "noevia%2ddiary"})
-            )
-            .await,
-            None
-        );
-        assert_eq!(brief_line(&cfg, "user-1", true).await, None);
-
-        // 3. Wrong token fails closed.
-        let bad_cfg = Config::new(
-            sock,
-            Zeroizing::new("wrong-token-value-0123456789abcdef0123456789".to_owned()),
-            None,
-        );
-        assert!(!health(&bad_cfg).await);
-        let seen = server.await.unwrap();
-        assert_eq!(seen.len(), 4, "diary/temp calls must never hit the socket");
-
-        // 4. Slow plugin (>150ms) times out fail-closed.
-        let slow_sock = dir.path().join("slow.sock");
-        let slow_cfg = Config::new(slow_sock.clone(), Zeroizing::new(TEST_TOKEN.to_owned()), None);
-        let slow_srv = spawn_mock_plugin(slow_sock, 300).await;
-        assert!(!health(&slow_cfg).await);
-        assert_eq!(
-            decide_flow(&slow_cfg, "user-1", "tasks", "flow", false, json!({})).await,
-            None
-        );
-        assert_eq!(brief_line(&slow_cfg, "user-1", false).await, None);
-        slow_srv.abort();
-
-        // 5. Wrong expected_peer_uid fails closed on Linux.
-        #[cfg(target_os = "linux")]
-        {
-            let uid_sock = dir.path().join("uid.sock");
-            let wrong_uid = u32::MAX - 1;
-            let uid_cfg = Config::new(
-                uid_sock.clone(),
-                Zeroizing::new(TEST_TOKEN.to_owned()),
-                Some(wrong_uid),
+                    decide_flow_payload(
+                        "tasks",
+                        "flow",
+                        "t1",
+                        "sig",
+                        "Hello",
+                        "World",
+                        "update",
+                        false,
+                        720,
+                    ),
+                )
+                .await,
+                Some(true)
             );
-            let uid_srv = spawn_mock_plugin(uid_sock, 0).await;
-            assert!(!health(&uid_cfg).await);
-            uid_srv.abort();
-        }
+            assert_eq!(
+                brief_line(&cfg, "user-1", false).await.as_deref(),
+                Some("One queued update ready.")
+            );
+
+            // 2. Diary/temporary inputs AND Diary payloads short-circuit BEFORE touching the socket.
+            assert_eq!(
+                decide_flow(&cfg, "user-1", "diary", "flow", true, json!({})).await,
+                None
+            );
+            assert_eq!(
+                decide_flow(
+                    &cfg,
+                    "user-1",
+                    "tasks",
+                    "flow",
+                    false,
+                    json!({"note": "noevia%2ddiary"})
+                )
+                .await,
+                None
+            );
+            assert_eq!(brief_line(&cfg, "user-1", true).await, None);
+
+            // 3. Wrong token fails closed.
+            let bad_cfg = Config::new(
+                sock,
+                Zeroizing::new("wrong-token-value-0123456789abcdef0123456789".to_owned()),
+                None,
+            );
+            assert!(!health(&bad_cfg).await);
+            let seen = server.await.unwrap();
+            assert_eq!(seen.len(), 4, "diary/temp calls must never hit the socket");
+
+            // 4. Slow plugin (>150ms) times out fail-closed.
+            let slow_sock = dir.path().join("slow.sock");
+            let slow_cfg = Config::new(slow_sock.clone(), Zeroizing::new(TEST_TOKEN.to_owned()), None);
+            let slow_srv = spawn_mock_plugin(slow_sock, 300).await;
+            assert!(!health(&slow_cfg).await);
+            assert_eq!(
+                decide_flow(&slow_cfg, "user-1", "tasks", "flow", false, json!({})).await,
+                None
+            );
+            assert_eq!(brief_line(&slow_cfg, "user-1", false).await, None);
+            slow_srv.abort();
+
+            // 5. Wrong expected_peer_uid fails closed on Linux.
+            #[cfg(target_os = "linux")]
+            {
+                let uid_sock = dir.path().join("uid.sock");
+                let wrong_uid = u32::MAX - 1;
+                let uid_cfg = Config::new(
+                    uid_sock.clone(),
+                    Zeroizing::new(TEST_TOKEN.to_owned()),
+                    Some(wrong_uid),
+                );
+                let uid_srv = spawn_mock_plugin(uid_sock, 0).await;
+                assert!(!health(&uid_cfg).await);
+                uid_srv.abort();
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
