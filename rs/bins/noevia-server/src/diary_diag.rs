@@ -1,4 +1,4 @@
-//! Read-only Diary diagnostics privacy boundary (Goal Item 64 Slices 1 & 2).
+//! Read-only Diary diagnostics privacy boundary (Goal Item 64 Slices 1–3).
 //!
 //! Strictly OFF by default (`NOEVIA_DIARY_DIAG` unset or empty) and NOT wired to any live HTTP
 //! route yet. Zero filesystem reads, zero network/egress calls, zero real Diary access.
@@ -19,11 +19,19 @@
 //! - [`turn_off_cloud_exception_check`]: deterministic predicate retiring the cloud testing
 //!   exception once `diary_mode_ready && novie_self_parse_ready`.
 
-use serde::Serialize;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity, Role};
 use server_store::rusqlite::types::Value as SqlValue;
 use server_store::rusqlite::Connection;
 use std::collections::HashSet;
 use std::fmt;
+use std::sync::Arc;
 
 /// Environment switch enabling read-only Diary diagnostics (unset or empty = OFF by default).
 pub const DIARY_DIAG_ENV: &str = "NOEVIA_DIARY_DIAG";
@@ -40,6 +48,16 @@ pub const MAX_RAW_LOG_LINE_BYTES: usize = 4096;
 pub const MAX_ALLOWED_FILES: usize = 8;
 pub const MAX_ENVELOPE_TOTAL_BYTES: usize = 1024;
 pub const MAX_AUDIT_ID_LEN: usize = 64;
+pub const MAX_DELEGATE_BRIEF_REQUEST_BYTES: usize = 2048;
+pub const DEFAULT_LOG_LIMIT: usize = 50;
+pub const MAX_QUERY_BYTES: usize = 64;
+
+/// Security headers stamped on EVERY diagnostics HTTP response (`200`/`400`/`401`/`403`/`404`/etc.).
+pub const DIARY_DIAG_CACHE_CONTROL: &str = "no-store";
+pub const DIARY_DIAG_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const DIARY_DIAG_X_FRAME_OPTIONS: &str = "DENY";
+pub const DIARY_DIAG_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const DIARY_DIAG_REFERRER_POLICY: &str = "no-referrer";
 
 /// Allowed repo-relative code file extensions inside `SliceDelegateEnvelope`.
 const ALLOWED_CODE_EXTENSIONS: &[&str] = &[
@@ -358,13 +376,12 @@ impl SafeSliceScope {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         let lower = raw.to_ascii_lowercase();
-        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m)) {
+        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m))
+            || FORBIDDEN_REPO_CODE_MARKERS
+                .iter()
+                .any(|m| lower.contains(m))
+        {
             return Err(DiaryDiagError::PrivacyViolation);
-        }
-        if let Some(first_seg) = lower.split('/').next() {
-            if FORBIDDEN_RELATIVE_ROOTS.contains(&first_seg) {
-                return Err(DiaryDiagError::PrivacyViolation);
-            }
         }
         // Reject Windows drive prefixes like `C:` or `D:`.
         let mut b = raw.bytes();
@@ -380,7 +397,11 @@ impl SafeSliceScope {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         for seg in lower.split(['/', ':']) {
-            if has_forbidden_token_prefix(seg) || contains_long_opaque_run(seg, 32) {
+            if seg == "ssh"
+                || FORBIDDEN_RELATIVE_ROOTS.contains(&seg)
+                || has_forbidden_token_prefix(seg)
+                || contains_long_opaque_run(seg, 32)
+            {
                 return Err(DiaryDiagError::PrivacyViolation);
             }
         }
@@ -1313,6 +1334,640 @@ pub const fn turn_off_cloud_exception_check(
     novie_self_parse_ready: bool,
 ) -> bool {
     diary_mode_ready && novie_self_parse_ready
+}
+
+/// Alias matching the Goal Item 64 Slice 3 handler contract.
+pub type SliceDelegationRecord = DiaryFixAccessAuditRecord;
+
+/// Pluggable read-only diagnostics backend source (invoked ONLY after config-ON, auth, and
+/// same-origin/CSRF checks all pass). Implementations must never expose Diary text/titles/paths.
+pub trait DiaryDiagSource: Send + Sync {
+    fn structure_snapshot(&self) -> Result<DiaryStructureSnapshot, DiaryDiagError>;
+    fn sanitized_logs(&self, limit: usize) -> Result<Vec<SanitizedErrorLogEntry>, DiaryDiagError>;
+    fn record_delegate_audit(
+        &self,
+        _record: SliceDelegationRecord,
+    ) -> Result<(), DiaryDiagError> {
+        Ok(())
+    }
+}
+
+/// Session authenticator and authorization hook for [`diary_diag_router`].
+pub trait DiaryDiagAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for authenticated browser sessions.
+    /// Defaults to active Admin owner session only.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+            && identity.user.diary_enabled
+            && identity.user.role == Role::Admin
+            && identity.account_role == Role::Admin
+    }
+}
+
+/// Shared state for [`diary_diag_router`] (NOT mounted to any live route yet).
+#[derive(Clone)]
+pub struct DiaryDiagState {
+    pub config: DiaryDiagConfig,
+    /// Exact canonical HTTPS origin permitted for `POST /delegate-brief` mutations and checked
+    /// whenever `Origin` is sent on `GET`. Empty or non-HTTPS fails closed (`403`).
+    pub expected_origin: String,
+    pub auth: Arc<dyn DiaryDiagAuth>,
+    pub source: Arc<dyn DiaryDiagSource>,
+}
+
+/// Privacy-safe JSON payload returned by `POST /delegate-brief`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DelegateBriefResponse {
+    pub brief: SliceFixBrief,
+    pub envelope: SliceDelegateEnvelope,
+    pub delegation_record: SliceDelegationRecord,
+}
+
+#[derive(Serialize)]
+struct DiagErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_diag_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(DIARY_DIAG_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(DIARY_DIAG_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(DIARY_DIAG_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(DIARY_DIAG_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(DIARY_DIAG_REFERRER_POLICY),
+    );
+}
+
+fn diag_json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return diag_error(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_diag_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn diag_error(status: StatusCode, code: &str) -> Response<Body> {
+    let payload = DiagErrorBody { error: code };
+    let body_bytes = serde_json::to_vec(&payload)
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_diag_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn diag_method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = diag_error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+    {
+        return false;
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn parse_logs_limit(raw_query: Option<&str>) -> Result<usize, DiaryDiagError> {
+    let Some(query) = raw_query else {
+        return Ok(DEFAULT_LOG_LIMIT);
+    };
+    if query.is_empty() {
+        return Ok(DEFAULT_LOG_LIMIT);
+    }
+    if query.len() > MAX_QUERY_BYTES
+        || query
+            .bytes()
+            .any(|b| !b.is_ascii_graphic() || b == b'%' || b == b'+')
+    {
+        return Err(DiaryDiagError::InvalidLogEvent);
+    }
+    let Some((key, value)) = query.split_once('=') else {
+        return Err(DiaryDiagError::InvalidLogEvent);
+    };
+    if key != "limit" || value.is_empty() || value.contains('&') || value.contains('=') {
+        return Err(DiaryDiagError::InvalidLogEvent);
+    }
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(DiaryDiagError::InvalidLogEvent);
+    }
+    let parsed: usize = value.parse().map_err(|_| DiaryDiagError::InvalidLogEvent)?;
+    if parsed == 0 || parsed > MAX_LOG_ENTRIES {
+        return Err(DiaryDiagError::Oversized);
+    }
+    Ok(parsed)
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';').map(|s| s.trim().to_ascii_lowercase());
+    let Some(media) = parts.next() else {
+        return false;
+    };
+    if media != "application/json" {
+        return false;
+    }
+    for param in parts {
+        if param.is_empty() {
+            continue;
+        }
+        let compact: String = param.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        if compact != "charset=utf-8" {
+            return false;
+        }
+    }
+    true
+}
+
+fn parse_strict_subsystem(raw: &str) -> Result<DiarySubsystem, DiaryDiagError> {
+    match raw {
+        "vault" => Ok(DiarySubsystem::Vault),
+        "handover" => Ok(DiarySubsystem::Handover),
+        "sync" => Ok(DiarySubsystem::Sync),
+        "storage" => Ok(DiarySubsystem::Storage),
+        "connector" => Ok(DiarySubsystem::Connector),
+        "index" => Ok(DiarySubsystem::Index),
+        "backup" => Ok(DiarySubsystem::Backup),
+        "auth" => Ok(DiarySubsystem::Auth),
+        _ => Err(DiaryDiagError::PrivacyViolation),
+    }
+}
+
+fn parse_strict_reason(raw: &str) -> Result<RedactedReason, DiaryDiagError> {
+    match raw {
+        "unauthorized" => Ok(RedactedReason::Unauthorized),
+        "forbidden_origin" => Ok(RedactedReason::ForbiddenOrigin),
+        "csrf_mismatch" => Ok(RedactedReason::CsrfMismatch),
+        "step_up_required" => Ok(RedactedReason::StepUpRequired),
+        "diary_disabled" => Ok(RedactedReason::DiaryDisabled),
+        "rate_limited" => Ok(RedactedReason::RateLimited),
+        "storage_busy" => Ok(RedactedReason::StorageBusy),
+        "storage_unavailable" => Ok(RedactedReason::StorageUnavailable),
+        "timeout" => Ok(RedactedReason::Timeout),
+        "schema_mismatch" => Ok(RedactedReason::SchemaMismatch),
+        "integrity_check_failed" => Ok(RedactedReason::IntegrityCheckFailed),
+        "quota_exceeded" => Ok(RedactedReason::QuotaExceeded),
+        "invalid_request" => Ok(RedactedReason::InvalidRequest),
+        "network_error" => Ok(RedactedReason::NetworkError),
+        "serialization_error" => Ok(RedactedReason::SerializationError),
+        "redacted" => Ok(RedactedReason::Redacted),
+        _ => Err(DiaryDiagError::PrivacyViolation),
+    }
+}
+
+fn authenticate_and_check_origin(
+    state: &DiaryDiagState,
+    headers: &HeaderMap,
+    is_mutation: bool,
+) -> Result<Identity, Box<Response<Body>>> {
+    // Reject any Authorization header outright (prevents Bearer/API-key access and header confusion).
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "bearer_forbidden")));
+    }
+
+    let identity = state
+        .auth
+        .authenticate(headers)
+        .map_err(|status| Box::new(diag_error(status, "unauthorized")))?;
+
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "session_required"))),
+    };
+
+    if identity.user.disabled || !identity.user.diary_enabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(diag_error(StatusCode::FORBIDDEN, "invalid_origin")))?;
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_fetch_metadata")))?;
+
+    if !is_mutation {
+        if let Some(o) = origin {
+            if !is_valid_https_origin(&state.expected_origin) || o != state.expected_origin {
+                return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_origin")));
+            }
+        }
+        if let Some(site) = fetch_site {
+            if !matches!(site, "same-origin" | "none") {
+                return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_origin")));
+            }
+        }
+        return Ok(identity);
+    }
+
+    // Strict same-origin + Sec-Fetch-Site + constant-time CSRF check on POST mutations.
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_origin")));
+    }
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_origin")));
+    }
+    let csrf_token = single_header_str(headers, "x-csrf-token")
+        .map_err(|_| Box::new(diag_error(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+        .unwrap_or("");
+    if csrf_token.is_empty() || csrf_hash.is_empty() {
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "csrf_mismatch")));
+    }
+    let computed_hash = server_auth::js::digest(csrf_token);
+    if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "csrf_mismatch")));
+    }
+
+    Ok(identity)
+}
+
+struct DelegateBriefRequest {
+    slice_scope: String,
+    symptom_code: String,
+    subsystem: String,
+    http_status: Option<u16>,
+    redacted_reason: String,
+    expected_behavior: String,
+    allowed_files: Vec<String>,
+    synthetic_first: bool,
+    real_slice_audit_id: Option<String>,
+    testing_mode: bool,
+    audit_id: String,
+    timestamp_ms: u64,
+}
+
+impl<'de> Deserialize<'de> for DelegateBriefRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &[
+            "slice_scope",
+            "symptom_code",
+            "subsystem",
+            "http_status",
+            "redacted_reason",
+            "expected_behavior",
+            "allowed_files",
+            "synthetic_first",
+            "real_slice_audit_id",
+            "testing_mode",
+            "audit_id",
+            "timestamp_ms",
+        ];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = DelegateBriefRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object describing a slice delegate brief request")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut slice_scope: Option<String> = None;
+                let mut symptom_code: Option<String> = None;
+                let mut subsystem: Option<String> = None;
+                let mut http_status: Option<Option<u16>> = None;
+                let mut redacted_reason: Option<String> = None;
+                let mut expected_behavior: Option<String> = None;
+                let mut allowed_files: Option<Vec<String>> = None;
+                let mut synthetic_first: Option<bool> = None;
+                let mut real_slice_audit_id: Option<Option<String>> = None;
+                let mut testing_mode: Option<bool> = None;
+                let mut audit_id: Option<String> = None;
+                let mut timestamp_ms: Option<u64> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "slice_scope" => {
+                            if slice_scope.is_some() {
+                                return Err(de::Error::duplicate_field("slice_scope"));
+                            }
+                            slice_scope = Some(map.next_value()?);
+                        }
+                        "symptom_code" => {
+                            if symptom_code.is_some() {
+                                return Err(de::Error::duplicate_field("symptom_code"));
+                            }
+                            symptom_code = Some(map.next_value()?);
+                        }
+                        "subsystem" => {
+                            if subsystem.is_some() {
+                                return Err(de::Error::duplicate_field("subsystem"));
+                            }
+                            subsystem = Some(map.next_value()?);
+                        }
+                        "http_status" => {
+                            if http_status.is_some() {
+                                return Err(de::Error::duplicate_field("http_status"));
+                            }
+                            http_status = Some(map.next_value()?);
+                        }
+                        "redacted_reason" => {
+                            if redacted_reason.is_some() {
+                                return Err(de::Error::duplicate_field("redacted_reason"));
+                            }
+                            redacted_reason = Some(map.next_value()?);
+                        }
+                        "expected_behavior" => {
+                            if expected_behavior.is_some() {
+                                return Err(de::Error::duplicate_field("expected_behavior"));
+                            }
+                            expected_behavior = Some(map.next_value()?);
+                        }
+                        "allowed_files" => {
+                            if allowed_files.is_some() {
+                                return Err(de::Error::duplicate_field("allowed_files"));
+                            }
+                            allowed_files = Some(map.next_value()?);
+                        }
+                        "synthetic_first" => {
+                            if synthetic_first.is_some() {
+                                return Err(de::Error::duplicate_field("synthetic_first"));
+                            }
+                            synthetic_first = Some(map.next_value()?);
+                        }
+                        "real_slice_audit_id" => {
+                            if real_slice_audit_id.is_some() {
+                                return Err(de::Error::duplicate_field("real_slice_audit_id"));
+                            }
+                            real_slice_audit_id = Some(map.next_value()?);
+                        }
+                        "testing_mode" => {
+                            if testing_mode.is_some() {
+                                return Err(de::Error::duplicate_field("testing_mode"));
+                            }
+                            testing_mode = Some(map.next_value()?);
+                        }
+                        "audit_id" => {
+                            if audit_id.is_some() {
+                                return Err(de::Error::duplicate_field("audit_id"));
+                            }
+                            audit_id = Some(map.next_value()?);
+                        }
+                        "timestamp_ms" => {
+                            if timestamp_ms.is_some() {
+                                return Err(de::Error::duplicate_field("timestamp_ms"));
+                            }
+                            timestamp_ms = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(DelegateBriefRequest {
+                    slice_scope: slice_scope
+                        .ok_or_else(|| de::Error::missing_field("slice_scope"))?,
+                    symptom_code: symptom_code
+                        .ok_or_else(|| de::Error::missing_field("symptom_code"))?,
+                    subsystem: subsystem.ok_or_else(|| de::Error::missing_field("subsystem"))?,
+                    http_status: http_status.unwrap_or(None),
+                    redacted_reason: redacted_reason
+                        .ok_or_else(|| de::Error::missing_field("redacted_reason"))?,
+                    expected_behavior: expected_behavior
+                        .ok_or_else(|| de::Error::missing_field("expected_behavior"))?,
+                    allowed_files: allowed_files
+                        .ok_or_else(|| de::Error::missing_field("allowed_files"))?,
+                    synthetic_first: synthetic_first
+                        .ok_or_else(|| de::Error::missing_field("synthetic_first"))?,
+                    real_slice_audit_id: real_slice_audit_id.unwrap_or(None),
+                    testing_mode: testing_mode
+                        .ok_or_else(|| de::Error::missing_field("testing_mode"))?,
+                    audit_id: audit_id.ok_or_else(|| de::Error::missing_field("audit_id"))?,
+                    timestamp_ms: timestamp_ms
+                        .ok_or_else(|| de::Error::missing_field("timestamp_ms"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+/// `GET /structure`: returns [`DiaryStructureSnapshot`] ONLY (strictly OFF by default).
+pub async fn serve_diary_diag_structure(
+    State(state): State<DiaryDiagState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return diag_error(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::GET {
+        return diag_method_not_allowed("GET");
+    }
+    if let Err(res) = authenticate_and_check_origin(&state, req.headers(), false) {
+        return *res;
+    }
+    if req.uri().query().is_some_and(|q| !q.is_empty()) {
+        return diag_error(StatusCode::BAD_REQUEST, "invalid_query");
+    }
+    match state.source.structure_snapshot() {
+        Ok(snapshot) => diag_json_response(StatusCode::OK, &snapshot),
+        Err(err) => diag_error(StatusCode::SERVICE_UNAVAILABLE, err.code()),
+    }
+}
+
+/// `GET /logs`: returns bounded `Vec<SanitizedErrorLogEntry>` ONLY (strictly OFF by default).
+pub async fn serve_diary_diag_logs(
+    State(state): State<DiaryDiagState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return diag_error(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::GET {
+        return diag_method_not_allowed("GET");
+    }
+    if let Err(res) = authenticate_and_check_origin(&state, req.headers(), false) {
+        return *res;
+    }
+    let limit = match parse_logs_limit(req.uri().query()) {
+        Ok(n) => n,
+        Err(err) => return diag_error(StatusCode::BAD_REQUEST, err.code()),
+    };
+    match state.source.sanitized_logs(limit) {
+        Ok(mut entries) => {
+            entries.truncate(limit.min(MAX_LOG_ENTRIES));
+            diag_json_response(StatusCode::OK, &entries)
+        }
+        Err(err) => diag_error(StatusCode::SERVICE_UNAVAILABLE, err.code()),
+    }
+}
+
+/// `POST /delegate-brief`: validates and constructs a bounded [`SliceFixBrief`],
+/// [`SliceDelegateEnvelope`], and [`SliceDelegationRecord`] (`400` fail-closed on any violation;
+/// ZERO outbound cloud calls or `std::fs` writes).
+pub async fn serve_diary_diag_delegate_brief(
+    State(state): State<DiaryDiagState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return diag_error(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return diag_method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin(&state, req.headers(), true) {
+        return *res;
+    }
+    if !has_json_content_type(req.headers()) {
+        return diag_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type");
+    }
+    let raw_body = match axum::body::to_bytes(req.into_body(), MAX_DELEGATE_BRIEF_REQUEST_BYTES)
+        .await
+    {
+        Ok(b) => b,
+        Err(_) => return diag_error(StatusCode::BAD_REQUEST, DiaryDiagError::Oversized.code()),
+    };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return diag_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let parsed: DelegateBriefRequest = match serde_json::from_slice(&raw_body) {
+        Ok(v) => v,
+        Err(_) => return diag_error(StatusCode::BAD_REQUEST, "invalid_request"),
+    };
+
+    let subsystem = match parse_strict_subsystem(&parsed.subsystem) {
+        Ok(s) => s,
+        Err(err) => return diag_error(StatusCode::BAD_REQUEST, err.code()),
+    };
+    let reason = match parse_strict_reason(&parsed.redacted_reason) {
+        Ok(r) => r,
+        Err(err) => return diag_error(StatusCode::BAD_REQUEST, err.code()),
+    };
+    let brief = match SliceFixBrief::try_new(
+        &parsed.slice_scope,
+        &parsed.symptom_code,
+        subsystem,
+        parsed.http_status,
+        reason,
+        &parsed.expected_behavior,
+    ) {
+        Ok(b) => b,
+        Err(err) => return diag_error(StatusCode::BAD_REQUEST, err.code()),
+    };
+    let allowed_refs: Vec<&str> = parsed.allowed_files.iter().map(String::as_str).collect();
+    let envelope = match SliceDelegateEnvelope::try_new(
+        brief.clone(),
+        &allowed_refs,
+        parsed.synthetic_first,
+        parsed.real_slice_audit_id.as_deref(),
+        parsed.testing_mode,
+    ) {
+        Ok(e) => e,
+        Err(err) => return diag_error(StatusCode::BAD_REQUEST, err.code()),
+    };
+    // Actor is derived strictly server-side — never accepted from untrusted request JSON.
+    let delegation_record = match DiaryFixAccessAuditRecord::from_envelope(
+        &parsed.audit_id,
+        parsed.timestamp_ms,
+        DiaryFixActor::LocalDiag,
+        &envelope,
+    ) {
+        Ok(r) => r,
+        Err(err) => return diag_error(StatusCode::BAD_REQUEST, err.code()),
+    };
+    if let Err(err) = state.source.record_delegate_audit(delegation_record.clone()) {
+        return diag_error(StatusCode::SERVICE_UNAVAILABLE, err.code());
+    }
+
+    diag_json_response(
+        StatusCode::OK,
+        &DelegateBriefResponse {
+            brief,
+            envelope,
+            delegation_record,
+        },
+    )
+}
+
+async fn serve_diary_diag_not_found() -> Response<Body> {
+    diag_error(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed read-only Diary diagnostics Axum [`Router`] (ready for a 2-line mount
+/// after Security audit; NOT wired to any live server route yet).
+pub fn diary_diag_router(state: DiaryDiagState) -> Router {
+    Router::new()
+        .route("/structure", any(serve_diary_diag_structure))
+        .route("/logs", any(serve_diary_diag_logs))
+        .route("/delegate-brief", any(serve_diary_diag_delegate_brief))
+        .fallback(serve_diary_diag_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
