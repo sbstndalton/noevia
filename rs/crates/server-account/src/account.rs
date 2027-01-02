@@ -57,20 +57,30 @@ pub fn account(
     }
     if p == "/api/auth/logout" && m == "POST" {
         let allow_old = acct.auth.config().old_cookie_names;
-        if let server_auth::request::AuthCookie::Value { value: raw, .. } =
-            req.creds.session_cookie(allow_old)
-        {
-            if !raw.is_empty() {
-                acct.writer.write(|tx| {
+        let session_raw = match req.creds.session_cookie(allow_old) {
+            server_auth::request::AuthCookie::Value { value: raw, .. } if !raw.is_empty() => {
+                Some(raw)
+            }
+            _ => None,
+        };
+        let mut device_clear = None;
+        if session_raw.is_some() || acct.trusted_device {
+            device_clear = acct.writer.write(|tx| {
+                if let Some(raw) = &session_raw {
                     tx.execute(
                         "DELETE FROM sessions WHERE id_hash=?1",
-                        [util::digest(&raw)],
-                    )
-                })?;
-            }
+                        [util::digest(raw)],
+                    )?;
+                }
+                crate::trusted_devices::revoke_current_on_logout(acct, tx, req, uid, now)
+            })?;
         }
         let secure = acct.writer.read(|r| acct.auth.is_https(r, &req.creds))?;
-        return reply(Reply::json(200, &ok_body()).with_cookies(util::cleared_cookies(secure)));
+        let mut cookies = util::cleared_cookies(secure);
+        if let Some(c) = device_clear {
+            cookies.push(c);
+        }
+        return reply(Reply::json(200, &ok_body()).with_cookies(cookies));
     }
     if p == "/api/profile/appearance" {
         return match m {
@@ -631,6 +641,7 @@ fn admin(
             )?;
             if disabled {
                 tx.execute("DELETE FROM sessions WHERE user_id=?1", [&target])?;
+                crate::trusted_devices::revoke_all_if_table_exists(tx, &target, now, "disabled")?;
                 tx.execute("DELETE FROM device_grants WHERE user_id=?1", [&target])?;
                 // A disabled admin's still-open invitations must not outlive them.
                 tx.execute(

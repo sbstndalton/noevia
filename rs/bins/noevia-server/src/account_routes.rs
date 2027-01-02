@@ -44,6 +44,10 @@ impl AccountLayer {
             self.auth.clone()?,
             app.writes.switch(),
         );
+        if app.config.trusted_device {
+            let data_dir = app.config.data_dir.as_deref()?;
+            server_store::ensure_trusted_device_schema(data_dir).ok()?;
+        }
         let writer = app.writes.writer().ok()?;
         let a = Account::new(
             writer,
@@ -51,7 +55,8 @@ impl AccountLayer {
             settings,
             switch,
             now,
-        );
+        )
+        .with_trusted_device(app.config.trusted_device);
         let a = Arc::new(match &app.feature_context {
             Some(context) => a.with_feature_context(context.controller()),
             None => a,
@@ -288,12 +293,18 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         } else {
             None
         };
+    let is_trusted_device_revoke = app.config.trusted_device
+        && ((parts.method == "DELETE"
+            && path.starts_with(server_account::trusted_devices::DEVICES_PREFIX))
+            || (parts.method == "POST"
+                && path == server_account::trusted_devices::REVOKE_ALL_PATH));
     let notices_check_dead = app.notices.is_some()
         && ((parts.method == "PUT"
             && path.starts_with("/api/admin/users/")
             && path.ends_with("/disabled"))
             || (parts.method == "POST" && path == "/api/auth/recovery/complete")
-            || (parts.method == "DELETE" && path.starts_with("/api/auth/sessions/")));
+            || (parts.method == "DELETE" && path.starts_with("/api/auth/sessions/"))
+            || is_trusted_device_revoke);
     let fork_door_sid = if path == crate::fork_door::SIGN_OUT_PATH && parts.method == "POST" {
         crate::fork_door::before_sign_out(app, &request.creds).await
     } else {
@@ -305,8 +316,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         None
     };
     // Ending a sign-in by hand does the same for that sign-in's fork-door streams.
-    let fork_door_ending = if parts.method == "DELETE"
-        && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX)
+    let fork_door_ending = if (parts.method == "DELETE"
+        && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX))
+        || is_trusted_device_revoke
     {
         crate::fork_door::before_sessions_ended(app).await
     } else {
@@ -318,6 +330,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             && path.starts_with("/api/admin/users/")
             && path.ends_with("/disabled"))
         || (parts.method == "POST" && path == "/api/auth/recovery/complete")
+        || is_trusted_device_revoke
     {
         crate::t3_bridge::before_sessions_ended(app)
     } else {

@@ -258,6 +258,21 @@ fn ensure_schema_cli(get: impl Fn(&str) -> Option<String>, err: &mut impl Write)
             return ExitCode::FAILURE;
         }
     }
+    match server_account::trusted_devices::parse_switch(
+        get(server_account::trusted_devices::ENV).as_deref(),
+    ) {
+        Ok(true) => {
+            if let Err(e) = server_store::ensure_trusted_device_schema(&dir) {
+                let _ = writeln!(err, "noevia-server: trusted devices schema: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+        Ok(false) => {}
+        Err(e) => {
+            let _ = writeln!(err, "noevia-server: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
     // The store's own guards judge the result, the reader's and the writer's (as bootstrap.rs does).
     let opened = server_store::Store::open(&dir).and_then(|_| {
         server_store::Writer::open(&dir, server_store::RustAuth::owned()).map(|_| ())

@@ -599,6 +599,20 @@ fn steps(
     Ok(booted)
 }
 
+/// Safe additive migration for H68 Slice A (`NOEVIA_TRUSTED_DEVICE=1` only).
+/// Never changes existing tables/rows when already applied; kept separate from [`ensure`] so the
+/// frozen Node boot oracle remains byte-identical when the feature is OFF.
+pub fn ensure_trusted_device_schema(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(sql::TRUSTED_DEVICES)?;
+    if !has_column(db, "sessions", "trusted_device_id")? {
+        db.execute_batch("ALTER TABLE sessions ADD COLUMN trusted_device_id TEXT")?;
+    }
+    if !has_column(db, "sessions", "reauth_at")? {
+        db.execute_batch("ALTER TABLE sessions ADD COLUMN reauth_at INTEGER")?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

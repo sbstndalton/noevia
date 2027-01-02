@@ -185,8 +185,61 @@ pub fn issue_session(
     let raw = util::random_token(32);
     let csrf = util::random_token(32);
     let digest = util::digest(&raw);
+    if acct.trusted_device {
+        tx.execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip,trusted_device_id,reauth_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9)",
+            (
+                &digest,
+                user_id,
+                util::digest(&csrf),
+                now,
+                now,
+                now + util::ABSOLUTE_MS,
+                util::slice16(&req.user_agent, 300),
+                req.client_ip.as_str(),
+                now,
+            ),
+        )?;
+    } else {
+        tx.execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            (
+                &digest,
+                user_id,
+                util::digest(&csrf),
+                now,
+                now,
+                now + util::ABSOLUTE_MS,
+                util::slice16(&req.user_agent, 300),
+                req.client_ip.as_str(),
+            ),
+        )?;
+    }
+    trim_sessions(tx, user_id, &digest, now)?;
+    // Determine Secure from the server's configured origin or trusted proxy header, never Origin.
+    let secure = acct.auth.is_https(&tx.reader(), &req.creds)?;
+    Ok(Issued {
+        csrf: csrf.clone(),
+        cookies: util::session_cookies(&raw, &csrf, secure, acct.auth.config().old_cookie_names),
+    })
+}
+
+/// Mints a normal bounded session (30d max / 7d idle) via trusted-device silent refresh.
+/// Sets `trusted_device_id = Some(device_id)` and `reauth_at = NULL` so the silently renewed
+/// session NEVER satisfies fresh step-up checks.
+pub(crate) fn issue_trusted_refresh_session(
+    acct: &Account,
+    tx: &WriteTx<'_>,
+    req: &Request,
+    user_id: &str,
+    trusted_device_id: &str,
+    now: i64,
+) -> Result<Issued, Fault> {
+    let raw = util::random_token(32);
+    let csrf = util::random_token(32);
+    let digest = util::digest(&raw);
     tx.execute(
-        "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip,trusted_device_id,reauth_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,NULL)",
         (
             &digest,
             user_id,
@@ -196,10 +249,10 @@ pub fn issue_session(
             now + util::ABSOLUTE_MS,
             util::slice16(&req.user_agent, 300),
             req.client_ip.as_str(),
+            trusted_device_id,
         ),
     )?;
     trim_sessions(tx, user_id, &digest, now)?;
-    // Determine Secure from the server's configured origin or trusted proxy header, never Origin.
     let secure = acct.auth.is_https(&tx.reader(), &req.creds)?;
     Ok(Issued {
         csrf: csrf.clone(),
