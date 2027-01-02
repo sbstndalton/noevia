@@ -143,7 +143,9 @@ pub fn parse_default_harness(raw: Option<&str>) -> Result<DefaultHarness, String
     match raw {
         None | Some("") | Some("opencode") => Ok(DefaultHarness::OpenCode),
         Some("hermes") => Ok(DefaultHarness::Hermes),
-        Some(_) => Err("NOEVIA_DEFAULT_HARNESS must be unset, empty, opencode, or hermes".into()),
+        Some(_) => {
+            Err("NOEVIA_DEFAULT_HARNESS must be unset, empty, 'opencode', or 'hermes'".into())
+        }
     }
 }
 
@@ -3688,7 +3690,7 @@ mod export_tests {
     #[test]
     fn default_harness_rejects_invalid_values_without_echoing_raw() {
         let up = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021");
-        let expected = "NOEVIA_DEFAULT_HARNESS must be unset, empty, opencode, or hermes";
+        let expected = "NOEVIA_DEFAULT_HARNESS must be unset, empty, 'opencode', or 'hermes'";
         for bad in [
             "OpenCode",
             "OPENCODE",
