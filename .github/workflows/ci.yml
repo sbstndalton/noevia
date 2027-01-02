@@ -37,11 +37,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # The macOS client moved to its own repo (#900). Stop it creeping back in here.
+      # The macOS client is not tracked in this repository (#900). Stop it creeping back in here.
       - name: Guard against a re-added macOS client
         run: |
           if [ -e clients/macos ]; then
-            echo "::error::clients/macos/ must not exist in this repo. The macOS client lives in https://github.com/sbstndalton/noevia-macos (#900); make the change there."
+            echo "::error::clients/macos/ must not exist in this repo. The macOS client is not tracked in this repository (#900)."
             exit 1
           fi
       # Vendored upstream code in the cli-runner sidecar: licence line kept, files unchanged, no upstream brand, no
