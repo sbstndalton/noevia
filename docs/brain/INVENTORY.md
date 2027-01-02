@@ -41,7 +41,6 @@ Web: `web/src/v2/data/brain-activity.ts` (status + activity poll), `data/memory-
 2. There is no per-item correction, expiry or deletion today: a Noevia block is replaced on the next write; a user block is permanent; forgetting means editing the markdown. `status::` / `superseded-by::` appear in the design (PR 6a) but are not implemented.
 3. Account isolation today is structural: the graph root is per user dir and per scope folder. No code ranks or searches across accounts.
 4. S6/S7 are separate, unfenced, flat lists with no timestamps per item (only the file's `updatedAt`).
-5. S10 is the only store with decay and retention scoring, and it is local and flagged off.
 
 Conclusion: no schema change is needed. Every kind can be a view (section 4), and the missing semantics can be block properties on the existing markdown plus an index kept beside the view, so no migration is required.
 
@@ -49,13 +48,13 @@ Conclusion: no schema change is needed. Every kind can be a view (section 4), an
 
 | Kind | View over | Selection rule |
 |---|---|---|
-| working | S10 `MindItem` active/waiting; the current chat's page (S1/S2 `type:: chat`) | current chat or active run only |
+| working | The current chat's page (S1/S2 `type:: chat`) | current chat or active run only |
 | episodic | S1/S2 chat pages and journals; S8 transcripts by reference | page `type:: chat`, journal files |
-| semantic | S1/S2 topic pages and `[[linked]]` pages; S10 long-term `Fact` | non-chat, non-project pages |
-| procedural | S2 project `logs/tools.md`, `logs/errors.md`; S10 methods | `log-kind:: tools|errors`, `MethodEntry` |
+| semantic | S1/S2 topic pages and `[[linked]]` pages | non-chat, non-project pages |
+| procedural | S2 project `logs/tools.md`, `logs/errors.md` | `log-kind:: tools|errors` |
 | personal | S6 account memory; S2 `global/pages/Profile.md` | account scope only |
 | project | S7 project memories; S2 project pages, `_index.md`, `logs/decisions.md|outcomes.md` | project scope |
-| reflective | S2 `logs/corrections.md`; S10 `Lesson`; rest-window consolidation output | `log-kind:: corrections`, `MemoryKind::Lesson` |
+| reflective | S2 `logs/corrections.md` | `log-kind:: corrections` |
 
 One item can appear in one kind only; the mapping function (`memory::kind_of`) is a total, tested table.
 
