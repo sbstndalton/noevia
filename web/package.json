@@ -2,7 +2,7 @@
   "name": "noevia-web",
   "private": true,
   "version": "3.0.0",
-  "noeviaRelease": "V3-0102",
+  "noeviaRelease": "V3-0102.2",
   "type": "module",
   "scripts": {
     "dev": "node node_modules/vite/bin/vite.js --configLoader runner --config vite.v2.config.ts",

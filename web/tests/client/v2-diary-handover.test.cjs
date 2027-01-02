@@ -469,7 +469,8 @@ test('DiaryOriginHost, DiaryVaultShell, AppShell, and main.tsx preserve isolatio
   }
 });
 
-test('V3-0102 visible release contract is wired cleanly with zero /version.json fetch on DiaryVaultShell', () => {
+test('visible release contract is wired cleanly with zero /version.json fetch on DiaryVaultShell', () => {
+  const expectedRelease = fs.readFileSync(path.resolve(WEB_ROOT, '..', 'VERSION'), 'utf8').trim();
   const pkg = JSON.parse(fs.readFileSync(path.join(WEB_ROOT, 'package.json'), 'utf8'));
   const viteCfg = fs.readFileSync(path.join(WEB_ROOT, 'vite.v2.config.ts'), 'utf8');
   const globalDts = fs.readFileSync(path.join(SRC, 'global.d.ts'), 'utf8');
@@ -477,7 +478,7 @@ test('V3-0102 visible release contract is wired cleanly with zero /version.json 
   const appShell = fs.readFileSync(path.join(SRC, 'v2/shell/AppShell.tsx'), 'utf8');
   const vaultShell = fs.readFileSync(path.join(SRC, 'v2/shell/DiaryVaultShell.tsx'), 'utf8');
 
-  assert.equal(pkg.noeviaRelease, 'V3-0102');
+  assert.equal(pkg.noeviaRelease, expectedRelease);
   assert.match(viteCfg, /__NOEVIA_BUILD__:\s*JSON\.stringify\(process\.env\.STAMP_VERSION \|\| pkg\.version\)/);
   assert.match(viteCfg, /__NOEVIA_RELEASE__:\s*JSON\.stringify\(process\.env\.NOEVIA_RELEASE_VERSION \|\| pkg\.noeviaRelease \|\| ''\)/);
   assert.match(globalDts, /declare const __NOEVIA_RELEASE__: string;/);
