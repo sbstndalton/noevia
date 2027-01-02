@@ -473,23 +473,26 @@ html[data-front="next"][data-motion="reduce"] :is(.nd-turn, [data-diary-on-this-
   max-width: 26rem;
   padding: var(--sp-6);
   border: 0;
-  border-radius: var(--nx-radius-card);
-  background: var(--nx-card);
-  box-shadow: var(--nx-edge), var(--nx-drop);
+  border-radius: var(--radius-lg);
+  background: var(--nx-card, var(--surface));
+  box-shadow: var(--nx-edge, inset 0 0 0 1px var(--border)), var(--nx-drop, var(--shadow-raised));
   color: var(--text);
 }
+html[data-front="next"] .nd-origin-card {
+  border-radius: var(--nx-radius-card);
+}
 .nd-origin-heading {
-  font-family: var(--nx-font-display);
+  font-family: var(--nx-font-display, inherit);
   font-size: 1.25rem;
   font-weight: 600;
   line-height: 1.25;
   color: var(--text);
-  text-shadow: var(--nx-text-glow);
+  text-shadow: var(--nx-text-glow, none);
 }
 .nd-origin-note {
   font-size: 0.875rem;
   line-height: 1.5;
-  color: var(--nx-placeholder);
+  color: var(--nx-placeholder, var(--text-muted));
 }
 .nd-origin-error {
   font-size: 0.875rem;
@@ -511,9 +514,9 @@ html[data-front="next"][data-motion="reduce"] :is(.nd-turn, [data-diary-on-this-
   min-height: var(--tap);
   padding-inline: var(--sp-3);
   border: 0;
-  border-radius: var(--nx-radius-chip);
-  background: var(--nx-on);
-  box-shadow: var(--nx-edge);
+  border-radius: var(--radius-md);
+  background: var(--nx-on, var(--elevated));
+  box-shadow: var(--nx-edge, inset 0 0 0 1px var(--border));
   color: var(--text);
   font-size: 1rem;
 }
@@ -529,17 +532,30 @@ html[data-front="next"][data-motion="reduce"] :is(.nd-turn, [data-diary-on-this-
   min-height: var(--tap);
   padding-inline: var(--sp-4);
   border: 0;
-  border-radius: var(--nx-radius-chip);
-  background: var(--nx-on);
-  box-shadow: var(--nx-edge);
+  border-radius: var(--radius-md);
+  background: var(--nx-on, var(--elevated));
+  box-shadow: var(--nx-edge, inset 0 0 0 1px var(--border));
   color: var(--text);
   font-size: 0.875rem;
   font-weight: 500;
   cursor: pointer;
 }
 .nd-origin-btn-main {
-  background: var(--nx-btn-main);
-  box-shadow: var(--nx-edge), var(--nx-btn-glow);
+  background: var(--nx-btn-main, var(--accent));
+  box-shadow: var(--nx-edge, inset 0 0 0 1px var(--border)), var(--nx-btn-glow, none);
+  color: var(--accent-fg);
+}
+html[data-front="next"] .nd-origin-btn-main {
+  color: var(--text);
+}
+html[data-front="next"] :is(.nd-origin-input, .nd-origin-btn) {
+  border-radius: var(--nx-radius-chip);
+}
+html[data-front="next"][data-theme="light"] .nd-origin-heading {
+  text-shadow: none;
+}
+html[data-front="next"][data-theme="light"] .nd-origin-btn-main {
+  box-shadow: var(--nx-edge, inset 0 0 0 1px var(--border));
 }
 .nd-origin-btn:focus-visible {
   outline: 2px solid var(--text);
@@ -563,13 +579,13 @@ html[data-front="next"][data-motion="reduce"] :is(.nd-turn, [data-diary-on-this-
   align-items: center;
   justify-content: space-between;
   padding: var(--sp-2) var(--sp-4);
-  border-bottom: 1px solid var(--nx-line);
+  border-bottom: 1px solid var(--nx-line, var(--border));
 }
 .nd-release-tag {
   font-size: 0.75rem;
   line-height: 1.2;
   letter-spacing: 0.02em;
-  color: var(--nx-placeholder);
+  color: var(--nx-placeholder, var(--text-muted));
   user-select: none;
 }
 .nd-vault-body {

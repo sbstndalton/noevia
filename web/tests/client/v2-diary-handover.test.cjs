@@ -395,15 +395,52 @@ test('DiaryOriginHost, DiaryVaultShell, AppShell, and main.tsx preserve isolatio
   const handoverSrc = fs.readFileSync(path.join(SRC, 'v2/data/diary-handover.ts'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(SRC, 'v2/next/diary/diary-next.css'), 'utf8');
 
-  // DiaryOriginHost: imperative iframe.src assignment, referrerPolicy="no-referrer", about:blank cleanup, passkey + password fallback
+  // DiaryOriginHost: imperative iframe.src assignment, immediate ref drop, localized title, referrerPolicy="no-referrer", about:blank cleanup, passkey + password fallback
   assert.match(hostSrc, /referrerPolicy="no-referrer"/);
-  assert.match(hostSrc, /frame\.src\s*=\s*url/);
+  assert.match(hostSrc, /frame\.src\s*=\s*url;\s*pendingUrlRef\.current\s*=\s*null;/);
+  assert.match(hostSrc, /title=\{t\('shell\.nav\.diary'\)\}/);
+  assert.doesNotMatch(hostSrc, /title="Diary"/);
   assert.match(hostSrc, /iframeRef\.current\.src\s*=\s*'about:blank'/);
   assert.match(hostSrc, /signInWithPasskey\(/);
   assert.match(hostSrc, /passwordLogin\(/);
   assert.match(hostSrc, /mfaLogin\(/);
   assert.doesNotMatch(hostSrc, /localStorage|sessionStorage|console\./);
   assert.doesNotMatch(hostSrc, /data-handover|data-ticket|src=\{/);
+
+  // DiaryOriginHost/Vault CSS: every var(--nx-*) on base (non-data-front="next") rules has an explicit fallback; radii use --radius-* base tokens + html[data-front="next"] --nx-radius-* overrides
+  const originCssStart = cssSrc.indexOf('.nd-origin-host');
+  assert.ok(originCssStart > 0, 'missing .nd-origin-host CSS section');
+  const originCssBlock = cssSrc.slice(originCssStart);
+  const originBaseRules = originCssBlock.replace(/html\[data-front="next"\][^{]*\{[^}]*\}/g, '');
+  const nxUsages = [...originBaseRules.matchAll(/var\(--nx-[a-z0-9-]+([^)]*)\)/g)];
+  assert.ok(nxUsages.length > 0, 'expected var(--nx-*) usages in origin/vault base CSS');
+  for (const m of nxUsages) {
+    assert.ok(m[1].startsWith(', '), `var(--nx-*) without fallback in origin/vault base CSS: ${m[0]}`);
+  }
+  assert.match(originCssBlock, /\.nd-origin-card\s*\{[^}]*border-radius:\s*var\(--radius-lg\)/);
+  assert.match(originCssBlock, /html\[data-front="next"\]\s+\.nd-origin-card\s*\{[^}]*border-radius:\s*var\(--nx-radius-card\)/);
+  assert.match(originCssBlock, /\.nd-origin-input\s*\{[^}]*border-radius:\s*var\(--radius-md\)/);
+  assert.match(originCssBlock, /\.nd-origin-btn\s*\{[^}]*border-radius:\s*var\(--radius-md\)/);
+  assert.match(originCssBlock, /html\[data-front="next"\]\s+:is\(\.nd-origin-input,\s*\.nd-origin-btn\)\s*\{[^}]*border-radius:\s*var\(--nx-radius-chip\)/);
+  assert.match(originCssBlock, /\.nd-origin-btn-main\s*\{[^}]*color:\s*var\(--accent-fg\)/);
+  assert.match(originCssBlock, /html\[data-front="next"\]\s+\.nd-origin-btn-main\s*\{[^}]*color:\s*var\(--text\)/);
+  assert.match(originCssBlock, /html\[data-front="next"\]\[data-theme="light"\]\s+\.nd-origin-heading\s*\{[^}]*text-shadow:\s*none/);
+  assert.match(originCssBlock, /html\[data-front="next"\]\[data-theme="light"\]\s+\.nd-origin-btn-main\s*\{[^}]*box-shadow:\s*var\(--nx-edge/);
+
+  // main.tsx: clean single ownPage binding without shadowing (keeps v2-first-load contract verbatim)
+  assert.equal((mainSrc.match(/\bownPage\b/g) || []).length, 2, 'ownPage should only appear in its declaration and if (!ownPage) guard');
+  assert.match(mainSrc, /const ownPage = devicePage \|\| continuePage;\nif \(!ownPage\) requestAnimationFrame\(\(\) => window\.setTimeout\(fetchAppAhead\)\);/);
+  assert.doesNotMatch(mainSrc, /let ownPage\b/);
+
+  // AppShell: data-noevia-release sits inside <div ref={phoneMenu.shell} ...>
+  const shellOpenIdx = shellSrc.indexOf('<div ref={phoneMenu.shell}');
+  const keepsLightsIdx = shellSrc.indexOf('<KeepsLights');
+  const releaseSpanIdx = shellSrc.indexOf('data-noevia-release=""');
+  assert.ok(shellOpenIdx > 0 && releaseSpanIdx > shellOpenIdx && releaseSpanIdx < keepsLightsIdx, 'data-noevia-release must be inside phoneMenu.shell');
+  const betweenOpenAndRelease = shellSrc.slice(shellOpenIdx, releaseSpanIdx);
+  const openDivs = (betweenOpenAndRelease.match(/<div\b/g) || []).length;
+  const closeDivs = (betweenOpenAndRelease.match(/<\/div>/g) || []).length;
+  assert.ok(openDivs > closeDivs, `data-noevia-release must sit inside phoneMenu.shell (open=${openDivs}, close=${closeDivs})`);
 
   // DiaryVaultShell: probes /api/diary/source, locks via lockDiaryVault, zero /api/auth or /api/profile calls
   const vaultCode = vaultSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');

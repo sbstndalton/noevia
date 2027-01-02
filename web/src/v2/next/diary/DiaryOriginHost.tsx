@@ -17,6 +17,7 @@ import '../../i18n/auth';
 import '../../i18n/common';
 import '../../i18n/mfa';
 import '../../i18n/nextDiary';
+import '../../i18n/shell';
 import './diary-next.css';
 
 export interface DiaryOriginHostProps {
@@ -111,6 +112,7 @@ export function DiaryOriginHost({
     if (!frame || !url || appliedSeqRef.current === seq) return;
     appliedSeqRef.current = seq;
     frame.src = url;
+    pendingUrlRef.current = null;
   }, [phase]);
 
   const retryMint = useCallback(() => {
@@ -209,7 +211,7 @@ export function DiaryOriginHost({
         <iframe
           ref={iframeRef}
           className="diary-origin-frame"
-          title="Diary"
+          title={t('shell.nav.diary')}
           referrerPolicy="no-referrer"
         />
       </div>

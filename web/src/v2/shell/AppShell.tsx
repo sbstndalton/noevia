@@ -857,17 +857,17 @@ function Shell() {
           {/* A finger on the page beside the open menu puts it away; nothing under it is pressed. A keyboard and a screen reader use Close in the menu. */}
           {isMobile && !next && <div ref={phoneMenu.shade} className="phone-shade" data-open={phoneMenu.open ? '' : undefined} aria-hidden="true" onClick={() => phoneMenu.show(false)} />}
           </div>
+          {typeof __NOEVIA_RELEASE__ !== 'undefined' && __NOEVIA_RELEASE__ && (
+            <span
+              data-noevia-release=""
+              className="pointer-events-none absolute end-3 bottom-1 select-none font-mono text-xs text-fg-subtle opacity-70 print:hidden"
+            >
+              {__NOEVIA_RELEASE__}
+            </span>
+          )}
         </div>
 
         {next && novie.on && <Later fallback={null}><KeepsLights userId={userId} /></Later>}
-        {typeof __NOEVIA_RELEASE__ !== 'undefined' && __NOEVIA_RELEASE__ && (
-          <span
-            data-noevia-release=""
-            className="pointer-events-none absolute end-3 bottom-1 select-none font-mono text-xs text-fg-subtle opacity-70 print:hidden"
-          >
-            {__NOEVIA_RELEASE__}
-          </span>
-        )}
         <CommandPalette />
 
         <ToastViewport />

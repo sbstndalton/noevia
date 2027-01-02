@@ -65,12 +65,10 @@ startLanguage();
 const devicePage = entry.kind === 'device';
 const deviceCode = entry.kind === 'device' ? takeDeviceCodeOffAddress(window, entry.code) : '';
 // After the first picture, so that it does not wait for the app's code.
-let ownPage = devicePage || continuePage;
 if (!diaryVaultOrigin) {
 const ownPage = devicePage || continuePage;
 if (!ownPage) requestAnimationFrame(() => window.setTimeout(fetchAppAhead));
 }
-ownPage = devicePage || continuePage;
 
 // Noevia UI v2: a separate entry (ui-v2.html) served beside the legacy client. Phase 2 signs in
 // with the same session as the legacy UI and reads and writes the same chats (see data/).
@@ -84,7 +82,7 @@ createRoot(document.getElementById('root')!).render(
   ) : (
     <StrictMode>
       <ErrorBoundary>
-      <SessionGate onSignedIn={ownPage ? undefined : fetchForAccount} signIn={(p) => <SignIn {...p} toContinue={continuePage} />} guided={(p) => (p.mode === 'passkey' && p.user
+      <SessionGate onSignedIn={devicePage || continuePage ? undefined : fetchForAccount} signIn={(p) => <SignIn {...p} toContinue={continuePage} />} guided={(p) => (p.mode === 'passkey' && p.user
         ? <Later><PasskeyOffer user={p.user} onFinished={p.onFinished} /></Later>
         : p.mode !== 'passkey' && <Later><SetupWizard key={p.user?.id ?? 'first-run'} {...p} mode={p.mode} initialUser={p.user} /></Later>)}>
         <Later fallback={continuePage ? <StartupMark /> : undefined}>{continuePage ? <ContinuePage /> : devicePage ? <DeviceApprovalPage initialCode={deviceCode} /> : <SignedInApp />}</Later>
