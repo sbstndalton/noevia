@@ -1959,6 +1959,20 @@ mod tests {
             .unwrap()
     }
 
+    async fn scoped_serve(
+        app: &Arc<App>,
+        cfg: &Config,
+        req: Request<Body>,
+        path: &str,
+        tenant: &str,
+    ) -> Response<Body> {
+        let ctx = crate::egress::EgressContext::for_source(
+            Arc::clone(&app.egress_source),
+            Some(tenant.into()),
+        );
+        crate::egress::scope_context(ctx, serve(app, cfg, req, path.to_owned())).await
+    }
+
     #[tokio::test]
     async fn serve_enforces_agents_allowlist_404_and_forwards_npu_hook_header() {
         let sock_dir = tempfile::tempdir().unwrap();
@@ -1979,11 +1993,12 @@ mod tests {
             (Method::GET, "/api/agents/waiting-room"),
             (Method::POST, "/api/agents/waiting-room/wr_1/promote"),
         ] {
-            let res = serve(
+            let res = scoped_serve(
                 &app_on,
                 &cfg_on,
                 cookie_req(method, path, "sess-admin-denied", "csrf-admin-denied"),
-                path.to_owned(),
+                path,
+                "u-admin-denied",
             )
             .await;
             assert_eq!(res.status(), StatusCode::NOT_FOUND, "path={path}");
@@ -2008,7 +2023,7 @@ mod tests {
         }
 
         // Non-allowed member also gets hidden 404 on /api/agents/memory.
-        let mem_member = serve(
+        let mem_member = scoped_serve(
             &app_on,
             &cfg_on,
             cookie_req(
@@ -2017,14 +2032,15 @@ mod tests {
                 "sess-member-denied",
                 "csrf-member-denied",
             ),
-            "/api/agents/memory".to_owned(),
+            "/api/agents/memory",
+            "u-member-denied",
         )
         .await;
         assert_eq!(mem_member.status(), StatusCode::NOT_FOUND);
 
         // Allowed user is proxied on /api/agents/memory and /api/agents/waiting-room,
         // and receives x-noevia-npu-hook-enabled: 1!
-        let mem_ok = serve(
+        let mem_ok = scoped_serve(
             &app_on,
             &cfg_on,
             cookie_req(
@@ -2033,12 +2049,13 @@ mod tests {
                 "sess-admin-allowed",
                 "csrf-admin-allowed",
             ),
-            "/api/agents/memory".to_owned(),
+            "/api/agents/memory",
+            "u-admin-allowed",
         )
         .await;
         assert_eq!(mem_ok.status(), StatusCode::OK);
 
-        let wr_ok = serve(
+        let wr_ok = scoped_serve(
             &app_on,
             &cfg_on,
             cookie_req(
@@ -2047,19 +2064,27 @@ mod tests {
                 "sess-admin-allowed",
                 "csrf-admin-allowed",
             ),
-            "/api/agents/waiting-room".to_owned(),
+            "/api/agents/waiting-room",
+            "u-admin-allowed",
         )
         .await;
         assert_eq!(wr_ok.status(), StatusCode::OK);
 
         // Helper hooks also carry x-noevia-npu-hook-enabled: 1 when enabled.
-        assert!(health(&cfg_on).await);
-        assert!(brief_line(&cfg_on, "u-admin-allowed", false).await.is_none()); // mock returns {"ok":true}
-        assert!(
-            decide_flow(&cfg_on, "u-admin-allowed", "tasks", "flow", false, json!({}))
-                .await
-                .is_none()
-        ); // mock returns {"ok":true}
+        let hook_ctx = crate::egress::EgressContext::for_source(
+            Arc::clone(&app_on.egress_source),
+            Some("u-admin-allowed".into()),
+        );
+        crate::egress::scope_context(hook_ctx, async {
+            assert!(health(&cfg_on).await);
+            assert!(brief_line(&cfg_on, "u-admin-allowed", false).await.is_none()); // mock returns {"ok":true}
+            assert!(
+                decide_flow(&cfg_on, "u-admin-allowed", "tasks", "flow", false, json!({}))
+                    .await
+                    .is_none()
+            ); // mock returns {"ok":true}
+        })
+        .await;
         let seen_on = srv_on.await.unwrap();
         assert_eq!(seen_on.len(), 5, "denied users must never touch the plugin socket");
         for req_txt in &seen_on {
@@ -2078,7 +2103,7 @@ mod tests {
         assert!(!cfg_off.npu_hook_enabled);
         let srv_off = spawn_capturing_plugin(sock, 2).await;
 
-        let wr_off = serve(
+        let wr_off = scoped_serve(
             &app_off,
             &cfg_off,
             cookie_req(
@@ -2087,7 +2112,8 @@ mod tests {
                 "sess-admin-allowed",
                 "csrf-admin-allowed",
             ),
-            "/api/agents/waiting-room".to_owned(),
+            "/api/agents/waiting-room",
+            "u-admin-allowed",
         )
         .await;
         assert_eq!(wr_off.status(), StatusCode::OK);
