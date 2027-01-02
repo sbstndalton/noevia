@@ -1,11 +1,20 @@
-//! Daily update watch table and fail-closed 1-tap apply gate (Goal Item 30 Slice 1).
+//! Daily update watch table, fail-closed 1-tap apply gate, authoritative receipt store
+//! with revocation tombstones and single-use atomic burn, and fail-closed Axum handler layer
+//! (Goal Item 30 Slices 1–2).
 //!
 //! Strictly OFF by default (`NOEVIA_UPDATE_WATCH` unset or empty) and NOT wired to any live
-//! route. Pure in-memory policy code: zero downloads, zero auto-updates, zero `std::fs`, zero
-//! `std::process::Command`, zero network calls, zero live Novie edits.
+//! route. Pure in-memory policy and handler logic: zero downloads, zero auto-updates, zero
+//! `std::fs`, zero `std::process::Command`, zero network calls, zero live Novie edits.
 
 use crate::addon_catalogue::AddonId;
-use serde::{Deserialize, Serialize};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity, Role};
 use std::collections::HashSet;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -22,6 +31,14 @@ pub const MAX_RECEIPTS: usize = 128;
 pub const MAX_RECEIPT_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const SHA256_HEX_LEN: usize = 64;
 pub const COMMIT_SHA1_HEX_LEN: usize = 40;
+pub const MAX_UPDATE_WATCH_REQUEST_BYTES: usize = 32 * 1024;
+
+/// Security headers stamped on EVERY update-watch handler response.
+pub const UPDATE_WATCH_CACHE_CONTROL: &str = "no-store";
+pub const UPDATE_WATCH_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const UPDATE_WATCH_X_FRAME_OPTIONS: &str = "DENY";
+pub const UPDATE_WATCH_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const UPDATE_WATCH_REFERRER_POLICY: &str = "no-referrer";
 
 /// Feature flag configuration (strictly OFF by default).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -152,14 +169,15 @@ fn is_ascii_digits(s: &str, min_len: usize, max_len: usize) -> bool {
 }
 
 fn is_v_date_ref(raw: &str) -> bool {
-    // Matches `V<major>-MMDD` or `V<major>-MMDD.<N>`.
+    // Matches `V<major>-MMDD` or `V<major>-MMDD.<N>` where major >= 1 and N >= 2,
+    // aligned with `tools/check-version.py`.
     let Some(rest) = raw.strip_prefix('V') else {
         return false;
     };
     let Some((major, date_and_opt)) = rest.split_once('-') else {
         return false;
     };
-    if !is_ascii_digits(major, 1, 4) || (major.len() > 1 && major.starts_with('0')) {
+    if !is_ascii_digits(major, 1, 4) || major.starts_with('0') {
         return false;
     }
     let (mmdd, opt_rev) = match date_and_opt.split_once('.') {
@@ -191,7 +209,11 @@ fn is_v_date_ref(raw: &str) -> bool {
     }
     match opt_rev {
         None => true,
-        Some(rev) => is_ascii_digits(rev, 1, 4) && !(rev.len() > 1 && rev.starts_with('0')),
+        Some(rev) => {
+            is_ascii_digits(rev, 1, 4)
+                && !rev.starts_with('0')
+                && rev.parse::<u16>().is_ok_and(|n| n >= 2)
+        }
     }
 }
 
@@ -243,7 +265,8 @@ fn is_valid_commit_sha1(raw: &str) -> bool {
         && !raw.bytes().all(|b| b == b'0')
 }
 
-/// Validated, pinned version reference (`V<major>-MMDD[.N]`, strict semver, or 40-hex commit SHA).
+/// Validated, pinned version reference (`V<major>-MMDD[.N]` with major >= 1 and N >= 2,
+/// strict canonical SemVer 2.0.0 without leading `'v'`, or lowercase 40-hex commit SHA-1).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct SafeVersionRef(String);
 
@@ -302,6 +325,34 @@ pub struct UpdateTableRow {
     pub auto_apply_allowed: bool,
 }
 
+fn validate_and_canonicalize_entries(
+    inputs: &[ComponentVersionInput],
+) -> Result<Vec<ComponentVersionInput>, UpdateWatchError> {
+    if inputs.len() > MAX_TABLE_ROWS {
+        return Err(UpdateWatchError::TooManyComponents);
+    }
+    let mut seen = HashSet::with_capacity(inputs.len());
+    let mut out = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        if !input.component.is_curated() {
+            return Err(UpdateWatchError::UnknownComponent);
+        }
+        if !seen.insert(input.component) {
+            return Err(UpdateWatchError::DuplicateComponent);
+        }
+        let current_ref = SafeVersionRef::try_new(&input.current_ref)?;
+        let latest_ref = SafeVersionRef::try_new(&input.latest_ref)?;
+        out.push(ComponentVersionInput {
+            component: input.component,
+            current_ref: current_ref.as_str().to_owned(),
+            latest_ref: latest_ref.as_str().to_owned(),
+            targets_live_novie_runtime: input.targets_live_novie_runtime,
+        });
+    }
+    out.sort_by_key(|e| e.component.sort_key());
+    Ok(out)
+}
+
 /// Build the deterministically sorted daily update table (pure in-memory; zero network/disk I/O).
 pub fn build_daily_update_table(
     config: UpdateWatchConfig,
@@ -310,20 +361,10 @@ pub fn build_daily_update_table(
     if !config.enabled {
         return Err(UpdateWatchError::Disabled);
     }
-    if inputs.len() > MAX_TABLE_ROWS {
-        return Err(UpdateWatchError::TooManyComponents);
-    }
+    let canonical = validate_and_canonicalize_entries(inputs)?;
+    let mut rows = Vec::with_capacity(canonical.len());
 
-    let mut seen = HashSet::with_capacity(inputs.len());
-    let mut rows = Vec::with_capacity(inputs.len());
-
-    for input in inputs {
-        if !input.component.is_curated() {
-            return Err(UpdateWatchError::UnknownComponent);
-        }
-        if !seen.insert(input.component) {
-            return Err(UpdateWatchError::DuplicateComponent);
-        }
+    for input in canonical {
         let current_ref = SafeVersionRef::try_new(&input.current_ref)?;
         let latest_ref = SafeVersionRef::try_new(&input.latest_ref)?;
         let update_available = current_ref != latest_ref;
@@ -344,8 +385,38 @@ pub fn build_daily_update_table(
         });
     }
 
-    rows.sort_by_key(|r| r.component.sort_key());
     Ok(rows)
+}
+
+/// Authoritative server-owned registry of tracked component versions and runtime impact flags.
+/// HTTP clients can never override `currentRef` or `targetsLiveNovieRuntime`.
+#[derive(Clone, Default)]
+pub struct UpdateWatchRegistry(Arc<Mutex<Vec<ComponentVersionInput>>>);
+
+impl UpdateWatchRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_entries(entries: Vec<ComponentVersionInput>) -> Result<Self, UpdateWatchError> {
+        let canonical = validate_and_canonicalize_entries(&entries)?;
+        Ok(Self(Arc::new(Mutex::new(canonical))))
+    }
+
+    pub fn replace_entries(
+        &self,
+        entries: Vec<ComponentVersionInput>,
+    ) -> Result<(), UpdateWatchError> {
+        let canonical = validate_and_canonicalize_entries(&entries)?;
+        let mut guard = self.0.lock().map_err(|_| UpdateWatchError::StatePoisoned)?;
+        *guard = canonical;
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> Result<Vec<ComponentVersionInput>, UpdateWatchError> {
+        let guard = self.0.lock().map_err(|_| UpdateWatchError::StatePoisoned)?;
+        Ok(guard.clone())
+    }
 }
 
 /// Authoritative server clock returning epoch milliseconds.
@@ -369,6 +440,18 @@ pub fn system_clock_ms() -> UpdateClock {
 pub enum ReceiptKind {
     SecurityReview,
     NovieYes,
+}
+
+/// Grouped parameters for [`UpdateReceiptStore::register_receipt`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegisterReceiptInput<'a> {
+    pub receipt_id: &'a str,
+    pub kind: ReceiptKind,
+    pub component: TrackedComponent,
+    pub target_ref: &'a str,
+    pub pinned_ref: &'a str,
+    pub ttl_ms: u64,
+    pub now_ms: u64,
 }
 
 fn is_valid_receipt_id(raw: &str) -> bool {
@@ -401,15 +484,20 @@ fn parse_pinned_sha256(raw: &str) -> Option<String> {
     Some(hex_part.to_owned())
 }
 
-fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    let ha = server_auth::js::digest(a);
+    let hb = server_auth::js::digest(b);
+    server_auth::js::ct_eq(&ha, &hb)
+}
+
+struct VerifyAndBurnInput<'a> {
+    component: TrackedComponent,
+    target_ref: &'a str,
+    pinned_sha256: &'a str,
+    affects_novie_runtime: bool,
+    security_review_receipt_id: &'a str,
+    novie_yes_receipt_id: Option<&'a str>,
+    now_ms: u64,
 }
 
 struct StoredUpdateReceipt {
@@ -421,6 +509,7 @@ struct StoredUpdateReceipt {
     issued_at_ms: u64,
     expires_at_ms: u64,
     revoked: bool,
+    consumed: bool,
 }
 
 #[derive(Default)]
@@ -429,12 +518,18 @@ struct UpdateReceiptStoreInner {
 }
 
 impl UpdateReceiptStoreInner {
-    fn prune_inactive(&mut self, now_ms: u64) {
-        self.entries
-            .retain(|e| !e.revoked && e.expires_at_ms > now_ms);
+    fn prune_expired(&mut self, now_ms: u64) {
+        // Avoid purging active receipts or tombstones on the fail-closed `u64::MAX` clock fallback;
+        // `verify_index_locked` still rejects all entries when `now_ms == u64::MAX`.
+        if now_ms == u64::MAX {
+            return;
+        }
+        // Retain unexpired revoked/consumed tombstones until original TTL expires so receipt IDs
+        // cannot be reused inside their TTL window.
+        self.entries.retain(|e| e.expires_at_ms > now_ms);
     }
 
-    fn verify_locked(
+    fn verify_index_locked(
         &self,
         receipt_id: &str,
         kind: ReceiptKind,
@@ -442,30 +537,88 @@ impl UpdateReceiptStoreInner {
         target_ref: &str,
         pinned_sha256: &str,
         now_ms: u64,
-    ) -> bool {
-        let mut matched = false;
+    ) -> Option<usize> {
+        let mut matched_idx: Option<usize> = None;
         // Full scan without early exit to avoid timing leaks on receipt lookup.
-        for entry in &self.entries {
-            let id_eq = ct_eq_bytes(entry.receipt_id.as_bytes(), receipt_id.as_bytes());
-            let ref_eq = ct_eq_bytes(entry.target_ref.as_bytes(), target_ref.as_bytes());
-            let sha_eq = ct_eq_bytes(entry.pinned_sha256.as_bytes(), pinned_sha256.as_bytes());
+        for (idx, entry) in self.entries.iter().enumerate() {
+            let id_eq = ct_eq_str(&entry.receipt_id, receipt_id);
+            let ref_eq = ct_eq_str(&entry.target_ref, target_ref);
+            let sha_eq = ct_eq_str(&entry.pinned_sha256, pinned_sha256);
             if id_eq
                 && ref_eq
                 && sha_eq
                 && entry.kind == kind
                 && entry.component == component
                 && !entry.revoked
+                && !entry.consumed
                 && entry.issued_at_ms <= now_ms
                 && now_ms < entry.expires_at_ms
             {
-                matched = true;
+                matched_idx = Some(idx);
             }
         }
-        matched
+        matched_idx
+    }
+
+    fn verify_and_burn_locked(
+        &mut self,
+        input: VerifyAndBurnInput<'_>,
+    ) -> Result<Option<String>, UpdateWatchError> {
+        self.prune_expired(input.now_ms);
+
+        let Some(sec_idx) = self.verify_index_locked(
+            input.security_review_receipt_id,
+            ReceiptKind::SecurityReview,
+            input.component,
+            input.target_ref,
+            input.pinned_sha256,
+            input.now_ms,
+        ) else {
+            return Err(UpdateWatchError::SecurityReviewRequired);
+        };
+
+        let novie_match = if input.affects_novie_runtime {
+            let Some(nid) = input.novie_yes_receipt_id else {
+                return Err(UpdateWatchError::NovieConsentRequired);
+            };
+            let Some(novie_idx) = self.verify_index_locked(
+                nid,
+                ReceiptKind::NovieYes,
+                input.component,
+                input.target_ref,
+                input.pinned_sha256,
+                input.now_ms,
+            ) else {
+                return Err(UpdateWatchError::NovieConsentRequired);
+            };
+            if novie_idx == sec_idx {
+                return Err(UpdateWatchError::NovieConsentRequired);
+            }
+            Some((novie_idx, nid.to_owned()))
+        } else {
+            None
+        };
+
+        // Atomically burn all required receipts only after every check succeeded.
+        if let Some(entry) = self.entries.get_mut(sec_idx) {
+            entry.consumed = true;
+        }
+        let verified_novie_id = if let Some((novie_idx, nid)) = novie_match {
+            if let Some(entry) = self.entries.get_mut(novie_idx) {
+                entry.consumed = true;
+            }
+            Some(nid)
+        } else {
+            None
+        };
+
+        Ok(verified_novie_id)
     }
 }
 
 /// Server-owned store of verified security-review and Novie-consent update receipts.
+/// Enforces single-use atomic burn on approved apply and retains revocation/consumption
+/// tombstones until original TTL expiry.
 #[derive(Clone, Default)]
 pub struct UpdateReceiptStore(Arc<Mutex<UpdateReceiptStoreInner>>);
 
@@ -474,46 +627,42 @@ impl UpdateReceiptStore {
         Self::default()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn register_receipt(
         &self,
-        receipt_id: &str,
-        kind: ReceiptKind,
-        component: TrackedComponent,
-        target_ref: &str,
-        pinned_ref: &str,
-        ttl_ms: u64,
-        now_ms: u64,
+        input: RegisterReceiptInput<'_>,
     ) -> Result<String, UpdateWatchError> {
-        if !component.is_curated()
-            || !is_valid_receipt_id(receipt_id)
-            || ttl_ms == 0
-            || ttl_ms > MAX_RECEIPT_TTL_MS
+        if !input.component.is_curated()
+            || !is_valid_receipt_id(input.receipt_id)
+            || input.ttl_ms == 0
+            || input.ttl_ms > MAX_RECEIPT_TTL_MS
         {
             return Err(UpdateWatchError::InvalidReceipt);
         }
-        let target = SafeVersionRef::try_new(target_ref)?;
+        let target = SafeVersionRef::try_new(input.target_ref)?;
         let pinned_sha256 =
-            parse_pinned_sha256(pinned_ref).ok_or(UpdateWatchError::UnpinnedDigest)?;
-        let expires_at_ms = now_ms
-            .checked_add(ttl_ms)
+            parse_pinned_sha256(input.pinned_ref).ok_or(UpdateWatchError::UnpinnedDigest)?;
+        let expires_at_ms = input
+            .now_ms
+            .checked_add(input.ttl_ms)
             .ok_or(UpdateWatchError::InvalidReceipt)?;
         let mut guard = self.0.lock().map_err(|_| UpdateWatchError::StatePoisoned)?;
-        guard.prune_inactive(now_ms);
-        if guard.entries.iter().any(|e| e.receipt_id == receipt_id)
+        guard.prune_expired(input.now_ms);
+        // Checks active entries AND unexpired revoked/consumed tombstones.
+        if guard.entries.iter().any(|e| e.receipt_id == input.receipt_id)
             || guard.entries.len() >= MAX_RECEIPTS
         {
             return Err(UpdateWatchError::InvalidReceipt);
         }
         guard.entries.push(StoredUpdateReceipt {
-            receipt_id: receipt_id.to_owned(),
-            kind,
-            component,
+            receipt_id: input.receipt_id.to_owned(),
+            kind: input.kind,
+            component: input.component,
             target_ref: target.as_str().to_owned(),
             pinned_sha256: pinned_sha256.clone(),
-            issued_at_ms: now_ms,
+            issued_at_ms: input.now_ms,
             expires_at_ms,
             revoked: false,
+            consumed: false,
         });
         Ok(pinned_sha256)
     }
@@ -522,12 +671,23 @@ impl UpdateReceiptStore {
         let mut guard = self.0.lock().map_err(|_| UpdateWatchError::StatePoisoned)?;
         let mut revoked = false;
         for entry in &mut guard.entries {
-            if entry.receipt_id == receipt_id && !entry.revoked {
+            if entry.receipt_id == receipt_id && !entry.revoked && !entry.consumed {
                 entry.revoked = true;
                 revoked = true;
             }
         }
         Ok(revoked)
+    }
+
+    pub fn active_count(&self, now_ms: u64) -> Result<usize, UpdateWatchError> {
+        let guard = self.0.lock().map_err(|_| UpdateWatchError::StatePoisoned)?;
+        Ok(guard
+            .entries
+            .iter()
+            .filter(|e| {
+                !e.revoked && !e.consumed && e.issued_at_ms <= now_ms && now_ms < e.expires_at_ms
+            })
+            .count())
     }
 }
 
@@ -561,7 +721,8 @@ pub struct UpdateApplyApproved {
 }
 
 /// Fail-closed gate enforcing 1-tap owner approval, security review, pinned SHA-256,
-/// and "Hermes asks Novie 1st" whenever `affects_novie_runtime == true`.
+/// single-use atomic receipt burn, and "Hermes asks Novie 1st" whenever
+/// `affects_novie_runtime == true`.
 #[derive(Clone)]
 pub struct UpdateApplyGate {
     receipts: UpdateReceiptStore,
@@ -613,39 +774,15 @@ impl UpdateApplyGate {
             .lock()
             .map_err(|_| UpdateWatchError::StatePoisoned)?;
         let now_ms = clock();
-        guard.prune_inactive(now_ms);
-
-        let sec_ok = guard.verify_locked(
-            &req.security_review_receipt_id,
-            ReceiptKind::SecurityReview,
-            req.component,
-            target_ref.as_str(),
-            &pinned_sha256,
+        let verified_novie_id = guard.verify_and_burn_locked(VerifyAndBurnInput {
+            component: req.component,
+            target_ref: target_ref.as_str(),
+            pinned_sha256: &pinned_sha256,
+            affects_novie_runtime,
+            security_review_receipt_id: &req.security_review_receipt_id,
+            novie_yes_receipt_id: req.novie_yes_receipt_id.as_deref(),
             now_ms,
-        );
-        if !sec_ok {
-            return Err(UpdateWatchError::SecurityReviewRequired);
-        }
-
-        let verified_novie_id = if affects_novie_runtime {
-            let Some(nid) = req.novie_yes_receipt_id.as_deref() else {
-                return Err(UpdateWatchError::NovieConsentRequired);
-            };
-            let novie_ok = guard.verify_locked(
-                nid,
-                ReceiptKind::NovieYes,
-                req.component,
-                target_ref.as_str(),
-                &pinned_sha256,
-                now_ms,
-            );
-            if !novie_ok {
-                return Err(UpdateWatchError::NovieConsentRequired);
-            }
-            Some(nid.to_owned())
-        } else {
-            None
-        };
+        })?;
 
         Ok(UpdateApplyApproved {
             component: req.component,
@@ -658,6 +795,547 @@ impl UpdateApplyGate {
             novie_yes_receipt_id: verified_novie_id,
         })
     }
+}
+
+/// Session authenticator and authorization hook for [`update_watch_router`].
+pub trait UpdateWatchAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for authenticated owner browser sessions.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+            && identity.user.role == Role::Admin
+            && identity.account_role == Role::Admin
+    }
+}
+
+/// Authoritative shared state for [`update_watch_router`] (NOT mounted to any live route yet).
+#[derive(Clone)]
+pub struct UpdateWatchHttpState {
+    pub config: UpdateWatchConfig,
+    /// Exact canonical lowercase HTTPS origin permitted on `GET` and `POST` requests.
+    pub expected_origin: String,
+    pub auth: Arc<dyn UpdateWatchAuth>,
+    /// Authoritative server-owned component version & runtime-impact registry.
+    pub registry: UpdateWatchRegistry,
+    /// Authoritative server-owned single-use approval receipt store.
+    pub receipt_store: UpdateReceiptStore,
+    /// Authoritative server clock for receipt expiry checks.
+    pub clock: UpdateClock,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DailyTableResponse {
+    rows: Vec<UpdateTableRow>,
+    auto_apply_allowed: bool,
+}
+
+#[derive(Serialize)]
+struct UpdateWatchErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(UPDATE_WATCH_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(UPDATE_WATCH_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(UPDATE_WATCH_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(UPDATE_WATCH_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(UPDATE_WATCH_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&UpdateWatchErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+fn authenticate_and_check_origin_and_csrf(
+    state: &UpdateWatchHttpState,
+    headers: &HeaderMap,
+    require_csrf: bool,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let (safe_status, code) = match status {
+            StatusCode::UNAUTHORIZED => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            _ => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        Box::new(error_response(safe_status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    if require_csrf {
+        let csrf_token = single_header_str(headers, "x-csrf-token")
+            .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+            .unwrap_or("");
+        if csrf_token.is_empty() || csrf_hash.is_empty() {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+        let computed_hash = server_auth::js::digest(csrf_token);
+        if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body = match axum::body::to_bytes(req.into_body(), MAX_UPDATE_WATCH_REQUEST_BYTES).await
+    {
+        Ok(b) => b,
+        Err(err) => {
+            if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                return Err(Box::new(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                )));
+            }
+            return Err(Box::new(error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            )));
+        }
+    };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct EvaluateApplyHttpRequest {
+    component: TrackedComponent,
+    target_ref: String,
+    pinned_sha256: String,
+    security_review_receipt_id: String,
+    novie_yes_receipt_id: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for EvaluateApplyHttpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &[
+            "component",
+            "targetRef",
+            "pinnedSha256",
+            "securityReviewReceiptId",
+            "novieYesReceiptId",
+        ];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = EvaluateApplyHttpRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a strict JSON object with component, targetRef, pinnedSha256, securityReviewReceiptId, and optional novieYesReceiptId",
+                )
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut component: Option<TrackedComponent> = None;
+                let mut target_ref: Option<String> = None;
+                let mut pinned_sha256: Option<String> = None;
+                let mut security_review_receipt_id: Option<String> = None;
+                let mut novie_yes_seen = false;
+                let mut novie_yes_receipt_id: Option<String> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "component" => {
+                            if component.is_some() {
+                                return Err(de::Error::duplicate_field("component"));
+                            }
+                            component = Some(map.next_value()?);
+                        }
+                        "targetRef" => {
+                            if target_ref.is_some() {
+                                return Err(de::Error::duplicate_field("targetRef"));
+                            }
+                            target_ref = Some(map.next_value()?);
+                        }
+                        "pinnedSha256" => {
+                            if pinned_sha256.is_some() {
+                                return Err(de::Error::duplicate_field("pinnedSha256"));
+                            }
+                            pinned_sha256 = Some(map.next_value()?);
+                        }
+                        "securityReviewReceiptId" => {
+                            if security_review_receipt_id.is_some() {
+                                return Err(de::Error::duplicate_field("securityReviewReceiptId"));
+                            }
+                            security_review_receipt_id = Some(map.next_value()?);
+                        }
+                        "novieYesReceiptId" => {
+                            if novie_yes_seen {
+                                return Err(de::Error::duplicate_field("novieYesReceiptId"));
+                            }
+                            novie_yes_seen = true;
+                            novie_yes_receipt_id = map.next_value()?;
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(EvaluateApplyHttpRequest {
+                    component: component.ok_or_else(|| de::Error::missing_field("component"))?,
+                    target_ref: target_ref.ok_or_else(|| de::Error::missing_field("targetRef"))?,
+                    pinned_sha256: pinned_sha256
+                        .ok_or_else(|| de::Error::missing_field("pinnedSha256"))?,
+                    security_review_receipt_id: security_review_receipt_id
+                        .ok_or_else(|| de::Error::missing_field("securityReviewReceiptId"))?,
+                    novie_yes_receipt_id,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+/// `GET /daily-table`: returns the deterministically sorted daily update table from the
+/// server-owned [`UpdateWatchRegistry`]. `autoApplyAllowed` is ALWAYS `false`.
+/// Strictly OFF by default (`404` + security headers before touching method/auth).
+pub async fn serve_update_watch_daily_table(
+    State(state): State<UpdateWatchHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::GET {
+        return method_not_allowed("GET");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), false) {
+        return *res;
+    }
+    let snapshot = match state.registry.snapshot() {
+        Ok(s) => s,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.code()),
+    };
+    match build_daily_update_table(state.config, &snapshot) {
+        Ok(rows) => json_response(
+            StatusCode::OK,
+            &DailyTableResponse {
+                rows,
+                auto_apply_allowed: false,
+            },
+        ),
+        Err(err @ UpdateWatchError::Disabled) => error_response(StatusCode::NOT_FOUND, err.code()),
+        Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.code()),
+    }
+}
+
+/// `POST /evaluate-apply`: evaluates a 1-tap apply request strictly against the server-owned
+/// [`UpdateWatchRegistry`], [`UpdateReceiptStore`], and [`UpdateClock`].
+/// Client-supplied `affectsNovieRuntime`, `targetsLiveNovieRuntime`, `currentRef`,
+/// `securityReviewed`, `novieConsented`, `ownerTap`, `autoApplyRequested`, and timestamps are
+/// rejected (`400`). Approved calls atomically burn their single-use receipt(s).
+/// Strictly OFF by default (`404` + security headers before touching method/auth/body).
+pub async fn serve_update_watch_evaluate_apply(
+    State(state): State<UpdateWatchHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    let _identity = match authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        Ok(id) => id,
+        Err(res) => return *res,
+    };
+    let parsed: EvaluateApplyHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    if !parsed.component.is_curated() {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            UpdateWatchError::UnknownComponent.code(),
+        );
+    }
+    let target_ref = match SafeVersionRef::try_new(&parsed.target_ref) {
+        Ok(r) => r,
+        Err(err) => return error_response(StatusCode::UNPROCESSABLE_ENTITY, err.code()),
+    };
+    let pinned_sha256 = match parse_pinned_sha256(&parsed.pinned_sha256) {
+        Some(sha) => sha,
+        None => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                UpdateWatchError::UnpinnedDigest.code(),
+            );
+        }
+    };
+
+    // Strict lock ordering: registry first, then receipt_store. Sample clock inside lock.
+    let reg_guard = match state.registry.0.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UpdateWatchError::StatePoisoned.code(),
+            );
+        }
+    };
+    let Some(entry) = reg_guard
+        .iter()
+        .find(|e| e.component == parsed.component)
+    else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            UpdateWatchError::UnknownComponent.code(),
+        );
+    };
+    let current_ref = match SafeVersionRef::try_new(&entry.current_ref) {
+        Ok(r) => r,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.code()),
+    };
+    if current_ref == target_ref {
+        return error_response(
+            StatusCode::CONFLICT,
+            UpdateWatchError::NoUpdateAvailable.code(),
+        );
+    }
+    let affects_novie_runtime = entry
+        .component
+        .affects_novie_runtime(entry.targets_live_novie_runtime);
+
+    let mut receipt_guard = match state.receipt_store.0.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                UpdateWatchError::StatePoisoned.code(),
+            );
+        }
+    };
+    let now_ms = (state.clock)();
+    let verified_novie_id = match receipt_guard.verify_and_burn_locked(VerifyAndBurnInput {
+        component: parsed.component,
+        target_ref: target_ref.as_str(),
+        pinned_sha256: &pinned_sha256,
+        affects_novie_runtime,
+        security_review_receipt_id: &parsed.security_review_receipt_id,
+        novie_yes_receipt_id: parsed.novie_yes_receipt_id.as_deref(),
+        now_ms,
+    }) {
+        Ok(nid) => nid,
+        Err(err) => return error_response(StatusCode::FORBIDDEN, err.code()),
+    };
+
+    json_response(
+        StatusCode::OK,
+        &UpdateApplyApproved {
+            component: parsed.component,
+            from_ref: current_ref,
+            to_ref: target_ref,
+            pinned_sha256,
+            affects_novie_runtime,
+            auto_apply_allowed: false,
+            security_review_receipt_id: parsed.security_review_receipt_id,
+            novie_yes_receipt_id: verified_novie_id,
+        },
+    )
+}
+
+async fn serve_update_watch_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed update-watch Axum [`Router`] (NOT wired to any live server route yet).
+pub fn update_watch_router(state: UpdateWatchHttpState) -> Router {
+    Router::new()
+        .route("/daily-table", any(serve_update_watch_daily_table))
+        .route("/evaluate-apply", any(serve_update_watch_evaluate_apply))
+        .fallback(serve_update_watch_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -677,6 +1355,26 @@ mod tests {
         let cell = Arc::new(AtomicU64::new(val));
         let r = Arc::clone(&cell);
         (Arc::new(move || r.load(Ordering::SeqCst)), cell)
+    }
+
+    fn rcpt<'a>(
+        receipt_id: &'a str,
+        kind: ReceiptKind,
+        component: TrackedComponent,
+        target_ref: &'a str,
+        pinned_ref: &'a str,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> RegisterReceiptInput<'a> {
+        RegisterReceiptInput {
+            receipt_id,
+            kind,
+            component,
+            target_ref,
+            pinned_ref,
+            ttl_ms,
+            now_ms,
+        }
     }
 
     #[test]
@@ -703,13 +1401,14 @@ mod tests {
     }
 
     #[test]
-    fn safe_version_ref_accepts_canonical_formats_and_rejects_unpinned() -> Result<(), UpdateWatchError>
-    {
+    fn safe_version_ref_accepts_canonical_formats_and_matches_check_version_py(
+    ) -> Result<(), UpdateWatchError> {
         for good in [
             "V1-0102",
             "V1-0229",
             "V1-0430",
-            "V2-1231.1",
+            "V2-1231.2",
+            "V78-0102.10",
             "1.2.3",
             "1.0.0-0",
             "1.0.0-0a",
@@ -744,7 +1443,11 @@ mod tests {
             "nightly",
             "stable",
             "STABLE",
+            "V0-0101",
             "V01-0102",
+            "V1-0102.0",
+            "V1-0102.1",
+            "V1-0102.02",
             "V1-1301",
             "V1-0132",
             "V1-0230",
@@ -780,8 +1483,8 @@ mod tests {
     }
 
     #[test]
-    fn daily_update_table_is_deterministic_and_never_allows_auto_apply() -> Result<(), UpdateWatchError>
-    {
+    fn daily_update_table_is_deterministic_and_never_allows_auto_apply(
+    ) -> Result<(), UpdateWatchError> {
         let inputs = vec![
             ComponentVersionInput {
                 component: TrackedComponent::Hermes,
@@ -874,31 +1577,32 @@ mod tests {
         let gate = UpdateApplyGate::new(store.clone());
         let (clock, now_ms) = clock_at(1_000_000);
 
-        store.register_receipt(
+        let sha_a_prefixed = format!("sha256:{SHA_A}");
+        store.register_receipt(rcpt(
             "sec-hermes-001",
             ReceiptKind::SecurityReview,
             TrackedComponent::Hermes,
             "0.9.1",
-            &format!("sha256:{SHA_A}"),
+            &sha_a_prefixed,
             60_000,
             1_000_000,
-        )?;
-        store.register_receipt(
+        ))?;
+        store.register_receipt(rcpt(
             "novie-hermes-001",
             ReceiptKind::NovieYes,
             TrackedComponent::Hermes,
             "0.9.1",
-            &format!("sha256:{SHA_A}"),
+            &sha_a_prefixed,
             60_000,
             1_000_000,
-        )?;
+        ))?;
 
         let base_req = UpdateApplyRequest {
             component: TrackedComponent::Hermes,
             current_ref: "0.9.0".to_owned(),
             target_ref: "0.9.1".to_owned(),
             targets_live_novie_runtime: false, // Hermes STILL requires Novie yes!
-            pinned_sha256: format!("sha256:{SHA_A}"),
+            pinned_sha256: sha_a_prefixed,
             auto_apply_requested: false,
             owner_tap: true,
             security_review_receipt_id: "sec-hermes-001".to_owned(),
@@ -950,7 +1654,8 @@ mod tests {
             Err(UpdateWatchError::SecurityReviewRequired)
         );
 
-        // Missing or wrong Novie yes receipt on Hermes -> NovieConsentRequired.
+        // Missing or wrong Novie yes receipt on Hermes -> NovieConsentRequired
+        // and MUST NOT burn sec-hermes-001!
         let mut no_novie = base_req.clone();
         no_novie.novie_yes_receipt_id = None;
         assert_eq!(
@@ -963,8 +1668,9 @@ mod tests {
             gate.evaluate_apply(on_cfg(), &bad_novie, &clock),
             Err(UpdateWatchError::NovieConsentRequired)
         );
+        assert_eq!(store.active_count(1_000_000)?, 2);
 
-        // All gates pass -> Ok with auto_apply_allowed == false.
+        // All gates pass -> Ok with auto_apply_allowed == false, and both receipts burned!
         let approved = gate.evaluate_apply(on_cfg(), &base_req, &clock)?;
         assert!(!approved.auto_apply_allowed);
         assert!(approved.affects_novie_runtime);
@@ -973,9 +1679,29 @@ mod tests {
             approved.novie_yes_receipt_id.as_deref(),
             Some("novie-hermes-001")
         );
+        assert_eq!(store.active_count(1_000_000)?, 0);
+
+        // Immediate replay fails closed because receipts were atomically burned.
+        assert_eq!(
+            gate.evaluate_apply(on_cfg(), &base_req, &clock),
+            Err(UpdateWatchError::SecurityReviewRequired)
+        );
+        // Consumed ID cannot be re-registered inside original TTL.
+        assert_eq!(
+            store.register_receipt(rcpt(
+                "sec-hermes-001",
+                ReceiptKind::SecurityReview,
+                TrackedComponent::Hermes,
+                "0.9.1",
+                SHA_A,
+                60_000,
+                1_030_000,
+            )),
+            Err(UpdateWatchError::InvalidReceipt)
+        );
 
         // Non-Novie component (T3Code) needs SecurityReview + owner_tap, NOT Novie yes.
-        store.register_receipt(
+        store.register_receipt(rcpt(
             "sec-t3-001",
             ReceiptKind::SecurityReview,
             TrackedComponent::T3Code,
@@ -983,7 +1709,7 @@ mod tests {
             SHA_B,
             60_000,
             1_000_000,
-        )?;
+        ))?;
         let t3_req = UpdateApplyRequest {
             component: TrackedComponent::T3Code,
             current_ref: "1.2.2".to_owned(),
@@ -1000,12 +1726,18 @@ mod tests {
         assert!(!t3_ok.auto_apply_allowed);
         assert_eq!(t3_ok.novie_yes_receipt_id, None);
 
-        // Advance server clock past receipt expiry -> SecurityReviewRequired.
+        // Advance server clock past original TTL -> tombstone expires and ID can be re-registered.
         now_ms.store(1_061_000, Ordering::SeqCst);
-        assert_eq!(
-            gate.evaluate_apply(on_cfg(), &base_req, &clock),
-            Err(UpdateWatchError::SecurityReviewRequired)
-        );
+        store.register_receipt(rcpt(
+            "sec-hermes-001",
+            ReceiptKind::SecurityReview,
+            TrackedComponent::Hermes,
+            "0.9.1",
+            SHA_A,
+            60_000,
+            1_061_000,
+        ))?;
+        assert_eq!(store.active_count(1_061_000)?, 1);
         Ok(())
     }
 
@@ -1060,7 +1792,7 @@ mod tests {
 
         // Non-Hermes with targets_live_novie_runtime: true still requires NovieYes,
         // and canonicalized "v1.1.0" receipt binds cleanly to target_ref "1.1.0".
-        store.register_receipt(
+        store.register_receipt(rcpt(
             "sec-llama-001",
             ReceiptKind::SecurityReview,
             TrackedComponent::LlamaForkThing,
@@ -1068,7 +1800,7 @@ mod tests {
             SHA_A,
             60_000,
             1_000_000,
-        )?;
+        ))?;
         let mut live_req = noop_req.clone();
         live_req.target_ref = "1.1.0".to_owned();
         live_req.novie_yes_receipt_id = None;
@@ -1077,7 +1809,7 @@ mod tests {
             Err(UpdateWatchError::NovieConsentRequired)
         );
 
-        store.register_receipt(
+        store.register_receipt(rcpt(
             "novie-llama-001",
             ReceiptKind::NovieYes,
             TrackedComponent::LlamaForkThing,
@@ -1085,7 +1817,7 @@ mod tests {
             SHA_A,
             60_000,
             1_000_000,
-        )?;
+        ))?;
         live_req.novie_yes_receipt_id = Some("novie-llama-001".to_owned());
         let ok = gate.evaluate_apply(on_cfg(), &live_req, &clock)?;
         assert!(ok.affects_novie_runtime);
@@ -1110,15 +1842,15 @@ mod tests {
     }
 
     #[test]
-    fn receipt_store_bounds_expiry_revocation_and_replay_protection() -> Result<(), UpdateWatchError>
-    {
+    fn receipt_store_bounds_expiry_tombstones_clock_fallback_and_replay_protection(
+    ) -> Result<(), UpdateWatchError> {
         let store = UpdateReceiptStore::new();
         let gate = UpdateApplyGate::new(store.clone());
         let (clock, now_ms) = clock_at(1_000_000);
 
         // Unknown addon rejected on both register and evaluate.
         assert_eq!(
-            store.register_receipt(
+            store.register_receipt(rcpt(
                 "sec-unk-001",
                 ReceiptKind::SecurityReview,
                 TrackedComponent::CuratedAddon(AddonId::Unknown),
@@ -1126,7 +1858,7 @@ mod tests {
                 SHA_A,
                 60_000,
                 1_000_000,
-            ),
+            )),
             Err(UpdateWatchError::InvalidReceipt)
         );
         let unk_req = UpdateApplyRequest {
@@ -1149,7 +1881,7 @@ mod tests {
         let over_id = "a".repeat(MAX_RECEIPT_ID_LEN + 1);
         for bad_id in ["abc", "-bad", "bad id", over_id.as_str()] {
             assert_eq!(
-                store.register_receipt(
+                store.register_receipt(rcpt(
                     bad_id,
                     ReceiptKind::SecurityReview,
                     TrackedComponent::T3Code,
@@ -1157,13 +1889,13 @@ mod tests {
                     SHA_A,
                     60_000,
                     1_000_000,
-                ),
+                )),
                 Err(UpdateWatchError::InvalidReceipt),
                 "expected reject for receipt_id={bad_id:?}"
             );
         }
         assert_eq!(
-            store.register_receipt(
+            store.register_receipt(rcpt(
                 "sec-ttl-0",
                 ReceiptKind::SecurityReview,
                 TrackedComponent::T3Code,
@@ -1171,11 +1903,11 @@ mod tests {
                 SHA_A,
                 0,
                 1_000_000,
-            ),
+            )),
             Err(UpdateWatchError::InvalidReceipt)
         );
         assert_eq!(
-            store.register_receipt(
+            store.register_receipt(rcpt(
                 "sec-ttl-big",
                 ReceiptKind::SecurityReview,
                 TrackedComponent::T3Code,
@@ -1183,11 +1915,11 @@ mod tests {
                 SHA_A,
                 MAX_RECEIPT_TTL_MS + 1,
                 1_000_000,
-            ),
+            )),
             Err(UpdateWatchError::InvalidReceipt)
         );
         assert_eq!(
-            store.register_receipt(
+            store.register_receipt(rcpt(
                 "sec-overflow",
                 ReceiptKind::SecurityReview,
                 TrackedComponent::T3Code,
@@ -1195,12 +1927,12 @@ mod tests {
                 SHA_A,
                 1000,
                 u64::MAX - 500,
-            ),
+            )),
             Err(UpdateWatchError::InvalidReceipt)
         );
 
         // Register valid receipt, reject duplicate ID.
-        store.register_receipt(
+        store.register_receipt(rcpt(
             "sec-t3-main",
             ReceiptKind::SecurityReview,
             TrackedComponent::T3Code,
@@ -1208,9 +1940,9 @@ mod tests {
             SHA_A,
             60_000,
             1_000_000,
-        )?;
+        ))?;
         assert_eq!(
-            store.register_receipt(
+            store.register_receipt(rcpt(
                 "sec-t3-main",
                 ReceiptKind::SecurityReview,
                 TrackedComponent::T3Code,
@@ -1218,7 +1950,7 @@ mod tests {
                 SHA_A,
                 60_000,
                 1_000_000,
-            ),
+            )),
             Err(UpdateWatchError::InvalidReceipt)
         );
 
@@ -1255,22 +1987,41 @@ mod tests {
             Err(UpdateWatchError::SecurityReviewRequired)
         );
 
-        // Boundary validity: valid at issued_at_ms and expires_at_ms - 1, rejected at expires_at_ms.
-        now_ms.store(1_000_000, Ordering::SeqCst);
-        assert!(gate.evaluate_apply(on_cfg(), &req, &clock).is_ok());
-        now_ms.store(1_059_999, Ordering::SeqCst);
-        assert!(gate.evaluate_apply(on_cfg(), &req, &clock).is_ok());
-        now_ms.store(1_060_000, Ordering::SeqCst);
+        // Transient u64::MAX clock fallback fails closed WITHOUT purging active receipts.
+        now_ms.store(u64::MAX, Ordering::SeqCst);
         assert_eq!(
             gate.evaluate_apply(on_cfg(), &req, &clock),
             Err(UpdateWatchError::SecurityReviewRequired)
         );
+        assert_eq!(store.active_count(1_000_000)?, 1);
 
-        // Revocation invalidates active receipt immediately.
+        // Valid at exact boundary (expires_at_ms - 1), burned on success; separate receipt
+        // rejected at exact expiry (expires_at_ms).
+        now_ms.store(1_059_999, Ordering::SeqCst);
+        assert!(gate.evaluate_apply(on_cfg(), &req, &clock).is_ok());
+
+        store.register_receipt(rcpt(
+            "sec-t3-exp",
+            ReceiptKind::SecurityReview,
+            TrackedComponent::T3Code,
+            "1.2.3",
+            SHA_A,
+            60_000,
+            1_000_000,
+        ))?;
+        let mut exp_req = req.clone();
+        exp_req.security_review_receipt_id = "sec-t3-exp".to_owned();
+        now_ms.store(1_060_000, Ordering::SeqCst);
+        assert_eq!(
+            gate.evaluate_apply(on_cfg(), &exp_req, &clock),
+            Err(UpdateWatchError::SecurityReviewRequired)
+        );
+
+        // Revocation invalidates active receipt immediately AND retains tombstone until TTL.
         let rev_store = UpdateReceiptStore::new();
         let rev_gate = UpdateApplyGate::new(rev_store.clone());
         now_ms.store(1_000_000, Ordering::SeqCst);
-        rev_store.register_receipt(
+        rev_store.register_receipt(rcpt(
             "sec-rev-001",
             ReceiptKind::SecurityReview,
             TrackedComponent::T3Code,
@@ -1278,20 +2029,43 @@ mod tests {
             SHA_A,
             60_000,
             1_000_000,
-        )?;
+        ))?;
         assert!(rev_store.revoke_receipt("sec-rev-001")?);
         assert!(!rev_store.revoke_receipt("sec-rev-001")?);
+        // Re-registering revoked ID before TTL expires MUST fail!
+        assert_eq!(
+            rev_store.register_receipt(rcpt(
+                "sec-rev-001",
+                ReceiptKind::SecurityReview,
+                TrackedComponent::T3Code,
+                "1.2.3",
+                SHA_A,
+                60_000,
+                1_030_000,
+            )),
+            Err(UpdateWatchError::InvalidReceipt)
+        );
         let mut rev_req = req;
         rev_req.security_review_receipt_id = "sec-rev-001".to_owned();
         assert_eq!(
             rev_gate.evaluate_apply(on_cfg(), &rev_req, &clock),
             Err(UpdateWatchError::SecurityReviewRequired)
         );
+        // Once original TTL elapses, tombstone is pruned and ID may be registered again.
+        rev_store.register_receipt(rcpt(
+            "sec-rev-001",
+            ReceiptKind::SecurityReview,
+            TrackedComponent::T3Code,
+            "1.2.3",
+            SHA_A,
+            60_000,
+            1_060_000,
+        ))?;
 
         // MAX_RECEIPTS enforced.
         let cap_store = UpdateReceiptStore::new();
         for i in 0..MAX_RECEIPTS {
-            cap_store.register_receipt(
+            cap_store.register_receipt(rcpt(
                 &format!("cap-{i:04}"),
                 ReceiptKind::SecurityReview,
                 TrackedComponent::T3Code,
@@ -1299,10 +2073,10 @@ mod tests {
                 SHA_A,
                 60_000,
                 1_000_000,
-            )?;
+            ))?;
         }
         assert_eq!(
-            cap_store.register_receipt(
+            cap_store.register_receipt(rcpt(
                 "cap-overflow",
                 ReceiptKind::SecurityReview,
                 TrackedComponent::T3Code,
@@ -1310,7 +2084,7 @@ mod tests {
                 SHA_A,
                 60_000,
                 1_000_000,
-            ),
+            )),
             Err(UpdateWatchError::InvalidReceipt)
         );
         Ok(())
