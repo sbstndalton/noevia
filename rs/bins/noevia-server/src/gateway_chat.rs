@@ -123,14 +123,14 @@ fn resolve_effective_requested_model(
         Some(_) => return Err(Box::new(bad("invalid_role", "Invalid `noevia_role`."))),
     };
     match input.get("model") {
-        Some(Value::String(m)) => {
-            if matches!(m.as_str(), "auto" | "noevia/auto") {
-                if let Some(role) = validated_role.filter(|r| *r != "auto") {
-                    return Ok(format!("noevia/{role}"));
-                }
+        Some(Value::String(m)) if matches!(m.as_str(), "auto" | "noevia/auto") => {
+            if let Some(role) = validated_role.filter(|r| *r != "auto") {
+                Ok(format!("noevia/{role}"))
+            } else {
+                Ok(m.clone())
             }
-            Ok(m.clone())
         }
+        Some(Value::String(m)) => Ok(m.clone()),
         Some(_) => Err(Box::new(bad("missing_model", "`model` is required."))),
         None => match validated_role {
             Some(role) => Ok(format!("noevia/{role}")),
@@ -213,19 +213,18 @@ pub fn merge_top_level_wire_kwargs(input: &Map<String, Value>) -> Option<Map<Str
         .get("chat_template_kwargs")
         .and_then(sanitize_chat_template_kwargs)
         .unwrap_or_default();
-    if !clean.contains_key("enable_thinking") {
-        if let Some(Value::Bool(true)) = input.get("thinking_off") {
-            clean.insert("enable_thinking".into(), Value::Bool(false));
-        }
+    if !clean.contains_key("enable_thinking")
+        && input.get("thinking_off") == Some(&Value::Bool(true))
+    {
+        clean.insert("enable_thinking".into(), Value::Bool(false));
     }
-    if !clean.contains_key("reasoning_effort") {
-        if let Some(Value::String(s)) = input.get("reasoning_effort") {
-            if s.len() <= MAX_REASONING_EFFORT_LEN
-                && TOP_LEVEL_REASONING_EFFORT.contains(&s.as_str())
-            {
-                clean.insert("reasoning_effort".into(), Value::String(s.clone()));
-            }
-        }
+    if let Some(s) = input
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() <= MAX_REASONING_EFFORT_LEN && TOP_LEVEL_REASONING_EFFORT.contains(s))
+        .filter(|_| !clean.contains_key("reasoning_effort"))
+    {
+        clean.insert("reasoning_effort".into(), Value::String(s.to_owned()));
     }
     (!clean.is_empty()).then_some(clean)
 }
