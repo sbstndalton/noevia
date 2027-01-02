@@ -306,6 +306,9 @@ pub struct Config {
     /// H55 (`NOEVIA_USAGE_ROUTER_API`, strict, off by default): admin-only read-only
     /// `GET /api/admin/usage-router` (usage_router_routes.rs).
     pub usage_router_api: bool,
+    /// H68 Slice A (`NOEVIA_TRUSTED_DEVICE`, strict, off by default): revocable stay-signed-in
+    /// trusted-device endpoints and cookie (server_account::trusted_devices).
+    pub trusted_device: bool,
     /// Sanitized QuotaHub -> `usage-snapshot.jsonl` feed (`NOEVIA_T3_USAGE_SNAPSHOT_PATH`; off by
     /// default): `t3_usage_feed.rs`.
     pub t3_usage_feed: Option<crate::t3_usage_feed::Settings>,
@@ -1514,10 +1517,14 @@ impl Config {
         let usage_router_api = crate::usage_router_routes::parse_switch(
             get(crate::usage_router_routes::SWITCH).as_deref(),
         )?;
+        let trusted_device = server_account::trusted_devices::parse_switch(
+            get(server_account::trusted_devices::ENV).as_deref(),
+        )?;
         let t3_usage_feed = crate::t3_usage_feed::Settings::from_env(&get)?;
         Ok(Config {
             quota_hub,
             usage_router_api,
+            trusted_device,
             t3_usage_feed,
             system_one_deadline_ms,
             front_only,
@@ -3444,6 +3451,31 @@ mod export_tests {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));
             assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn trusted_device_switch_is_strict_and_off_by_default() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        assert!(!lookup(&base).unwrap().trusted_device);
+        let key = server_account::trusted_devices::ENV;
+        for v in ["", "0"] {
+            let mut off = base.to_vec();
+            off.push((key, v));
+            assert!(!lookup(&off).unwrap().trusted_device, "{v:?}");
+        }
+        let mut on = base.to_vec();
+        on.push((key, "1"));
+        assert!(lookup(&on).unwrap().trusted_device);
+        for bad in ["true", "on", "yes", "2", " 1", "01"] {
+            let mut pairs = base.to_vec();
+            pairs.push((key, bad));
+            let err = lookup(&pairs).unwrap_err();
+            assert!(err.contains(key), "{bad:?}");
+            assert!(!err.contains(bad), "error leaked raw value for {bad:?}");
         }
     }
 

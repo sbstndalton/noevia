@@ -2414,6 +2414,18 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         let p = whatwg.unwrap_or_default();
         return usage_router_routes::serve(&app, req, p).await;
     }
+    // H68 Slice A: Trusted-device stay-signed-in endpoints (strictly OFF by default via
+    // NOEVIA_TRUSTED_DEVICE; returns 404 when OFF).
+    if whatwg
+        .as_deref()
+        .is_some_and(server_account::trusted_devices::owns)
+    {
+        let p = whatwg.unwrap_or_default();
+        if !app.config.trusted_device {
+            return reply::error(StatusCode::NOT_FOUND, "not found", true);
+        }
+        return account_routes::serve(&app, conn, req, p).await;
+    }
     // Agents S1: with NOEVIA_AGENTS_FEED=1 the front answers /api/agents/* and /api/admin/agents*
     // (agents_routes.rs); unset, they stay unowned paths, Node's.
     if native.is_none()
