@@ -324,6 +324,7 @@ pub mod turn_fence;
 pub mod turn_fence_routes;
 pub mod turn_log;
 pub mod two_tier_canary;
+pub mod ui_visual_language;
 pub mod update_watch;
 pub mod upkeep;
 pub mod usage_router;
