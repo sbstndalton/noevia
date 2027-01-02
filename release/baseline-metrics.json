@@ -1,15 +1,16 @@
 {
   "schemaVersion": 1,
-  "release": "V3-0102.3",
+  "release": "V3-0102.4",
   "semver": "3.0.0",
   "recordedDate": "2027-01-02",
   "status": "baseline-snapshot",
   "metrics": {
     "tests": {
       "rust": {
-        "passed": 5675,
+        "passed": 4986,
         "failed": 0,
-        "ignored": 29
+        "ignored": 29,
+        "note": "noevia-server suite captured on V3-0102.3 (commit 3ae0035fd8a5)."
       },
       "web_kit": {
         "suites_passed": 687,
@@ -35,9 +36,11 @@
     },
     "startup_and_reply_speed": {
       "server_boot_ready_ms": 83,
+      "live_api_ready_min_ms": 81.3,
+      "live_api_ready_max_ms": 95.4,
       "first_token_latency_ms": null,
       "reference_reply_ms": null,
-      "note": "server_boot_ready_ms captured from V3-0102.2 baseline run; first_token_latency_ms and reference_reply_ms pending capture."
+      "note": "live /api/ready 81.3-95.4 ms captured from V3-0102.3 (commit 3ae0035fd8a5); server_boot_ready_ms 83 carried from V3-0102.2 baseline; first_token_latency_ms and reference_reply_ms pending capture."
     },
     "context_used": {
       "acp_tool_context_trim_tokens": null,
@@ -47,9 +50,11 @@
     },
     "size": {
       "web_dist_bytes": null,
-      "kit_tar_bytes": 335786824,
+      "kit_tar_bytes": 335966472,
+      "noevia_server_bytes": 115203224,
+      "cowork_web_image_bytes": 1863758976,
       "sidecar_tar_bytes": null,
-      "note": "kit_tar_bytes captured from V3-0102.2 verified release build artifact; web_dist_bytes and sidecar_tar_bytes pending capture."
+      "note": "kit_tar_bytes, noevia_server_bytes, and cowork_web_image_bytes captured from V3-0102.3 (commit 3ae0035fd8a5) verified release build artifacts; web_dist_bytes and sidecar_tar_bytes pending capture."
     },
     "engine_tok_s": {
       "solo_steady_state_decode_min": 45.9,
