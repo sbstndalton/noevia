@@ -74,6 +74,7 @@ export function NextTopLevelHandover({ surface, onNavigate }: NextTopLevelHandov
 
     const startHash = typeof window !== 'undefined' ? window.location.hash : hash;
     let alive = true;
+    let completed = false;
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     abortRef.current = controller;
 
@@ -90,24 +91,31 @@ export function NextTopLevelHandover({ surface, onNavigate }: NextTopLevelHandov
         });
         if (isCancelled()) return;
         if (!res.ok) {
+          completed = true;
           setPhase('idle');
           return;
         }
         statusBody = await res.json();
       } catch {
-        if (!isCancelled()) setPhase('idle');
+        if (!isCancelled()) {
+          completed = true;
+          setPhase('idle');
+        }
         return;
       }
 
       if (isCancelled()) return;
       const topLevel = parseT3TopLevelStatus(statusBody);
       if (!topLevel) {
+        completed = true;
         setPhase('idle');
         return;
       }
 
       const targetPath = mapNextHashToT3TopLevelTarget(topLevel.basePath, startHash);
-      if (!targetPath || isCancelled()) {
+      if (isCancelled()) return;
+      if (!targetPath) {
+        completed = true;
         setPhase('idle');
         return;
       }
@@ -124,10 +132,12 @@ export function NextTopLevelHandover({ surface, onNavigate }: NextTopLevelHandov
 
       if (isCancelled()) return;
       if (!result.ok) {
+        completed = true;
         setPhase('error');
         return;
       }
 
+      completed = true;
       const navigate = onNavigateRef.current;
       if (navigate) {
         navigate(result.handoverUrl);
@@ -138,6 +148,7 @@ export function NextTopLevelHandover({ surface, onNavigate }: NextTopLevelHandov
 
     return () => {
       alive = false;
+      if (!completed) startedRef.current = false;
       controller?.abort();
       if (abortRef.current === controller) abortRef.current = null;
     };

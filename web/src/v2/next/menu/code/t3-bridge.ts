@@ -123,6 +123,18 @@ function matchesPathOrPrefix(normalizedPath: string, prefixes: readonly string[]
   return prefixes.some((prefix) => normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`));
 }
 
+function normalizeHandoverGuardPath(candidate: string): string {
+  const raw = candidate.trim();
+  const withoutHash = raw.startsWith('#') ? raw.slice(1) : raw;
+  const qIdx = withoutHash.indexOf('?');
+  const noQuery = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const sIdx = noQuery.indexOf('#');
+  const noFrag = sIdx >= 0 ? noQuery.slice(0, sIdx) : noQuery;
+  const collapsed = noFrag.replace(/\/+/g, '/');
+  const withLeadingSlash = collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
+  return (withLeadingSlash.replace(/\/+$/, '') || '/').toLowerCase();
+}
+
 /** Fail-closed guard for Option B `/next` top-level handover: returns true when `GET /api/t3/status` must not run. */
 export function isNextTopLevelHandoverBlocked(opts: {
   surface: string;
@@ -132,18 +144,38 @@ export function isNextTopLevelHandoverBlocked(opts: {
   if (typeof opts.surface !== 'string' || typeof opts.hash !== 'string') return true;
   if (opts.surface === 'diary' || isOnDiaryOrForbiddenHash(opts.hash)) return true;
 
-  const raw = opts.hash.trim();
-  const withoutHash = raw.startsWith('#') ? raw.slice(1) : raw;
-  const qIdx = withoutHash.indexOf('?');
-  const noQuery = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
-  const sIdx = noQuery.indexOf('#');
-  const noFrag = sIdx >= 0 ? noQuery.slice(0, sIdx) : noQuery;
-  const collapsed = noFrag.replace(/\/+/g, '/');
-  const withLeadingSlash = collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
-  const normalized = (withLeadingSlash.replace(/\/+$/, '') || '/').toLowerCase();
+  const candidates: string[] = [opts.hash];
+  let current = opts.hash;
+  let exhausted = true;
+  for (let pass = 0; pass < 4; pass += 1) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return true;
+    }
+    if (decoded === current) {
+      exhausted = false;
+      break;
+    }
+    candidates.push(decoded);
+    current = decoded;
+  }
+  if (exhausted) {
+    if (/%[0-9a-f]{2}/i.test(current)) return true;
+    try {
+      if (decodeURIComponent(current) !== current) return true;
+    } catch {
+      return true;
+    }
+  }
 
-  if (matchesPathOrPrefix(normalized, NOEVIA_EXCLUSIVE_SETTINGS_PREFIXES)) return true;
-  if (matchesPathOrPrefix(normalized, LOCKED_NOVIE_TASKS_PREFIXES) && opts.herAt !== 'open') return true;
+  for (const candidate of candidates) {
+    if (isOnDiaryOrForbiddenHash(candidate)) return true;
+    const normalized = normalizeHandoverGuardPath(candidate);
+    if (matchesPathOrPrefix(normalized, NOEVIA_EXCLUSIVE_SETTINGS_PREFIXES)) return true;
+    if (matchesPathOrPrefix(normalized, LOCKED_NOVIE_TASKS_PREFIXES) && opts.herAt !== 'open') return true;
+  }
   return false;
 }
 
