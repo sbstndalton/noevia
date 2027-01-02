@@ -1496,7 +1496,7 @@ async fn e2e_rs2_http_diary_lock_invalidates_all_user_vaults_and_tickets() -> Te
                 ("host", DIARY_HOST),
                 ("origin", DIARY_ORIGIN),
                 ("sec-fetch-site", "same-origin"),
-                ("authorization", "Bearer nvs_fake"),
+                ("authorization", "Basic c3ludGhldGljOnRva2Vu"),
                 ("x-csrf-token", csrf_a.as_str()),
                 ("cookie", good_cookie.as_str()),
             ],
@@ -1507,6 +1507,24 @@ async fn e2e_rs2_http_diary_lock_invalidates_all_user_vaults_and_tickets() -> Te
         assert_eq!(r.status, want, "{label}: {} {}", r.status, r.body);
         assert_isolated_diary_api_headers(&r, label)?;
     }
+    // Service-token Authorization header (`Bearer nvs_...`) is stopped even earlier by
+    // `identity::service_scope_pre` with 403 forbidden.
+    let nvs_hdr = raw_http(
+        h.addr,
+        "POST",
+        DIARY_LOCK_PATH,
+        &[
+            ("host", DIARY_HOST),
+            ("origin", DIARY_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("authorization", "Bearer nvs_fake"),
+            ("x-csrf-token", csrf_a.as_str()),
+            ("cookie", good_cookie.as_str()),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(nvs_hdr.status, 403, "conflicting-nvs-hdr: {} {}", nvs_hdr.status, nvs_hdr.body);
     let mixed_cookie = format!(
         "{DIARY_VAULT_COOKIE}={vault_a}; {DIARY_CSRF_COOKIE}={csrf_a}; __Host-noevia_session={s_mem}"
     );
