@@ -315,6 +315,11 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     } else {
         None
     };
+    let diary_origin_sid = if path == crate::fork_door::SIGN_OUT_PATH && parts.method == "POST" {
+        crate::diary_origin::before_sign_out(app, &request.creds).await
+    } else {
+        None
+    };
     // Ending a sign-in by hand does the same for that sign-in's fork-door streams.
     let fork_door_ending = if (parts.method == "DELETE"
         && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX))
@@ -333,6 +338,24 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
         || is_trusted_device_revoke
     {
         crate::t3_bridge::before_sessions_ended(app)
+    } else {
+        None
+    };
+    let diary_origin_ending = if (parts.method == "DELETE"
+        && path.starts_with(crate::fork_door::SESSIONS_END_PREFIX))
+        || (parts.method == "PUT"
+            && path.starts_with("/api/admin/users/")
+            && path.ends_with("/disabled"))
+        || (parts.method == "POST" && path == "/api/auth/recovery/complete")
+        || (parts.method == "POST" && path == server_account::trusted_devices::REFRESH_PATH)
+        || is_trusted_device_revoke
+    {
+        crate::diary_origin::before_sessions_ended(app)
+    } else {
+        None
+    };
+    let diary_origin_features = if parts.method == "PUT" && path == "/api/profile/features" {
+        crate::diary_origin::before_sessions_ended(app)
     } else {
         None
     };
@@ -381,6 +404,12 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
     }
     if let Some(before) = t3_bridge_ending {
         crate::t3_bridge::after_sessions_ended(app, before).await;
+    }
+    if let Some(before) = diary_origin_ending {
+        crate::diary_origin::after_sessions_ended(app, before).await;
+    }
+    if let Some(before) = diary_origin_features {
+        crate::diary_origin::after_features_updated(app, before).await;
     }
     match outcome {
         Outcome::Reply(r) => {
@@ -589,6 +618,9 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             }
             if let Some(sid) = t3_bridge_sid.filter(|_| signed_out) {
                 crate::t3_bridge::after_sign_out(app, &sid);
+            }
+            if let Some(sid_hash) = diary_origin_sid.filter(|_| signed_out) {
+                crate::diary_origin::after_sign_out(app, &sid_hash);
             }
             if let Some(session_hash) = mail_session.filter(|_| signed_out) {
                 crate::mail_connect::after_sign_out(app, &session_hash);

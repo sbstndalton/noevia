@@ -13,10 +13,22 @@
 //! - Strict mutating-method `Origin` + `Sec-Fetch-Site` enforcement and `__Host-` host-only cookie
 //!   isolation invariants (zero `Domain=`, zero cross-origin Diary cookie leakage).
 
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method};
-use std::collections::HashSet;
+use axum::body::Body;
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
+use base64::engine::general_purpose::{STANDARD as B64_STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use rand_core::{OsRng, RngCore as _};
+use server_auth::{Creds, Credential};
+use sha2::{Digest as _, Sha256};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use zeroize::Zeroizing;
+
+/// Public-origin `POST` route that mints a single-use 15s handover ticket (only when enabled).
+pub const DIARY_HANDOVER_MINT_PATH: &str = "/api/diary/handover";
+const MAX_HANDOVER_BODY_BYTES: usize = 4096;
 
 /// Environment variable enabling the separate Diary origin (unset or empty = OFF by default).
 pub const DIARY_ORIGIN_ENV: &str = "NOEVIA_DIARY_ORIGIN";
@@ -29,6 +41,29 @@ pub const DIARY_COOKIE_PREFIX: &str = "__Host-noevia_diary_";
 pub const DIARY_SESSION_COOKIE: &str = "__Host-noevia_diary_session";
 /// Host-only double-submit CSRF cookie name for the separate Diary origin.
 pub const DIARY_CSRF_COOKIE: &str = "__Host-noevia_diary_csrf";
+/// Host-only vault session cookie minted after single-use `/diary/_handover` exchange.
+pub const DIARY_VAULT_COOKIE: &str = "__Host-noevia_diary_vault";
+
+/// Same-origin handover page/exchange route on `diary_origin`.
+pub const DIARY_HANDOVER_PATH: &str = "/diary/_handover";
+/// Custom header required on `POST /diary/_handover` ticket exchanges.
+pub const DIARY_HANDOVER_HEADER: &str = "x-noevia-diary-handover";
+/// Required value of [`DIARY_HANDOVER_HEADER`].
+pub const DIARY_HANDOVER_HEADER_VALUE: &str = "1";
+
+/// Lifetime of a single-use Diary vault handover ticket (15 seconds).
+pub const HANDOVER_TICKET_TTL_MS: u64 = 15_000;
+/// Maximum age of parent-session reauthentication required to mint a handover ticket (5 minutes).
+pub const STEP_UP_MAX_AGE_MS: u64 = 300_000;
+/// Default lifetime of an active Diary vault session cookie (1 hour).
+pub const VAULT_SESSION_TTL_MS: u64 = 3_600_000;
+/// Maximum concurrent pending handover tickets held in memory.
+pub const MAX_TICKETS: usize = 256;
+/// Maximum concurrent active Diary vault sessions held in memory.
+pub const MAX_VAULT_SESSIONS: usize = 256;
+
+/// Exact inline bootstrap script served on `/diary/_handover` (bound by SHA-256 CSP hash).
+pub const DIARY_HANDOVER_SCRIPT: &str = "(function(){var t=location.hash.slice(1);try{history.replaceState(null,'','/diary/_handover');}catch(e){}if(!t){document.body.textContent='Sign in to Noevia to continue.';return;}fetch('/diary/_handover',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-noevia-diary-handover':'1'},body:JSON.stringify({ticket:t})}).then(function(r){if(!r.ok)throw 0;return r.json();}).then(function(d){var u=d&&d.redirectTo;if(typeof u==='string'&&(u==='/diary'||u.startsWith('/diary/'))&&!u.startsWith('/diary/_handover')&&!u.startsWith('//')){location.replace(u);}else{throw 0;}}).catch(function(){document.body.textContent='Sign in to Noevia to continue.';});})();";
 
 /// Default `Cache-Control` value enforced on Diary-origin responses.
 pub const CACHE_CONTROL_NO_STORE: &str = "no-store";
@@ -229,6 +264,20 @@ pub struct DiaryOriginPolicy {
 }
 
 impl DiaryOriginPolicy {
+    /// Read `NOEVIA_DIARY_ORIGIN` and `PUBLIC_ORIGIN` via a lookup closure (testable without env races).
+    ///
+    /// Strictly OFF by default: returns `Ok(None)` when `NOEVIA_DIARY_ORIGIN` is unset or empty.
+    pub fn from_lookup<F>(get: &F) -> Result<Option<Self>, DiaryOriginError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let Some(raw_diary) = get(DIARY_ORIGIN_ENV) else {
+            return Ok(None);
+        };
+        let raw_public = get(PUBLIC_ORIGIN_ENV).unwrap_or_default();
+        Self::parse(&raw_diary, &raw_public, &[])
+    }
+
     /// Read `NOEVIA_DIARY_ORIGIN` and `PUBLIC_ORIGIN` from the environment.
     ///
     /// Strictly OFF by default: returns `Ok(None)` when `NOEVIA_DIARY_ORIGIN` is unset or empty.
@@ -894,6 +943,1606 @@ impl DiaryOriginPolicy {
         self.validate_diary_set_cookie(&out, http_only)?;
         Ok(out)
     }
+
+    /// Build the hashed-CSP `/diary/_handover` HTML response for mounting inside `PUBLIC_ORIGIN`.
+    ///
+    /// Emits a single `Content-Security-Policy` bound to the exact SHA-256 hash of
+    /// [`DIARY_HANDOVER_SCRIPT`] (`default-src 'none'; script-src 'sha256-...'; connect-src 'self';
+    /// base-uri 'none'; form-action 'none'; frame-ancestors <PUBLIC_ORIGIN>`), removes
+    /// `X-Frame-Options`, sets `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+    pub fn build_handover_html(&self) -> HandoverHtmlResponse {
+        let script_sha256_b64 = B64_STANDARD.encode(Sha256::digest(DIARY_HANDOVER_SCRIPT.as_bytes()));
+        let csp = format!(
+            "default-src 'none'; script-src 'sha256-{script_sha256_b64}'; \
+connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors {}",
+            self.public.origin
+        );
+        let body = format!(
+            "<!doctype html><meta charset=\"utf-8\"><title>Loading</title>\
+<body><script>{DIARY_HANDOVER_SCRIPT}</script></body>"
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(CACHE_CONTROL_NO_STORE),
+        );
+        headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        );
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        headers.insert(
+            HeaderName::from_static("cross-origin-opener-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+        headers.insert(
+            HeaderName::from_static("cross-origin-resource-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+        headers.insert(
+            HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static(crate::reply::PERMISSIONS_POLICY),
+        );
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static(crate::reply::HSTS),
+        );
+        headers.insert(header::VARY, HeaderValue::from_static("Cookie"));
+        if let Ok(hv) = HeaderValue::from_str(&csp) {
+            headers.insert(header::CONTENT_SECURITY_POLICY, hv);
+        }
+        HandoverHtmlResponse {
+            body,
+            csp,
+            script_sha256_b64,
+            headers,
+        }
+    }
+}
+
+/// Failure categories returned by [`DiaryVaultHandoverStore`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandoverErrorKind {
+    StepUpRequired,
+    InvalidTarget,
+    CapacityExceeded,
+    Unauthorized,
+    ForbiddenOrigin,
+    MissingHandoverHeader,
+    InvalidInput,
+}
+
+/// Structured fail-closed error returned by handover mint/exchange/verify operations.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoverError {
+    pub kind: HandoverErrorKind,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl HandoverError {
+    fn new(kind: HandoverErrorKind, message: impl Into<String>) -> Self {
+        let code = match kind {
+            HandoverErrorKind::StepUpRequired => "step_up_required",
+            HandoverErrorKind::InvalidTarget => "invalid_target",
+            HandoverErrorKind::CapacityExceeded => "capacity_exceeded",
+            HandoverErrorKind::Unauthorized => "unauthorized",
+            HandoverErrorKind::ForbiddenOrigin => "forbidden_origin",
+            HandoverErrorKind::MissingHandoverHeader => "missing_handover_header",
+            HandoverErrorKind::InvalidInput => "invalid_input",
+        };
+        Self {
+            kind,
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// HTTP refusal status matching this handover error kind.
+    pub const fn status_code(&self) -> axum::http::StatusCode {
+        use axum::http::StatusCode;
+        match self.kind {
+            HandoverErrorKind::StepUpRequired
+            | HandoverErrorKind::ForbiddenOrigin
+            | HandoverErrorKind::MissingHandoverHeader => StatusCode::FORBIDDEN,
+            HandoverErrorKind::InvalidTarget | HandoverErrorKind::InvalidInput => {
+                StatusCode::BAD_REQUEST
+            }
+            HandoverErrorKind::CapacityExceeded => StatusCode::TOO_MANY_REQUESTS,
+            HandoverErrorKind::Unauthorized => StatusCode::UNAUTHORIZED,
+        }
+    }
+}
+
+impl fmt::Display for HandoverError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for HandoverError {}
+
+/// Rendered `/diary/_handover` HTML response with exact SHA-256 CSP header (no `X-Frame-Options`).
+#[derive(Debug)]
+pub struct HandoverHtmlResponse {
+    pub body: String,
+    pub csp: String,
+    pub script_sha256_b64: String,
+    pub headers: HeaderMap,
+}
+
+/// Parameters required to mint a single-use 15-second Diary vault handover ticket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandoverMintRequest {
+    pub user_id: String,
+    pub session_id_hash: [u8; 32],
+    pub credential_epoch: u64,
+    pub reauth_at_ms: Option<u64>,
+    pub target_path: String,
+}
+
+/// Newly minted single-use handover ticket (raw value zeroized on drop and redacted in `Debug`).
+pub struct MintedHandoverTicket {
+    ticket: Zeroizing<String>,
+    target_path: String,
+    expires_at_ms: u64,
+}
+
+impl MintedHandoverTicket {
+    pub fn ticket(&self) -> &str {
+        self.ticket.as_str()
+    }
+
+    pub fn target_path(&self) -> &str {
+        &self.target_path
+    }
+
+    pub const fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
+    }
+
+    /// Fragment-carrying URL navigating the iframe to `/diary/_handover#<ticket>` on `diary_origin`.
+    pub fn handover_url(&self, policy: &DiaryOriginPolicy) -> String {
+        format!(
+            "{}{}#{}",
+            policy.diary.origin,
+            DIARY_HANDOVER_PATH,
+            self.ticket.as_str()
+        )
+    }
+}
+
+impl fmt::Debug for MintedHandoverTicket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MintedHandoverTicket")
+            .field("ticket", &"<redacted>")
+            .field("target_path", &self.target_path)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
+/// Active host-only vault session minted by exchanging a single-use handover ticket.
+/// Raw tokens and `Set-Cookie` headers are zeroized on drop and redacted in `Debug`.
+pub struct VaultExchangeResult {
+    vault_token: Zeroizing<String>,
+    set_cookie: Zeroizing<String>,
+    csrf_token: Zeroizing<String>,
+    csrf_cookie: Zeroizing<String>,
+    redirect_to: String,
+    user_id: String,
+    session_id_hash: [u8; 32],
+    credential_epoch: u64,
+    expires_at_ms: u64,
+}
+
+impl VaultExchangeResult {
+    pub fn vault_token(&self) -> &str {
+        self.vault_token.as_str()
+    }
+
+    pub fn set_cookie(&self) -> &str {
+        self.set_cookie.as_str()
+    }
+
+    pub fn csrf_token(&self) -> &str {
+        self.csrf_token.as_str()
+    }
+
+    pub fn csrf_cookie(&self) -> &str {
+        self.csrf_cookie.as_str()
+    }
+
+    pub fn redirect_to(&self) -> &str {
+        &self.redirect_to
+    }
+
+    pub fn user_id(&self) -> &str {
+        &self.user_id
+    }
+
+    pub const fn session_id_hash(&self) -> &[u8; 32] {
+        &self.session_id_hash
+    }
+
+    pub const fn credential_epoch(&self) -> u64 {
+        self.credential_epoch
+    }
+
+    pub const fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
+    }
+}
+
+impl fmt::Debug for VaultExchangeResult {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VaultExchangeResult")
+            .field("vault_token", &"<redacted>")
+            .field("set_cookie", &"<redacted>")
+            .field("csrf_token", &"<redacted>")
+            .field("csrf_cookie", &"<redacted>")
+            .field("redirect_to", &self.redirect_to)
+            .field("user_id", &self.user_id)
+            .field("credential_epoch", &self.credential_epoch)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
+/// Verified active Diary vault session metadata (never holds raw token material).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveVaultSession {
+    pub user_id: String,
+    pub session_id_hash: [u8; 32],
+    pub credential_epoch: u64,
+    pub csrf_hash: [u8; 32],
+    pub expires_at_ms: u64,
+}
+
+struct TicketRecord {
+    user_id: String,
+    session_id_hash: [u8; 32],
+    credential_epoch: u64,
+    target_path: String,
+    expires_at_ms: u64,
+}
+
+struct VaultSessionRecord {
+    user_id: String,
+    session_id_hash: [u8; 32],
+    credential_epoch: u64,
+    csrf_hash: [u8; 32],
+    expires_at_ms: u64,
+}
+
+#[derive(Default)]
+struct HandoverStoreState {
+    tickets: HashMap<[u8; 32], TicketRecord>,
+    vaults: HashMap<[u8; 32], VaultSessionRecord>,
+}
+
+impl HandoverStoreState {
+    fn prune_expired(&mut self, now_ms: u64) {
+        self.tickets.retain(|_, rec| rec.expires_at_ms > now_ms);
+        self.vaults.retain(|_, rec| rec.expires_at_ms > now_ms);
+    }
+}
+
+/// Bounded, SHA-256-only in-memory store for single-use 15s Diary vault handover tickets and
+/// host-only vault sessions. Not wired to live routes until Phase 3 cutover.
+pub struct DiaryVaultHandoverStore {
+    ticket_ttl_ms: u64,
+    vault_ttl_ms: u64,
+    max_tickets: usize,
+    max_vault_sessions: usize,
+    state: Mutex<HandoverStoreState>,
+}
+
+impl Default for DiaryVaultHandoverStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DiaryVaultHandoverStore {
+    /// Create a store with production bounds (`15s` tickets, `1h` vault sessions, `256` cap each).
+    pub fn new() -> Self {
+        Self {
+            ticket_ttl_ms: HANDOVER_TICKET_TTL_MS,
+            vault_ttl_ms: VAULT_SESSION_TTL_MS,
+            max_tickets: MAX_TICKETS,
+            max_vault_sessions: MAX_VAULT_SESSIONS,
+            state: Mutex::new(HandoverStoreState::default()),
+        }
+    }
+
+    fn lock_state(&self) -> Result<MutexGuard<'_, HandoverStoreState>, HandoverError> {
+        self.state
+            .lock()
+            .map_err(|_| HandoverError::new(HandoverErrorKind::Unauthorized, "vault store unavailable"))
+    }
+
+    /// Pending ticket count and active vault session count (counts only; zero secret material).
+    pub fn counts(&self) -> (usize, usize) {
+        self.state
+            .lock()
+            .map(|s| (s.tickets.len(), s.vaults.len()))
+            .unwrap_or((0, 0))
+    }
+
+    /// Mint a single-use 15-second handover ticket after enforcing fresh step-up (`<= 5 min`)
+    /// and strict Diary target-path validation.
+    pub fn mint_handover_ticket(
+        &self,
+        req: &HandoverMintRequest,
+        now_ms: u64,
+    ) -> Result<MintedHandoverTicket, HandoverError> {
+        if req.user_id.trim().is_empty()
+            || has_control_or_newline(&req.user_id)
+            || req.user_id.len() > 128
+        {
+            return Err(HandoverError::new(
+                HandoverErrorKind::InvalidInput,
+                "user_id must be non-empty without control characters",
+            ));
+        }
+
+        // Enforce fresh step-up <= 5 minutes (reject None, stale, and future timestamps).
+        let Some(reauth_at) = req.reauth_at_ms else {
+            return Err(HandoverError::new(
+                HandoverErrorKind::StepUpRequired,
+                "fresh reauthentication is required before opening Diary vault",
+            ));
+        };
+        if reauth_at > now_ms || now_ms.saturating_sub(reauth_at) > STEP_UP_MAX_AGE_MS {
+            return Err(HandoverError::new(
+                HandoverErrorKind::StepUpRequired,
+                "reauthentication is older than 5 minutes",
+            ));
+        }
+
+        validate_handover_target_path(&req.target_path)?;
+
+        let mut state = self.lock_state()?;
+        state.prune_expired(now_ms);
+        if state.tickets.len() >= self.max_tickets {
+            return Err(HandoverError::new(
+                HandoverErrorKind::CapacityExceeded,
+                "pending handover ticket limit reached",
+            ));
+        }
+
+        let ticket = generate_secret_token();
+        let ticket_hash = sha256_bytes(ticket.as_bytes());
+        let expires_at_ms = now_ms.saturating_add(self.ticket_ttl_ms);
+        state.tickets.insert(
+            ticket_hash,
+            TicketRecord {
+                user_id: req.user_id.clone(),
+                session_id_hash: req.session_id_hash,
+                credential_epoch: req.credential_epoch,
+                target_path: req.target_path.clone(),
+                expires_at_ms,
+            },
+        );
+        Ok(MintedHandoverTicket {
+            ticket,
+            target_path: req.target_path.clone(),
+            expires_at_ms,
+        })
+    }
+
+    /// Atomically consume a single-use handover ticket and mint a host-only
+    /// `__Host-noevia_diary_vault` cookie.
+    ///
+    /// Header checks (`Origin == diary_origin`, `Sec-Fetch-Site` in `{"same-origin", "same-site"}`,
+    /// `X-Noevia-Diary-Handover: 1`) and vault capacity checks run BEFORE consuming the ticket so
+    /// forged cross-origin requests cannot burn a valid user's ticket.
+    pub fn exchange_handover_ticket(
+        &self,
+        policy: &DiaryOriginPolicy,
+        raw_ticket: &str,
+        headers: &HeaderMap,
+        now_ms: u64,
+    ) -> Result<VaultExchangeResult, HandoverError> {
+        check_handover_exchange_headers(policy, headers)?;
+
+        if raw_ticket.is_empty()
+            || raw_ticket.len() > 128
+            || has_control_or_newline(raw_ticket)
+            || raw_ticket.chars().any(char::is_whitespace)
+        {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "invalid handover ticket",
+            ));
+        }
+
+        let ticket_hash = sha256_bytes(raw_ticket.as_bytes());
+        let mut state = self.lock_state()?;
+        state.prune_expired(now_ms);
+        if state.vaults.len() >= self.max_vault_sessions {
+            return Err(HandoverError::new(
+                HandoverErrorKind::CapacityExceeded,
+                "active Diary vault session limit reached",
+            ));
+        }
+
+        let matched_key = state
+            .tickets
+            .keys()
+            .find(|k| crate::fork_door::ct_eq_32(k, &ticket_hash))
+            .copied();
+        let Some(key) = matched_key else {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "handover ticket missing, expired, or already used",
+            ));
+        };
+        let Some(record) = state.tickets.remove(&key) else {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "handover ticket missing, expired, or already used",
+            ));
+        };
+        if record.expires_at_ms <= now_ms {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "handover ticket expired",
+            ));
+        }
+
+        let vault_token = generate_secret_token();
+        let vault_hash = sha256_bytes(vault_token.as_bytes());
+        let csrf_token = generate_secret_token();
+        let csrf_hash = sha256_bytes(csrf_token.as_bytes());
+        let vault_expires_at_ms = now_ms.saturating_add(self.vault_ttl_ms);
+        let max_age_secs = self.vault_ttl_ms / 1000;
+        let cookie_raw = policy
+            .format_diary_cookie(
+                DIARY_VAULT_COOKIE,
+                &vault_token,
+                true,
+                "Lax",
+                Some(max_age_secs),
+            )
+            .map_err(|_| {
+                HandoverError::new(
+                    HandoverErrorKind::InvalidInput,
+                    "failed to build host-only Diary vault cookie",
+                )
+            })?;
+        let csrf_cookie_raw = policy
+            .format_diary_cookie(
+                DIARY_CSRF_COOKIE,
+                &csrf_token,
+                false,
+                "Lax",
+                Some(max_age_secs),
+            )
+            .map_err(|_| {
+                HandoverError::new(
+                    HandoverErrorKind::InvalidInput,
+                    "failed to build host-only Diary CSRF cookie",
+                )
+            })?;
+        let set_cookie = Zeroizing::new(cookie_raw);
+        let csrf_cookie = Zeroizing::new(csrf_cookie_raw);
+
+        state.vaults.insert(
+            vault_hash,
+            VaultSessionRecord {
+                user_id: record.user_id.clone(),
+                session_id_hash: record.session_id_hash,
+                credential_epoch: record.credential_epoch,
+                csrf_hash,
+                expires_at_ms: vault_expires_at_ms,
+            },
+        );
+        Ok(VaultExchangeResult {
+            vault_token,
+            set_cookie,
+            csrf_token,
+            csrf_cookie,
+            redirect_to: record.target_path,
+            user_id: record.user_id,
+            session_id_hash: record.session_id_hash,
+            credential_epoch: record.credential_epoch,
+            expires_at_ms: vault_expires_at_ms,
+        })
+    }
+
+    /// Verify an active vault session token against `current_epoch` and `now_ms`.
+    /// Purges the vault session immediately if expired or if its `credential_epoch` mismatches.
+    pub fn verify_vault_token(
+        &self,
+        raw_token: &str,
+        current_epoch: u64,
+        now_ms: u64,
+    ) -> Result<ActiveVaultSession, HandoverError> {
+        if raw_token.is_empty()
+            || raw_token.len() > 128
+            || has_control_or_newline(raw_token)
+            || raw_token.chars().any(char::is_whitespace)
+        {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "invalid vault token",
+            ));
+        }
+
+        let token_hash = sha256_bytes(raw_token.as_bytes());
+        let mut state = self.lock_state()?;
+        state.prune_expired(now_ms);
+        let matched_key = state
+            .vaults
+            .keys()
+            .find(|k| crate::fork_door::ct_eq_32(k, &token_hash))
+            .copied();
+        let Some(key) = matched_key else {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "vault session missing or expired",
+            ));
+        };
+        let Some(rec) = state.vaults.get(&key) else {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "vault session missing or expired",
+            ));
+        };
+        if rec.expires_at_ms <= now_ms || rec.credential_epoch != current_epoch {
+            state.vaults.remove(&key);
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "vault session expired or revoked",
+            ));
+        }
+        Ok(ActiveVaultSession {
+            user_id: rec.user_id.clone(),
+            session_id_hash: rec.session_id_hash,
+            credential_epoch: rec.credential_epoch,
+            csrf_hash: rec.csrf_hash,
+            expires_at_ms: rec.expires_at_ms,
+        })
+    }
+
+    /// Instantly purge all pending tickets and active vault sessions bound to a parent session.
+    pub fn revoke_session(&self, session_id_hash: &[u8; 32]) -> (usize, usize) {
+        let Ok(mut state) = self.state.lock() else {
+            return (0, 0);
+        };
+        let before_t = state.tickets.len();
+        let before_v = state.vaults.len();
+        state
+            .tickets
+            .retain(|_, rec| !crate::fork_door::ct_eq_32(&rec.session_id_hash, session_id_hash));
+        state
+            .vaults
+            .retain(|_, rec| !crate::fork_door::ct_eq_32(&rec.session_id_hash, session_id_hash));
+        (
+            before_t.saturating_sub(state.tickets.len()),
+            before_v.saturating_sub(state.vaults.len()),
+        )
+    }
+
+    /// Instantly purge all pending tickets and active vault sessions for `user_id`.
+    pub fn revoke_user_vaults(&self, user_id: &str) -> (usize, usize) {
+        let Ok(mut state) = self.state.lock() else {
+            return (0, 0);
+        };
+        let before_t = state.tickets.len();
+        let before_v = state.vaults.len();
+        state.tickets.retain(|_, rec| rec.user_id != user_id);
+        state.vaults.retain(|_, rec| rec.user_id != user_id);
+        (
+            before_t.saturating_sub(state.tickets.len()),
+            before_v.saturating_sub(state.vaults.len()),
+        )
+    }
+
+    /// Instantly lock Diary access for `user_id` by purging all pending tickets and active vaults.
+    pub fn lock_diary_for_user(&self, user_id: &str) -> (usize, usize) {
+        self.revoke_user_vaults(user_id)
+    }
+
+    /// Purge all pending tickets and active vault sessions for `user_id` below `new_epoch`.
+    pub fn bump_credential_epoch(&self, user_id: &str, new_epoch: u64) -> (usize, usize) {
+        let Ok(mut state) = self.state.lock() else {
+            return (0, 0);
+        };
+        let before_t = state.tickets.len();
+        let before_v = state.vaults.len();
+        state
+            .tickets
+            .retain(|_, rec| rec.user_id != user_id || rec.credential_epoch >= new_epoch);
+        state
+            .vaults
+            .retain(|_, rec| rec.user_id != user_id || rec.credential_epoch >= new_epoch);
+        (
+            before_t.saturating_sub(state.tickets.len()),
+            before_v.saturating_sub(state.vaults.len()),
+        )
+    }
+
+    /// Constant-time lookup of an active, unexpired vault session without removing it.
+    pub fn lookup_vault_owner(
+        &self,
+        raw_token: &str,
+        now_ms: u64,
+    ) -> Result<ActiveVaultSession, HandoverError> {
+        if raw_token.is_empty()
+            || raw_token.len() > 128
+            || has_control_or_newline(raw_token)
+            || raw_token.chars().any(char::is_whitespace)
+        {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "invalid vault token",
+            ));
+        }
+        let token_hash = sha256_bytes(raw_token.as_bytes());
+        let mut state = self.lock_state()?;
+        state.prune_expired(now_ms);
+        let matched_key = state
+            .vaults
+            .keys()
+            .find(|k| crate::fork_door::ct_eq_32(k, &token_hash))
+            .copied();
+        let Some(key) = matched_key else {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "vault session missing or expired",
+            ));
+        };
+        let Some(rec) = state.vaults.get(&key) else {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "vault session missing or expired",
+            ));
+        };
+        if rec.expires_at_ms <= now_ms {
+            state.vaults.remove(&key);
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "vault session expired",
+            ));
+        }
+        Ok(ActiveVaultSession {
+            user_id: rec.user_id.clone(),
+            session_id_hash: rec.session_id_hash,
+            credential_epoch: rec.credential_epoch,
+            csrf_hash: rec.csrf_hash,
+            expires_at_ms: rec.expires_at_ms,
+        })
+    }
+
+    /// Snapshot `(user_id, session_id_hash, credential_epoch)` for all pending tickets and active
+    /// vault sessions so account-revocation hooks can verify liveness against SQLite.
+    pub fn active_sessions(&self) -> Vec<(String, [u8; 32], u64)> {
+        let Ok(state) = self.state.lock() else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(state.tickets.len().saturating_add(state.vaults.len()));
+        for rec in state.tickets.values() {
+            out.push((rec.user_id.clone(), rec.session_id_hash, rec.credential_epoch));
+        }
+        for rec in state.vaults.values() {
+            out.push((rec.user_id.clone(), rec.session_id_hash, rec.credential_epoch));
+        }
+        out
+    }
+}
+
+/// Top-level host-routing intercept returned by [`classify_for_app`].
+/// Always `None` when `NOEVIA_DIARY_ORIGIN` is unset/empty (100% no-op).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppRoute {
+    /// Request targets `diary_origin`: dispatch exclusively through [`serve_diary_origin`].
+    DiaryHost,
+    /// `public_origin` `/api/diary/handover` mint endpoint (when `diary_origin` is active).
+    PublicHandoverMint,
+    /// Direct `/api/diary*` (or Diary connector API) on any non-`diary_origin` host -> `404 no-store`.
+    PublicDiaryRefused,
+    /// Missing, duplicate, malformed, or trailing-dot `Host` header while policy is active -> `400`.
+    InvalidHost,
+}
+
+/// Classify an incoming request against the active Option A policy.
+/// Returns `None` immediately when `app.config.diary_origin` is `None`.
+pub fn classify_for_app(app: &crate::App, req: &Request<Body>) -> Option<AppRoute> {
+    let policy = app.config.diary_origin.as_ref()?;
+    let raw_host = match single_header(req.headers(), header::HOST.as_str()) {
+        Ok(Some(h)) => h,
+        Ok(None) | Err(()) => return Some(AppRoute::InvalidHost),
+    };
+    let Ok(req_host) = normalize_request_host(raw_host) else {
+        return Some(AppRoute::InvalidHost);
+    };
+    if req_host == policy.diary.host {
+        return Some(AppRoute::DiaryHost);
+    }
+    let raw_path = req.uri().path();
+    let norm_path = crate::identity::whatwg_pathname_of(req.uri());
+    if req_host == policy.public.host
+        && raw_path == DIARY_HANDOVER_MINT_PATH
+        && norm_path.as_deref() == Some(DIARY_HANDOVER_MINT_PATH)
+    {
+        return Some(AppRoute::PublicHandoverMint);
+    }
+    // Fail closed for Diary API targets on ANY non-`diary_origin` host (including alt hosts).
+    if raw_path.len() > MAX_PATH_LEN || is_diary_api_target_any_form(raw_path) {
+        return Some(AppRoute::PublicDiaryRefused);
+    }
+    if norm_path
+        .as_deref()
+        .is_some_and(is_diary_api_target_any_form)
+    {
+        return Some(AppRoute::PublicDiaryRefused);
+    }
+    None
+}
+
+/// `400 bad_request` response for missing, duplicate, or malformed `Host` headers when active.
+pub fn invalid_host_response() -> Response<Body> {
+    let mut res = crate::reply::json(
+        StatusCode::BAD_REQUEST,
+        &serde_json::json!({ "error": "bad_request", "code": "bad_request" }),
+        true,
+    );
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(CACHE_CONTROL_NO_STORE),
+    );
+    res.headers_mut().insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("DENY"),
+    );
+    res.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    res
+}
+
+/// `404 no-store` response used on `public_origin` when `diary_origin` is active so T3 JS can
+/// never reach Diary API endpoints directly.
+pub fn public_diary_not_found() -> Response<Body> {
+    let mut res = crate::reply::json(
+        StatusCode::NOT_FOUND,
+        &serde_json::json!({ "error": "not_found", "code": "not_found" }),
+        true,
+    );
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(CACHE_CONTROL_NO_STORE),
+    );
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    res
+}
+
+fn diary_json_error(
+    policy: &DiaryOriginPolicy,
+    status: StatusCode,
+    code: &'static str,
+) -> Response<Body> {
+    let mut res = crate::reply::json(
+        status,
+        &serde_json::json!({ "error": code, "code": code }),
+        true,
+    );
+    policy.apply_diary_error_headers(res.headers_mut());
+    res
+}
+
+fn apply_diary_static_headers(headers: &mut HeaderMap) {
+    headers.remove(header::CONTENT_SECURITY_POLICY);
+    headers.remove(HeaderName::from_static("content-security-policy-report-only"));
+    for name in CORS_RESPONSE_HEADERS {
+        headers.remove(HeaderName::from_static(name));
+    }
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+}
+
+/// Serve a request arriving on `diary_origin` (only reached when `config.diary_origin` is `Some`).
+pub async fn serve_diary_origin(
+    app: &Arc<crate::App>,
+    conn: crate::serve::Conn,
+    req: Request<Body>,
+) -> Response<Body> {
+    let Some(policy) = app.config.diary_origin.as_ref() else {
+        return public_diary_not_found();
+    };
+    let raw_path = req.uri().path().to_owned();
+    let raw_query = req.uri().query().map(str::to_owned);
+    let decision = policy.classify_request(req.headers(), &raw_path, raw_query.as_deref());
+    if !decision.is_allowed() {
+        let status = decision.status_code().unwrap_or(StatusCode::NOT_FOUND);
+        let code = decision.error_code().unwrap_or("not_found");
+        return diary_json_error(policy, status, code);
+    }
+
+    // Minting a handover ticket is strictly forbidden on `diary_origin`.
+    if raw_path == DIARY_HANDOVER_MINT_PATH
+        || raw_path.starts_with("/api/diary/handover/")
+    {
+        return diary_json_error(policy, StatusCode::NOT_FOUND, "not_found");
+    }
+
+    // Dedicated single-use handover mount & exchange endpoint on `diary_origin`.
+    if raw_path == DIARY_HANDOVER_PATH {
+        return serve_diary_handover_endpoint(app, policy, req).await;
+    }
+    if raw_path.starts_with("/diary/_handover/") {
+        return diary_json_error(policy, StatusCode::NOT_FOUND, "not_found");
+    }
+
+    let method = req.method().clone();
+    // Non-browser authenticated connector endpoint (`POST /api/diary-connector`):
+    // - Takes connector credential auth only (no Diary vault cookie).
+    // - Strictly forbids ANY browser `Origin` (including `public_origin`, `next.`, `diary_origin`)
+    //   and ANY `Sec-Fetch-Site` header so browser JS can never invoke it.
+    if raw_path == "/api/diary-connector" {
+        if method != Method::POST {
+            return diary_json_error(policy, StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+        }
+        if req.headers().get(header::ORIGIN).is_some()
+            || req.headers().get("sec-fetch-site").is_some()
+        {
+            return diary_json_error(policy, StatusCode::FORBIDDEN, "forbidden_origin");
+        }
+        let mut res =
+            crate::diary_routes::serve_with_vault(app, conn, req, raw_path, None).await;
+        if policy.validate_diary_response_cookies(res.headers()).is_err() {
+            res.headers_mut().remove(header::SET_COOKIE);
+            return diary_json_error(
+                policy,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "cookie_policy_violation",
+            );
+        }
+        policy.apply_diary_error_headers(res.headers_mut());
+        return res;
+    }
+
+    if let Err(err) = policy.check_diary_request(&method, decision, req.headers()) {
+        return diary_json_error(policy, StatusCode::FORBIDDEN, err.code);
+    }
+
+    match decision {
+        DiaryOriginDecision::DiaryApi => {
+            if !is_rust_owned_diary_api_route(&raw_path) {
+                return diary_json_error(policy, StatusCode::NOT_FOUND, "not_found");
+            }
+            if raw_path == "/api/diary/context"
+                && !matches!(method, Method::GET | Method::POST)
+            {
+                return diary_json_error(
+                    policy,
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "method_not_allowed",
+                );
+            }
+            // Strictly enforce the single-use step-up-gated `__Host-noevia_diary_vault` cookie
+            // and live parent session + `credential_epoch` on every browser Diary API call.
+            let vault_tok = match extract_single_vault_cookie(req.headers()) {
+                Ok(Some(tok)) => tok,
+                Ok(None) | Err(()) => {
+                    return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+                }
+            };
+            let now_ms = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+            let Ok(owner) = app
+                .diary_vault_handover
+                .lookup_vault_owner(&vault_tok, now_ms)
+            else {
+                return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+            };
+            let app_c = Arc::clone(app);
+            let sid_hex = encode_hex_32(&owner.session_id_hash);
+            let uid = owner.user_id.clone();
+            let epoch = owner.credential_epoch;
+            let live = tokio::task::spawn_blocking(move || {
+                diary_parent_session_live_sync(&app_c, &sid_hex, &uid, epoch)
+            })
+            .await;
+            if !matches!(live, Ok(Ok(true))) {
+                app.diary_vault_handover
+                    .revoke_session(&owner.session_id_hash);
+                return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+            }
+            let Ok(verified) = app
+                .diary_vault_handover
+                .verify_vault_token(&vault_tok, epoch, now_ms)
+            else {
+                return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+            };
+            let vault_auth = crate::diary_routes::VerifiedVaultAuth {
+                user_id: verified.user_id,
+                session_id_hash_hex: encode_hex_32(&verified.session_id_hash),
+                credential_epoch: verified.credential_epoch,
+                diary_origin: policy.diary_origin().to_owned(),
+                csrf_hash: verified.csrf_hash,
+            };
+
+            let mut res = crate::diary_routes::serve_with_vault(
+                app,
+                conn,
+                req,
+                raw_path,
+                Some(vault_auth),
+            )
+            .await;
+            if policy.validate_diary_response_cookies(res.headers()).is_err() {
+                res.headers_mut().remove(header::SET_COOKIE);
+                return diary_json_error(
+                    policy,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "cookie_policy_violation",
+                );
+            }
+            policy.apply_diary_error_headers(res.headers_mut());
+            res
+        }
+        DiaryOriginDecision::DiaryPage => {
+            let statics = app.statics.clone();
+            let headers = req.headers().clone();
+            let path = raw_path;
+            let mut res =
+                tokio::task::spawn_blocking(move || statics.serve(&method, &headers, &path))
+                    .await
+                    .unwrap_or_else(|_| {
+                        crate::reply::error(StatusCode::INTERNAL_SERVER_ERROR, "read error", false)
+                    });
+            if res.status().is_success() {
+                policy.apply_diary_response_headers(res.headers_mut());
+            } else {
+                policy.apply_diary_error_headers(res.headers_mut());
+            }
+            res
+        }
+        DiaryOriginDecision::DiaryStatic => {
+            let statics = app.statics.clone();
+            let headers = req.headers().clone();
+            let path = raw_path;
+            let mut res =
+                tokio::task::spawn_blocking(move || statics.serve(&method, &headers, &path))
+                    .await
+                    .unwrap_or_else(|_| {
+                        crate::reply::error(StatusCode::INTERNAL_SERVER_ERROR, "read error", false)
+                    });
+            apply_diary_static_headers(res.headers_mut());
+            res
+        }
+        _ => diary_json_error(policy, StatusCode::NOT_FOUND, "not_found"),
+    }
+}
+
+async fn serve_diary_handover_endpoint(
+    app: &Arc<crate::App>,
+    policy: &DiaryOriginPolicy,
+    req: Request<Body>,
+) -> Response<Body> {
+    match *req.method() {
+        Method::GET | Method::HEAD => {
+            let html = policy.build_handover_html();
+            let mut res = Response::new(if *req.method() == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from(html.body)
+            });
+            *res.status_mut() = StatusCode::OK;
+            *res.headers_mut() = html.headers;
+            res
+        }
+        Method::POST => {
+            let (parts, body) = req.into_parts();
+            // Validate Origin / Sec-Fetch-Site / X-Noevia-Diary-Handover BEFORE reading body.
+            if let Err(err) = check_handover_exchange_headers(policy, &parts.headers) {
+                return diary_json_error(policy, err.status_code(), err.code);
+            }
+            let Ok(bytes) = axum::body::to_bytes(body, MAX_HANDOVER_BODY_BYTES).await else {
+                return diary_json_error(policy, StatusCode::BAD_REQUEST, "invalid_body");
+            };
+            let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&bytes);
+            let Some(ticket) = parsed
+                .ok()
+                .and_then(|v| v.get("ticket").and_then(serde_json::Value::as_str).map(str::to_owned))
+            else {
+                return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+            };
+            let now_ms = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+            match app
+                .diary_vault_handover
+                .exchange_handover_ticket(policy, &ticket, &parts.headers, now_ms)
+            {
+                Ok(exchanged) => {
+                    // Re-check parent session liveness / disabled_at / credential_epoch before
+                    // emitting vault or CSRF cookies. The ticket is already burned atomically; if
+                    // the parent session died within the 15s ticket TTL, purge immediately.
+                    let app_c = Arc::clone(app);
+                    let sid_hex = encode_hex_32(exchanged.session_id_hash());
+                    let uid = exchanged.user_id().to_owned();
+                    let epoch = exchanged.credential_epoch();
+                    let live = tokio::task::spawn_blocking(move || {
+                        diary_parent_session_live_sync(&app_c, &sid_hex, &uid, epoch)
+                    })
+                    .await;
+                    if !matches!(live, Ok(Ok(true))) {
+                        app.diary_vault_handover
+                            .revoke_session(exchanged.session_id_hash());
+                        return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+                    }
+                    let mut res = crate::reply::json(
+                        StatusCode::OK,
+                        &serde_json::json!({
+                            "ok": true,
+                            "redirectTo": exchanged.redirect_to(),
+                        }),
+                        true,
+                    );
+                    policy.apply_diary_error_headers(res.headers_mut());
+                    if let Ok(mut hv) = HeaderValue::from_str(exchanged.set_cookie()) {
+                        hv.set_sensitive(true);
+                        res.headers_mut().append(header::SET_COOKIE, hv);
+                    }
+                    if let Ok(mut hv) = HeaderValue::from_str(exchanged.csrf_cookie()) {
+                        hv.set_sensitive(true);
+                        res.headers_mut().append(header::SET_COOKIE, hv);
+                    }
+                    res
+                }
+                Err(err) => diary_json_error(policy, err.status_code(), err.code),
+            }
+        }
+        _ => diary_json_error(policy, StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"),
+    }
+}
+
+/// Serve `POST /api/diary/handover` on `public_origin` (only reached when `config.diary_origin` is `Some`).
+/// Requires same-origin CSRF + verified browser session + fresh step-up (`<= 5 min`).
+pub async fn serve_public_handover_mint(
+    app: &Arc<crate::App>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let Some(policy) = app.config.diary_origin.as_ref() else {
+        return public_diary_not_found();
+    };
+    if *req.method() != Method::POST {
+        let mut res = crate::reply::json(
+            StatusCode::METHOD_NOT_ALLOWED,
+            &serde_json::json!({ "error": "method_not_allowed", "code": "method_not_allowed" }),
+            true,
+        );
+        res.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(CACHE_CONTROL_NO_STORE),
+        );
+        return res;
+    }
+
+    let (parts, body) = req.into_parts();
+    let origin = single_header(&parts.headers, header::ORIGIN.as_str());
+    let fetch_site = single_header(&parts.headers, "sec-fetch-site");
+    if !matches!(origin, Ok(Some(o)) if o == policy.public_origin())
+        || !matches!(fetch_site, Ok(Some("same-origin")))
+    {
+        return public_json_error(StatusCode::FORBIDDEN, "forbidden_origin");
+    }
+
+    let creds = Creds::from_headers(
+        parts.method.as_str(),
+        parts
+            .headers
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_bytes())),
+    );
+    let layer = Arc::clone(&app.identity);
+    let id = match tokio::task::spawn_blocking(move || {
+        layer.gate_current_blocking(&creds, DIARY_HANDOVER_MINT_PATH)
+    })
+    .await
+    {
+        Ok(Ok(id)) => id,
+        Ok(Err(rej)) => return axum::response::IntoResponse::into_response(rej),
+        Err(_) => return public_json_error(StatusCode::SERVICE_UNAVAILABLE, "auth_unavailable"),
+    };
+    let Credential::Session { id_hash, .. } = &id.credential else {
+        return public_json_error(StatusCode::FORBIDDEN, "session_required");
+    };
+    let Some(session_id_hash) = decode_hex_32(id_hash) else {
+        return public_json_error(StatusCode::UNAUTHORIZED, "unauthorized");
+    };
+
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_HANDOVER_BODY_BYTES).await else {
+        return public_json_error(StatusCode::BAD_REQUEST, "invalid_body");
+    };
+    let target_path = if bytes.trim_ascii().is_empty() {
+        "/diary".to_owned()
+    } else {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return public_json_error(StatusCode::BAD_REQUEST, "invalid_json");
+        };
+        match v.get("targetPath") {
+            None | Some(serde_json::Value::Null) => "/diary".to_owned(),
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(_) => return public_json_error(StatusCode::BAD_REQUEST, "invalid_target"),
+        }
+    };
+
+    let app_c = Arc::clone(app);
+    let uid = id.user.id.clone();
+    let sid_hex = id_hash.clone();
+    let step_up = tokio::task::spawn_blocking(move || {
+        read_session_step_up_and_epoch(&app_c, &sid_hex, &uid)
+    })
+    .await;
+    let Ok(Ok((reauth_at_ms, credential_epoch))) = step_up else {
+        return public_json_error(StatusCode::SERVICE_UNAVAILABLE, "auth_unavailable");
+    };
+
+    let now_ms = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+    let minted = match app.diary_vault_handover.mint_handover_ticket(
+        &HandoverMintRequest {
+            user_id: id.user.id,
+            session_id_hash,
+            credential_epoch,
+            reauth_at_ms,
+            target_path,
+        },
+        now_ms,
+    ) {
+        Ok(t) => t,
+        Err(err) => return public_json_error(err.status_code(), err.code),
+    };
+
+    let mut res = crate::reply::json(
+        StatusCode::OK,
+        &serde_json::json!({
+            "ok": true,
+            "handoverUrl": minted.handover_url(policy),
+            "expiresAtMs": minted.expires_at_ms(),
+        }),
+        true,
+    );
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(CACHE_CONTROL_NO_STORE),
+    );
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    res
+}
+
+fn public_json_error(status: StatusCode, code: &'static str) -> Response<Body> {
+    let mut res = crate::reply::json(
+        status,
+        &serde_json::json!({ "error": code, "code": code }),
+        true,
+    );
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(CACHE_CONTROL_NO_STORE),
+    );
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res
+}
+
+fn read_session_step_up_and_epoch(
+    app: &crate::App,
+    session_id_hash_hex: &str,
+    user_id: &str,
+) -> Result<(Option<u64>, u64), ()> {
+    use server_store::rusqlite::types::Value as SqlValue;
+    let store = app.identity.store_blocking().map_err(|_| ())?;
+    store
+        .read(|r| {
+            let has_reauth_col = r
+                .row(
+                    "SELECT 1 FROM pragma_table_info('sessions') WHERE name='reauth_at'",
+                    (),
+                    |row| row.get::<_, i64>(0),
+                )?
+                .is_some();
+            let epoch_val = r.row(
+                "SELECT credential_epoch FROM users WHERE id=?1 AND (disabled_at IS NULL OR disabled_at=0)",
+                [user_id],
+                |row| row.get::<_, SqlValue>(0),
+            )?;
+            let epoch = match epoch_val {
+                Some(SqlValue::Integer(e)) if e >= 0 => u64::try_from(e).unwrap_or(0),
+                _ => return Ok(None),
+            };
+            let reauth_at = if has_reauth_col {
+                match r.row(
+                    "SELECT reauth_at FROM sessions WHERE id_hash=?1 AND user_id=?2",
+                    (session_id_hash_hex, user_id),
+                    |row| row.get::<_, SqlValue>(0),
+                )? {
+                    Some(SqlValue::Integer(t)) if t >= 0 => u64::try_from(t).ok(),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            Ok(Some((reauth_at, epoch)))
+        })
+        .map_err(|_| ())?
+        .ok_or(())
+}
+
+/// Sign-out hook for `POST /api/auth/logout` (100% no-op when `diary_origin` is disabled).
+pub async fn before_sign_out(app: &Arc<crate::App>, creds: &Creds) -> Option<[u8; 32]> {
+    app.config.diary_origin.as_ref()?;
+    let layer = Arc::clone(&app.identity);
+    let creds = creds.clone();
+    let id = tokio::task::spawn_blocking(move || {
+        layer.gate_current_blocking(&creds, crate::fork_door::SIGN_OUT_PATH)
+    })
+    .await
+    .ok()?
+    .ok()?;
+    match id.credential {
+        Credential::Session { id_hash, .. } => decode_hex_32(&id_hash),
+        _ => None,
+    }
+}
+
+/// Instantly purge pending tickets and active Diary vault sessions after sign-out completes.
+pub fn after_sign_out(app: &Arc<crate::App>, session_id_hash: &[u8; 32]) {
+    if app.config.diary_origin.is_some() {
+        app.diary_vault_handover.revoke_session(session_id_hash);
+    }
+}
+
+/// Instantly purge pending tickets and active Diary vault sessions for a deleted user.
+/// 100% no-op when `NOEVIA_DIARY_ORIGIN` is unset/empty.
+pub fn after_user_deleted(app: &Arc<crate::App>, user_id: &str) {
+    if app.config.diary_origin.is_some() {
+        app.diary_vault_handover.revoke_user_vaults(user_id);
+    }
+}
+
+/// Purge Diary vault sessions/tickets for any snapshotted user whose `user_features.diary_enabled`
+/// row was explicitly turned off (`0` / falsy) via `PUT /api/profile/features`.
+/// Missing `user_features` rows are left untouched here to avoid unintended revocation of accounts
+/// that have not yet written a feature row.
+pub async fn after_features_updated(
+    app: &Arc<crate::App>,
+    before: Vec<(String, [u8; 32], u64)>,
+) {
+    if app.config.diary_origin.is_none() {
+        return;
+    }
+    let mut users: HashSet<String> = HashSet::new();
+    for (uid, _, _) in before {
+        users.insert(uid);
+    }
+    if users.is_empty() {
+        return;
+    }
+    let users_fallback: Vec<String> = users.iter().cloned().collect();
+    let app_c = Arc::clone(app);
+    let disabled_users: Vec<String> = tokio::task::spawn_blocking(move || {
+        use server_auth::js;
+        use server_store::rusqlite::types::Value as SqlValue;
+        let Ok(store) = app_c.identity.store_blocking() else {
+            return users.into_iter().collect();
+        };
+        let mut to_revoke = Vec::new();
+        for uid in users {
+            let row = store.read(|r| {
+                r.row(
+                    "SELECT diary_enabled FROM user_features WHERE user_id=?1",
+                    [uid.as_str()],
+                    |row| row.get::<_, SqlValue>(0),
+                )
+            });
+            match row {
+                Ok(Some(val)) if !js::truthy(&val) => to_revoke.push(uid),
+                Err(_) => to_revoke.push(uid),
+                _ => {}
+            }
+        }
+        to_revoke
+    })
+    .await
+    .unwrap_or(users_fallback);
+    for uid in disabled_users {
+        app.diary_vault_handover.revoke_user_vaults(&uid);
+    }
+}
+
+/// Snapshot active Diary vault sessions before account revocation / disable / recovery endpoints.
+pub fn before_sessions_ended(app: &Arc<crate::App>) -> Option<Vec<(String, [u8; 32], u64)>> {
+    app.config.diary_origin.as_ref()?;
+    let sessions = app.diary_vault_handover.active_sessions();
+    (!sessions.is_empty()).then_some(sessions)
+}
+
+/// Purge any Diary vault session/ticket whose parent session is no longer live or whose
+/// `credential_epoch` changed.
+pub async fn after_sessions_ended(
+    app: &Arc<crate::App>,
+    before: Vec<(String, [u8; 32], u64)>,
+) {
+    if app.config.diary_origin.is_none() {
+        return;
+    }
+    let app_c = Arc::clone(app);
+    let before_c = before.clone();
+    let dead: Vec<[u8; 32]> = tokio::task::spawn_blocking(move || {
+        let mut to_revoke = Vec::new();
+        for (uid, sid_hash, epoch) in &before_c {
+            let sid_hex = encode_hex_32(sid_hash);
+            let live = diary_parent_session_live_sync(&app_c, &sid_hex, uid, *epoch);
+            if !matches!(live, Ok(true)) {
+                to_revoke.push(*sid_hash);
+            }
+        }
+        to_revoke
+    })
+    .await
+    .unwrap_or_else(|_| before.iter().map(|(_, s, _)| *s).collect());
+    for sid_hash in dead {
+        app.diary_vault_handover.revoke_session(&sid_hash);
+    }
+}
+
+fn diary_parent_session_live_sync(
+    app: &crate::App,
+    session_id_hash_hex: &str,
+    expected_user_id: &str,
+    expected_epoch: u64,
+) -> Result<bool, ()> {
+    use server_auth::js;
+    use server_store::rusqlite::types::Value as SqlValue;
+    let store = app.identity.store_blocking().map_err(|_| ())?;
+    let now = crate::identity::now_ms() as f64;
+    let found = store
+        .read(|r| {
+            r.row(
+                "SELECT s.expires_at, s.last_seen_at, u.id, u.disabled_at, u.credential_epoch \
+                 FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id_hash=?1",
+                [session_id_hash_hex],
+                |row| {
+                    Ok((
+                        row.get::<_, SqlValue>(0)?,
+                        row.get::<_, SqlValue>(1)?,
+                        row.get::<_, SqlValue>(2)?,
+                        row.get::<_, SqlValue>(3)?,
+                        row.get::<_, SqlValue>(4)?,
+                    ))
+                },
+            )
+        })
+        .map_err(|_| ())?;
+    let Some((expires_at, last_seen_at, uid, disabled_at, epoch)) = found else {
+        return Ok(false);
+    };
+    let epoch_ok = matches!(epoch, SqlValue::Integer(i) if u64::try_from(i).ok() == Some(expected_epoch));
+    let exp_ok = js::number(&expires_at).is_some_and(|e| e > now);
+    let idle_ok = js::number(&last_seen_at).is_some_and(|l| l + server_auth::identity::IDLE_MS > now);
+    let live = js::text(&uid).is_some_and(|u| u == expected_user_id)
+        && !js::truthy(&disabled_at)
+        && exp_ok
+        && idle_ok
+        && epoch_ok;
+    Ok(live)
+}
+
+fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut out = [0u8; 32];
+    for (idx, slot) in out.iter_mut().enumerate() {
+        let hi = hex_val(*bytes.get(idx.saturating_mul(2))?)?;
+        let lo = hex_val(*bytes.get(idx.saturating_mul(2).saturating_add(1))?)?;
+        *slot = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+fn is_rust_owned_diary_api_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/diary"
+            | "/api/diary-connector"
+            | "/api/diary/context"
+            | "/api/diary/local-exchange"
+            | "/api/diary/tag-suggestions"
+            | "/api/profile/diary-connectors"
+    ) || path
+        .strip_prefix("/api/profile/diary-connectors/")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        || server_diary::routes::Route::from_path(path).is_some()
+}
+
+fn extract_single_vault_cookie(headers: &HeaderMap) -> Result<Option<String>, ()> {
+    let mut found: Option<String> = None;
+    for raw_hdr in headers.get_all(header::COOKIE) {
+        let s = raw_hdr.to_str().map_err(|_| ())?;
+        if has_control_or_newline(s) {
+            return Err(());
+        }
+        for pair in s.split(';') {
+            let trimmed = pair.trim();
+            if let Some((name, val)) = trimmed.split_once('=') {
+                if name.trim() == DIARY_VAULT_COOKIE {
+                    if found.is_some() {
+                        return Err(());
+                    }
+                    let v = val.trim();
+                    if v.is_empty() {
+                        return Err(());
+                    }
+                    found = Some(v.to_owned());
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn encode_hex_32(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        if let Some(&hi) = HEX.get(usize::from(b >> 4)) {
+            out.push(hi as char);
+        }
+        if let Some(&lo) = HEX.get(usize::from(b & 0x0f)) {
+            out.push(lo as char);
+        }
+    }
+    out
+}
+
+fn sha256_bytes(input: &[u8]) -> [u8; 32] {
+    let digest = Sha256::digest(input);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_slice());
+    out
+}
+
+fn generate_secret_token() -> Zeroizing<String> {
+    let mut raw = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(raw.as_mut());
+    Zeroizing::new(URL_SAFE_NO_PAD.encode(raw.as_ref()))
+}
+
+fn check_handover_exchange_headers(
+    policy: &DiaryOriginPolicy,
+    headers: &HeaderMap,
+) -> Result<(), HandoverError> {
+    let origin = single_header(headers, header::ORIGIN.as_str()).map_err(|_| {
+        HandoverError::new(
+            HandoverErrorKind::ForbiddenOrigin,
+            "Origin header must be single valid UTF-8",
+        )
+    })?;
+    if origin != Some(policy.diary.origin.as_str()) {
+        return Err(HandoverError::new(
+            HandoverErrorKind::ForbiddenOrigin,
+            "Origin must exactly match NOEVIA_DIARY_ORIGIN",
+        ));
+    }
+
+    // Inside an iframe on `diary_origin` framed by same-site `public_origin`, browsers send
+    // `Sec-Fetch-Site: same-site` on same-origin `fetch()`. Allow ONLY `same-origin` or
+    // `same-site` when paired with exact `Origin == diary_origin` and the custom handover header.
+    let fetch_site = single_header(headers, "sec-fetch-site").map_err(|_| {
+        HandoverError::new(
+            HandoverErrorKind::ForbiddenOrigin,
+            "Sec-Fetch-Site header must be single valid UTF-8",
+        )
+    })?;
+    if !matches!(fetch_site, Some("same-origin") | Some("same-site")) {
+        return Err(HandoverError::new(
+            HandoverErrorKind::ForbiddenOrigin,
+            "Sec-Fetch-Site must be same-origin or same-site",
+        ));
+    }
+
+    let handover_hdr = single_header(headers, DIARY_HANDOVER_HEADER).map_err(|_| {
+        HandoverError::new(
+            HandoverErrorKind::MissingHandoverHeader,
+            "X-Noevia-Diary-Handover header must be single valid UTF-8",
+        )
+    })?;
+    if handover_hdr != Some(DIARY_HANDOVER_HEADER_VALUE) {
+        return Err(HandoverError::new(
+            HandoverErrorKind::MissingHandoverHeader,
+            "X-Noevia-Diary-Handover: 1 is required",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_handover_target_path(target: &str) -> Result<(), HandoverError> {
+    if target.is_empty()
+        || target.len() > MAX_PATH_LEN
+        || target.contains(';')
+        || !is_clean_request_path(target)
+    {
+        return Err(HandoverError::new(
+            HandoverErrorKind::InvalidTarget,
+            "target_path must be a clean /diary path without query, hash, or traversal",
+        ));
+    }
+    if target != "/diary" && !target.starts_with("/diary/") {
+        return Err(HandoverError::new(
+            HandoverErrorKind::InvalidTarget,
+            "target_path must be /diary or under /diary/",
+        ));
+    }
+    if target == DIARY_HANDOVER_PATH || target.starts_with("/diary/_handover/") {
+        return Err(HandoverError::new(
+            HandoverErrorKind::InvalidTarget,
+            "target_path must not target /diary/_handover",
+        ));
+    }
+    if let Some(rest) = target.strip_prefix("/diary/") {
+        for seg in rest.split('/') {
+            let lower = seg.to_ascii_lowercase();
+            if lower == "t3" || lower == "api" || lower == "_handover" || seg.starts_with('.') {
+                return Err(HandoverError::new(
+                    HandoverErrorKind::InvalidTarget,
+                    "target_path contains a forbidden segment",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Safe methods (`GET`, `HEAD`) are read-only; everything else is treated as mutating (fail-closed).
@@ -1843,6 +3492,1142 @@ mod tests {
             "__Host-noevia_session=s1; Path=/; Secure; SameSite=Lax; HttpOnly",
         )]);
         assert!(p.validate_diary_response_cookies(&wrong_scope).is_err());
+        Ok(())
+    }
+
+    fn mint_req(
+        user_id: &str,
+        session_hash: [u8; 32],
+        epoch: u64,
+        reauth_at_ms: Option<u64>,
+        target_path: &str,
+    ) -> HandoverMintRequest {
+        HandoverMintRequest {
+            user_id: user_id.to_owned(),
+            session_id_hash: session_hash,
+            credential_epoch: epoch,
+            reauth_at_ms,
+            target_path: target_path.to_owned(),
+        }
+    }
+
+    fn exchange_headers(origin: &str, fetch_site: &str, handover: Option<&str>) -> HeaderMap {
+        let mut pairs = vec![("origin", origin), ("sec-fetch-site", fetch_site)];
+        if let Some(h) = handover {
+            pairs.push((DIARY_HANDOVER_HEADER, h));
+        }
+        headers_with(&pairs)
+    }
+
+    #[test]
+    fn handover_step_up_gate_rejects_missing_stale_and_future_reauth(
+    ) -> Result<(), DiaryOriginError> {
+        let store = DiaryVaultHandoverStore::new();
+        let sess = sha256_bytes(b"parent-session-1");
+        let now = 1_000_000u64;
+
+        let missing = store.mint_handover_ticket(
+            &mint_req("u1", sess, 1, None, "/diary"),
+            now,
+        );
+        assert_eq!(
+            missing.err().map(|e| (e.kind, e.code)),
+            Some((HandoverErrorKind::StepUpRequired, "step_up_required"))
+        );
+
+        let stale = store.mint_handover_ticket(
+            &mint_req("u1", sess, 1, Some(now - STEP_UP_MAX_AGE_MS - 1), "/diary"),
+            now,
+        );
+        assert_eq!(
+            stale.err().map(|e| e.kind),
+            Some(HandoverErrorKind::StepUpRequired)
+        );
+
+        let future = store.mint_handover_ticket(
+            &mint_req("u1", sess, 1, Some(now + 1), "/diary"),
+            now,
+        );
+        assert_eq!(
+            future.err().map(|e| e.kind),
+            Some(HandoverErrorKind::StepUpRequired)
+        );
+
+        // Exactly at 5 min boundary succeeds.
+        let boundary = store.mint_handover_ticket(
+            &mint_req("u1", sess, 1, Some(now - STEP_UP_MAX_AGE_MS), "/diary"),
+            now,
+        );
+        assert!(boundary.is_ok());
+        // Debug redacts raw ticket.
+        if let Ok(t) = boundary {
+            assert!(!format!("{t:?}").contains(t.ticket()));
+            assert_eq!(t.expires_at_ms(), now + HANDOVER_TICKET_TTL_MS);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn handover_target_path_wall_blocks_non_diary_and_traversal() {
+        let store = DiaryVaultHandoverStore::new();
+        let sess = sha256_bytes(b"parent-session-2");
+        let now = 2_000_000u64;
+
+        for ok_target in ["/diary", "/diary/", "/diary/today", "/diary/2027/01"] {
+            let res = store.mint_handover_ticket(
+                &mint_req("u1", sess, 1, Some(now), ok_target),
+                now,
+            );
+            assert!(res.is_ok(), "expected ok for {ok_target}: {res:?}");
+        }
+
+        for bad_target in [
+            "",
+            "/",
+            "/t3/",
+            "/t3",
+            "/api/diary/",
+            "/api/diary",
+            "/diary-other",
+            "/diary/../t3",
+            "/diary/./today",
+            "/diary//today",
+            "/diary/%2f/today",
+            "/diary/%2e%2e/t3",
+            "/diary/_handover",
+            "/diary/_handover/x",
+            "/diary/t3",
+            "/diary/api/x",
+            "/diary/.hidden",
+            "/diary?next=/t3",
+            "/diary#frag",
+            "/diary;x=1",
+            "/diary\\today",
+        ] {
+            let res = store.mint_handover_ticket(
+                &mint_req("u1", sess, 1, Some(now), bad_target),
+                now,
+            );
+            assert_eq!(
+                res.err().map(|e| e.kind),
+                Some(HandoverErrorKind::InvalidTarget),
+                "expected InvalidTarget for {bad_target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn handover_html_csp_hash_matches_script_and_strips_xfo() -> Result<(), DiaryOriginError> {
+        let p = policy()?;
+        let html_res = p.build_handover_html();
+        let expected_hash = B64_STANDARD.encode(Sha256::digest(DIARY_HANDOVER_SCRIPT.as_bytes()));
+
+        assert_eq!(html_res.script_sha256_b64, expected_hash);
+        assert!(html_res
+            .body
+            .contains(&format!("<script>{DIARY_HANDOVER_SCRIPT}</script>")));
+        let csps: Vec<&str> = html_res
+            .headers
+            .get_all(header::CONTENT_SECURITY_POLICY)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        assert_eq!(csps.len(), 1);
+        assert_eq!(
+            html_res.csp,
+            format!(
+                "default-src 'none'; script-src 'sha256-{expected_hash}'; \
+connect-src 'self'; base-uri 'none'; form-action 'none'; \
+frame-ancestors {PUB}"
+            )
+        );
+        assert!(!html_res.csp.contains("'unsafe-inline'"));
+        assert!(html_res.headers.get(header::X_FRAME_OPTIONS).is_none());
+        assert_eq!(
+            html_res
+                .headers
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(
+            html_res
+                .headers
+                .get(header::REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn handover_exchange_validates_origin_fetch_metadata_header_and_single_use(
+    ) -> Result<(), DiaryOriginError> {
+        let p = policy()?;
+        let store = DiaryVaultHandoverStore::new();
+        let sess = sha256_bytes(b"parent-session-3");
+        let now = 3_000_000u64;
+
+        let Ok(minted) = store.mint_handover_ticket(
+            &mint_req("u1", sess, 7, Some(now - 10_000), "/diary/today"),
+            now,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint failed"));
+        };
+        assert_eq!(
+            minted.handover_url(&p),
+            format!("{DIARY}{DIARY_HANDOVER_PATH}#{}", minted.ticket())
+        );
+
+        // Failed origin / Sec-Fetch-Site / custom header checks MUST fail closed WITHOUT consuming ticket.
+        for bad_hdrs in [
+            exchange_headers(PUB, "same-site", Some("1")),
+            exchange_headers(PUB, "same-origin", Some("1")),
+            exchange_headers("null", "same-site", Some("1")),
+            exchange_headers(DIARY, "cross-site", Some("1")),
+            exchange_headers(DIARY, "none", Some("1")),
+            exchange_headers(DIARY, "same-site", None),
+            exchange_headers(DIARY, "same-site", Some("0")),
+        ] {
+            let res = store.exchange_handover_ticket(&p, minted.ticket(), &bad_hdrs, now + 100);
+            assert!(res.is_err(), "expected exchange reject");
+            assert_eq!(store.counts(), (1, 0), "ticket must not be consumed on header reject");
+        }
+
+        // Valid iframe fetch sends Origin: diary_origin + Sec-Fetch-Site: same-site + X-Noevia-Diary-Handover: 1.
+        let ok_same_site = exchange_headers(DIARY, "same-site", Some("1"));
+        let Ok(exchanged) =
+            store.exchange_handover_ticket(&p, minted.ticket(), &ok_same_site, now + 200)
+        else {
+            return Err(DiaryOriginError::new("test_error", "same-site exchange failed"));
+        };
+        assert_eq!(store.counts(), (0, 1));
+        assert_eq!(exchanged.redirect_to(), "/diary/today");
+        assert_eq!(exchanged.user_id(), "u1");
+        assert_eq!(exchanged.session_id_hash(), &sess);
+        assert_eq!(exchanged.credential_epoch(), 7);
+        assert!(!format!("{exchanged:?}").contains(exchanged.vault_token()));
+
+        // Set-Cookie is host-only __Host-noevia_diary_vault with HttpOnly; Secure; SameSite=Lax; Path=/ and zero Domain=.
+        assert!(exchanged
+            .set_cookie()
+            .starts_with(&format!("{DIARY_VAULT_COOKIE}=")));
+        assert!(exchanged.set_cookie().contains("HttpOnly"));
+        assert!(exchanged.set_cookie().contains("Secure"));
+        assert!(exchanged.set_cookie().contains("SameSite=Lax"));
+        assert!(exchanged.set_cookie().contains("Path=/"));
+        assert!(!exchanged.set_cookie().to_ascii_lowercase().contains("domain="));
+        assert!(p.validate_diary_set_cookie(exchanged.set_cookie(), true).is_ok());
+
+        // Single-use replay immediately fails closed.
+        let replay = store.exchange_handover_ticket(&p, minted.ticket(), &ok_same_site, now + 300);
+        assert_eq!(
+            replay.err().map(|e| e.kind),
+            Some(HandoverErrorKind::Unauthorized)
+        );
+
+        // same-origin also succeeds for a fresh ticket.
+        let Ok(minted2) = store.mint_handover_ticket(
+            &mint_req("u1", sess, 7, Some(now), "/diary"),
+            now + 400,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint2 failed"));
+        };
+        let ok_same_origin = exchange_headers(DIARY, "same-origin", Some("1"));
+        let ex2 =
+            store.exchange_handover_ticket(&p, minted2.ticket(), &ok_same_origin, now + 500);
+        assert!(ex2.is_ok());
+        assert_eq!(store.counts(), (0, 2));
+
+        // Verify active vault token checks epoch and expiry cleanly.
+        assert!(store
+            .verify_vault_token(exchanged.vault_token(), 7, now + 1000)
+            .is_ok());
+        assert_eq!(
+            store
+                .verify_vault_token(exchanged.vault_token(), 8, now + 1000)
+                .err()
+                .map(|e| e.kind),
+            Some(HandoverErrorKind::Unauthorized)
+        );
+        // Mismatched epoch also evicted that stale vault session immediately.
+        assert_eq!(store.counts(), (0, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn handover_expiry_and_instant_revocation_purge_tickets_and_vaults(
+    ) -> Result<(), DiaryOriginError> {
+        let p = policy()?;
+        let store = DiaryVaultHandoverStore::new();
+        let s1 = sha256_bytes(b"sess-1");
+        let s2 = sha256_bytes(b"sess-2");
+        let now = 5_000_000u64;
+        let ok_hdrs = exchange_headers(DIARY, "same-site", Some("1"));
+
+        // 1. TTL expiry at exact boundary (15_000 ms).
+        let Ok(t_exp) = store.mint_handover_ticket(
+            &mint_req("u1", s1, 1, Some(now), "/diary"),
+            now,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint failed"));
+        };
+        let expired = store.exchange_handover_ticket(
+            &p,
+            t_exp.ticket(),
+            &ok_hdrs,
+            now + HANDOVER_TICKET_TTL_MS,
+        );
+        assert_eq!(
+            expired.err().map(|e| e.kind),
+            Some(HandoverErrorKind::Unauthorized)
+        );
+        assert_eq!(store.counts(), (0, 0));
+
+        // 2. Parent logout revokes only that session's pending ticket and active vault.
+        let Ok(t1_active) = store.mint_handover_ticket(
+            &mint_req("u1", s1, 1, Some(now), "/diary"),
+            now,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint failed"));
+        };
+        let Ok(v1) = store.exchange_handover_ticket(&p, t1_active.ticket(), &ok_hdrs, now + 1)
+        else {
+            return Err(DiaryOriginError::new("test_error", "exchange failed"));
+        };
+        let Ok(t1_pending) = store.mint_handover_ticket(
+            &mint_req("u1", s1, 1, Some(now), "/diary"),
+            now + 2,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint failed"));
+        };
+        let Ok(t2_active) = store.mint_handover_ticket(
+            &mint_req("u1", s2, 1, Some(now), "/diary"),
+            now + 3,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint failed"));
+        };
+        let Ok(v2) = store.exchange_handover_ticket(&p, t2_active.ticket(), &ok_hdrs, now + 4)
+        else {
+            return Err(DiaryOriginError::new("test_error", "exchange failed"));
+        };
+        assert_eq!(store.revoke_session(&s1), (1, 1));
+        assert!(store
+            .verify_vault_token(v1.vault_token(), 1, now + 5)
+            .is_err());
+        assert!(store
+            .exchange_handover_ticket(&p, t1_pending.ticket(), &ok_hdrs, now + 5)
+            .is_err());
+        assert!(store
+            .verify_vault_token(v2.vault_token(), 1, now + 5)
+            .is_ok());
+
+        // 3. Diary lock purges remaining tickets and vaults for user immediately.
+        let Ok(t2_pending) = store.mint_handover_ticket(
+            &mint_req("u1", s2, 1, Some(now), "/diary"),
+            now + 6,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint failed"));
+        };
+        assert_eq!(store.lock_diary_for_user("u1"), (1, 1));
+        assert!(store
+            .verify_vault_token(v2.vault_token(), 1, now + 7)
+            .is_err());
+        assert!(store
+            .exchange_handover_ticket(&p, t2_pending.ticket(), &ok_hdrs, now + 7)
+            .is_err());
+        assert_eq!(store.counts(), (0, 0));
+
+        // 4. credential_epoch bump purges stale-epoch tickets and vaults for user only.
+        let Ok(tu_old) = store.mint_handover_ticket(
+            &mint_req("u1", s2, 2, Some(now), "/diary"),
+            now + 8,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint failed"));
+        };
+        let Ok(vu_old) = store.exchange_handover_ticket(&p, tu_old.ticket(), &ok_hdrs, now + 9)
+        else {
+            return Err(DiaryOriginError::new("test_error", "exchange failed"));
+        };
+        let Ok(tu_old_pending) = store.mint_handover_ticket(
+            &mint_req("u1", s2, 2, Some(now), "/diary"),
+            now + 10,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint failed"));
+        };
+        let Ok(other_u) = store.mint_handover_ticket(
+            &mint_req("u2", sha256_bytes(b"u2-s"), 1, Some(now), "/diary"),
+            now + 11,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint failed"));
+        };
+        let Ok(v_other) = store.exchange_handover_ticket(&p, other_u.ticket(), &ok_hdrs, now + 12)
+        else {
+            return Err(DiaryOriginError::new("test_error", "exchange failed"));
+        };
+        assert_eq!(store.bump_credential_epoch("u1", 3), (1, 1));
+        assert!(store
+            .verify_vault_token(vu_old.vault_token(), 2, now + 13)
+            .is_err());
+        assert!(store
+            .exchange_handover_ticket(&p, tu_old_pending.ticket(), &ok_hdrs, now + 13)
+            .is_err());
+        assert!(store
+            .verify_vault_token(v_other.vault_token(), 1, now + 13)
+            .is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn handover_store_enforces_bounded_ticket_capacity() {
+        let store = DiaryVaultHandoverStore::new();
+        let sess = sha256_bytes(b"cap-sess");
+        let now = 9_000_000u64;
+        for _ in 0..MAX_TICKETS {
+            assert!(store
+                .mint_handover_ticket(&mint_req("u1", sess, 1, Some(now), "/diary"), now)
+                .is_ok());
+        }
+        let overflow = store.mint_handover_ticket(
+            &mint_req("u1", sess, 1, Some(now), "/diary"),
+            now,
+        );
+        assert_eq!(
+            overflow.err().map(|e| e.kind),
+            Some(HandoverErrorKind::CapacityExceeded)
+        );
+        assert_eq!(store.counts(), (MAX_TICKETS, 0));
+
+        // Expired tickets prune cleanly to restore capacity.
+        let after_ttl = store.mint_handover_ticket(
+            &mint_req(
+                "u1",
+                sess,
+                1,
+                Some(now + HANDOVER_TICKET_TTL_MS),
+                "/diary",
+            ),
+            now + HANDOVER_TICKET_TTL_MS,
+        );
+        assert!(after_ttl.is_ok());
+        assert_eq!(store.counts(), (1, 0));
+    }
+
+    fn setup_wired_app(
+        diary_origin_env: Option<&str>,
+        reauth_at_ms: Option<i64>,
+    ) -> Result<(tempfile::TempDir, Arc<crate::App>, String, String), DiaryOriginError> {
+        let Ok(dir) = tempfile::tempdir() else {
+            return Err(DiaryOriginError::new("test_error", "tempdir failed"));
+        };
+        let Ok(db) = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
+        else {
+            return Err(DiaryOriginError::new("test_error", "db open failed"));
+        };
+        if db
+            .execute_batch(include_str!(
+                "../../../crates/server-store/tests/fixtures/node-schema.sql"
+            ))
+            .is_err()
+        {
+            return Err(DiaryOriginError::new("test_error", "schema failed"));
+        }
+        let _ = db.execute("ALTER TABLE sessions ADD COLUMN reauth_at INTEGER", []);
+        let now = crate::identity::now_ms();
+        let sess_raw = "wired-sess-token";
+        let csrf_raw = "wired-csrf-token";
+        if db
+            .execute(
+                "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at,credential_epoch)
+                 VALUES('u1','qa','qa','QA','admin','unused','wa',?1,?1,2)",
+                [now],
+            )
+            .is_err()
+        {
+            return Err(DiaryOriginError::new("test_error", "insert user failed"));
+        }
+        if db
+            .execute(
+                "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip,reauth_at)
+                 VALUES(?1,'u1',?2,?3,?3,?4,'qa','127.0.0.1',?5)",
+                (
+                    server_auth::js::digest(sess_raw),
+                    server_auth::js::digest(csrf_raw),
+                    now,
+                    now + 3_600_000,
+                    reauth_at_ms,
+                ),
+            )
+            .is_err()
+        {
+            return Err(DiaryOriginError::new("test_error", "insert session failed"));
+        }
+        let _ = db.execute(
+            "INSERT INTO settings(key,value) VALUES('public_origin',?1)",
+            [PUB],
+        );
+        let data_dir = dir.path().to_string_lossy().into_owned();
+        let cfg = crate::config::Config::from_lookup(|k| match k {
+            "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
+            "UI_DATA_DIR" => Some(data_dir.clone()),
+            "NOEVIA_START_ID" => Some("11111111111111111111111111111111".into()),
+            "PUBLIC_ORIGIN" => Some(PUB.into()),
+            "NOEVIA_DIARY_ORIGIN" => diary_origin_env.map(str::to_owned),
+            _ => None,
+        })
+        .map_err(|msg| DiaryOriginError::new("config_error", msg))?;
+        let app = crate::App::new(cfg);
+        Ok((dir, app, sess_raw.to_owned(), csrf_raw.to_owned()))
+    }
+
+    fn test_conn() -> Result<crate::serve::Conn, DiaryOriginError> {
+        let Ok(peer) = "127.0.0.1:41000".parse() else {
+            return Err(DiaryOriginError::new("test_error", "bad peer"));
+        };
+        let Ok(local) = "127.0.0.1:8021".parse() else {
+            return Err(DiaryOriginError::new("test_error", "bad local"));
+        };
+        Ok(crate::serve::Conn {
+            peer,
+            local: Some(local),
+        })
+    }
+
+    #[test]
+    fn config_from_lookup_off_by_default_and_fails_closed_on_bad_value() {
+        let none_lookup = |k: &str| match k {
+            "PUBLIC_ORIGIN" => Some(PUB.to_owned()),
+            _ => None,
+        };
+        assert_eq!(DiaryOriginPolicy::from_lookup(&none_lookup), Ok(None));
+
+        let empty_lookup = |k: &str| match k {
+            "PUBLIC_ORIGIN" => Some(PUB.to_owned()),
+            "NOEVIA_DIARY_ORIGIN" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(DiaryOriginPolicy::from_lookup(&empty_lookup), Ok(None));
+
+        let bad_lookup = |k: &str| match k {
+            "PUBLIC_ORIGIN" => Some(PUB.to_owned()),
+            "NOEVIA_DIARY_ORIGIN" => Some(PUB.to_owned()),
+            _ => None,
+        };
+        assert!(DiaryOriginPolicy::from_lookup(&bad_lookup).is_err());
+    }
+
+    #[tokio::test]
+    async fn wiring_default_off_leaves_routes_untouched() -> Result<(), DiaryOriginError> {
+        let (_d, app, sess, csrf) = setup_wired_app(None, Some(crate::identity::now_ms()))?;
+        assert!(app.config.diary_origin.is_none());
+
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/diary/handover")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::ORIGIN, PUB)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", csrf)
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={sess}; __Host-noevia_csrf=c"),
+            )
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        assert_eq!(classify_for_app(&app, &req), None);
+
+        let diary_req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/today")
+            .header(header::HOST, "noevia.example.test")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        assert_eq!(classify_for_app(&app, &diary_req), None);
+        Ok(())
+    }
+
+    async fn call_app(
+        app: &Arc<crate::App>,
+        conn: crate::serve::Conn,
+        req: Request<Body>,
+    ) -> Response<Body> {
+        Box::pin(crate::handle_request(
+            axum::extract::State(Arc::clone(app)),
+            axum::extract::ConnectInfo(conn),
+            req,
+        ))
+        .await
+    }
+
+    #[tokio::test]
+    async fn wiring_enabled_end_to_end_handover_replay_and_instant_revocation(
+    ) -> Result<(), DiaryOriginError> {
+        let now = crate::identity::now_ms();
+        let conn = test_conn()?;
+
+        // 1. Stale/missing reauth_at -> 403 step_up_required.
+        let (_ds, stale_app, s_stale, c_stale) =
+            setup_wired_app(Some(DIARY), Some(now - i64::try_from(STEP_UP_MAX_AGE_MS).unwrap_or(0) - 5_000))?;
+        let stale_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/diary/handover")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::ORIGIN, PUB)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", &c_stale)
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={s_stale}; __Host-noevia_csrf={c_stale}"),
+            )
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let stale_res = call_app(&stale_app, conn, stale_req).await;
+        assert_eq!(stale_res.status(), StatusCode::FORBIDDEN);
+        let stale_bytes = axum::body::to_bytes(stale_res.into_body(), 4096)
+            .await
+            .map_err(|_| DiaryOriginError::new("test_error", "body read failed"))?;
+        assert!(String::from_utf8_lossy(&stale_bytes).contains("step_up_required"));
+
+        // 2. Fresh step-up enabled app.
+        let (_d, app, sess, csrf) = setup_wired_app(Some(DIARY), Some(now))?;
+
+        // public_origin /api/diary/today -> 404 no-store.
+        let pub_diary = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/today")
+            .header(header::HOST, "noevia.example.test")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let pub_diary_res = call_app(&app, conn, pub_diary).await;
+        assert_eq!(pub_diary_res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            pub_diary_res
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+
+        // diary_origin /t3/ -> 404 no-store with XFO DENY + frame-ancestors 'none'.
+        let diary_t3 = Request::builder()
+            .method(Method::GET)
+            .uri("/t3/")
+            .header(header::HOST, "diary.example.test")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let diary_t3_res = call_app(&app, conn, diary_t3).await;
+        assert_eq!(diary_t3_res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            diary_t3_res
+                .headers()
+                .get(header::X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+
+        // Mint ticket on public_origin -> 200 with fragment URL.
+        let mint_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/diary/handover")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::ORIGIN, PUB)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", &csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={sess}; __Host-noevia_csrf={csrf}"),
+            )
+            .body(Body::from(r#"{"targetPath":"/diary/today"}"#))
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let mint_res = call_app(&app, conn, mint_req).await;
+        assert_eq!(mint_res.status(), StatusCode::OK);
+        let mint_bytes = axum::body::to_bytes(mint_res.into_body(), 4096)
+            .await
+            .map_err(|_| DiaryOriginError::new("test_error", "body read failed"))?;
+        let mint_json: serde_json::Value = serde_json::from_slice(&mint_bytes)
+            .map_err(|_| DiaryOriginError::new("test_error", "json parse failed"))?;
+        let Some(handover_url) = mint_json.get("handoverUrl").and_then(serde_json::Value::as_str)
+        else {
+            return Err(DiaryOriginError::new("test_error", "missing handoverUrl"));
+        };
+        let prefix = format!("{DIARY}{DIARY_HANDOVER_PATH}#");
+        let Some(ticket) = handover_url.strip_prefix(&prefix) else {
+            return Err(DiaryOriginError::new("test_error", "bad handoverUrl prefix"));
+        };
+
+        // GET diary_origin/diary/_handover -> 200 hashed-CSP, zero X-Frame-Options.
+        let get_handover = Request::builder()
+            .method(Method::GET)
+            .uri(DIARY_HANDOVER_PATH)
+            .header(header::HOST, "diary.example.test")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let get_res = call_app(&app, conn, get_handover).await;
+        assert_eq!(get_res.status(), StatusCode::OK);
+        assert!(get_res.headers().get(header::X_FRAME_OPTIONS).is_none());
+        let csp = get_res
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok());
+        assert!(csp.is_some_and(|s| s.contains(&format!("frame-ancestors {PUB}"))));
+
+        // POST diary_origin/diary/_handover -> 200 + __Host-noevia_diary_vault Set-Cookie.
+        let body = serde_json::json!({ "ticket": ticket }).to_string();
+        let ex_req = Request::builder()
+            .method(Method::POST)
+            .uri(DIARY_HANDOVER_PATH)
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-site")
+            .header(DIARY_HANDOVER_HEADER, "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.clone()))
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let ex_res = call_app(&app, conn, ex_req).await;
+        assert_eq!(ex_res.status(), StatusCode::OK);
+        let cookie_hdr = ex_res
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let Some(cookie_str) = cookie_hdr else {
+            return Err(DiaryOriginError::new("test_error", "missing Set-Cookie"));
+        };
+        assert!(cookie_str.starts_with(&format!("{DIARY_VAULT_COOKIE}=")));
+        assert!(cookie_str.contains("HttpOnly"));
+        assert!(cookie_str.contains("Secure"));
+        assert!(cookie_str.contains("SameSite=Lax"));
+        assert!(!cookie_str.to_ascii_lowercase().contains("domain="));
+        let vault_tok = cookie_str
+            .split(';')
+            .next()
+            .and_then(|nv| nv.split_once('=').map(|(_, v)| v.to_owned()))
+            .unwrap_or_default();
+
+        // Replay -> 401 unauthorized.
+        let replay_req = Request::builder()
+            .method(Method::POST)
+            .uri(DIARY_HANDOVER_PATH)
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-site")
+            .header(DIARY_HANDOVER_HEADER, "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body))
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let replay_res = call_app(&app, conn, replay_req).await;
+        assert_eq!(replay_res.status(), StatusCode::UNAUTHORIZED);
+
+        // Logout -> instant cut of active vault session.
+        let logout_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/logout")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::ORIGIN, PUB)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", &csrf)
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={sess}; __Host-noevia_csrf={csrf}"),
+            )
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let logout_res = call_app(&app, conn, logout_req).await;
+        assert_eq!(logout_res.status(), StatusCode::OK);
+        let now_u64 = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+        assert!(app
+            .diary_vault_handover
+            .verify_vault_token(&vault_tok, 2, now_u64)
+            .is_err());
+
+        // Lock Diary hook -> instant cut of active vault session.
+        let Ok(t_lock) = app.diary_vault_handover.mint_handover_ticket(
+            &HandoverMintRequest {
+                user_id: "u1".to_owned(),
+                session_id_hash: sha256_bytes(b"s-lock"),
+                credential_epoch: 2,
+                reauth_at_ms: Some(now_u64),
+                target_path: "/diary".to_owned(),
+            },
+            now_u64,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "mint lock ticket failed"));
+        };
+        let Ok(v_lock) = app.diary_vault_handover.exchange_handover_ticket(
+            &policy()?,
+            t_lock.ticket(),
+            &exchange_headers(DIARY, "same-site", Some("1")),
+            now_u64,
+        ) else {
+            return Err(DiaryOriginError::new("test_error", "exchange lock ticket failed"));
+        };
+        assert_eq!(app.diary_vault_handover.lock_diary_for_user("u1"), (0, 1));
+        assert!(app
+            .diary_vault_handover
+            .verify_vault_token(v_lock.vault_token(), 2, now_u64)
+            .is_err());
+
+        // Blocking-fix regressions:
+        // (a) Missing / duplicate / malformed / trailing-dot Host headers fail closed (400).
+        for bad_host in [None, Some("noevia.example.test."), Some("bad host")] {
+            let mut b = Request::builder().method(Method::GET).uri("/api/diary/today");
+            if let Some(h) = bad_host {
+                b = b.header(header::HOST, h);
+            }
+            let r = b
+                .body(Body::empty())
+                .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+            assert_eq!(classify_for_app(&app, &r), Some(AppRoute::InvalidHost));
+        }
+        let dup_host_req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/today")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::HOST, "diary.example.test")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        assert_eq!(
+            classify_for_app(&app, &dup_host_req),
+            Some(AppRoute::InvalidHost)
+        );
+
+        // (b) Alternate valid host cannot bypass PublicDiaryRefused.
+        let alt_host_req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/today")
+            .header(header::HOST, "127.0.0.1:8021")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        assert_eq!(
+            classify_for_app(&app, &alt_host_req),
+            Some(AppRoute::PublicDiaryRefused)
+        );
+
+        // (c) DiaryApi requires valid __Host-noevia_diary_vault (401 without or after revoke).
+        let unauth_api = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/today")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let unauth_res = call_app(&app, conn, unauth_api).await;
+        assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+
+        // (d) Unknown /api/diary/* subpath returns 404 (never proxied to Node).
+        let unknown_api = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/nonexistent-subpath")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let unknown_res = call_app(&app, conn, unknown_api).await;
+        assert_eq!(unknown_res.status(), StatusCode::NOT_FOUND);
+
+        // (e) Trailing-slash /diary/_handover/ returns 404.
+        let slash_handover = Request::builder()
+            .method(Method::GET)
+            .uri("/diary/_handover/")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let slash_res = call_app(&app, conn, slash_handover).await;
+        assert_eq!(slash_res.status(), StatusCode::NOT_FOUND);
+
+        // (f) POST /diary/_handover checks Origin/headers BEFORE parsing malformed JSON (403).
+        let bad_origin_json = Request::builder()
+            .method(Method::POST)
+            .uri(DIARY_HANDOVER_PATH)
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, PUB)
+            .header("sec-fetch-site", "same-site")
+            .header(DIARY_HANDOVER_HEADER, "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{not-json"))
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let bad_origin_res = call_app(&app, conn, bad_origin_json).await;
+        assert_eq!(bad_origin_res.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    async fn mint_and_exchange_vault(
+        app: &Arc<crate::App>,
+        conn: crate::serve::Conn,
+        sess: &str,
+        csrf: &str,
+    ) -> Result<(String, String), DiaryOriginError> {
+        let mint_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/diary/handover")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::ORIGIN, PUB)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={sess}; __Host-noevia_csrf={csrf}"),
+            )
+            .body(Body::from(r#"{"targetPath":"/diary"}"#))
+            .map_err(|_| DiaryOriginError::new("test_error", "mint req build failed"))?;
+        let mint_res = call_app(app, conn, mint_req).await;
+        assert_eq!(mint_res.status(), StatusCode::OK);
+        let mint_bytes = axum::body::to_bytes(mint_res.into_body(), 4096)
+            .await
+            .map_err(|_| DiaryOriginError::new("test_error", "mint body failed"))?;
+        let mint_json: serde_json::Value = serde_json::from_slice(&mint_bytes)
+            .map_err(|_| DiaryOriginError::new("test_error", "mint json failed"))?;
+        let Some(url) = mint_json.get("handoverUrl").and_then(serde_json::Value::as_str) else {
+            return Err(DiaryOriginError::new("test_error", "missing handoverUrl"));
+        };
+        let prefix = format!("{DIARY}{DIARY_HANDOVER_PATH}#");
+        let Some(ticket) = url.strip_prefix(&prefix) else {
+            return Err(DiaryOriginError::new("test_error", "bad handoverUrl"));
+        };
+        let ex_req = Request::builder()
+            .method(Method::POST)
+            .uri(DIARY_HANDOVER_PATH)
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-site")
+            .header(DIARY_HANDOVER_HEADER, "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({ "ticket": ticket }).to_string()))
+            .map_err(|_| DiaryOriginError::new("test_error", "ex req build failed"))?;
+        let ex_res = call_app(app, conn, ex_req).await;
+        assert_eq!(ex_res.status(), StatusCode::OK);
+        let mut vault_tok = String::new();
+        let mut diary_csrf = String::new();
+        for hv in ex_res.headers().get_all(header::SET_COOKIE) {
+            let Ok(s) = hv.to_str() else {
+                continue;
+            };
+            assert!(!s.to_ascii_lowercase().contains("domain="), "no Domain= allowed: {s}");
+            if let Some(pair) = s.split(';').next() {
+                if let Some((n, v)) = pair.split_once('=') {
+                    if n.trim() == DIARY_VAULT_COOKIE {
+                        assert!(s.contains("HttpOnly"));
+                        vault_tok = v.trim().to_owned();
+                    } else if n.trim() == DIARY_CSRF_COOKIE {
+                        assert!(!s.contains("HttpOnly"));
+                        diary_csrf = v.trim().to_owned();
+                    }
+                }
+            }
+        }
+        if vault_tok.is_empty() || diary_csrf.is_empty() {
+            return Err(DiaryOriginError::new("test_error", "missing vault or csrf cookie"));
+        }
+        Ok((vault_tok, diary_csrf))
+    }
+
+    #[tokio::test]
+    async fn stage4_vault_auth_binds_diary_routes_and_reconciles_connector_and_origins(
+    ) -> Result<(), DiaryOriginError> {
+        let now = crate::identity::now_ms();
+        let conn = test_conn()?;
+        let (dir, app, sess, csrf) = setup_wired_app(Some(DIARY), Some(now))?;
+        let (vault_tok, diary_csrf) = mint_and_exchange_vault(&app, conn, &sess, &csrf).await?;
+        let cookie_pair = format!("{DIARY_VAULT_COOKIE}={vault_tok}; {DIARY_CSRF_COOKIE}={diary_csrf}");
+
+        // 1. Vault cookie ALONE (no public __Host-noevia_session!) authenticates GET /api/diary
+        //    through diary_routes::bare -> 404 "not found" (NOT 401 unauthorized).
+        let bare_req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &cookie_pair)
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "bare req failed"))?;
+        let bare_res = call_app(&app, conn, bare_req).await;
+        assert_eq!(bare_res.status(), StatusCode::NOT_FOUND);
+        let bare_body = axum::body::to_bytes(bare_res.into_body(), 4096)
+            .await
+            .map_err(|_| DiaryOriginError::new("test_error", "bare body failed"))?;
+        assert!(String::from_utf8_lossy(&bare_body).contains("not found"));
+
+        // 2. Anti-confusion: vault cookie paired with conflicting service token (403 from
+        //    `service_scope_pre`), non-service Bearer, public session, or legacy session (401 from
+        //    `gate_with_vault`).
+        for (hdr, val, expected_status) in [
+            (header::AUTHORIZATION, "Bearer nvs_fake", StatusCode::FORBIDDEN),
+            (header::AUTHORIZATION, "Bearer other-token", StatusCode::UNAUTHORIZED),
+            (header::COOKIE, "__Host-noevia_session=other-session", StatusCode::UNAUTHORIZED),
+            (header::COOKIE, "cowork_session=legacy-session", StatusCode::UNAUTHORIZED),
+        ] {
+            let r = Request::builder()
+                .method(Method::GET)
+                .uri("/api/diary")
+                .header(header::HOST, "diary.example.test")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &cookie_pair)
+                .header(hdr, val)
+                .body(Body::empty())
+                .map_err(|_| DiaryOriginError::new("test_error", "anti-confusion req failed"))?;
+            let res = call_app(&app, conn, r).await;
+            assert_eq!(res.status(), expected_status, "val={val}");
+        }
+
+        // 3. Mutating request on diary_origin with exact Origin == diary_origin + matching CSRF
+        //    authenticates past gate and hits handler (400 missing name, NOT 401/403).
+        let mut_ok = Request::builder()
+            .method(Method::POST)
+            .uri("/api/profile/diary-connectors")
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", &diary_csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &cookie_pair)
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "mut_ok req failed"))?;
+        let mut_ok_res = call_app(&app, conn, mut_ok).await;
+        assert_ne!(mut_ok_res.status(), StatusCode::UNAUTHORIZED);
+        assert_ne!(mut_ok_res.status(), StatusCode::FORBIDDEN);
+
+        // 4. Spoofed origins (public, next., evil) & bad/missing CSRF on Diary mutations -> 403.
+        for spoof in [PUB, "https://next.example.test", "https://evil.example.test"] {
+            let r = Request::builder()
+                .method(Method::POST)
+                .uri("/api/profile/diary-connectors")
+                .header(header::HOST, "diary.example.test")
+                .header(header::ORIGIN, spoof)
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", &diary_csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::from("{}"))
+                .map_err(|_| DiaryOriginError::new("test_error", "spoof req failed"))?;
+            assert_eq!(call_app(&app, conn, r).await.status(), StatusCode::FORBIDDEN);
+        }
+        let bad_csrf = Request::builder()
+            .method(Method::POST)
+            .uri("/api/profile/diary-connectors")
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", "wrong-csrf")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &cookie_pair)
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "bad_csrf req failed"))?;
+        assert_eq!(call_app(&app, conn, bad_csrf).await.status(), StatusCode::FORBIDDEN);
+
+        let no_csrf_cookie = Request::builder()
+            .method(Method::POST)
+            .uri("/api/profile/diary-connectors")
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", &diary_csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, format!("{DIARY_VAULT_COOKIE}={vault_tok}"))
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "no_csrf_cookie req failed"))?;
+        assert_eq!(
+            call_app(&app, conn, no_csrf_cookie).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // 5. POST /api/diary-connector reconciliation:
+        //    non-browser (no Origin, no Sec-Fetch-Site, no vault cookie) reaches connector_endpoint;
+        //    browser Origins (diary, public, next.) & Sec-Fetch-Site -> 403; GET -> 405.
+        let conn_nonbrowser = Request::builder()
+            .method(Method::POST)
+            .uri("/api/diary-connector")
+            .header(header::HOST, "diary.example.test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "conn req failed"))?;
+        let conn_res = call_app(&app, conn, conn_nonbrowser).await;
+        assert_ne!(conn_res.status(), StatusCode::FORBIDDEN);
+        assert_ne!(conn_res.status(), StatusCode::NOT_FOUND);
+
+        for origin in ["", DIARY, PUB, "https://next.example.test"] {
+            let r = Request::builder()
+                .method(Method::POST)
+                .uri("/api/diary-connector")
+                .header(header::HOST, "diary.example.test")
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .map_err(|_| DiaryOriginError::new("test_error", "conn origin req failed"))?;
+            assert_eq!(call_app(&app, conn, r).await.status(), StatusCode::FORBIDDEN);
+        }
+        // Duplicate Origin: empty first header followed by non-empty second header -> 403.
+        for second in [DIARY, PUB] {
+            let r = Request::builder()
+                .method(Method::POST)
+                .uri("/api/diary-connector")
+                .header(header::HOST, "diary.example.test")
+                .header(header::ORIGIN, "")
+                .header(header::ORIGIN, second)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .map_err(|_| DiaryOriginError::new("test_error", "conn dup origin req failed"))?;
+            assert_eq!(call_app(&app, conn, r).await.status(), StatusCode::FORBIDDEN);
+        }
+        let conn_sfs = Request::builder()
+            .method(Method::POST)
+            .uri("/api/diary-connector")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "conn sfs req failed"))?;
+        assert_eq!(call_app(&app, conn, conn_sfs).await.status(), StatusCode::FORBIDDEN);
+
+        let conn_get = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary-connector")
+            .header(header::HOST, "diary.example.test")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "conn get req failed"))?;
+        assert_eq!(
+            call_app(&app, conn, conn_get).await.status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+
+        // 6. Zero ADDITIONAL_TRUSTED_ORIGINS widening: diary_origin CANNOT mutate public_origin!
+        let cross_logout = Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/logout")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", &csrf)
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={sess}; __Host-noevia_csrf={csrf}"),
+            )
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "cross logout failed"))?;
+        assert_eq!(
+            call_app(&app, conn, cross_logout).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // 7. Planted-fault test: bumping credential_epoch in SQLite instantly kills DiaryApi (401).
+        let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
+            .map_err(|_| DiaryOriginError::new("test_error", "db open failed for epoch bump"))?;
+        db.execute("UPDATE users SET credential_epoch=3 WHERE id='u1'", [])
+            .map_err(|_| DiaryOriginError::new("test_error", "epoch bump update failed"))?;
+        let after_epoch = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &cookie_pair)
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "after epoch req failed"))?;
+        assert_eq!(
+            call_app(&app, conn, after_epoch).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
         Ok(())
     }
 }

@@ -289,6 +289,9 @@ pub struct Config {
     /// `NOEVIA_T3_UNIFIED_BRIDGE=1` and its settings: same-origin single-sign-in `/t3/*` bridge
     /// (t3_bridge.rs). Default off.
     pub t3_bridge: Option<crate::t3_bridge::Settings>,
+    /// `NOEVIA_DIARY_ORIGIN`: Option A separate-origin Diary vault policy (diary_origin.rs).
+    /// Strictly `None` (no-op) when unset or empty.
+    pub diary_origin: Option<crate::diary_origin::DiaryOriginPolicy>,
     /// `NOEVIA_CODE_LIGHTS=1` and its loopback Code-box upstream (`code_lights.rs`). Default off.
     pub code_lights: Option<crate::code_lights::Settings>,
     /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
@@ -1478,6 +1481,8 @@ impl Config {
         }
         let fork_door = crate::fork_door::Settings::read(&get, novie_tab.as_ref())?;
         let t3_bridge = crate::t3_bridge::Settings::read(&get)?;
+        let diary_origin = crate::diary_origin::DiaryOriginPolicy::from_lookup(&get)
+            .map_err(|e| format!("{}: {}", crate::diary_origin::DIARY_ORIGIN_ENV, e.message))?;
         if fork_door.is_some() && t3_bridge.is_some() {
             return Err(format!(
                 "{}=1 cannot be enabled alongside {}=1",
@@ -1567,6 +1572,7 @@ impl Config {
             novie_door,
             fork_door,
             t3_bridge,
+            diary_origin,
             code_lights,
             mail_connect,
             live_status,

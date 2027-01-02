@@ -2686,6 +2686,7 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
             && !upstream_path.starts_with("/api/")
             && upstream_path != "/ws"
             && !upstream_path.starts_with("/ws/")
+            && upstream_path != "/.well-known/t3/environment"
         {
             let head_only = *req.method() == Method::HEAD;
             match try_serve_local_asset(assets_dir, &upstream_path, head_only, BRIDGE_CSP, false) {
@@ -2863,6 +2864,7 @@ pub async fn serve_frame_host(app: &Arc<App>, req: Request<Body>) -> Response<Bo
             && !upstream_path.starts_with("/api/")
             && upstream_path != "/ws"
             && !upstream_path.starts_with("/ws/")
+            && upstream_path != "/.well-known/t3/environment"
         {
             let head_only = *req.method() == Method::HEAD;
             match try_serve_local_asset(assets_dir, &upstream_path, head_only, &csp, true) {
@@ -7347,6 +7349,195 @@ img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
             hits.load(Ordering::SeqCst),
             hits_after_handover,
             "upstream must never be touched for novie status"
+        );
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn assets_dir_proxies_exact_wellknown_environment_and_blocks_other_dotfiles() {
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+        const FRAME_HOST: &str = "next.example.test";
+        let assets = tempfile::tempdir().unwrap();
+        std::fs::write(assets.path().join("index.html"), "<!doctype html><title>T3</title>").unwrap();
+        std::fs::write(assets.path().join(".env"), "SECRET=1").unwrap();
+        std::fs::create_dir_all(assets.path().join(".git")).unwrap();
+        std::fs::write(assets.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(assets.path().join(".well-known/t3")).unwrap();
+        std::fs::write(assets.path().join(".well-known/other"), "no").unwrap();
+        std::fs::write(assets.path().join(".well-known/t3/environment"), "{\"disk\":true}").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let upstream = format!("http://127.0.0.1:{port}");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let srv = tokio::spawn(async move {
+            const PAYLOAD: &str = "{\"upstream\":true}";
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    PAYLOAD.len(),
+                    PAYLOAD,
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        let owner_cookie = format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}");
+
+        // 1. Same-origin Option B (`serve_bridge`) with assets_dir configured.
+        let fx_b = build_fixture_with_extra(
+            true,
+            Some(&upstream),
+            Some(assets.path()),
+            &[(ALLOWED_ACCOUNTS_ENV, OWNER_ID)],
+        );
+        let hits_before_b = hits.load(Ordering::SeqCst);
+        let (st, _, body) = send_oneshot(
+            &fx_b.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/.well-known/t3/environment")
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "same-origin well-known body={body}");
+        assert_eq!(body, "{\"upstream\":true}", "must proxy upstream, never serve from disk");
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before_b + 1);
+
+        let hits_after_ok_b = hits.load(Ordering::SeqCst);
+        for blocked in [
+            "/t3/.env",
+            "/t3/.git/HEAD",
+            "/t3/.well-known/other",
+            "/t3/.well-known/t3/environment/extra",
+            "/t3/.well-known/t3/environment/",
+        ] {
+            let (st, _, body) = send_oneshot(
+                &fx_b.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(blocked)
+                    .header(header::COOKIE, &owner_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "same-origin {blocked} body={body}");
+            assert!(body.contains("not_found"), "same-origin {blocked} body={body}");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            hits_after_ok_b,
+            "blocked dotfiles must incur zero upstream hits on same-origin"
+        );
+
+        // 2. Option C (`serve_frame_host`) with assets_dir configured.
+        let fx_c = build_fixture_with_extra(
+            true,
+            Some(&upstream),
+            Some(assets.path()),
+            &[
+                (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+                (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+            ],
+        );
+        let (st, _, body) = send_oneshot(
+            &fx_c.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(HANDOVER_PATH)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx_c.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::from(r#"{"targetPath":"/t3/"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "handover mint body={body}");
+        let mint: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let ticket = mint["handoverUrl"]
+            .as_str()
+            .unwrap()
+            .strip_prefix(&format!("{FRAME_ORIGIN}{FRAME_HANDOVER_PATH}#"))
+            .expect("handoverUrl format")
+            .to_owned();
+        let (st, hdrs, body) = send_oneshot(
+            &fx_c.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(FRAME_HANDOVER_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ORIGIN, FRAME_ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(FRAME_HANDOVER_HEADER, "1")
+                .body(Body::from(json!({"ticket": ticket}).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "handover exchange body={body}");
+        let frame_cookie_val = hdrs
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .strip_prefix(&format!("{FRAME_COOKIE}="))
+            .unwrap()
+            .to_owned();
+        let frame_cookie_hdr = format!("{FRAME_COOKIE}={frame_cookie_val}");
+
+        let hits_before_c = hits.load(Ordering::SeqCst);
+        let (st, _, body) = send_oneshot(
+            &fx_c.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/.well-known/t3/environment")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, &frame_cookie_hdr)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "frame host well-known body={body}");
+        assert_eq!(body, "{\"upstream\":true}", "must proxy upstream, never serve from disk");
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before_c + 1);
+
+        let hits_after_ok_c = hits.load(Ordering::SeqCst);
+        for blocked in [
+            "/t3/.env",
+            "/t3/.git/HEAD",
+            "/t3/.well-known/other",
+            "/t3/.well-known/t3/environment/extra",
+            "/t3/.well-known/t3/environment/",
+        ] {
+            let (st, _, body) = send_oneshot(
+                &fx_c.app,
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(blocked)
+                    .header(header::HOST, FRAME_HOST)
+                    .header(header::COOKIE, &frame_cookie_hdr)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(st, StatusCode::NOT_FOUND, "frame host {blocked} body={body}");
+            assert!(body.contains("not_found"), "frame host {blocked} body={body}");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            hits_after_ok_c,
+            "blocked dotfiles must incur zero upstream hits on frame host"
         );
         srv.abort();
     }
