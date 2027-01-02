@@ -1,4 +1,4 @@
-//! Read-only Diary diagnostics privacy boundary (Goal Item 64 Slice 1).
+//! Read-only Diary diagnostics privacy boundary (Goal Item 64 Slices 1 & 2).
 //!
 //! Strictly OFF by default (`NOEVIA_DIARY_DIAG` unset or empty) and NOT wired to any live HTTP
 //! route yet. Zero filesystem reads, zero network/egress calls, zero real Diary access.
@@ -13,6 +13,11 @@
 //! - [`SliceFixBrief`]: bounded delegate-path fix brief (`slice_scope`, `symptom_code`,
 //!   `subsystem`, `http_status`, `redacted_reason`, `expected_behavior`) enforcing a strict byte
 //!   cap and failing closed on unredacted text, paths, secrets, quotes, or multiline payloads.
+//! - [`SliceDelegateEnvelope`]: combines a validated [`SliceFixBrief`] with a bounded allowlist
+//!   of repo-relative code file paths, `synthetic_first` / testing-mode audit gate, and byte cap.
+//! - [`DiaryFixAccessAuditRecord`]: metadata-only audit entry with zero Diary text or filenames.
+//! - [`turn_off_cloud_exception_check`]: deterministic predicate retiring the cloud testing
+//!   exception once `diary_mode_ready && novie_self_parse_ready`.
 
 use serde::Serialize;
 use server_store::rusqlite::types::Value as SqlValue;
@@ -32,6 +37,33 @@ pub const MAX_EXPECTED_BEHAVIOR_LEN: usize = 240;
 pub const MAX_BRIEF_TOTAL_BYTES: usize = 512;
 pub const MAX_LOG_ENTRIES: usize = 200;
 pub const MAX_RAW_LOG_LINE_BYTES: usize = 4096;
+pub const MAX_ALLOWED_FILES: usize = 8;
+pub const MAX_ENVELOPE_TOTAL_BYTES: usize = 1024;
+pub const MAX_AUDIT_ID_LEN: usize = 64;
+
+/// Allowed repo-relative code file extensions inside `SliceDelegateEnvelope`.
+const ALLOWED_CODE_EXTENSIONS: &[&str] = &[
+    ".rs", ".ts", ".tsx", ".js", ".cjs", ".mjs", ".css", ".html", ".toml", ".json", ".sql",
+];
+
+/// Extra sensitive path markers refused in `SafeRepoCodePath`.
+const FORBIDDEN_REPO_CODE_MARKERS: &[&str] = &[
+    "reddit-2027-01-01",
+    ".env",
+    "secrets",
+    "credentials",
+    "novie-home",
+    "novie-memory",
+    "noevia-diary",
+    "diaryro",
+    "id_rsa",
+    "id_ed25519",
+    "authorized_keys",
+    ".ssh",
+    "opencloud-drive",
+    ".pem",
+    ".key",
+];
 
 /// Secret/token prefixes refused in codes, scopes, and fix briefs.
 const FORBIDDEN_TOKEN_PREFIXES: &[&str] = &[
@@ -347,13 +379,10 @@ impl SafeSliceScope {
         {
             return Err(DiaryDiagError::PrivacyViolation);
         }
-        for seg in lower.split(['/', ':', '.']) {
-            if FORBIDDEN_TOKEN_PREFIXES.iter().any(|p| seg.starts_with(p)) {
+        for seg in lower.split(['/', ':']) {
+            if has_forbidden_token_prefix(seg) || contains_long_opaque_run(seg, 32) {
                 return Err(DiaryDiagError::PrivacyViolation);
             }
-        }
-        if contains_long_opaque_run(raw, 32) {
-            return Err(DiaryDiagError::PrivacyViolation);
         }
         Ok(Self(raw.to_owned()))
     }
@@ -419,7 +448,7 @@ impl SafeSummaryText {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         for tok in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
-            if FORBIDDEN_TOKEN_PREFIXES.iter().any(|p| tok.starts_with(p)) {
+            if has_forbidden_token_prefix(tok) {
                 return Err(DiaryDiagError::PrivacyViolation);
             }
         }
@@ -964,6 +993,313 @@ impl SliceFixBrief {
     }
 }
 
+/// Validated repo-relative code file path for [`SliceDelegateEnvelope::allowed_files`].
+/// Strictly forbids absolute paths, traversal, Diary/memory/home/env/secret paths,
+/// licence-walled reference sources, and opaque `>= 32`-char segments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SafeRepoCodePath(String);
+
+impl SafeRepoCodePath {
+    pub fn try_new(raw: &str) -> Result<Self, DiaryDiagError> {
+        if raw.is_empty() {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if raw.len() > MAX_SLICE_SCOPE_LEN {
+            return Err(DiaryDiagError::Oversized);
+        }
+        if raw.starts_with('/') || raw.starts_with('\\') || raw.contains("..") || raw.contains("://")
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        let mut b = raw.bytes();
+        if let (Some(first), Some(second)) = (b.next(), b.next()) {
+            if first.is_ascii_alphabetic() && second == b':' {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
+        if !raw
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'.' | b'/' | b'-'))
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        let lower = raw.to_ascii_lowercase();
+        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m))
+            || FORBIDDEN_REPO_CODE_MARKERS
+                .iter()
+                .any(|m| lower.contains(m))
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if !ALLOWED_CODE_EXTENSIONS
+            .iter()
+            .any(|ext| lower.ends_with(ext))
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        let mut segments = lower.split('/');
+        let Some(first_seg) = segments.next() else {
+            return Err(DiaryDiagError::PrivacyViolation);
+        };
+        if first_seg.is_empty()
+            || first_seg == "."
+            || first_seg == ".."
+            || FORBIDDEN_RELATIVE_ROOTS.contains(&first_seg)
+            || has_forbidden_token_prefix(first_seg)
+            || contains_long_opaque_run(first_seg, 32)
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        for seg in segments {
+            if seg.is_empty()
+                || seg == "."
+                || seg == ".."
+                || seg == "ssh"
+                || has_forbidden_token_prefix(seg)
+                || contains_long_opaque_run(seg, 32)
+            {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Validated bounded audit identifier (`[A-Za-z0-9][A-Za-z0-9_-]{3,63}`).
+/// Allows standard UUIDs and `audit-YYYYMMDD-NNNN` identifiers while blocking secrets and paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SafeAuditId(String);
+
+impl SafeAuditId {
+    pub fn try_new(raw: &str) -> Result<Self, DiaryDiagError> {
+        if raw.len() < 4 || raw.len() > MAX_AUDIT_ID_LEN {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        let mut bytes = raw.bytes();
+        let Some(first) = bytes.next() else {
+            return Err(DiaryDiagError::PrivacyViolation);
+        };
+        if !first.is_ascii_alphanumeric() {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        let lower = raw.to_ascii_lowercase();
+        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m))
+            || has_forbidden_token_prefix(&lower)
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Fixed actor allowlist for [`DiaryFixAccessAuditRecord`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiaryFixActor {
+    Novie,
+    EngineLead,
+    CodeDelegate,
+    LocalDiag,
+}
+
+/// Slice-only cloud delegate envelope pairing a validated [`SliceFixBrief`] with an allowlist
+/// of repo-relative code file paths, synthetic-first guard, and hard total byte cap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SliceDelegateEnvelope {
+    brief: SliceFixBrief,
+    allowed_files: Vec<SafeRepoCodePath>,
+    synthetic_first: bool,
+    real_slice_audit_id: Option<SafeAuditId>,
+    testing_mode: bool,
+}
+
+impl SliceDelegateEnvelope {
+    pub fn try_new(
+        brief: SliceFixBrief,
+        allowed_files: &[&str],
+        synthetic_first: bool,
+        real_slice_audit_id: Option<&str>,
+        testing_mode: bool,
+    ) -> Result<Self, DiaryDiagError> {
+        if allowed_files.is_empty() {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if allowed_files.len() > MAX_ALLOWED_FILES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        let mut seen = HashSet::with_capacity(allowed_files.len());
+        let mut validated_files = Vec::with_capacity(allowed_files.len());
+        for raw in allowed_files {
+            let safe = SafeRepoCodePath::try_new(raw)?;
+            if !seen.insert(safe.as_str().to_owned()) {
+                return Err(DiaryDiagError::SchemaInvalid);
+            }
+            validated_files.push(safe);
+        }
+
+        let audit_id = match real_slice_audit_id {
+            Some(raw) => Some(SafeAuditId::try_new(raw)?),
+            None => None,
+        };
+        // Non-synthetic real-slice delegation is permitted ONLY in explicit testing mode with
+        // an attached validated audit identifier; any audit ID outside testing mode fails closed.
+        if (!synthetic_first && (!testing_mode || audit_id.is_none()))
+            || (audit_id.is_some() && !testing_mode)
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+
+        let env = Self {
+            brief,
+            allowed_files: validated_files,
+            synthetic_first,
+            real_slice_audit_id: audit_id,
+            testing_mode,
+        };
+        let encoded = serde_json::to_string(&env).map_err(|_| DiaryDiagError::PrivacyViolation)?;
+        if encoded.len() > MAX_ENVELOPE_TOTAL_BYTES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        Ok(env)
+    }
+
+    pub const fn brief(&self) -> &SliceFixBrief {
+        &self.brief
+    }
+
+    pub fn allowed_files(&self) -> &[SafeRepoCodePath] {
+        &self.allowed_files
+    }
+
+    pub const fn synthetic_first(&self) -> bool {
+        self.synthetic_first
+    }
+
+    pub fn real_slice_audit_id(&self) -> Option<&str> {
+        self.real_slice_audit_id.as_ref().map(SafeAuditId::as_str)
+    }
+
+    pub const fn testing_mode(&self) -> bool {
+        self.testing_mode
+    }
+
+    /// Serialize the validated envelope to compact JSON, re-checking [`MAX_ENVELOPE_TOTAL_BYTES`].
+    pub fn to_redacted_json(&self) -> Result<String, DiaryDiagError> {
+        let encoded = serde_json::to_string(self).map_err(|_| DiaryDiagError::PrivacyViolation)?;
+        if encoded.len() > MAX_ENVELOPE_TOTAL_BYTES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        Ok(encoded)
+    }
+}
+
+/// Metadata-only audit log record for Diary fix delegation (Goal Item 64).
+/// Structurally contains ZERO Diary text, quotes, usernames, or filenames.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DiaryFixAccessAuditRecord {
+    audit_id: SafeAuditId,
+    timestamp_ms: u64,
+    actor: DiaryFixActor,
+    slice_scope: SafeSliceScope,
+    synthetic: bool,
+    symptom_code: SafeCodeToken,
+    testing_mode_only: bool,
+}
+
+impl DiaryFixAccessAuditRecord {
+    pub fn try_new(
+        audit_id: &str,
+        timestamp_ms: u64,
+        actor: DiaryFixActor,
+        slice_scope: &str,
+        synthetic: bool,
+        symptom_code: &str,
+        testing_mode_only: bool,
+    ) -> Result<Self, DiaryDiagError> {
+        if !synthetic && !testing_mode_only {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        Ok(Self {
+            audit_id: SafeAuditId::try_new(audit_id)?,
+            timestamp_ms,
+            actor,
+            slice_scope: SafeSliceScope::try_new(slice_scope)?,
+            synthetic,
+            symptom_code: SafeCodeToken::try_new(symptom_code)?,
+            testing_mode_only,
+        })
+    }
+
+    pub fn from_envelope(
+        audit_id: &str,
+        timestamp_ms: u64,
+        actor: DiaryFixActor,
+        envelope: &SliceDelegateEnvelope,
+    ) -> Result<Self, DiaryDiagError> {
+        let synthetic = envelope.synthetic_first();
+        let testing_mode_only = envelope.testing_mode() || !synthetic;
+        Self::try_new(
+            audit_id,
+            timestamp_ms,
+            actor,
+            envelope.brief().slice_scope(),
+            synthetic,
+            envelope.brief().symptom_code(),
+            testing_mode_only,
+        )
+    }
+
+    pub fn audit_id(&self) -> &str {
+        self.audit_id.as_str()
+    }
+
+    pub const fn timestamp_ms(&self) -> u64 {
+        self.timestamp_ms
+    }
+
+    pub const fn actor(&self) -> DiaryFixActor {
+        self.actor
+    }
+
+    pub fn slice_scope(&self) -> &str {
+        self.slice_scope.as_str()
+    }
+
+    pub const fn synthetic(&self) -> bool {
+        self.synthetic
+    }
+
+    pub fn symptom_code(&self) -> &str {
+        self.symptom_code.as_str()
+    }
+
+    pub const fn testing_mode_only(&self) -> bool {
+        self.testing_mode_only
+    }
+}
+
+/// Deterministic predicate returning `true` (turn the temporary cloud testing exception OFF)
+/// strictly when both `diary_mode_ready` and `novie_self_parse_ready` are `true`.
+pub const fn turn_off_cloud_exception_check(
+    diary_mode_ready: bool,
+    novie_self_parse_ready: bool,
+) -> bool {
+    diary_mode_ready && novie_self_parse_ready
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1267,6 +1603,222 @@ mod tests {
             ),
             Err(DiaryDiagError::Oversized)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn slice_scope_allows_multi_segment_repo_paths_with_digits_and_blocks_opaque_segments(
+    ) -> Result<(), DiaryDiagError> {
+        for ok_scope in [
+            "rs/bins/noevia-server/src/t3_bridge.rs",
+            "rs/bins/noevia-server/src/t3_bridge.rs:serve_frame_host",
+            "web/src/v2/surfaces/DiaryLock.tsx",
+        ] {
+            let parsed = SafeSliceScope::try_new(ok_scope)?;
+            assert_eq!(parsed.as_str(), ok_scope);
+        }
+        for bad_scope in [
+            "rs/src/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ",
+            "rs/src/token_nvs_0123456789abcdef.rs",
+            "rs/bins/0123456789abcdef0123456789abcdef.rs",
+        ] {
+            assert_eq!(
+                SafeSliceScope::try_new(bad_scope),
+                Err(DiaryDiagError::PrivacyViolation),
+                "expected rejection for {bad_scope}"
+            );
+        }
+        // Underscore-joined token prefix rejected in SafeSummaryText as well.
+        assert_eq!(
+            SafeSummaryText::try_new("Saw token_nvs_0123456789abcdef"),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn slice_delegate_envelope_enforces_paths_synthetic_first_and_byte_cap(
+    ) -> Result<(), DiaryDiagError> {
+        let brief = SliceFixBrief::try_new(
+            "rs/bins/noevia-server/src/t3_bridge.rs:serve_frame_host",
+            "bridge_403",
+            DiarySubsystem::Vault,
+            Some(403),
+            RedactedReason::ForbiddenOrigin,
+            "Return 403 when origin header mismatches",
+        )?;
+
+        // Valid synthetic-first envelope with multi-segment repo code paths.
+        let env = SliceDelegateEnvelope::try_new(
+            brief.clone(),
+            &[
+                "rs/bins/noevia-server/src/t3_bridge.rs",
+                "rs/bins/noevia-server/src/diary_origin.rs",
+            ],
+            true,
+            None,
+            false,
+        )?;
+        assert!(env.synthetic_first());
+        assert!(!env.testing_mode());
+        assert_eq!(env.allowed_files().len(), 2);
+        let json = env.to_redacted_json()?;
+        assert!(json.len() <= MAX_ENVELOPE_TOTAL_BYTES);
+
+        // Non-synthetic requires BOTH testing_mode=true AND a valid real_slice_audit_id.
+        assert_eq!(
+            SliceDelegateEnvelope::try_new(
+                brief.clone(),
+                &["rs/bins/noevia-server/src/diary_origin.rs"],
+                false,
+                None,
+                true,
+            ),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        assert_eq!(
+            SliceDelegateEnvelope::try_new(
+                brief.clone(),
+                &["rs/bins/noevia-server/src/diary_origin.rs"],
+                false,
+                Some("audit-20270102-0001"),
+                false,
+            ),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        assert_eq!(
+            SliceDelegateEnvelope::try_new(
+                brief.clone(),
+                &["rs/bins/noevia-server/src/diary_origin.rs"],
+                true,
+                Some("audit-20270102-0001"),
+                false,
+            ),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        let real_testing = SliceDelegateEnvelope::try_new(
+            brief.clone(),
+            &["rs/bins/noevia-server/src/diary_origin.rs"],
+            false,
+            Some("11111111-1111-4111-8111-111111111111"),
+            true,
+        )?;
+        assert!(!real_testing.synthetic_first());
+        assert!(real_testing.testing_mode());
+        assert_eq!(
+            real_testing.real_slice_audit_id(),
+            Some("11111111-1111-4111-8111-111111111111")
+        );
+
+        // Forbidden repo code paths (licence wall, Diary, home, memory, env, secrets, traversal).
+        let synth_home_path = format!("{}/alice/diary.rs", "home");
+        let synth_ssh_path = format!("rs/{}/config.rs", "ssh");
+        let bad_paths = [
+            "rs/../../etc/passwd.rs",
+            "/abs/src/main.rs",
+            synth_home_path.as_str(),
+            synth_ssh_path.as_str(),
+            "hub/idea-sources/reddit-2027-01-01/src/lib.rs",
+            "rs/bins/noevia-server/.env.json",
+            "rs/bins/noevia-server/secrets.toml",
+            "rs/bins/noevia-server/src/credentials.rs",
+            "novie-home/state.json",
+            "novie-memory/index.json",
+            "noevia-diary/store.rs",
+            "diaryro/data.sql",
+            "notes/entry.md",
+            "rs/bins/noevia-server/src/tls.pem",
+            "rs/bins/noevia-server/src/signing.key",
+            "rs/src/nvs_0123456789abcdef.rs",
+            "rs/bins/noevia-server/src/0123456789abcdef0123456789abcdef.rs",
+        ];
+        for bad in bad_paths {
+            assert_eq!(
+                SliceDelegateEnvelope::try_new(brief.clone(), &[bad], true, None, false),
+                Err(DiaryDiagError::PrivacyViolation),
+                "expected allowed_files rejection for {bad}"
+            );
+        }
+
+        // Empty list, duplicate path, and > MAX_ALLOWED_FILES rejected.
+        assert_eq!(
+            SliceDelegateEnvelope::try_new(brief.clone(), &[], true, None, false),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        assert_eq!(
+            SliceDelegateEnvelope::try_new(
+                brief.clone(),
+                &[
+                    "rs/bins/noevia-server/src/diary_origin.rs",
+                    "rs/bins/noevia-server/src/diary_origin.rs",
+                ],
+                true,
+                None,
+                false,
+            ),
+            Err(DiaryDiagError::SchemaInvalid)
+        );
+        let too_many = [
+            "rs/a.rs", "rs/b.rs", "rs/c.rs", "rs/d.rs", "rs/e.rs", "rs/f.rs", "rs/g.rs", "rs/h.rs",
+            "rs/i.rs",
+        ];
+        assert_eq!(
+            SliceDelegateEnvelope::try_new(brief, &too_many, true, None, false),
+            Err(DiaryDiagError::Oversized)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn audit_record_and_cloud_exception_check() -> Result<(), DiaryDiagError> {
+        let brief = SliceFixBrief::try_new(
+            "rs/bins/noevia-server/src/t3_bridge.rs",
+            "bridge_403",
+            DiarySubsystem::Vault,
+            Some(403),
+            RedactedReason::ForbiddenOrigin,
+            "Reject mismatched origin cleanly",
+        )?;
+        let env = SliceDelegateEnvelope::try_new(
+            brief,
+            &["rs/bins/noevia-server/src/t3_bridge.rs"],
+            false,
+            Some("audit-20270102-0001"),
+            true,
+        )?;
+        let rec = DiaryFixAccessAuditRecord::from_envelope(
+            "audit-20270102-0001",
+            1_700_000_020_000,
+            DiaryFixActor::Novie,
+            &env,
+        )?;
+        assert_eq!(rec.actor(), DiaryFixActor::Novie);
+        assert!(!rec.synthetic());
+        assert!(rec.testing_mode_only());
+        assert_eq!(rec.symptom_code(), "bridge_403");
+        let rec_json = serde_json::to_string(&rec).map_err(|_| DiaryDiagError::PrivacyViolation)?;
+        assert!(!rec_json.contains("allowed_files"));
+        assert!(!rec_json.contains("expected_behavior"));
+
+        // Non-synthetic outside testing_mode_only is forbidden.
+        assert_eq!(
+            DiaryFixAccessAuditRecord::try_new(
+                "audit-20270102-0002",
+                1_700_000_020_001,
+                DiaryFixActor::CodeDelegate,
+                "diary.sync",
+                false,
+                "err_500",
+                false,
+            ),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+
+        // Deterministic cloud-exception shutoff predicate.
+        assert!(!turn_off_cloud_exception_check(false, false));
+        assert!(!turn_off_cloud_exception_check(true, false));
+        assert!(!turn_off_cloud_exception_check(false, true));
+        assert!(turn_off_cloud_exception_check(true, true));
         Ok(())
     }
 }
