@@ -399,8 +399,10 @@ class RenderNotesAndLeakGuardTests(unittest.TestCase):
         baseline = mrb.load_json_strict(
             REPO_ROOT / "release/baseline-metrics.json", "release/baseline-metrics.json"
         )
+        expected_release = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+        expected_semver = manifest["semver"]
         notes = mrb.render_release_notes(manifest, baseline)
-        self.assertIn("# Noevia V3-0102 (3.0.0)", notes)
+        self.assertIn(f"# Noevia {expected_release} ({expected_semver})", notes)
         self.assertIn("## Components", notes)
         self.assertIn("## Baseline Measurements", notes)
         self.assertIn("### Tests", notes)
@@ -549,8 +551,9 @@ class RenderNotesAndLeakGuardTests(unittest.TestCase):
             text=True,
             check=False,
         )
+        expected_release = (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip()
         self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
-        self.assertIn("measure-release-baseline: OK (release=V3-0102)", proc_ok.stdout)
+        self.assertIn(f"measure-release-baseline: OK (release={expected_release})", proc_ok.stdout)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
