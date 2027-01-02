@@ -922,6 +922,9 @@ async fn connectors(
         Ok(g) => g,
         Err(rejection) => return *rejection,
     };
+    if !identity.user.diary_enabled {
+        return error(404, "Diary add-on is disabled");
+    }
     let user = identity.user.id.clone();
     let layer = Arc::clone(&app.identity);
     let method = parts.method.clone();

@@ -153,24 +153,44 @@ pub struct Harness {
     pub version: Option<String>,
 }
 
-/// `defaultHarnesses`: `CODE_HARNESS_NAME` (default `opencode`) and `CODE_HARNESS_VERSION`.
-pub fn default_harnesses(name: Option<&str>, version: Option<&str>) -> Vec<Harness> {
-    let named = js_trim(name.filter(|n| !n.is_empty()).unwrap_or("opencode"));
-    let id = if named.is_empty() { "opencode" } else { named };
-    let label = match id {
+fn harness_label(id: &str) -> &str {
+    match id {
         "opencode" => "OpenCode",
+        "hermes" => "Hermes",
         "claude-code" => "Claude Code",
         "codex" => "Codex",
         "pi" => "pi",
         "qwen-code" => "Qwen Code",
         "deepseek" => "DeepSeek Harness",
         other => other,
+    }
+}
+
+/// `defaultHarnesses` with a caller-supplied fallback id (falls back to `opencode` if blank).
+pub fn default_harnesses_with_default(
+    name: Option<&str>,
+    version: Option<&str>,
+    fallback: &str,
+) -> Vec<Harness> {
+    let fallback_trimmed = js_trim(fallback);
+    let fallback_id = if fallback_trimmed.is_empty() {
+        "opencode"
+    } else {
+        fallback_trimmed
     };
+    let named = js_trim(name.filter(|n| !n.is_empty()).unwrap_or(fallback_id));
+    let id = if named.is_empty() { fallback_id } else { named };
+    let label = harness_label(id);
     vec![Harness {
         id: id.to_string(),
         label: label.to_string(),
         version: version.filter(|v| !v.is_empty()).map(str::to_string),
     }]
+}
+
+/// `defaultHarnesses`: `CODE_HARNESS_NAME` (default `opencode`) and `CODE_HARNESS_VERSION`.
+pub fn default_harnesses(name: Option<&str>, version: Option<&str>) -> Vec<Harness> {
+    default_harnesses_with_default(name, version, "opencode")
 }
 
 /// The model manager's maintenance gate (`{ enter(), paused() }`).
@@ -1836,5 +1856,62 @@ mod changes_tests {
             .iter()
             .all(|f| *f.get("truncated") == JValue::Bool(true)));
         assert_eq!(files[11].get("path").as_str(), Some("f11"));
+    }
+}
+
+#[cfg(test)]
+mod default_harness_tests {
+    use super::*;
+
+    #[test]
+    fn default_harnesses_supports_hermes_label_and_custom_fallback() {
+        assert_eq!(
+            default_harnesses(None, None),
+            vec![Harness {
+                id: "opencode".to_string(),
+                label: "OpenCode".to_string(),
+                version: None,
+            }]
+        );
+        assert_eq!(
+            default_harnesses(Some("hermes"), None),
+            vec![Harness {
+                id: "hermes".to_string(),
+                label: "Hermes".to_string(),
+                version: None,
+            }]
+        );
+        assert_eq!(
+            default_harnesses_with_default(None, None, "hermes"),
+            vec![Harness {
+                id: "hermes".to_string(),
+                label: "Hermes".to_string(),
+                version: None,
+            }]
+        );
+        assert_eq!(
+            default_harnesses_with_default(Some("   "), None, "hermes"),
+            vec![Harness {
+                id: "hermes".to_string(),
+                label: "Hermes".to_string(),
+                version: None,
+            }]
+        );
+        assert_eq!(
+            default_harnesses_with_default(Some("qwen-code"), Some("1.2.3"), "hermes"),
+            vec![Harness {
+                id: "qwen-code".to_string(),
+                label: "Qwen Code".to_string(),
+                version: Some("1.2.3".to_string()),
+            }]
+        );
+        assert_eq!(
+            default_harnesses_with_default(None, None, ""),
+            vec![Harness {
+                id: "opencode".to_string(),
+                label: "OpenCode".to_string(),
+                version: None,
+            }]
+        );
     }
 }
