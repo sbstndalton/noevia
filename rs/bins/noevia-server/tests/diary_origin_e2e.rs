@@ -226,11 +226,12 @@ fn cookie_value_from_set_cookies(reply: &HttpReply, name: &str) -> Option<(Strin
 }
 
 fn assert_isolated_diary_api_headers(reply: &HttpReply, ctx: &str) -> TestResult<()> {
+    const EXPECTED_API_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'none'; img-src 'none'; connect-src 'none'; frame-src 'none'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     let csps = reply.header_values("content-security-policy");
     if csps.len() != 1 {
         return Err(format!("{ctx}: expected exactly 1 CSP header, got {csps:?}").into());
     }
-    if csps.first().copied() != Some("default-src 'none'; frame-ancestors 'none'") {
+    if csps.first().copied() != Some(EXPECTED_API_CSP) {
         return Err(format!("{ctx}: unexpected CSP header: {csps:?}").into());
     }
     if reply.first_header("x-frame-options") != Some("DENY") {
