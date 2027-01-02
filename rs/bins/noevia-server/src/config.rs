@@ -3668,19 +3668,19 @@ mod export_tests {
         assert_eq!(DefaultHarness::OpenCode.as_str(), "opencode");
         assert_eq!(DefaultHarness::Hermes.as_str(), "hermes");
 
-        let unset = cfg(&[up, DATA]).unwrap();
+        let unset = lookup(&[up, DATA]).unwrap();
         assert_eq!(unset.default_harness, DefaultHarness::OpenCode);
         assert_eq!(unset.code.default_harness, DefaultHarness::OpenCode);
 
-        let empty = cfg(&[up, DATA, (DEFAULT_HARNESS, "")]).unwrap();
+        let empty = lookup(&[up, DATA, (DEFAULT_HARNESS, "")]).unwrap();
         assert_eq!(empty.default_harness, DefaultHarness::OpenCode);
         assert_eq!(empty.code.default_harness, DefaultHarness::OpenCode);
 
-        let opencode = cfg(&[up, DATA, (DEFAULT_HARNESS, "opencode")]).unwrap();
+        let opencode = lookup(&[up, DATA, (DEFAULT_HARNESS, "opencode")]).unwrap();
         assert_eq!(opencode.default_harness, DefaultHarness::OpenCode);
         assert_eq!(opencode.code.default_harness, DefaultHarness::OpenCode);
 
-        let hermes = cfg(&[up, DATA, (DEFAULT_HARNESS, "hermes")]).unwrap();
+        let hermes = lookup(&[up, DATA, (DEFAULT_HARNESS, "hermes")]).unwrap();
         assert_eq!(hermes.default_harness, DefaultHarness::Hermes);
         assert_eq!(hermes.code.default_harness, DefaultHarness::Hermes);
     }
@@ -3702,7 +3702,7 @@ mod export_tests {
             "opencode;rm -rf /",
             "SECRET_PROBE_VAL_1234",
         ] {
-            let err = cfg(&[up, DATA, (DEFAULT_HARNESS, bad)]).unwrap_err();
+            let err = lookup(&[up, DATA, (DEFAULT_HARNESS, bad)]).unwrap_err();
             assert_eq!(err, expected, "unexpected error for {bad:?}");
             assert!(!err.contains(bad), "error echoed raw value {bad:?}");
         }
