@@ -51,12 +51,16 @@ const FORBIDDEN_PATH_MARKERS: &[&str] = &[
     ".sqlite",
     ".md",
     "bearer ",
+    "bearer:",
     "authorization",
     "cookie",
     "set-cookie",
     "password",
     "secret",
 ];
+
+/// Relative root directory names refused as the leading path segment in `SafeSliceScope`.
+const FORBIDDEN_RELATIVE_ROOTS: &[&str] = &["home", "var", "mnt", "users", "etc"];
 
 /// Structured error returned by diagnostics config, snapshot, log, and brief validation.
 /// Never echoes rejected raw input values.
@@ -277,10 +281,10 @@ impl SafeCodeToken {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         let lower = raw.to_ascii_lowercase();
-        if FORBIDDEN_TOKEN_PREFIXES
-            .iter()
-            .any(|p| lower.starts_with(p))
-        {
+        if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m)) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if has_forbidden_token_prefix(&lower) {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         let mut bytes = raw.bytes();
@@ -293,7 +297,7 @@ impl SafeCodeToken {
         if !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')) {
             return Err(DiaryDiagError::PrivacyViolation);
         }
-        if contains_long_opaque_run(raw, 40) {
+        if contains_long_opaque_run(raw, 32) {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         Ok(Self(raw.to_owned()))
@@ -325,6 +329,11 @@ impl SafeSliceScope {
         if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m)) {
             return Err(DiaryDiagError::PrivacyViolation);
         }
+        if let Some(first_seg) = lower.split('/').next() {
+            if FORBIDDEN_RELATIVE_ROOTS.contains(&first_seg) {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
         // Reject Windows drive prefixes like `C:` or `D:`.
         let mut b = raw.bytes();
         if let (Some(first), Some(second)) = (b.next(), b.next()) {
@@ -336,6 +345,14 @@ impl SafeSliceScope {
             .bytes()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'.' | b'/' | b':' | b'-'))
         {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        for seg in lower.split(['/', ':', '.']) {
+            if FORBIDDEN_TOKEN_PREFIXES.iter().any(|p| seg.starts_with(p)) {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
+        if contains_long_opaque_run(raw, 32) {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         Ok(Self(raw.to_owned()))
@@ -367,7 +384,20 @@ impl SafeSummaryText {
             (0x20..=0x7e).contains(&b)
                 && !matches!(
                     b,
-                    b'\'' | b'"' | b'`' | b'\\' | b'@' | b'{' | b'}' | b'<' | b'>' | b';' | b'='
+                    b'\''
+                        | b'"'
+                        | b'`'
+                        | b'/'
+                        | b'\\'
+                        | b'@'
+                        | b'{'
+                        | b'}'
+                        | b'['
+                        | b']'
+                        | b'<'
+                        | b'>'
+                        | b';'
+                        | b'='
                 )
         }) {
             return Err(DiaryDiagError::PrivacyViolation);
@@ -375,21 +405,26 @@ impl SafeSummaryText {
         if trimmed.contains("://") || trimmed.contains("..") {
             return Err(DiaryDiagError::PrivacyViolation);
         }
+        // Reject Windows drive prefixes anywhere in a whitespace-delimited token (e.g. `C:foo`).
+        for word in trimmed.split_ascii_whitespace() {
+            let mut wb = word.bytes();
+            if let (Some(first), Some(second)) = (wb.next(), wb.next()) {
+                if first.is_ascii_alphabetic() && second == b':' {
+                    return Err(DiaryDiagError::PrivacyViolation);
+                }
+            }
+        }
         let lower = trimmed.to_ascii_lowercase();
         if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m)) {
             return Err(DiaryDiagError::PrivacyViolation);
         }
-        for word in trimmed.split(|c: char| c.is_ascii_whitespace() || c == ',') {
-            let wl = word.to_ascii_lowercase();
-            if FORBIDDEN_TOKEN_PREFIXES
-                .iter()
-                .any(|p| wl.starts_with(p))
-            {
+        for tok in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
+            if FORBIDDEN_TOKEN_PREFIXES.iter().any(|p| tok.starts_with(p)) {
                 return Err(DiaryDiagError::PrivacyViolation);
             }
-            if contains_long_opaque_run(word, 32) {
-                return Err(DiaryDiagError::PrivacyViolation);
-            }
+        }
+        if contains_long_opaque_run(trimmed, 32) {
+            return Err(DiaryDiagError::PrivacyViolation);
         }
         Ok(Self(trimmed.to_owned()))
     }
@@ -399,12 +434,22 @@ impl SafeSummaryText {
     }
 }
 
+fn has_forbidden_token_prefix(lower: &str) -> bool {
+    FORBIDDEN_TOKEN_PREFIXES.iter().any(|p| {
+        lower.starts_with(p)
+            || lower.contains(&format!(".{p}"))
+            || lower.contains(&format!("_{p}"))
+    })
+}
+
 fn contains_long_opaque_run(text: &str, max_run: usize) -> bool {
     let mut run = 0usize;
     let mut has_digit = false;
     let mut has_alpha = false;
     for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'-' || b == b'_' {
+        if b.is_ascii_alphanumeric()
+            || matches!(b, b'+' | b'/' | b'-' | b'_' | b'.')
+        {
             run = run.saturating_add(1);
             if b.is_ascii_digit() {
                 has_digit = true;
@@ -957,7 +1002,7 @@ mod tests {
 
     #[test]
     fn config_is_strictly_off_by_default_and_fails_closed() {
-        assert_eq!(DiaryDiagConfig::default().enabled, false);
+        assert!(!DiaryDiagConfig::default().enabled);
         assert_eq!(
             DiaryDiagConfig::from_lookup(&|_| None),
             Ok(DiaryDiagConfig { enabled: false })
@@ -1076,6 +1121,10 @@ mod tests {
         for bad_line in [
             r#"{"ts":1,"code":"/etc/passwd","subsystem":"vault"}"#,
             r#"{"ts":1,"code":"nvs_secret1234","subsystem":"auth"}"#,
+            r#"{"ts":1,"code":"err.nvs_secret1234","subsystem":"auth"}"#,
+            r#"{"ts":1,"code":"a.eyJhbGciOiJIUzI1NiJ9.eyJhIjoiYiJ9","subsystem":"auth"}"#,
+            r#"{"ts":1,"code":"diary.db","subsystem":"storage"}"#,
+            r#"{"ts":1,"code":"secret_notes.md","subsystem":"storage"}"#,
             r#"{"ts":1,"code":"quote'bad","subsystem":"sync"}"#,
             r#"{"ts":1,"code":"alice@example.test","subsystem":"sync"}"#,
             r#"{"ts":1,"code":"ok","status":999}"#,
@@ -1086,6 +1135,7 @@ mod tests {
                 "expected rejection for {bad_line}"
             );
         }
+        assert!(SafeCodeToken::try_new("disk-full").is_ok());
 
         let huge = format!(r#"{{"ts":1,"code":"ok","pad":"{}"}}"#, "x".repeat(MAX_RAW_LOG_LINE_BYTES));
         assert_eq!(parse_sanitized_log_line(&huge), Err(DiaryDiagError::Oversized));
@@ -1123,12 +1173,19 @@ mod tests {
 
         // Adversarial rejections (must fail closed with zero truncation).
         let win_path = format!("{}:\\{}\\alice\\diary.rs", "C", "Users");
+        let rel_home = format!("{}/alice/notes", "home");
+        let rel_users = format!("{}/alice/diary", "Users");
         let bad_scopes = [
             "/var/lib/diary-store/entry.md",
             "rs/../secrets.rs",
             win_path.as_str(),
+            rel_home.as_str(),
+            rel_users.as_str(),
             "https://app.example.test/diary",
             "OpenCloud-Drive/notes",
+            "nvs_0123456789abcdef0123456789abcdef",
+            "rs/src/sk-0123456789abcdef.rs",
+            "bearer:tok123",
             "scope with spaces",
         ];
         for s in bad_scopes {
@@ -1151,9 +1208,16 @@ mod tests {
             "User wrote 'dear diary synthetic secret' here",
             "Line one\nLine two",
             synth_home_summary.as_str(),
+            "Failed reading /srv/private/note",
+            "Array [1, 2, 3] leaked",
+            "Failed on C:private",
             "Failed for alice@example.test",
             "See https://evil.example.org/payload",
             "Header contained Bearer synthetic_token_1234",
+            "Header bearer:tok123",
+            "token:nvs_0123456789abcdef0123",
+            "(sk-0123456789abcdef0123)",
+            "jwt:eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ",
             "Token nvs_abcdef0123456789abcdef0123456789",
             "Raw JSON {\"entry\":\"body\"} leaked",
             "Opaque AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
@@ -1172,6 +1236,23 @@ mod tests {
                 "expected summary rejection for {msg}"
             );
         }
+
+        // Combined serialized length exceeding MAX_BRIEF_TOTAL_BYTES (512) even when every
+        // individual field fits within its own cap.
+        let max_scope = "a".repeat(MAX_SLICE_SCOPE_LEN);
+        let max_code = "c".repeat(MAX_TOKEN_LEN);
+        let max_summary = "ok ".repeat(80); // 240 bytes including trailing space -> 239 trimmed
+        assert_eq!(
+            SliceFixBrief::try_new(
+                &max_scope,
+                &max_code,
+                DiarySubsystem::Connector,
+                Some(503),
+                RedactedReason::IntegrityCheckFailed,
+                &max_summary,
+            ),
+            Err(DiaryDiagError::Oversized)
+        );
 
         // Oversized summary rejected.
         let long_summary = "a ".repeat(130);
