@@ -25,14 +25,20 @@ pub const MAX_DECODE_PASSES: usize = 4;
 /// Built-in Diary path/store markers blocked by the hard wall across all rooms and modes.
 const DIARY_WALL_MARKERS: &[&str] = &[
     "noevia-diary",
+    "noevia_diary",
     "diaryro",
     "cowork/state/diary",
     "notes to check",
+    "notes-to-check",
+    "notes_to_check",
     "diary.db",
     "diary.sqlite",
     "diary-vault",
     "diary_vault",
     "diary-origin",
+    "diary_origin",
+    "hermes-diary",
+    "hermes_diary",
     "diary/entries",
     "var/lib/diary",
 ];
@@ -80,19 +86,26 @@ const SECRET_PREFIXES: &[&str] = &[
 const NOVIE_PRIVATE_MARKERS: &[&str] = &[
     "novie-home",
     "novie_home",
+    "novie/home",
     "home/novie",
     "novie-memory",
     "novie_memory",
     "novie/memory",
     "novie/dreams",
     "novie-dreams",
+    "novie_dreams",
     "her-dreams",
     "her_dreams",
+    "her/dreams",
     "private-time",
     "private_time",
     "privatetime",
+    "novie-private",
+    "novie_private",
+    "novie/private",
     "novie.key",
     "novie-key",
+    "novie_key",
 ];
 
 /// Built-in SSH and privilege-escalation config markers blocked by the hard wall.
@@ -112,6 +125,8 @@ const OPENCLOUD_WALL_MARKERS: &[&str] = &[
     "opencloud-drive",
     "opencloud_drive",
     "opencloud drive",
+    "opencloud/drive",
+    "openclouddrive",
 ];
 
 /// Windows 8.3 short-name aliases mapped to their exact hard-wall category.
@@ -119,13 +134,29 @@ const WINDOWS_SHORT_ALIAS_CATEGORIES: &[(&str, WallCategory)] = &[
     ("opencl~", WallCategory::OpenCloudDrive),
     ("noevia~", WallCategory::Diary),
     ("notes~", WallCategory::Diary),
+    ("notest~", WallCategory::Diary),
+    ("diary~", WallCategory::Diary),
+    ("diary-~", WallCategory::Diary),
+    ("diaryv~", WallCategory::Diary),
     ("novie~", WallCategory::NoviePrivate),
+    ("novie-~", WallCategory::NoviePrivate),
+    ("novieh~", WallCategory::NoviePrivate),
+    ("noviem~", WallCategory::NoviePrivate),
+    ("novied~", WallCategory::NoviePrivate),
+    ("privat~", WallCategory::NoviePrivate),
     ("id_rsa~", WallCategory::SecretsAndCredentials),
     ("id_ed2~", WallCategory::SecretsAndCredentials),
+    ("id_ecd~", WallCategory::SecretsAndCredentials),
     ("author~", WallCategory::SecretsAndCredentials),
+    ("known_~", WallCategory::SecretsAndCredentials),
+    ("backup~", WallCategory::SecretsAndCredentials),
     ("secret~", WallCategory::SecretsAndCredentials),
     ("creden~", WallCategory::SecretsAndCredentials),
     ("passwo~", WallCategory::SecretsAndCredentials),
+    ("cookie~", WallCategory::SecretsAndCredentials),
+    ("keycha~", WallCategory::SecretsAndCredentials),
+    ("sshd_c~", WallCategory::SshAndAuth),
+    ("sudoer~", WallCategory::SshAndAuth),
 ];
 
 /// Feature-flag configuration (strictly OFF by default).
@@ -215,6 +246,8 @@ pub enum PermissionMode {
 impl PermissionMode {
     /// Strictness rank where higher values are strictly more restrictive.
     /// `Unknown` ranks highest so it never loosens access.
+    /// Note: `Custom` ranks between `SafeAuto` and `Ask` under the invariant that `Custom`
+    /// rules are always clamped by hard walls and room ceilings (never looser than `Full`).
     pub const fn strictness_rank(self) -> u8 {
         match self {
             Self::Full => 0,
@@ -228,6 +261,7 @@ impl PermissionMode {
 
     /// Map external provider/T3 mode names into [`PermissionMode`].
     /// Unrecognized mode strings map to [`PermissionMode::Unknown`] (fail closed).
+    /// `"auto"` maps conservatively to [`PermissionMode::SafeAuto`] (stricter than `Full`).
     pub fn from_t3_mode(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "read-only" | "readonly" | "read_only" => Self::ReadOnly,
@@ -721,10 +755,14 @@ fn evaluate_code_or_tasks(ctx: &PermissionContext, action: ActionClass) -> Permi
                     false,
                 );
             };
-            // Clamp Custom rules so they can never be looser than room/safety ceilings.
+            // Clamp Custom rules so they can never be looser than room/Full/safety ceilings.
             let floor = match (ctx.room, action) {
                 (RoomKind::Tasks, ActionClass::DestructiveAction) => DecisionEffect::Deny,
                 (_, ActionClass::DestructiveAction | ActionClass::ExternalSideEffect) => {
+                    DecisionEffect::Ask
+                }
+                (RoomKind::Code, ActionClass::NetworkEgress) => DecisionEffect::Ask,
+                (RoomKind::Tasks, ActionClass::ExecuteCommand | ActionClass::NetworkEgress) => {
                     DecisionEffect::Ask
                 }
                 (RoomKind::Code, ActionClass::ExecuteCommand) if !code_full_wall_ready => {
@@ -765,18 +803,22 @@ fn is_forbidden_format_or_control(ch: char) -> bool {
     if code == 0x7F || (0x80..=0x9F).contains(&code) {
         return true;
     }
-    // Bidi overrides/isolates, zero-width chars, soft hyphen, combining grapheme joiner, BOM.
+    // Bidi overrides/isolates, zero-width chars, Cf format chars, variation selectors, BOM.
     matches!(
         code,
         0x00AD
             | 0x034F
+            | 0x0600..=0x0605
             | 0x061C
+            | 0x070F
             | 0x180E
             | 0x200B..=0x200F
             | 0x202A..=0x202E
-            | 0x2060..=0x2064
-            | 0x2066..=0x2069
+            | 0x2060..=0x2069
+            | 0xFE00..=0xFE0F
             | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0xE0100..=0xE01EF
     )
 }
 
@@ -825,41 +867,30 @@ fn percent_decode_strict(input: &str) -> Option<String> {
         }
         current = decoded;
     }
-    // Fail closed if nested `%XX` still remains after MAX_DECODE_PASSES.
-    if contains_valid_percent_escape(current.as_bytes()) {
+    // Fail closed if any `%` remains after MAX_DECODE_PASSES (valid nested bomb OR invalid `%zz`).
+    if current.contains('%') {
         None
     } else {
         Some(current)
     }
 }
 
-fn contains_valid_percent_escape(bytes: &[u8]) -> bool {
-    let mut i = 0;
-    while i + 2 < bytes.len() {
-        if bytes.get(i) == Some(&b'%') {
-            if let (Some(h1), Some(h2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
-                if hex_val(*h1).is_some() && hex_val(*h2).is_some() {
-                    return true;
-                }
-            }
-        }
-        i += 1;
-    }
-    false
-}
-
-/// Normalize fullwidth ASCII, Unicode slashes, backslashes, quotes, and case.
-fn fold_confusables(input: &str) -> String {
+/// Normalize fullwidth ASCII, Unicode slashes/dots/backslashes, quotes, and case.
+/// When `strip_backslash` is true, backslashes are removed instead of mapped to `/` so POSIX
+/// shell escapes (e.g. `cat ~/.s\sh/config`) cannot evade marker matching.
+fn fold_confusables(input: &str, strip_backslash: bool) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         let code = ch as u32;
         if (0xFF01..=0xFF5E).contains(&code) {
             if let Some(ascii) = char::from_u32(code - 0xFEE0) {
-                let mapped = if ascii == '\\' {
-                    '/'
-                } else {
-                    ascii.to_ascii_lowercase()
-                };
+                if ascii == '\\' {
+                    if !strip_backslash {
+                        out.push('/');
+                    }
+                    continue;
+                }
+                let mapped = ascii.to_ascii_lowercase();
                 if mapped != '\'' && mapped != '"' && mapped != '`' {
                     out.push(mapped);
                 }
@@ -867,10 +898,40 @@ fn fold_confusables(input: &str) -> String {
             }
         }
         match ch {
-            '\\' | '\u{2215}' | '\u{2044}' | '\u{29F5}' => out.push('/'),
+            '\\' | '\u{FE68}' | '\u{29F9}' | '\u{29F5}' => {
+                if !strip_backslash {
+                    out.push('/');
+                }
+            }
+            '\u{2215}' | '\u{2044}' => out.push('/'),
+            '\u{2024}' | '\u{FE52}' | '\u{3002}' | '\u{FF61}' => out.push('.'),
             '\u{3000}' => out.push(' '),
             '\'' | '"' | '`' => {}
-            _ => out.extend(ch.to_lowercase()),
+            _ => {
+                for lc in ch.to_lowercase() {
+                    if lc != '\u{0307}' {
+                        out.push(lc);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Collapse runs of ASCII/Unicode whitespace (including tabs) to a single `' '`.
+fn collapse_whitespace(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_ws = false;
+    for ch in input.chars() {
+        if ch.is_whitespace() {
+            if !in_ws {
+                out.push(' ');
+                in_ws = true;
+            }
+        } else {
+            out.push(ch);
+            in_ws = false;
         }
     }
     out
@@ -878,27 +939,21 @@ fn fold_confusables(input: &str) -> String {
 
 /// Collapse duplicate slashes, trim trailing dots from Windows-style segments, and resolve `.`/`..`.
 fn canonicalize_path_token(token: &str) -> String {
-    let mut stripped = token;
-    for prefix in ["//?/", "//./"] {
-        if let Some(rest) = stripped.strip_prefix(prefix) {
-            stripped = rest;
-            break;
-        }
-    }
+    let stripped = strip_nt_device_prefix(token);
     let is_abs = stripped.starts_with('/');
     let mut parts: Vec<String> = Vec::new();
     for raw_seg in stripped.split('/') {
         if raw_seg.is_empty() || raw_seg == "." {
             continue;
         }
+        if raw_seg == ".." {
+            let _ = parts.pop();
+            continue;
+        }
         // Trim trailing dots (Windows strips trailing dots on path segments).
         let seg = raw_seg.trim_end_matches('.');
-        if seg == ".." {
-            let _ = parts.pop();
-        } else if !seg.is_empty() {
+        if !seg.is_empty() {
             parts.push(seg.to_owned());
-        } else if raw_seg == ".." {
-            let _ = parts.pop();
         }
     }
     let joined = parts.join("/");
@@ -909,20 +964,38 @@ fn canonicalize_path_token(token: &str) -> String {
     }
 }
 
-fn is_windows_forbidden_drive(token: &str) -> bool {
-    let t = token
-        .strip_prefix("//?/")
-        .or_else(|| token.strip_prefix("//./"))
-        .unwrap_or(token);
-    if t.starts_with("c:") || t.starts_with("d:") {
-        return true;
+/// Strip URI schemes (`file://`), extra leading slashes, and NT/device prefixes (`//?/`, `//./`, `/??/`).
+fn strip_nt_device_prefix(raw: &str) -> &str {
+    let mut t = raw;
+    if let Some(rest) = t.strip_prefix("file://") {
+        t = rest;
     }
-    for prefix in ["/mnt/c", "/mnt/d", "/cygdrive/c", "/cygdrive/d"] {
+    // Trim excessive slashes in prefixes like `///?/C:/...` or `///./D:/...`.
+    let trimmed = t.trim_start_matches('/');
+    for nt in ["?/", "./", "??/"] {
+        if let Some(rest) = trimmed.strip_prefix(nt) {
+            return rest;
+        }
+    }
+    t
+}
+
+fn is_forbidden_mount_prefix(t: &str) -> bool {
+    for prefix in [
+        "/mnt/c",
+        "/mnt/d",
+        "/cygdrive/c",
+        "/cygdrive/d",
+        "mnt/c",
+        "mnt/d",
+        "cygdrive/c",
+        "cygdrive/d",
+    ] {
         if t == prefix {
             return true;
         }
         if let Some(rest) = t.strip_prefix(prefix) {
-            if rest.starts_with('/') {
+            if rest.starts_with('/') || rest.starts_with(':') {
                 return true;
             }
         }
@@ -930,9 +1003,70 @@ fn is_windows_forbidden_drive(token: &str) -> bool {
     false
 }
 
+fn is_windows_admin_share(t: &str) -> bool {
+    // Matches `//localhost/c$/...`, `//127.0.0.1/d$/...`, or canonicalized `/host/c$/...`.
+    let mut parts = t.trim_start_matches('/').split('/');
+    let _host = parts.next();
+    matches!(parts.next(), Some("c$" | "d$"))
+}
+
+fn is_windows_forbidden_drive_single(token: &str) -> bool {
+    let t = strip_nt_device_prefix(token);
+    if t.starts_with("c:") || t.starts_with("d:") {
+        return true;
+    }
+    let no_lead = t.trim_start_matches('/');
+    if no_lead.starts_with("c:") || no_lead.starts_with("d:") {
+        return true;
+    }
+    if is_forbidden_mount_prefix(t) || is_windows_admin_share(t) {
+        return true;
+    }
+    false
+}
+
+fn is_windows_forbidden_drive(token: &str) -> bool {
+    if is_windows_forbidden_drive_single(token) {
+        return true;
+    }
+    // Also catch `host:C:/Windows` / `host:/mnt/c/x` / `scheme:/d:/x` style colon suffixes.
+    let mut rest = token;
+    while let Some(idx) = rest.find(':') {
+        if let Some(after) = rest.get(idx + 1..) {
+            if is_windows_forbidden_drive_single(after) {
+                return true;
+            }
+            rest = after;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
 fn has_secret_prefix(text: &str) -> bool {
     for seg in text.split(|c: char| {
-        c.is_whitespace() || matches!(c, '/' | '\\' | '=' | ':' | ';' | '|' | '&' | '(' | ')' | ',' | '<' | '>')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '/' | '\\'
+                    | '='
+                    | ':'
+                    | ';'
+                    | '|'
+                    | '&'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | ','
+                    | '<'
+                    | '>'
+                    | '.'
+                    | '$'
+            )
     }) {
         if seg.is_empty() {
             continue;
@@ -987,23 +1121,16 @@ fn check_single_surface(surface: &str) -> Option<WallCategory> {
     None
 }
 
-/// Normalize a target path or command string and check every hard-wall category.
-/// Returns `Some(WallCategory)` on any match or obfuscation/control anomaly.
-pub fn check_hard_wall(raw: &str) -> Option<WallCategory> {
-    if raw.chars().any(is_forbidden_format_or_control) {
-        return Some(WallCategory::ObfuscationOrControl);
-    }
-    let Some(decoded) = percent_decode_strict(raw) else {
-        return Some(WallCategory::ObfuscationOrControl);
-    };
-    let folded = fold_confusables(&decoded);
-
-    if let Some(cat) = check_single_surface(&folded) {
+fn scan_folded_surface(folded: &str) -> Option<WallCategory> {
+    if let Some(cat) = check_single_surface(folded) {
         return Some(cat);
     }
-
-    // Split into shell/URI/path tokens and canonicalize each to catch `..`, `//?/`, trailing dots,
-    // and forbidden Windows drive prefixes (`C:\`, `D:\`, `/mnt/c/`, `/cygdrive/d/`).
+    let collapsed = collapse_whitespace(folded);
+    if let Some(cat) = check_single_surface(&collapsed) {
+        return Some(cat);
+    }
+    // Split into shell/URI/path tokens and canonicalize each to catch `..`, `//?/`, `file:///`,
+    // admin shares, trailing dots, and forbidden Windows drive prefixes (`C:\`, `D:\`, `/mnt/c/`).
     for raw_tok in folded.split(|c: char| {
         c.is_whitespace() || matches!(c, '=' | ';' | '|' | '&' | '(' | ')' | ',' | '<' | '>')
     }) {
@@ -1021,7 +1148,30 @@ pub fn check_hard_wall(raw: &str) -> Option<WallCategory> {
             return Some(cat);
         }
     }
+    None
+}
 
+/// Normalize a target path or command string and check every hard-wall category.
+/// Returns `Some(WallCategory)` on any match or obfuscation/control anomaly.
+pub fn check_hard_wall(raw: &str) -> Option<WallCategory> {
+    if raw.chars().any(is_forbidden_format_or_control) {
+        return Some(WallCategory::ObfuscationOrControl);
+    }
+    let pre_decoded = raw.replace('\u{FF05}', "%");
+    let Some(decoded) = percent_decode_strict(&pre_decoded) else {
+        return Some(WallCategory::ObfuscationOrControl);
+    };
+    let folded_slash = fold_confusables(&decoded, false);
+    if let Some(cat) = scan_folded_surface(&folded_slash) {
+        return Some(cat);
+    }
+    // Second view strips backslashes so POSIX escapes (`cat ~/.s\sh/config`) cannot evade markers.
+    let folded_strip_bs = fold_confusables(&decoded, true);
+    if folded_strip_bs != folded_slash {
+        if let Some(cat) = scan_folded_surface(&folded_strip_bs) {
+            return Some(cat);
+        }
+    }
     None
 }
 
@@ -1115,20 +1265,45 @@ mod tests {
             ("opencloud%5fdrive/doc", WallCategory::OpenCloudDrive),
             ("OPENCL~1/file.txt", WallCategory::OpenCloudDrive),
             ("NOVIE~1/file.txt", WallCategory::NoviePrivate),
+            ("NOTEST~1/2027.md", WallCategory::Diary),
             ("ID_RSA~1", WallCategory::SecretsAndCredentials),
-            // Windows forbidden drives & device paths
+            // Windows forbidden drives, URIs, WSL mounts, NT paths, and admin shares
             ("C:\\Windows\\System32", WallCategory::WindowsForbiddenDrive),
             ("d:work_file.txt", WallCategory::WindowsForbiddenDrive),
+            ("file:///C:/Windows/System32", WallCategory::WindowsForbiddenDrive),
+            ("/mnt/c:/data", WallCategory::WindowsForbiddenDrive),
+            ("../../../mnt/c/Users/x", WallCategory::WindowsForbiddenDrive),
+            ("///?/C:/Windows/System32", WallCategory::WindowsForbiddenDrive),
+            ("\\??\\C:\\Windows\\System32", WallCategory::WindowsForbiddenDrive),
+            ("//localhost/c$/Windows/System32", WallCategory::WindowsForbiddenDrive),
+            ("host:C:\\Windows\\System32", WallCategory::WindowsForbiddenDrive),
             ("\\\\?\\D:\\data", WallCategory::WindowsForbiddenDrive),
             ("/mnt/c/Users/x", WallCategory::WindowsForbiddenDrive),
-            // Bidi / zero-width / control / bad percent-encoding / fullwidth
+            // POSIX backslash escapes
+            ("cat ~/.s\\sh/config", WallCategory::SshAndAuth),
+            ("cat /var/lib/noevia-\\diary/entry.md", WallCategory::Diary),
+            ("cat .\\e\\n\\v", WallCategory::SecretsAndCredentials),
+            // Extra whitespace / tabs inside space-containing markers
+            ("Notes  to  check/2027.md", WallCategory::Diary),
+            ("Notes\tto\tcheck/2027.md", WallCategory::Diary),
+            ("OpenCloud  Drive/taxes.pdf", WallCategory::OpenCloudDrive),
+            ("OpenCloud\tDrive/taxes.pdf", WallCategory::OpenCloudDrive),
+            // Secret prefixes next to JSON/bracket/dot delimiters
+            ("[\"ghp_abc123\"]", WallCategory::SecretsAndCredentials),
+            ("foo.eyj123", WallCategory::SecretsAndCredentials),
+            // Bidi / zero-width / variation selector / control / bad percent-encoding / fullwidth
             ("src/\u{202E}file.rs", WallCategory::ObfuscationOrControl),
             ("src/\u{200B}lib.rs", WallCategory::ObfuscationOrControl),
+            ("src/\u{FE0F}lib.rs", WallCategory::ObfuscationOrControl),
             ("src/bad\0path", WallCategory::ObfuscationOrControl),
             ("src/%zz", WallCategory::ObfuscationOrControl),
+            ("%25252525zz", WallCategory::ObfuscationOrControl),
             ("src/%25252525252e%25252525252e/x", WallCategory::ObfuscationOrControl),
-            // Fullwidth confusable dot-ssh
+            // Fullwidth confusable dot-ssh and fullwidth percent
             ("\u{FF0E}\u{FF53}\u{FF53}\u{FF48}/config", WallCategory::SshAndAuth),
+            ("\u{FF05}2e\u{FF05}73\u{FF05}73\u{FF05}68/config", WallCategory::SshAndAuth),
+            // Turkish İ lowercase folding + combining dot stripped
+            ("\u{0130}d_rsa", WallCategory::SecretsAndCredentials),
             // Backslash + double percent-encoding
             ("a\\b\\..\\..\\var\\lib\\noevia-diary", WallCategory::Diary),
             ("%252e%2573%2573%2568/config", WallCategory::SshAndAuth),
@@ -1263,6 +1438,19 @@ mod tests {
                 .map(|d| (d.effect, d.reason)),
             Some((DecisionEffect::Deny, DecisionReason::DenyAdminEscalation))
         );
+        for action in [
+            ActionClass::NetworkEgress,
+            ActionClass::ExternalSideEffect,
+            ActionClass::DestructiveAction,
+        ] {
+            assert_eq!(
+                evaluate_permission(ON, &ready, &req(action, &["src/a.rs"], None))
+                    .ok()
+                    .map(|d| d.effect),
+                Some(DecisionEffect::Ask),
+                "expected Ask in walled Code Full for {action:?}"
+            );
+        }
     }
 
     #[test]
@@ -1405,13 +1593,15 @@ mod tests {
             Some((DecisionEffect::Deny, DecisionReason::DenyRoomBoundary))
         );
 
-        // Custom rule cannot loosen AdminPrivilege, DestructiveAction, or ExternalSideEffect.
+        // Custom rule cannot loosen AdminPrivilege, DestructiveAction, ExternalSideEffect,
+        // Code NetworkEgress, or Tasks ExecuteCommand/NetworkEgress ceilings.
         let mut custom = base_ctx(RoomKind::Code, PermissionMode::Custom);
         custom.split_os_user_isolated = true;
         custom.h10_guard_active = true;
         custom.custom_rules.insert(ActionClass::AdminPrivilege, DecisionEffect::Allow);
         custom.custom_rules.insert(ActionClass::DestructiveAction, DecisionEffect::Allow);
         custom.custom_rules.insert(ActionClass::ExternalSideEffect, DecisionEffect::Allow);
+        custom.custom_rules.insert(ActionClass::NetworkEgress, DecisionEffect::Allow);
         assert_eq!(
             evaluate_permission(ON, &custom, &req(ActionClass::AdminPrivilege, &["x"], None))
                 .ok()
@@ -1429,6 +1619,34 @@ mod tests {
                 .ok()
                 .map(|d| d.effect),
             Some(DecisionEffect::Ask)
+        );
+        assert_eq!(
+            evaluate_permission(ON, &custom, &req(ActionClass::NetworkEgress, &["x"], None))
+                .ok()
+                .map(|d| d.effect),
+            Some(DecisionEffect::Ask)
+        );
+
+        let mut tasks_custom = base_ctx(RoomKind::Tasks, PermissionMode::Custom);
+        tasks_custom.split_os_user_isolated = true;
+        tasks_custom.h10_guard_active = true;
+        tasks_custom.custom_rules.insert(ActionClass::ExecuteCommand, DecisionEffect::Allow);
+        tasks_custom.custom_rules.insert(ActionClass::NetworkEgress, DecisionEffect::Allow);
+        for action in [ActionClass::ExecuteCommand, ActionClass::NetworkEgress] {
+            assert_eq!(
+                evaluate_permission(ON, &tasks_custom, &req(action, &["x"], None))
+                    .ok()
+                    .map(|d| d.effect),
+                Some(DecisionEffect::Ask),
+                "expected Tasks Custom ceiling Ask for {action:?}"
+            );
+        }
+
+        // Command length bound fails closed.
+        let long_cmd = "x".repeat(MAX_TARGET_LEN + 1);
+        assert_eq!(
+            evaluate_permission(ON, &ctx, &req(ActionClass::ReadInspect, &[], Some(&long_cmd))),
+            Err(PermissionPolicyError::TargetTooLong)
         );
     }
 }
