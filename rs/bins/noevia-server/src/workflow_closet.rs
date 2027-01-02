@@ -179,6 +179,7 @@ impl WorkflowClosetError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BuiltInWorkflowId {
+    #[serde(rename = "make_3d_printed_part")]
     Make3dPrintedPart,
     MakeMould,
     MakeVideo,
@@ -2241,6 +2242,19 @@ mod tests {
     fn renders_all_four_templates_with_bounded_budgets_and_never_auto_executes() {
         let templates = built_in_workflow_templates();
         assert_eq!(templates.len(), 4);
+        for id in [
+            BuiltInWorkflowId::Make3dPrintedPart,
+            BuiltInWorkflowId::MakeMould,
+            BuiltInWorkflowId::MakeVideo,
+            BuiltInWorkflowId::WatchLink,
+        ] {
+            let expected = format!("\"{}\"", id.as_str());
+            assert_eq!(serde_json::to_string(&id).ok().as_deref(), Some(expected.as_str()));
+            assert_eq!(
+                serde_json::from_str::<BuiltInWorkflowId>(&expected).ok(),
+                Some(id)
+            );
+        }
 
         let part = render_workflow_plan(
             true,
