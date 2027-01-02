@@ -14,7 +14,8 @@
 
 use base64::Engine as _;
 use serde_json::Value;
-use server_export::route::{export, Outcome};
+use server_export::assemble::Limits;
+use server_export::route::{export, export_within, Outcome};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
@@ -96,7 +97,16 @@ fn every_node_case_is_answered_as_node_answers_it() {
         }
         let user = c["user"].as_str().unwrap();
         let now = c["now"].as_i64().unwrap();
-        let got = export(root.path(), user, now);
+        let got = if id == "just-enough-chats" {
+            // noevia#4776: Node wrote them all in one file, which no import takes.
+            let limits = Limits {
+                part_chats: usize::MAX,
+                ..Limits::default()
+            };
+            export_within(root.path(), user, now, limits)
+        } else {
+            export(root.path(), user, now)
+        };
         let node = &c["node"];
         if c.get("refusal").is_some() {
             assert!(
@@ -511,10 +521,44 @@ fn many_large_chats_come_out_in_parts_that_import_again() {
     }
 }
 
+/// More chats than an import takes in one file (noevia#4776): each file has as many as it takes, and none is lost.
+#[test]
+fn more_chats_than_an_import_takes_come_out_in_several_files() {
+    use server_projects::import::MAX_CHATS;
+    let (root, dir, user) = tenant();
+    let list: Vec<String> = (0..=2 * MAX_CHATS)
+        .map(|i| format!(r#"{{"id":"c-{i}","title":"{i}"}}"#))
+        .collect();
+    std::fs::write(dir.join("free-chats.json"), format!("[{}]", list.join(","))).unwrap();
+    let (zip, _) = whole(export(root.path(), user, 0));
+    let files = entries(&zip);
+    let mut ids = Vec::new();
+    let mut counts = Vec::new();
+    for name in [
+        "conversations.json",
+        "conversations-2.json",
+        "conversations-3.json",
+    ] {
+        let part: Value = files
+            .get(name)
+            .map_or(Value::Null, |text| serde_json::from_str(text).unwrap());
+        let chats = part["chats"].as_array().map_or(&[][..], Vec::as_slice);
+        counts.push(chats.len());
+        ids.extend(
+            chats
+                .iter()
+                .map(|chat| chat["id"].as_str().unwrap().to_owned()),
+        );
+    }
+    assert_eq!(counts, [MAX_CHATS, MAX_CHATS, 1]);
+    let want: Vec<String> = (0..=2 * MAX_CHATS).map(|i| format!("c-{i}")).collect();
+    assert!(ids == want, "each chat once, in order");
+    assert!(files["README.md"].contains("up to 64 MB and 2,000 chats"));
+}
+
 /// Past the limit on a whole export a chat is left out and named; the ones after it still go in.
 #[test]
 fn a_chat_with_no_room_left_is_named_and_the_others_come_out() {
-    use server_export::assemble::Limits;
     let (root, dir, user) = tenant();
     let list = r#"[{"id":"a","title":"A"},{"id":"b","title":"Big\none"},{"id":"z","title":"Z"}]"#;
     std::fs::write(dir.join("free-chats.json"), list).unwrap();
@@ -526,12 +570,7 @@ fn a_chat_with_no_room_left_is_named_and_the_others_come_out() {
         max_bytes: 1024 * 1024,
         ..Limits::default()
     };
-    let (zip, _) = whole(server_export::route::export_within(
-        root.path(),
-        user,
-        0,
-        limits,
-    ));
+    let (zip, _) = whole(export_within(root.path(), user, 0, limits));
     let files = entries(&zip);
     let json = &files["conversations.json"];
     assert_eq!(
