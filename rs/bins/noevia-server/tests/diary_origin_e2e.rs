@@ -34,6 +34,9 @@ const EVIL_ORIGIN: &str = "https://evil.example.org";
 const START_ID: &str = "22222222222222222222222222222222";
 const ADMIN_ID: &str = "11111111-1111-4111-8111-111111111111";
 const MEMBER_ID: &str = "22222222-2222-4222-8222-222222222222";
+const DELETE_ID: &str = "33333333-3333-4333-8333-333333333333";
+const SYNTH_DIARY_BEARER: &str = "synthetic-diary-sidecar-bearer-token";
+const SYNTH_DIARY_KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -70,7 +73,28 @@ struct Harness {
     addr: SocketAddr,
 }
 
+async fn start_diary_stub() -> TestResult<String> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = r#"{"files":[]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    Ok(base)
+}
+
 async fn start_harness(diary_origin_env: Option<&str>) -> TestResult<Harness> {
+    let diary_base = start_diary_stub().await?;
     let dir = tempfile::tempdir()?;
     let data_dir = dir.path().to_path_buf();
     let db = Connection::open(server_store::db_path(&data_dir))?;
@@ -90,7 +114,12 @@ async fn start_harness(diary_origin_env: Option<&str>) -> TestResult<Harness> {
          VALUES(?1,'member','member','Member','member','unused','wa-member',?2,?2,1)",
         (MEMBER_ID, now),
     )?;
-    for uid in [ADMIN_ID, MEMBER_ID] {
+    db.execute(
+        "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at,credential_epoch)
+         VALUES(?1,'todelete','todelete','ToDelete','member','unused','wa-delete',?2,?2,1)",
+        (DELETE_ID, now),
+    )?;
+    for uid in [ADMIN_ID, MEMBER_ID, DELETE_ID] {
         db.execute(
             "INSERT INTO user_features(user_id,diary_enabled,onboarded,updated_at) VALUES(?1,1,1,?2)",
             (uid, now),
@@ -124,6 +153,9 @@ async fn start_harness(diary_origin_env: Option<&str>) -> TestResult<Harness> {
     );
     env.insert("PUBLIC_ORIGIN", PUB_ORIGIN.into());
     env.insert("NOEVIA_START_ID", START_ID.into());
+    env.insert("DIARY_BASE_URL", diary_base);
+    env.insert("DIARY_AUTH_TOKEN", SYNTH_DIARY_BEARER.into());
+    env.insert("DIARY_TENANT_KEY", SYNTH_DIARY_KEY.into());
     if let Some(val) = diary_origin_env {
         env.insert("NOEVIA_DIARY_ORIGIN", val.into());
     }
@@ -921,11 +953,57 @@ async fn revocation_logout_dead_ticket_feature_disable_admin_disable_and_delete(
     assert!(ex_dead.first_header("set-cookie").is_none());
     assert_eq!(h.app.diary_vault_handover.counts(), (0, 0));
 
-    // C. Stage 5 Gap B: PUT /api/profile/features {"diaryEnabled":false} purges active vault.
+    // C. Stage 5/6 Gap B: PUT /api/profile/features {"diaryEnabled":false} purges active vault,
+    // blocks re-minting a handover ticket, blocks connectors(), and blocks /api/diary-connector.
     let (s_feat, c_feat) = ("rev-feat-sess", "rev-feat-csrf");
     insert_session(&h.data_dir, MEMBER_ID, s_feat, c_feat, Some(now))?;
-    let (_, vault_feat, _) = mint_and_exchange(&h, s_feat, c_feat).await?;
+    let (_, vault_feat, csrf_feat) = mint_and_exchange(&h, s_feat, c_feat).await?;
     assert_eq!(h.app.diary_vault_handover.counts(), (0, 1));
+    let mk_conn = raw_http(
+        h.addr,
+        "POST",
+        "/api/profile/diary-connectors",
+        &[
+            ("host", DIARY_HOST),
+            ("origin", DIARY_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+            ("x-csrf-token", &csrf_feat),
+            (
+                "cookie",
+                &format!("{DIARY_VAULT_COOKIE}={vault_feat}; {DIARY_CSRF_COOKIE}={csrf_feat}"),
+            ),
+        ],
+        r#"{"name":"member-disable-check"}"#,
+    )
+    .await?;
+    assert_eq!(mk_conn.status, 201, "mk_conn: {}", mk_conn.body);
+    let mk_json: serde_json::Value = serde_json::from_str(&mk_conn.body)?;
+    let mem_conn_tok = mk_json
+        .get("token")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("missing member connector token")?
+        .to_owned();
+
+    // Sanity: before diaryEnabled=false, the connector token passes auth and reaches the stub (200).
+    let conn_before = raw_http(
+        h.addr,
+        "POST",
+        "/api/diary-connector",
+        &[
+            ("host", DIARY_HOST),
+            ("authorization", &format!("Bearer {mem_conn_tok}")),
+            ("content-type", "application/json"),
+        ],
+        r#"{"action":"list","path":"Notes"}"#,
+    )
+    .await?;
+    assert_eq!(
+        conn_before.status, 200,
+        "connector before disable: {} {}",
+        conn_before.status, conn_before.body
+    );
+
     let feat_off = raw_http(
         h.addr,
         "PUT",
@@ -959,6 +1037,72 @@ async fn revocation_logout_dead_ticket_feature_disable_admin_disable_and_delete(
     )
     .await?;
     assert_eq!(after_feat.status, 401);
+
+    // Stage 6: re-minting a handover ticket while diaryEnabled=false is refused (403 diary_disabled).
+    let remint_denied = raw_http(
+        h.addr,
+        "POST",
+        DIARY_HANDOVER_MINT_PATH,
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+            ("x-csrf-token", c_feat),
+            (
+                "cookie",
+                &format!("__Host-noevia_session={s_feat}; __Host-noevia_csrf={c_feat}"),
+            ),
+        ],
+        r#"{"targetPath":"/diary"}"#,
+    )
+    .await?;
+    assert_eq!(
+        remint_denied.status, 403,
+        "remint while diary disabled: {} {}",
+        remint_denied.status, remint_denied.body
+    );
+    assert!(remint_denied.body.contains("diary_disabled"));
+
+    // Stage 6: hitting /api/diary-connector after diaryEnabled=false is refused (401).
+    let conn_after = raw_http(
+        h.addr,
+        "POST",
+        "/api/diary-connector",
+        &[
+            ("host", DIARY_HOST),
+            ("authorization", &format!("Bearer {mem_conn_tok}")),
+            ("content-type", "application/json"),
+        ],
+        r#"{"action":"list","path":"Notes"}"#,
+    )
+    .await?;
+    assert_eq!(
+        conn_after.status, 401,
+        "connector after disable: {} {}",
+        conn_after.status, conn_after.body
+    );
+
+    // Re-enable Diary for MEMBER_ID so Step D tests admin user disable directly.
+    let feat_on = raw_http(
+        h.addr,
+        "PUT",
+        "/api/profile/features",
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+            ("x-csrf-token", c_feat),
+            (
+                "cookie",
+                &format!("__Host-noevia_session={s_feat}; __Host-noevia_csrf={c_feat}"),
+            ),
+        ],
+        r#"{"diaryEnabled":true}"#,
+    )
+    .await?;
+    assert_eq!(feat_on.status, 200, "feat on: {}", feat_on.body);
 
     // D. Admin disabling user revokes target user's active vault immediately.
     let (s_adm, c_adm) = ("rev-adm-sess", "rev-adm-csrf");
@@ -999,11 +1143,121 @@ async fn revocation_logout_dead_ticket_feature_disable_admin_disable_and_delete(
     .await?;
     assert_eq!(after_disable.status, 401);
 
-    // E. Stage 5 Gap C: after_user_deleted purges active vault + pending ticket immediately.
-    let (_, _vault_adm, _) = mint_and_exchange(&h, s_adm, c_adm).await?;
-    assert_eq!(h.app.diary_vault_handover.counts(), (0, 1));
-    noevia_server::diary_origin::after_user_deleted(&h.app, ADMIN_ID);
+    // E. Stage 6 Gap C: REAL HTTP DELETE /api/admin/users/{id} purges BOTH active vault AND
+    // pending handover ticket immediately and blocks subsequent vault use & ticket exchange.
+    let (s_del, c_del) = ("rev-del-sess", "rev-del-csrf");
+    insert_session(&h.data_dir, DELETE_ID, s_del, c_del, Some(now))?;
+    let (_, vault_del, _) = mint_and_exchange(&h, s_del, c_del).await?;
+    let del_mint = raw_http(
+        h.addr,
+        "POST",
+        DIARY_HANDOVER_MINT_PATH,
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+            ("x-csrf-token", c_del),
+            (
+                "cookie",
+                &format!("__Host-noevia_session={s_del}; __Host-noevia_csrf={c_del}"),
+            ),
+        ],
+        r#"{"targetPath":"/diary"}"#,
+    )
+    .await?;
+    assert_eq!(del_mint.status, 200, "del_mint: {}", del_mint.body);
+    let del_parsed: serde_json::Value = serde_json::from_str(&del_mint.body)?;
+    let pending_ticket_del = del_parsed
+        .get("handoverUrl")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|u| u.strip_prefix(&format!("{DIARY_ORIGIN}{DIARY_HANDOVER_PATH}#")))
+        .ok_or("missing pending_ticket_del")?
+        .to_owned();
+    assert_eq!(h.app.diary_vault_handover.counts(), (1, 1));
+
+    let del_user = raw_http(
+        h.addr,
+        "DELETE",
+        &format!("/api/admin/users/{DELETE_ID}"),
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+            ("x-csrf-token", c_adm),
+            (
+                "cookie",
+                &format!("__Host-noevia_session={s_adm}; __Host-noevia_csrf={c_adm}"),
+            ),
+        ],
+        r#"{"username":"todelete"}"#,
+    )
+    .await?;
+    assert_eq!(del_user.status, 200, "DELETE user: {}", del_user.body);
     assert_eq!(h.app.diary_vault_handover.counts(), (0, 0));
+
+    let after_del_vault = raw_http(
+        h.addr,
+        "GET",
+        "/api/diary/context",
+        &[
+            ("host", DIARY_HOST),
+            ("sec-fetch-site", "same-origin"),
+            ("cookie", &format!("{DIARY_VAULT_COOKIE}={vault_del}")),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(after_del_vault.status, 401);
+
+    let after_del_ticket = raw_http(
+        h.addr,
+        "POST",
+        DIARY_HANDOVER_PATH,
+        &[
+            ("host", DIARY_HOST),
+            ("origin", DIARY_ORIGIN),
+            ("sec-fetch-site", "same-site"),
+            ("content-type", "application/json"),
+            (DIARY_HANDOVER_HEADER, DIARY_HANDOVER_HEADER_VALUE),
+        ],
+        &serde_json::json!({ "ticket": pending_ticket_del }).to_string(),
+    )
+    .await?;
+    assert_eq!(after_del_ticket.status, 401);
+    assert!(after_del_ticket.first_header("set-cookie").is_none());
+
+    // F. Stage 6: diary_routes::connectors() refuses disabled-Diary users consistently (OFF mode too).
+    let h_off = start_harness(None).await?;
+    let (s_off, c_off) = ("off-disabled-sess", "off-disabled-csrf");
+    insert_session(&h_off.data_dir, MEMBER_ID, s_off, c_off, Some(now))?;
+    let db_off = Connection::open(server_store::db_path(&h_off.data_dir))?;
+    db_off.execute(
+        "UPDATE user_features SET diary_enabled=0 WHERE user_id=?1",
+        [MEMBER_ID],
+    )?;
+    drop(db_off);
+    let off_conn_list = raw_http(
+        h_off.addr,
+        "GET",
+        "/api/profile/diary-connectors",
+        &[
+            ("host", PUB_HOST),
+            ("sec-fetch-site", "same-origin"),
+            (
+                "cookie",
+                &format!("__Host-noevia_session={s_off}; __Host-noevia_csrf={c_off}"),
+            ),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        off_conn_list.status, 404,
+        "OFF mode connectors() when diary_enabled=0: {} {}",
+        off_conn_list.status, off_conn_list.body
+    );
 
     Ok(())
 }
