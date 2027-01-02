@@ -1130,10 +1130,12 @@ impl fmt::Debug for MintedHandoverTicket {
 }
 
 /// Active host-only vault session minted by exchanging a single-use handover ticket.
-/// Raw token and `Set-Cookie` are zeroized on drop and redacted in `Debug`.
+/// Raw tokens and `Set-Cookie` headers are zeroized on drop and redacted in `Debug`.
 pub struct VaultExchangeResult {
     vault_token: Zeroizing<String>,
     set_cookie: Zeroizing<String>,
+    csrf_token: Zeroizing<String>,
+    csrf_cookie: Zeroizing<String>,
     redirect_to: String,
     user_id: String,
     session_id_hash: [u8; 32],
@@ -1148,6 +1150,14 @@ impl VaultExchangeResult {
 
     pub fn set_cookie(&self) -> &str {
         self.set_cookie.as_str()
+    }
+
+    pub fn csrf_token(&self) -> &str {
+        self.csrf_token.as_str()
+    }
+
+    pub fn csrf_cookie(&self) -> &str {
+        self.csrf_cookie.as_str()
     }
 
     pub fn redirect_to(&self) -> &str {
@@ -1176,6 +1186,8 @@ impl fmt::Debug for VaultExchangeResult {
         f.debug_struct("VaultExchangeResult")
             .field("vault_token", &"<redacted>")
             .field("set_cookie", &"<redacted>")
+            .field("csrf_token", &"<redacted>")
+            .field("csrf_cookie", &"<redacted>")
             .field("redirect_to", &self.redirect_to)
             .field("user_id", &self.user_id)
             .field("credential_epoch", &self.credential_epoch)
@@ -1190,6 +1202,7 @@ pub struct ActiveVaultSession {
     pub user_id: String,
     pub session_id_hash: [u8; 32],
     pub credential_epoch: u64,
+    pub csrf_hash: [u8; 32],
     pub expires_at_ms: u64,
 }
 
@@ -1205,6 +1218,7 @@ struct VaultSessionRecord {
     user_id: String,
     session_id_hash: [u8; 32],
     credential_epoch: u64,
+    csrf_hash: [u8; 32],
     expires_at_ms: u64,
 }
 
@@ -1387,6 +1401,8 @@ impl DiaryVaultHandoverStore {
 
         let vault_token = generate_secret_token();
         let vault_hash = sha256_bytes(vault_token.as_bytes());
+        let csrf_token = generate_secret_token();
+        let csrf_hash = sha256_bytes(csrf_token.as_bytes());
         let vault_expires_at_ms = now_ms.saturating_add(self.vault_ttl_ms);
         let max_age_secs = self.vault_ttl_ms / 1000;
         let cookie_raw = policy
@@ -1403,7 +1419,22 @@ impl DiaryVaultHandoverStore {
                     "failed to build host-only Diary vault cookie",
                 )
             })?;
+        let csrf_cookie_raw = policy
+            .format_diary_cookie(
+                DIARY_CSRF_COOKIE,
+                &csrf_token,
+                false,
+                "Lax",
+                Some(max_age_secs),
+            )
+            .map_err(|_| {
+                HandoverError::new(
+                    HandoverErrorKind::InvalidInput,
+                    "failed to build host-only Diary CSRF cookie",
+                )
+            })?;
         let set_cookie = Zeroizing::new(cookie_raw);
+        let csrf_cookie = Zeroizing::new(csrf_cookie_raw);
 
         state.vaults.insert(
             vault_hash,
@@ -1411,12 +1442,15 @@ impl DiaryVaultHandoverStore {
                 user_id: record.user_id.clone(),
                 session_id_hash: record.session_id_hash,
                 credential_epoch: record.credential_epoch,
+                csrf_hash,
                 expires_at_ms: vault_expires_at_ms,
             },
         );
         Ok(VaultExchangeResult {
             vault_token,
             set_cookie,
+            csrf_token,
+            csrf_cookie,
             redirect_to: record.target_path,
             user_id: record.user_id,
             session_id_hash: record.session_id_hash,
@@ -1475,6 +1509,7 @@ impl DiaryVaultHandoverStore {
             user_id: rec.user_id.clone(),
             session_id_hash: rec.session_id_hash,
             credential_epoch: rec.credential_epoch,
+            csrf_hash: rec.csrf_hash,
             expires_at_ms: rec.expires_at_ms,
         })
     }
@@ -1584,6 +1619,7 @@ impl DiaryVaultHandoverStore {
             user_id: rec.user_id.clone(),
             session_id_hash: rec.session_id_hash,
             credential_epoch: rec.credential_epoch,
+            csrf_hash: rec.csrf_hash,
             expires_at_ms: rec.expires_at_ms,
         })
     }
@@ -1780,6 +1816,36 @@ pub async fn serve_diary_origin(
     }
 
     let method = req.method().clone();
+    // Non-browser authenticated connector endpoint (`POST /api/diary-connector`):
+    // - Takes connector credential auth only (no Diary vault cookie).
+    // - Strictly forbids ANY browser `Origin` (including `public_origin`, `next.`, `diary_origin`)
+    //   and ANY `Sec-Fetch-Site` header so browser JS can never invoke it.
+    if raw_path == "/api/diary-connector" {
+        if method != Method::POST {
+            return diary_json_error(policy, StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+        }
+        if req
+            .headers()
+            .get(header::ORIGIN)
+            .is_some_and(|v| !v.is_empty())
+            || req.headers().get("sec-fetch-site").is_some()
+        {
+            return diary_json_error(policy, StatusCode::FORBIDDEN, "forbidden_origin");
+        }
+        let mut res =
+            crate::diary_routes::serve_with_vault(app, conn, req, raw_path, None).await;
+        if policy.validate_diary_response_cookies(res.headers()).is_err() {
+            res.headers_mut().remove(header::SET_COOKIE);
+            return diary_json_error(
+                policy,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "cookie_policy_violation",
+            );
+        }
+        policy.apply_diary_error_headers(res.headers_mut());
+        return res;
+    }
+
     if let Err(err) = policy.check_diary_request(&method, decision, req.headers()) {
         return diary_json_error(policy, StatusCode::FORBIDDEN, err.code);
     }
@@ -1799,7 +1865,7 @@ pub async fn serve_diary_origin(
                 );
             }
             // Strictly enforce the single-use step-up-gated `__Host-noevia_diary_vault` cookie
-            // and live parent session + `credential_epoch` on every Diary API call.
+            // and live parent session + `credential_epoch` on every browser Diary API call.
             let vault_tok = match extract_single_vault_cookie(req.headers()) {
                 Ok(Some(tok)) => tok,
                 Ok(None) | Err(()) => {
@@ -1826,15 +1892,28 @@ pub async fn serve_diary_origin(
                     .revoke_session(&owner.session_id_hash);
                 return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
             }
-            if app
+            let Ok(verified) = app
                 .diary_vault_handover
                 .verify_vault_token(&vault_tok, epoch, now_ms)
-                .is_err()
-            {
+            else {
                 return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
-            }
+            };
+            let vault_auth = crate::diary_routes::VerifiedVaultAuth {
+                user_id: verified.user_id,
+                session_id_hash_hex: encode_hex_32(&verified.session_id_hash),
+                credential_epoch: verified.credential_epoch,
+                diary_origin: policy.diary_origin().to_owned(),
+                csrf_hash: verified.csrf_hash,
+            };
 
-            let mut res = crate::diary_routes::serve(app, conn, req, raw_path).await;
+            let mut res = crate::diary_routes::serve_with_vault(
+                app,
+                conn,
+                req,
+                raw_path,
+                Some(vault_auth),
+            )
+            .await;
             if policy.validate_diary_response_cookies(res.headers()).is_err() {
                 res.headers_mut().remove(header::SET_COOKIE);
                 return diary_json_error(
@@ -1929,6 +2008,10 @@ async fn serve_diary_handover_endpoint(
                     );
                     policy.apply_diary_error_headers(res.headers_mut());
                     if let Ok(mut hv) = HeaderValue::from_str(exchanged.set_cookie()) {
+                        hv.set_sensitive(true);
+                        res.headers_mut().append(header::SET_COOKIE, hv);
+                    }
+                    if let Ok(mut hv) = HeaderValue::from_str(exchanged.csrf_cookie()) {
                         hv.set_sensitive(true);
                         res.headers_mut().append(header::SET_COOKIE, hv);
                     }
@@ -4196,6 +4279,268 @@ frame-ancestors {PUB}"
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
         let bad_origin_res = call_app(&app, conn, bad_origin_json).await;
         assert_eq!(bad_origin_res.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
+    async fn mint_and_exchange_vault(
+        app: &Arc<crate::App>,
+        conn: crate::serve::Conn,
+        sess: &str,
+        csrf: &str,
+    ) -> Result<(String, String), DiaryOriginError> {
+        let mint_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/diary/handover")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::ORIGIN, PUB)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={sess}; __Host-noevia_csrf={csrf}"),
+            )
+            .body(Body::from(r#"{"targetPath":"/diary"}"#))
+            .map_err(|_| DiaryOriginError::new("test_error", "mint req build failed"))?;
+        let mint_res = call_app(app, conn, mint_req).await;
+        assert_eq!(mint_res.status(), StatusCode::OK);
+        let mint_bytes = axum::body::to_bytes(mint_res.into_body(), 4096)
+            .await
+            .map_err(|_| DiaryOriginError::new("test_error", "mint body failed"))?;
+        let mint_json: serde_json::Value = serde_json::from_slice(&mint_bytes)
+            .map_err(|_| DiaryOriginError::new("test_error", "mint json failed"))?;
+        let Some(url) = mint_json.get("handoverUrl").and_then(serde_json::Value::as_str) else {
+            return Err(DiaryOriginError::new("test_error", "missing handoverUrl"));
+        };
+        let prefix = format!("{DIARY}{DIARY_HANDOVER_PATH}#");
+        let Some(ticket) = url.strip_prefix(&prefix) else {
+            return Err(DiaryOriginError::new("test_error", "bad handoverUrl"));
+        };
+        let ex_req = Request::builder()
+            .method(Method::POST)
+            .uri(DIARY_HANDOVER_PATH)
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-site")
+            .header(DIARY_HANDOVER_HEADER, "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({ "ticket": ticket }).to_string()))
+            .map_err(|_| DiaryOriginError::new("test_error", "ex req build failed"))?;
+        let ex_res = call_app(app, conn, ex_req).await;
+        assert_eq!(ex_res.status(), StatusCode::OK);
+        let mut vault_tok = String::new();
+        let mut diary_csrf = String::new();
+        for hv in ex_res.headers().get_all(header::SET_COOKIE) {
+            let Ok(s) = hv.to_str() else {
+                continue;
+            };
+            assert!(!s.to_ascii_lowercase().contains("domain="), "no Domain= allowed: {s}");
+            if let Some(pair) = s.split(';').next() {
+                if let Some((n, v)) = pair.split_once('=') {
+                    if n.trim() == DIARY_VAULT_COOKIE {
+                        assert!(s.contains("HttpOnly"));
+                        vault_tok = v.trim().to_owned();
+                    } else if n.trim() == DIARY_CSRF_COOKIE {
+                        assert!(!s.contains("HttpOnly"));
+                        diary_csrf = v.trim().to_owned();
+                    }
+                }
+            }
+        }
+        if vault_tok.is_empty() || diary_csrf.is_empty() {
+            return Err(DiaryOriginError::new("test_error", "missing vault or csrf cookie"));
+        }
+        Ok((vault_tok, diary_csrf))
+    }
+
+    #[tokio::test]
+    async fn stage4_vault_auth_binds_diary_routes_and_reconciles_connector_and_origins(
+    ) -> Result<(), DiaryOriginError> {
+        let now = crate::identity::now_ms();
+        let conn = test_conn()?;
+        let (dir, app, sess, csrf) = setup_wired_app(Some(DIARY), Some(now))?;
+        let (vault_tok, diary_csrf) = mint_and_exchange_vault(&app, conn, &sess, &csrf).await?;
+        let cookie_pair = format!("{DIARY_VAULT_COOKIE}={vault_tok}; {DIARY_CSRF_COOKIE}={diary_csrf}");
+
+        // 1. Vault cookie ALONE (no public __Host-noevia_session!) authenticates GET /api/diary
+        //    through diary_routes::bare -> 404 "not found" (NOT 401 unauthorized).
+        let bare_req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &cookie_pair)
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "bare req failed"))?;
+        let bare_res = call_app(&app, conn, bare_req).await;
+        assert_eq!(bare_res.status(), StatusCode::NOT_FOUND);
+        let bare_body = axum::body::to_bytes(bare_res.into_body(), 4096)
+            .await
+            .map_err(|_| DiaryOriginError::new("test_error", "bare body failed"))?;
+        assert!(String::from_utf8_lossy(&bare_body).contains("not found"));
+
+        // 2. Anti-confusion: vault cookie paired with conflicting Bearer or public session -> 401.
+        for extra in [
+            (header::AUTHORIZATION, "Bearer nvs_fake"),
+            (header::COOKIE, "__Host-noevia_session=other-session"),
+        ] {
+            let mut b = Request::builder()
+                .method(Method::GET)
+                .uri("/api/diary")
+                .header(header::HOST, "diary.example.test")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &cookie_pair);
+            b = b.header(extra.0, extra.1);
+            let r = b
+                .body(Body::empty())
+                .map_err(|_| DiaryOriginError::new("test_error", "anti-confusion req failed"))?;
+            let res = call_app(&app, conn, r).await;
+            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // 3. Mutating request on diary_origin with exact Origin == diary_origin + matching CSRF
+        //    authenticates past gate and hits handler (400 missing name, NOT 401/403).
+        let mut_ok = Request::builder()
+            .method(Method::POST)
+            .uri("/api/profile/diary-connectors")
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", &diary_csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &cookie_pair)
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "mut_ok req failed"))?;
+        let mut_ok_res = call_app(&app, conn, mut_ok).await;
+        assert_ne!(mut_ok_res.status(), StatusCode::UNAUTHORIZED);
+        assert_ne!(mut_ok_res.status(), StatusCode::FORBIDDEN);
+
+        // 4. Spoofed origins (public, next., evil) & bad/missing CSRF on Diary mutations -> 403.
+        for spoof in [PUB, "https://next.example.test", "https://evil.example.test"] {
+            let r = Request::builder()
+                .method(Method::POST)
+                .uri("/api/profile/diary-connectors")
+                .header(header::HOST, "diary.example.test")
+                .header(header::ORIGIN, spoof)
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", &diary_csrf)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &cookie_pair)
+                .body(Body::from("{}"))
+                .map_err(|_| DiaryOriginError::new("test_error", "spoof req failed"))?;
+            assert_eq!(call_app(&app, conn, r).await.status(), StatusCode::FORBIDDEN);
+        }
+        let bad_csrf = Request::builder()
+            .method(Method::POST)
+            .uri("/api/profile/diary-connectors")
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", "wrong-csrf")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, &cookie_pair)
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "bad_csrf req failed"))?;
+        assert_eq!(call_app(&app, conn, bad_csrf).await.status(), StatusCode::FORBIDDEN);
+
+        let no_csrf_cookie = Request::builder()
+            .method(Method::POST)
+            .uri("/api/profile/diary-connectors")
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", &diary_csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, format!("{DIARY_VAULT_COOKIE}={vault_tok}"))
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "no_csrf_cookie req failed"))?;
+        assert_eq!(
+            call_app(&app, conn, no_csrf_cookie).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // 5. POST /api/diary-connector reconciliation:
+        //    non-browser (no Origin, no Sec-Fetch-Site, no vault cookie) reaches connector_endpoint;
+        //    browser Origins (diary, public, next.) & Sec-Fetch-Site -> 403; GET -> 405.
+        let conn_nonbrowser = Request::builder()
+            .method(Method::POST)
+            .uri("/api/diary-connector")
+            .header(header::HOST, "diary.example.test")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "conn req failed"))?;
+        let conn_res = call_app(&app, conn, conn_nonbrowser).await;
+        assert_ne!(conn_res.status(), StatusCode::FORBIDDEN);
+        assert_ne!(conn_res.status(), StatusCode::NOT_FOUND);
+
+        for origin in [DIARY, PUB, "https://next.example.test"] {
+            let r = Request::builder()
+                .method(Method::POST)
+                .uri("/api/diary-connector")
+                .header(header::HOST, "diary.example.test")
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .map_err(|_| DiaryOriginError::new("test_error", "conn origin req failed"))?;
+            assert_eq!(call_app(&app, conn, r).await.status(), StatusCode::FORBIDDEN);
+        }
+        let conn_sfs = Request::builder()
+            .method(Method::POST)
+            .uri("/api/diary-connector")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .map_err(|_| DiaryOriginError::new("test_error", "conn sfs req failed"))?;
+        assert_eq!(call_app(&app, conn, conn_sfs).await.status(), StatusCode::FORBIDDEN);
+
+        let conn_get = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary-connector")
+            .header(header::HOST, "diary.example.test")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "conn get req failed"))?;
+        assert_eq!(
+            call_app(&app, conn, conn_get).await.status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+
+        // 6. Zero ADDITIONAL_TRUSTED_ORIGINS widening: diary_origin CANNOT mutate public_origin!
+        let cross_logout = Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/logout")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::ORIGIN, DIARY)
+            .header("sec-fetch-site", "same-origin")
+            .header("x-csrf-token", &csrf)
+            .header(
+                header::COOKIE,
+                format!("__Host-noevia_session={sess}; __Host-noevia_csrf={csrf}"),
+            )
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "cross logout failed"))?;
+        assert_eq!(
+            call_app(&app, conn, cross_logout).await.status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // 7. Planted-fault test: bumping credential_epoch in SQLite instantly kills DiaryApi (401).
+        if let Ok(db) = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
+        {
+            let _ = db.execute("UPDATE users SET credential_epoch=3 WHERE id='u1'", []);
+        }
+        let after_epoch = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::COOKIE, &cookie_pair)
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "after epoch req failed"))?;
+        assert_eq!(
+            call_app(&app, conn, after_epoch).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
         Ok(())
     }
 }
