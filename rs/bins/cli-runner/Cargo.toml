@@ -1,6 +1,6 @@
 [package]
 name = "cli-runner"
-version = "0.1.0"
+version.workspace = true
 description = "Subscription sign-in slice 1: runs the unmodified official CLIs (claude, agy, freebuff) under one private uid and home per Noevia account, behind a signed-capability Unix socket shared only with web"
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "noevia-server"
-version = "0.1.0"
+version.workspace = true
 description = "noevia front server (full-Rust migration M1): serves the web bundle and the routes Rust owns, proxies the rest to Node"
 edition.workspace = true
 rust-version.workspace = true
