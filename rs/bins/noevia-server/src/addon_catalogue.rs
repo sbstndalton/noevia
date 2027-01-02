@@ -1,12 +1,23 @@
-//! Curated add-on catalogue, fail-closed install gate, and real-tool intent resolver
-//! (Goal Item 76 Slice 1).
+//! Curated add-on catalogue, fail-closed install gate, real-tool intent resolver,
+//! authoritative security-receipt store, and fail-closed Axum handler layer
+//! (Goal Item 76 Slices 1–2).
 //!
 //! Strictly OFF by default (`NOEVIA_ADDON_CATALOGUE` unset or empty) and NOT wired to any live
-//! route. Pure in-memory registry and policy logic: zero downloads, zero installs, zero `std::fs`,
-//! zero `std::process::Command`, zero network calls, zero live Novie edits.
+//! route. Pure in-memory registry, policy, and handler logic: zero downloads, zero installs, zero
+//! `std::fs`, zero `std::process::Command`, zero network calls, zero live Novie edits.
 
-use serde::{Deserialize, Serialize};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity, Role};
+use std::collections::HashSet;
 use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Environment switch enabling the add-on catalogue and install gate (unset or empty = OFF).
 pub const ADDON_CATALOGUE_ENV: &str = "NOEVIA_ADDON_CATALOGUE";
@@ -16,6 +27,16 @@ pub const MAX_MOUNT_PATHS: usize = 16;
 pub const MAX_MOUNT_PATH_BYTES: usize = 256;
 pub const MAX_RECEIPT_ID_LEN: usize = 64;
 pub const SHA256_HEX_LEN: usize = 64;
+pub const MAX_TRUSTED_RECEIPTS: usize = 64;
+pub const MAX_RECEIPT_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+pub const MAX_ADDON_REQUEST_BYTES: usize = 32 * 1024;
+
+/// Security headers stamped on EVERY add-on catalogue handler response.
+pub const ADDON_CACHE_CONTROL: &str = "no-store";
+pub const ADDON_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const ADDON_X_FRAME_OPTIONS: &str = "DENY";
+pub const ADDON_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const ADDON_REFERRER_POLICY: &str = "no-referrer";
 
 /// Feature flag configuration (strictly OFF by default).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -197,6 +218,8 @@ pub enum AddonError {
     CopyleftLinkForbidden,
     IsolationRequired,
     BoundaryViolation,
+    InvalidReceipt,
+    StatePoisoned,
 }
 
 impl AddonError {
@@ -213,6 +236,8 @@ impl AddonError {
             Self::CopyleftLinkForbidden => "copyleft_link_forbidden",
             Self::IsolationRequired => "isolation_required",
             Self::BoundaryViolation => "boundary_violation",
+            Self::InvalidReceipt => "invalid_receipt",
+            Self::StatePoisoned => "state_poisoned",
         }
     }
 }
@@ -375,10 +400,10 @@ fn is_forbidden_segment(seg: &str) -> bool {
     ) {
         return true;
     }
-    // Check separator-folded form (strips '-', '_', and space) for concatenated/variant forms.
+    // Check separator-folded form (strips '-', '_', '.', and space) for concatenated/variant forms.
     let folded: String = seg
         .chars()
-        .filter(|c| !matches!(*c, '-' | '_' | ' '))
+        .filter(|c| !matches!(*c, '-' | '_' | '.' | ' '))
         .collect();
     if folded.contains("noeviadiary")
         || folded.contains("diaryro")
@@ -595,6 +620,8 @@ pub enum ToolResolution {
         invoke_boundary: &'static str,
         #[serde(rename = "isolationMode")]
         isolation_mode: IsolationMode,
+        #[serde(rename = "localModelOnlyForSensitive")]
+        local_model_only_for_sensitive: bool,
     },
     AddonRequiredAskOwner {
         #[serde(rename = "addonId")]
@@ -641,6 +668,7 @@ pub fn resolve_real_tool_for_intent(
             addon_id,
             invoke_boundary: entry.invoke_boundary,
             isolation_mode: IsolationMode::IsolatedSidecarOrSubprocess,
+            local_model_only_for_sensitive: entry.local_model_only_for_sensitive,
         })
     } else {
         Ok(ToolResolution::AddonRequiredAskOwner {
@@ -648,6 +676,762 @@ pub fn resolve_real_tool_for_intent(
             hand_coded_substitute_allowed: false,
         })
     }
+}
+
+/// Authoritative server clock returning epoch milliseconds (never supplied by HTTP clients).
+pub type AddonClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Default production server clock backed by [`SystemTime::now`].
+/// Fails closed to `u64::MAX` on impossible overflow/skew so expired receipts cannot validate.
+pub fn system_clock_ms() -> AddonClock {
+    Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(u64::MAX)
+    })
+}
+
+fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Server-owned add-on registry wrapping the curated catalogue specs.
+#[derive(Clone)]
+pub struct AddonRegistry(Arc<Mutex<Vec<AddonSpec>>>);
+
+impl Default for AddonRegistry {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(curated_first_five())))
+    }
+}
+
+impl AddonRegistry {
+    pub fn with_specs(specs: Vec<AddonSpec>) -> Result<Self, AddonError> {
+        let mut seen = HashSet::with_capacity(specs.len());
+        for s in &specs {
+            if s.addon_id == AddonId::Unknown || !seen.insert(s.addon_id) {
+                return Err(AddonError::BoundaryViolation);
+            }
+        }
+        Ok(Self(Arc::new(Mutex::new(specs))))
+    }
+
+    pub fn snapshot(&self) -> Result<Vec<AddonSpec>, AddonError> {
+        let guard = self.0.lock().map_err(|_| AddonError::StatePoisoned)?;
+        Ok(guard.clone())
+    }
+
+    pub fn with_specs_mut<R>(
+        &self,
+        f: impl FnOnce(&mut Vec<AddonSpec>) -> R,
+    ) -> Result<R, AddonError> {
+        let mut guard = self.0.lock().map_err(|_| AddonError::StatePoisoned)?;
+        Ok(f(&mut guard))
+    }
+}
+
+struct TrustedReceiptEntry {
+    receipt_id: String,
+    addon_id: AddonId,
+    pinned_sha256: String,
+    issued_at_ms: u64,
+    expires_at_ms: u64,
+    revoked: bool,
+}
+
+#[derive(Default)]
+struct TrustedReceiptStoreInner {
+    entries: Vec<TrustedReceiptEntry>,
+}
+
+impl TrustedReceiptStoreInner {
+    fn prune_expired(&mut self, now_ms: u64) {
+        self.entries
+            .retain(|e| !e.revoked && e.expires_at_ms > now_ms);
+    }
+
+    fn verify_locked(
+        &self,
+        receipt_id: &str,
+        addon_id: AddonId,
+        pinned_sha256: &str,
+        now_ms: u64,
+    ) -> bool {
+        let mut matched = false;
+        // Full scan without early exit to avoid timing leaks on receipt lookup.
+        for entry in &self.entries {
+            let id_eq = ct_eq_bytes(entry.receipt_id.as_bytes(), receipt_id.as_bytes());
+            let sha_eq = ct_eq_bytes(entry.pinned_sha256.as_bytes(), pinned_sha256.as_bytes());
+            if id_eq
+                && sha_eq
+                && entry.addon_id == addon_id
+                && !entry.revoked
+                && entry.issued_at_ms <= now_ms
+                && now_ms < entry.expires_at_ms
+            {
+                matched = true;
+            }
+        }
+        matched
+    }
+}
+
+/// Authoritative server-owned store of security-review approvals bound to `(addon_id, pinned_sha256)`.
+/// HTTP clients can never forge `securityApproved` or `ownerExplicitYes` booleans.
+#[derive(Clone, Default)]
+pub struct TrustedSecurityReceiptStore(Arc<Mutex<TrustedReceiptStoreInner>>);
+
+impl TrustedSecurityReceiptStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_receipt(
+        &self,
+        receipt_id: &str,
+        addon_id: AddonId,
+        pinned_ref: &str,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> Result<String, AddonError> {
+        if addon_id == AddonId::Unknown
+            || !is_valid_receipt_id(receipt_id)
+            || ttl_ms == 0
+            || ttl_ms > MAX_RECEIPT_TTL_MS
+        {
+            return Err(AddonError::InvalidReceipt);
+        }
+        let pinned_sha256 =
+            parse_pinned_sha256(pinned_ref).ok_or(AddonError::UnpinnedDigest)?;
+        let expires_at_ms = now_ms
+            .checked_add(ttl_ms)
+            .ok_or(AddonError::InvalidReceipt)?;
+        let mut guard = self.0.lock().map_err(|_| AddonError::StatePoisoned)?;
+        guard.prune_expired(now_ms);
+        if guard
+            .entries
+            .iter()
+            .any(|e| e.receipt_id == receipt_id)
+        {
+            return Err(AddonError::InvalidReceipt);
+        }
+        if guard.entries.len() >= MAX_TRUSTED_RECEIPTS {
+            return Err(AddonError::InvalidReceipt);
+        }
+        guard.entries.push(TrustedReceiptEntry {
+            receipt_id: receipt_id.to_owned(),
+            addon_id,
+            pinned_sha256: pinned_sha256.clone(),
+            issued_at_ms: now_ms,
+            expires_at_ms,
+            revoked: false,
+        });
+        Ok(pinned_sha256)
+    }
+
+    pub fn revoke_receipt(&self, receipt_id: &str) -> Result<bool, AddonError> {
+        let mut guard = self.0.lock().map_err(|_| AddonError::StatePoisoned)?;
+        let mut revoked = false;
+        for entry in &mut guard.entries {
+            if entry.receipt_id == receipt_id && !entry.revoked {
+                entry.revoked = true;
+                revoked = true;
+            }
+        }
+        Ok(revoked)
+    }
+
+    pub fn active_count(&self, now_ms: u64) -> Result<usize, AddonError> {
+        let guard = self.0.lock().map_err(|_| AddonError::StatePoisoned)?;
+        Ok(guard
+            .entries
+            .iter()
+            .filter(|e| !e.revoked && e.issued_at_ms <= now_ms && now_ms < e.expires_at_ms)
+            .count())
+    }
+}
+
+/// Session authenticator and authorization hook for [`addon_catalogue_router`].
+pub trait AddonCatalogueAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for authenticated owner browser sessions.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+            && identity.user.role == Role::Admin
+            && identity.account_role == Role::Admin
+    }
+}
+
+/// Authoritative shared state for [`addon_catalogue_router`] (NOT mounted to any live route yet).
+#[derive(Clone)]
+pub struct AddonCatalogueHttpState {
+    pub config: AddonCatalogueConfig,
+    /// Exact canonical lowercase HTTPS origin permitted on `GET` and `POST` requests.
+    pub expected_origin: String,
+    pub auth: Arc<dyn AddonCatalogueAuth>,
+    /// Authoritative server-owned add-on registry.
+    pub registry: AddonRegistry,
+    /// Authoritative server-owned security review receipt store.
+    pub receipt_store: TrustedSecurityReceiptStore,
+    /// Authoritative server clock for receipt expiry checks.
+    pub clock: AddonClock,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogueListResponse {
+    addons: Vec<AddonSpec>,
+}
+
+#[derive(Serialize)]
+struct AddonErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(ADDON_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(ADDON_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(ADDON_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(ADDON_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(ADDON_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&AddonErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+fn authenticate_and_check_origin_and_csrf(
+    state: &AddonCatalogueHttpState,
+    headers: &HeaderMap,
+    require_csrf: bool,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let (safe_status, code) = match status {
+            StatusCode::UNAUTHORIZED => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            _ => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        Box::new(error_response(safe_status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    if require_csrf {
+        let csrf_token = single_header_str(headers, "x-csrf-token")
+            .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+            .unwrap_or("");
+        if csrf_token.is_empty() || csrf_hash.is_empty() {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+        let computed_hash = server_auth::js::digest(csrf_token);
+        if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body = match axum::body::to_bytes(req.into_body(), MAX_ADDON_REQUEST_BYTES).await {
+        Ok(b) => b,
+        Err(err) => {
+            if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                return Err(Box::new(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                )));
+            }
+            return Err(Box::new(error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            )));
+        }
+    };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct ResolveIntentRequest {
+    intent: ToolIntent,
+}
+
+impl<'de> Deserialize<'de> for ResolveIntentRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["intent"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = ResolveIntentRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object containing intent")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut intent: Option<ToolIntent> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "intent" => {
+                            if intent.is_some() {
+                                return Err(de::Error::duplicate_field("intent"));
+                            }
+                            intent = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+                Ok(ResolveIntentRequest {
+                    intent: intent.ok_or_else(|| de::Error::missing_field("intent"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+struct EvaluateInstallHttpRequest {
+    addon_id: AddonId,
+    pinned_ref: String,
+    requested_isolation: IsolationMode,
+    mount_paths: Vec<String>,
+    security_review_receipt_id: String,
+}
+
+impl<'de> Deserialize<'de> for EvaluateInstallHttpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &[
+            "addonId",
+            "pinnedRef",
+            "requestedIsolation",
+            "mountPaths",
+            "securityReviewReceiptId",
+        ];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = EvaluateInstallHttpRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a strict JSON object with addonId, pinnedRef, requestedIsolation, mountPaths, and securityReviewReceiptId",
+                )
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut addon_id: Option<AddonId> = None;
+                let mut pinned_ref: Option<String> = None;
+                let mut requested_isolation: Option<IsolationMode> = None;
+                let mut mount_paths: Option<Vec<String>> = None;
+                let mut security_review_receipt_id: Option<String> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "addonId" => {
+                            if addon_id.is_some() {
+                                return Err(de::Error::duplicate_field("addonId"));
+                            }
+                            addon_id = Some(map.next_value()?);
+                        }
+                        "pinnedRef" => {
+                            if pinned_ref.is_some() {
+                                return Err(de::Error::duplicate_field("pinnedRef"));
+                            }
+                            pinned_ref = Some(map.next_value()?);
+                        }
+                        "requestedIsolation" => {
+                            if requested_isolation.is_some() {
+                                return Err(de::Error::duplicate_field("requestedIsolation"));
+                            }
+                            requested_isolation = Some(map.next_value()?);
+                        }
+                        "mountPaths" => {
+                            if mount_paths.is_some() {
+                                return Err(de::Error::duplicate_field("mountPaths"));
+                            }
+                            mount_paths = Some(map.next_value()?);
+                        }
+                        "securityReviewReceiptId" => {
+                            if security_review_receipt_id.is_some() {
+                                return Err(de::Error::duplicate_field("securityReviewReceiptId"));
+                            }
+                            security_review_receipt_id = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(EvaluateInstallHttpRequest {
+                    addon_id: addon_id.ok_or_else(|| de::Error::missing_field("addonId"))?,
+                    pinned_ref: pinned_ref.ok_or_else(|| de::Error::missing_field("pinnedRef"))?,
+                    requested_isolation: requested_isolation
+                        .ok_or_else(|| de::Error::missing_field("requestedIsolation"))?,
+                    mount_paths: mount_paths
+                        .ok_or_else(|| de::Error::missing_field("mountPaths"))?,
+                    security_review_receipt_id: security_review_receipt_id
+                        .ok_or_else(|| de::Error::missing_field("securityReviewReceiptId"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+/// `GET /catalogue`: returns the server-owned add-on catalogue snapshot.
+/// Strictly OFF by default (`404` + security headers before touching method/auth).
+pub async fn serve_addon_catalogue(
+    State(state): State<AddonCatalogueHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::GET {
+        return method_not_allowed("GET");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), false) {
+        return *res;
+    }
+    match state.registry.snapshot() {
+        Ok(addons) => json_response(StatusCode::OK, &CatalogueListResponse { addons }),
+        Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.code()),
+    }
+}
+
+/// `POST /resolve-intent`: resolves a [`ToolIntent`] against the server-owned [`AddonRegistry`].
+/// Strictly enforces `handCodedSubstituteAllowed: false` when not installed/approved.
+pub async fn serve_addon_resolve_intent(
+    State(state): State<AddonCatalogueHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        return *res;
+    }
+    let parsed: ResolveIntentRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    let snapshot = match state.registry.snapshot() {
+        Ok(s) => s,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.code()),
+    };
+    match resolve_real_tool_for_intent(state.config, &snapshot, parsed.intent) {
+        Ok(resolution) => json_response(StatusCode::OK, &resolution),
+        Err(err @ AddonError::Disabled) => error_response(StatusCode::NOT_FOUND, err.code()),
+        Err(err) => error_response(StatusCode::FORBIDDEN, err.code()),
+    }
+}
+
+/// `POST /evaluate-install`: evaluates an install request strictly against the server-owned
+/// [`AddonRegistry`], [`TrustedSecurityReceiptStore`], and [`AddonClock`].
+/// Client-forged `securityApproved` / `ownerExplicitYes` booleans are rejected (`400`).
+/// Never echoes rejected mount paths or unpinned refs (`422` redacted static codes only).
+pub async fn serve_addon_evaluate_install(
+    State(state): State<AddonCatalogueHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    // Authenticated active Admin owner session provides owner_explicit_yes.
+    let _identity = match authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        Ok(id) => id,
+        Err(res) => return *res,
+    };
+    let parsed: EvaluateInstallHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+
+    // Strict lock ordering: registry first, then receipt_store. Sample clock inside lock.
+    let reg_guard = match state.registry.0.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                AddonError::StatePoisoned.code(),
+            );
+        }
+    };
+    let mut receipt_guard = match state.receipt_store.0.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                AddonError::StatePoisoned.code(),
+            );
+        }
+    };
+    let now_ms = (state.clock)();
+    receipt_guard.prune_expired(now_ms);
+
+    let normalized_sha = match parse_pinned_sha256(&parsed.pinned_ref) {
+        Some(sha) => sha,
+        None => {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                AddonError::UnpinnedDigest.code(),
+            );
+        }
+    };
+    let receipt_verified = receipt_guard.verify_locked(
+        &parsed.security_review_receipt_id,
+        parsed.addon_id,
+        &normalized_sha,
+        now_ms,
+    );
+    let gate = AddonInstallGate::new(reg_guard.clone());
+    let internal_req = AddonInstallRequest {
+        addon_id: parsed.addon_id,
+        security_approved: receipt_verified,
+        security_review_receipt_id: receipt_verified
+            .then(|| parsed.security_review_receipt_id.clone()),
+        owner_explicit_yes: true,
+        pinned_ref: normalized_sha,
+        requested_isolation: parsed.requested_isolation,
+        mount_paths: parsed.mount_paths,
+    };
+    match gate.evaluate_install_request(state.config, &internal_req) {
+        Ok(decision) => json_response(StatusCode::OK, &decision),
+        Err(err @ (AddonError::Disabled | AddonError::AddonNotInCatalogue)) => {
+            error_response(StatusCode::NOT_FOUND, err.code())
+        }
+        Err(
+            err @ (AddonError::UnpinnedDigest
+            | AddonError::ForbiddenMountPath
+            | AddonError::TooManyMountPaths),
+        ) => error_response(StatusCode::UNPROCESSABLE_ENTITY, err.code()),
+        Err(err) => error_response(StatusCode::FORBIDDEN, err.code()),
+    }
+}
+
+async fn serve_addon_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed add-on catalogue Axum [`Router`] (NOT wired to any live server route yet).
+pub fn addon_catalogue_router(state: AddonCatalogueHttpState) -> Router {
+    Router::new()
+        .route("/catalogue", any(serve_addon_catalogue))
+        .route("/resolve-intent", any(serve_addon_resolve_intent))
+        .route("/evaluate-install", any(serve_addon_evaluate_install))
+        .fallback(serve_addon_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -811,6 +1595,7 @@ mod tests {
             "/mnt/docker/appdata/cowork/state/diary",
             "/var/lib/diaryro",
             "/srv/notes to check",
+            "/srv/notes.to.check",
             "/srv/notes_to_check_2",
             "/srv/notestocheck",
             "/srv/novie-home",
@@ -958,6 +1743,7 @@ mod tests {
                     addon_id: AddonId::Blender,
                     invoke_boundary: "worker:mcp:isolated-headless",
                     isolation_mode: IsolationMode::IsolatedSidecarOrSubprocess,
+                    local_model_only_for_sensitive: false,
                 })
             );
 
