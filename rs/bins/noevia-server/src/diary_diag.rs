@@ -1,4 +1,4 @@
-//! Read-only Diary diagnostics privacy boundary (Goal Item 64 Slices 1–3).
+//! Read-only Diary diagnostics privacy boundary (Goal Item 64 Slices 1–4).
 //!
 //! Strictly OFF by default (`NOEVIA_DIARY_DIAG` unset or empty) and NOT wired to any live HTTP
 //! route yet. Zero filesystem reads, zero network/egress calls, zero real Diary access.
@@ -49,8 +49,53 @@ pub const MAX_ALLOWED_FILES: usize = 8;
 pub const MAX_ENVELOPE_TOTAL_BYTES: usize = 1024;
 pub const MAX_AUDIT_ID_LEN: usize = 64;
 pub const MAX_DELEGATE_BRIEF_REQUEST_BYTES: usize = 2048;
+pub const MAX_PATCH_BYTES: usize = 64 * 1024;
+pub const MAX_PATCH_LINES: usize = 800;
+pub const MAX_PATCH_FILES: usize = MAX_ALLOWED_FILES;
+pub const MAX_PATCH_REVIEW_REQUEST_BYTES: usize = MAX_PATCH_BYTES * 2 + 4096;
+pub const PATCH_VERDICT_ACCEPTED: &str = "accepted_for_review";
 pub const DEFAULT_LOG_LIMIT: usize = 50;
 pub const MAX_QUERY_BYTES: usize = 64;
+
+/// Additional forbidden path markers specifically enforced on returned cloud patches.
+const FORBIDDEN_PATCH_PATH_EXTRA: &[&str] = &[
+    "cargo.lock",
+    "sshd",
+    "ssh_config",
+    "ssh_host_",
+    "etc/ssh",
+    "id_ecdsa",
+    "cowork/state/diary",
+    "notes to check",
+    "home/novie",
+    "~novie",
+];
+
+/// Forbidden Diary-content and private-secret substrings refused inside patch hunk lines.
+const FORBIDDEN_PATCH_CONTENT_MARKERS: &[&str] = &[
+    "noevia-diary",
+    "diaryro",
+    "cowork/state/diary",
+    "notes to check",
+    "diary.db",
+    ".sqlite",
+    "novie-home",
+    "novie-memory",
+    "opencloud-drive",
+    "home/novie",
+    "~novie",
+    ".ssh/id_",
+    "authorized_keys",
+    "reddit-2027-01-01",
+    "-----begin ",
+    "authorization:",
+    "bearer ",
+    "password=",
+    "api_key=",
+    "api-key=",
+    "glpat-",
+    "aiza",
+];
 
 /// Security headers stamped on EVERY diagnostics HTTP response (`200`/`400`/`401`/`403`/`404`/etc.).
 pub const DIARY_DIAG_CACHE_CONTROL: &str = "no-store";
@@ -1350,6 +1395,558 @@ pub trait DiaryDiagSource: Send + Sync {
     ) -> Result<(), DiaryDiagError> {
         Ok(())
     }
+    fn record_patch_receipt(&self, _receipt: SlicePatchReceipt) -> Result<(), DiaryDiagError> {
+        Ok(())
+    }
+}
+
+/// Validated return-patch proposal submitted by a delegated cloud worker for slice checking.
+/// Strictly NEVER applied to disk or passed to `git apply` by this module.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlicePatchProposal {
+    audit_id: SafeAuditId,
+    allowed_paths: Vec<SafeRepoCodePath>,
+    allow_new_files: bool,
+    unified_diff: String,
+}
+
+impl SlicePatchProposal {
+    pub fn try_new(
+        audit_id: &str,
+        allowed_paths: &[&str],
+        allow_new_files: bool,
+        unified_diff: &str,
+    ) -> Result<Self, DiaryDiagError> {
+        let safe_audit_id = SafeAuditId::try_new(audit_id)?;
+        if allowed_paths.is_empty() {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if allowed_paths.len() > MAX_PATCH_FILES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        let mut seen = HashSet::with_capacity(allowed_paths.len());
+        let mut safe_paths = Vec::with_capacity(allowed_paths.len());
+        for raw in allowed_paths {
+            let safe = SafeRepoCodePath::try_new(raw)?;
+            if is_forbidden_patch_path(safe.as_str()) {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+            if !seen.insert(safe.as_str().to_owned()) {
+                return Err(DiaryDiagError::SchemaInvalid);
+            }
+            safe_paths.push(safe);
+        }
+        if unified_diff.is_empty() {
+            return Err(DiaryDiagError::SchemaInvalid);
+        }
+        if unified_diff.len() > MAX_PATCH_BYTES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        if unified_diff
+            .bytes()
+            .any(|b| b == 0 || b == b'\r' || (b < 0x20 && !matches!(b, b'\n' | b'\t')) || b == 0x7f)
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if unified_diff.lines().count() > MAX_PATCH_LINES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        Ok(Self {
+            audit_id: safe_audit_id,
+            allowed_paths: safe_paths,
+            allow_new_files,
+            unified_diff: unified_diff.to_owned(),
+        })
+    }
+
+    pub fn audit_id(&self) -> &str {
+        self.audit_id.as_str()
+    }
+
+    pub fn allowed_paths(&self) -> &[SafeRepoCodePath] {
+        &self.allowed_paths
+    }
+
+    pub const fn allow_new_files(&self) -> bool {
+        self.allow_new_files
+    }
+
+    pub fn unified_diff(&self) -> &str {
+        &self.unified_diff
+    }
+}
+
+/// Immutable receipt returned when a proposed cloud patch passes [`validate_returned_patch`].
+/// `verdict` is strictly `"accepted_for_review"` — never auto-applied.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SlicePatchReceipt {
+    audit_id: String,
+    patch_sha256: String,
+    validated_paths: Vec<String>,
+    added_lines: u64,
+    removed_lines: u64,
+    verdict: &'static str,
+}
+
+impl SlicePatchReceipt {
+    pub fn audit_id(&self) -> &str {
+        &self.audit_id
+    }
+
+    pub fn patch_sha256(&self) -> &str {
+        &self.patch_sha256
+    }
+
+    pub fn validated_paths(&self) -> &[String] {
+        &self.validated_paths
+    }
+
+    pub const fn added_lines(&self) -> u64 {
+        self.added_lines
+    }
+
+    pub const fn removed_lines(&self) -> u64 {
+        self.removed_lines
+    }
+
+    pub const fn verdict(&self) -> &'static str {
+        self.verdict
+    }
+}
+
+fn is_forbidden_patch_path(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    FORBIDDEN_PATCH_PATH_EXTRA.iter().any(|m| lower.contains(m))
+        || lower.rsplit('/').next() == Some("cargo.lock")
+}
+
+fn contains_forbidden_patch_content(line_content: &str) -> bool {
+    let lower = line_content.to_ascii_lowercase();
+    if FORBIDDEN_PATCH_CONTENT_MARKERS
+        .iter()
+        .any(|m| lower.contains(m))
+    {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(has_forbidden_token_prefix)
+}
+
+fn is_valid_git_index_header(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("index ") else {
+        return false;
+    };
+    let mut parts = rest.split(' ');
+    let Some(range) = parts.next() else {
+        return false;
+    };
+    let mode = parts.next();
+    if parts.next().is_some() {
+        return false;
+    }
+    if let Some(m) = mode {
+        if m != "100644" {
+            return false;
+        }
+    }
+    let Some((old_hex, new_hex)) = range.split_once("..") else {
+        return false;
+    };
+    let valid_hex = |s: &str| {
+        (7..=64).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    valid_hex(old_hex) && valid_hex(new_hex)
+}
+
+fn parse_hunk_header(line: &str) -> Result<(u64, u64, u64, u64), DiaryDiagError> {
+    let Some(rest) = line.strip_prefix("@@ -") else {
+        return Err(DiaryDiagError::SchemaInvalid);
+    };
+    let Some((ranges, _ctx)) = rest.split_once(" @@") else {
+        return Err(DiaryDiagError::SchemaInvalid);
+    };
+    let Some((old_part, new_part)) = ranges.split_once(" +") else {
+        return Err(DiaryDiagError::SchemaInvalid);
+    };
+    let parse_pair = |seg: &str| -> Result<(u64, u64), DiaryDiagError> {
+        let (start_s, count_s) = match seg.split_once(',') {
+            Some((a, b)) => (a, Some(b)),
+            None => (seg, None),
+        };
+        if start_s.is_empty() || !start_s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(DiaryDiagError::SchemaInvalid);
+        }
+        let start: u64 = start_s.parse().map_err(|_| DiaryDiagError::SchemaInvalid)?;
+        let count: u64 = match count_s {
+            None => 1,
+            Some(c) if !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()) => {
+                c.parse().map_err(|_| DiaryDiagError::SchemaInvalid)?
+            }
+            Some(_) => return Err(DiaryDiagError::SchemaInvalid),
+        };
+        Ok((start, count))
+    };
+    let (old_start, old_count) = parse_pair(old_part)?;
+    let (new_start, new_count) = parse_pair(new_part)?;
+    Ok((old_start, old_count, new_start, new_count))
+}
+
+/// Strictly validate a returned unified diff against a delegated slice allowlist, size/line/file
+/// caps, forbidden paths (Diary, Novie home, SSH, `Cargo.lock`, `.env`, secrets/keys, licence
+/// wall), forbidden hunk content (secrets/Diary markers), and diff framing integrity.
+/// Never applies the patch or writes to the filesystem.
+pub fn validate_returned_patch(
+    proposal: &SlicePatchProposal,
+) -> Result<SlicePatchReceipt, DiaryDiagError> {
+    let diff = proposal.unified_diff();
+    if diff.is_empty() || diff.len() > MAX_PATCH_BYTES {
+        return Err(if diff.is_empty() {
+            DiaryDiagError::SchemaInvalid
+        } else {
+            DiaryDiagError::Oversized
+        });
+    }
+    if diff
+        .bytes()
+        .any(|b| b == 0 || b == b'\r' || (b < 0x20 && !matches!(b, b'\n' | b'\t')) || b == 0x7f)
+    {
+        return Err(DiaryDiagError::PrivacyViolation);
+    }
+    let lines: Vec<&str> = diff.lines().collect();
+    if lines.is_empty() || lines.len() > MAX_PATCH_LINES {
+        return Err(DiaryDiagError::Oversized);
+    }
+
+    let allowed_set: HashSet<&str> = proposal
+        .allowed_paths
+        .iter()
+        .map(SafeRepoCodePath::as_str)
+        .collect();
+
+    #[derive(PartialEq, Eq)]
+    enum SectionState {
+        ExpectDiffGit,
+        ExtendedOrMinus {
+            path: String,
+            is_new: bool,
+            saw_index: bool,
+            saw_new_mode: bool,
+        },
+        ExpectPlus {
+            path: String,
+            is_new: bool,
+        },
+        ExpectHunkOrNext {
+            path: String,
+            is_new: bool,
+            hunk_count: usize,
+            after_hunk_line: bool,
+        },
+        InHunk {
+            path: String,
+            is_new: bool,
+            hunk_count: usize,
+            old_rem: u64,
+            new_rem: u64,
+            after_hunk_line: bool,
+        },
+    }
+
+    let mut state = SectionState::ExpectDiffGit;
+    let mut validated_paths: Vec<String> = Vec::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut added_lines: u64 = 0;
+    let mut removed_lines: u64 = 0;
+
+    let parse_diff_git = |line: &str| -> Result<String, DiaryDiagError> {
+        let Some(rest) = line.strip_prefix("diff --git a/") else {
+            return Err(DiaryDiagError::SchemaInvalid);
+        };
+        let Some((old_path, new_path)) = rest.split_once(" b/") else {
+            return Err(DiaryDiagError::SchemaInvalid);
+        };
+        if new_path.contains(" b/") || old_path != new_path {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        let safe = SafeRepoCodePath::try_new(new_path)?;
+        if is_forbidden_patch_path(safe.as_str()) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if !allowed_set.contains(safe.as_str()) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+        if !seen_paths.insert(safe.as_str().to_owned()) {
+            return Err(DiaryDiagError::SchemaInvalid);
+        }
+        if validated_paths.len() >= MAX_PATCH_FILES {
+            return Err(DiaryDiagError::Oversized);
+        }
+        Ok(safe.as_str().to_owned())
+    };
+
+    for line in lines {
+        if line == "GIT binary patch"
+            || line.starts_with("Binary files ")
+            || line.starts_with("deleted file mode ")
+            || line.starts_with("old mode ")
+            || line.starts_with("new mode ")
+            || line.starts_with("rename from ")
+            || line.starts_with("rename to ")
+            || line.starts_with("copy from ")
+            || line.starts_with("copy to ")
+            || line.starts_with("similarity index ")
+            || line.starts_with("dissimilarity index ")
+        {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
+
+        state = match state {
+            SectionState::ExpectDiffGit => {
+                let path = parse_diff_git(line)?;
+                validated_paths.push(path.clone());
+                SectionState::ExtendedOrMinus {
+                    path,
+                    is_new: false,
+                    saw_index: false,
+                    saw_new_mode: false,
+                }
+            }
+            SectionState::ExtendedOrMinus {
+                path,
+                is_new,
+                saw_index,
+                saw_new_mode,
+            } => {
+                if line == "new file mode 100644" {
+                    if saw_new_mode || !proposal.allow_new_files {
+                        return Err(DiaryDiagError::PrivacyViolation);
+                    }
+                    SectionState::ExtendedOrMinus {
+                        path,
+                        is_new: true,
+                        saw_index,
+                        saw_new_mode: true,
+                    }
+                } else if line.starts_with("new file mode ") {
+                    return Err(DiaryDiagError::PrivacyViolation);
+                } else if line.starts_with("index ") {
+                    if saw_index || !is_valid_git_index_header(line) {
+                        return Err(DiaryDiagError::SchemaInvalid);
+                    }
+                    SectionState::ExtendedOrMinus {
+                        path,
+                        is_new,
+                        saw_index: true,
+                        saw_new_mode,
+                    }
+                } else if let Some(minus_target) = line.strip_prefix("--- ") {
+                    if is_new {
+                        if minus_target != "/dev/null" {
+                            return Err(DiaryDiagError::SchemaInvalid);
+                        }
+                    } else if minus_target != format!("a/{path}") {
+                        return Err(DiaryDiagError::PrivacyViolation);
+                    }
+                    SectionState::ExpectPlus { path, is_new }
+                } else {
+                    return Err(DiaryDiagError::SchemaInvalid);
+                }
+            }
+            SectionState::ExpectPlus { path, is_new } => {
+                let expected = format!("b/{path}");
+                if line.strip_prefix("+++ ") != Some(expected.as_str()) {
+                    return Err(DiaryDiagError::PrivacyViolation);
+                }
+                SectionState::ExpectHunkOrNext {
+                    path,
+                    is_new,
+                    hunk_count: 0,
+                    after_hunk_line: false,
+                }
+            }
+            SectionState::ExpectHunkOrNext {
+                path,
+                is_new,
+                hunk_count,
+                after_hunk_line,
+            } => {
+                if line == "\\ No newline at end of file" {
+                    if !after_hunk_line {
+                        return Err(DiaryDiagError::SchemaInvalid);
+                    }
+                    SectionState::ExpectHunkOrNext {
+                        path,
+                        is_new,
+                        hunk_count,
+                        after_hunk_line: false,
+                    }
+                } else if line.starts_with("@@ ") {
+                    let (old_start, old_count, _new_start, new_count) = parse_hunk_header(line)?;
+                    if is_new && (old_start != 0 || old_count != 0) {
+                        return Err(DiaryDiagError::SchemaInvalid);
+                    }
+                    let next_count = hunk_count.saturating_add(1);
+                    if old_count == 0 && new_count == 0 {
+                        return Err(DiaryDiagError::SchemaInvalid);
+                    }
+                    SectionState::InHunk {
+                        path,
+                        is_new,
+                        hunk_count: next_count,
+                        old_rem: old_count,
+                        new_rem: new_count,
+                        after_hunk_line: false,
+                    }
+                } else if line.starts_with("diff --git ") {
+                    if hunk_count == 0 {
+                        return Err(DiaryDiagError::SchemaInvalid);
+                    }
+                    let next_path = parse_diff_git(line)?;
+                    validated_paths.push(next_path.clone());
+                    SectionState::ExtendedOrMinus {
+                        path: next_path,
+                        is_new: false,
+                        saw_index: false,
+                        saw_new_mode: false,
+                    }
+                } else {
+                    return Err(DiaryDiagError::SchemaInvalid);
+                }
+            }
+            SectionState::InHunk {
+                path,
+                is_new,
+                hunk_count,
+                mut old_rem,
+                mut new_rem,
+                after_hunk_line,
+            } => {
+                if line == "\\ No newline at end of file" {
+                    if !after_hunk_line {
+                        return Err(DiaryDiagError::SchemaInvalid);
+                    }
+                    let next_state = if old_rem == 0 && new_rem == 0 {
+                        SectionState::ExpectHunkOrNext {
+                            path,
+                            is_new,
+                            hunk_count,
+                            after_hunk_line: false,
+                        }
+                    } else {
+                        SectionState::InHunk {
+                            path,
+                            is_new,
+                            hunk_count,
+                            old_rem,
+                            new_rem,
+                            after_hunk_line: false,
+                        }
+                    };
+                    next_state
+                } else if let Some(ctx) = line.strip_prefix(' ') {
+                    if old_rem == 0 || new_rem == 0 {
+                        return Err(DiaryDiagError::SchemaInvalid);
+                    }
+                    if contains_forbidden_patch_content(ctx) {
+                        return Err(DiaryDiagError::PrivacyViolation);
+                    }
+                    old_rem -= 1;
+                    new_rem -= 1;
+                    if old_rem == 0 && new_rem == 0 {
+                        SectionState::ExpectHunkOrNext {
+                            path,
+                            is_new,
+                            hunk_count,
+                            after_hunk_line: true,
+                        }
+                    } else {
+                        SectionState::InHunk {
+                            path,
+                            is_new,
+                            hunk_count,
+                            old_rem,
+                            new_rem,
+                            after_hunk_line: true,
+                        }
+                    }
+                } else if let Some(rem) = line.strip_prefix('-') {
+                    if old_rem == 0 {
+                        return Err(DiaryDiagError::SchemaInvalid);
+                    }
+                    if contains_forbidden_patch_content(rem) {
+                        return Err(DiaryDiagError::PrivacyViolation);
+                    }
+                    old_rem -= 1;
+                    removed_lines = removed_lines.saturating_add(1);
+                    if old_rem == 0 && new_rem == 0 {
+                        SectionState::ExpectHunkOrNext {
+                            path,
+                            is_new,
+                            hunk_count,
+                            after_hunk_line: true,
+                        }
+                    } else {
+                        SectionState::InHunk {
+                            path,
+                            is_new,
+                            hunk_count,
+                            old_rem,
+                            new_rem,
+                            after_hunk_line: true,
+                        }
+                    }
+                } else if let Some(add) = line.strip_prefix('+') {
+                    if new_rem == 0 {
+                        return Err(DiaryDiagError::SchemaInvalid);
+                    }
+                    if contains_forbidden_patch_content(add) {
+                        return Err(DiaryDiagError::PrivacyViolation);
+                    }
+                    new_rem -= 1;
+                    added_lines = added_lines.saturating_add(1);
+                    if old_rem == 0 && new_rem == 0 {
+                        SectionState::ExpectHunkOrNext {
+                            path,
+                            is_new,
+                            hunk_count,
+                            after_hunk_line: true,
+                        }
+                    } else {
+                        SectionState::InHunk {
+                            path,
+                            is_new,
+                            hunk_count,
+                            old_rem,
+                            new_rem,
+                            after_hunk_line: true,
+                        }
+                    }
+                } else {
+                    return Err(DiaryDiagError::SchemaInvalid);
+                }
+            }
+        };
+    }
+
+    match state {
+        SectionState::ExpectHunkOrNext { hunk_count, .. } if hunk_count > 0 => {}
+        _ => return Err(DiaryDiagError::SchemaInvalid),
+    }
+    if validated_paths.is_empty() || (added_lines == 0 && removed_lines == 0) {
+        return Err(DiaryDiagError::SchemaInvalid);
+    }
+
+    Ok(SlicePatchReceipt {
+        audit_id: proposal.audit_id().to_owned(),
+        patch_sha256: server_auth::js::digest(diff),
+        validated_paths,
+        added_lines,
+        removed_lines,
+        verdict: PATCH_VERDICT_ACCEPTED,
+    })
 }
 
 /// Session authenticator and authorization hook for [`diary_diag_router`].
@@ -1955,6 +2552,140 @@ pub async fn serve_diary_diag_delegate_brief(
     )
 }
 
+struct PatchReviewRequest {
+    audit_id: String,
+    allowed_paths: Vec<String>,
+    allow_new_files: bool,
+    unified_diff: String,
+}
+
+impl<'de> Deserialize<'de> for PatchReviewRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &[
+            "audit_id",
+            "allowed_paths",
+            "allow_new_files",
+            "unified_diff",
+        ];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = PatchReviewRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object describing a patch review proposal")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut audit_id: Option<String> = None;
+                let mut allowed_paths: Option<Vec<String>> = None;
+                let mut allow_new_files: Option<bool> = None;
+                let mut unified_diff: Option<String> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "audit_id" => {
+                            if audit_id.is_some() {
+                                return Err(de::Error::duplicate_field("audit_id"));
+                            }
+                            audit_id = Some(map.next_value()?);
+                        }
+                        "allowed_paths" => {
+                            if allowed_paths.is_some() {
+                                return Err(de::Error::duplicate_field("allowed_paths"));
+                            }
+                            allowed_paths = Some(map.next_value()?);
+                        }
+                        "allow_new_files" => {
+                            if allow_new_files.is_some() {
+                                return Err(de::Error::duplicate_field("allow_new_files"));
+                            }
+                            allow_new_files = Some(map.next_value()?);
+                        }
+                        "unified_diff" => {
+                            if unified_diff.is_some() {
+                                return Err(de::Error::duplicate_field("unified_diff"));
+                            }
+                            unified_diff = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(PatchReviewRequest {
+                    audit_id: audit_id.ok_or_else(|| de::Error::missing_field("audit_id"))?,
+                    allowed_paths: allowed_paths
+                        .ok_or_else(|| de::Error::missing_field("allowed_paths"))?,
+                    allow_new_files: allow_new_files
+                        .ok_or_else(|| de::Error::missing_field("allow_new_files"))?,
+                    unified_diff: unified_diff
+                        .ok_or_else(|| de::Error::missing_field("unified_diff"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+/// `POST /patch-review`: strictly validates a returned cloud unified diff against its delegated
+/// slice allowlist and privacy rules (`400` fail-closed on any violation; NEVER applied to disk,
+/// ZERO `std::fs` writes, ZERO `git apply`, ZERO outbound network calls).
+pub async fn serve_diary_diag_patch_review(
+    State(state): State<DiaryDiagState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return diag_error(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return diag_method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin(&state, req.headers(), true) {
+        return *res;
+    }
+    if !has_json_content_type(req.headers()) {
+        return diag_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type");
+    }
+    let raw_body =
+        match axum::body::to_bytes(req.into_body(), MAX_PATCH_REVIEW_REQUEST_BYTES).await {
+            Ok(b) => b,
+            Err(_) => return diag_error(StatusCode::BAD_REQUEST, DiaryDiagError::Oversized.code()),
+        };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return diag_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let parsed: PatchReviewRequest = match serde_json::from_slice(&raw_body) {
+        Ok(v) => v,
+        Err(_) => return diag_error(StatusCode::BAD_REQUEST, "invalid_request"),
+    };
+    let allowed_refs: Vec<&str> = parsed.allowed_paths.iter().map(String::as_str).collect();
+    let proposal = match SlicePatchProposal::try_new(
+        &parsed.audit_id,
+        &allowed_refs,
+        parsed.allow_new_files,
+        &parsed.unified_diff,
+    ) {
+        Ok(p) => p,
+        Err(err) => return diag_error(StatusCode::BAD_REQUEST, err.code()),
+    };
+    let receipt = match validate_returned_patch(&proposal) {
+        Ok(r) => r,
+        Err(err) => return diag_error(StatusCode::BAD_REQUEST, err.code()),
+    };
+    if let Err(err) = state.source.record_patch_receipt(receipt.clone()) {
+        return diag_error(StatusCode::SERVICE_UNAVAILABLE, err.code());
+    }
+    diag_json_response(StatusCode::OK, &receipt)
+}
+
 async fn serve_diary_diag_not_found() -> Response<Body> {
     diag_error(StatusCode::NOT_FOUND, "not_found")
 }
@@ -1966,6 +2697,7 @@ pub fn diary_diag_router(state: DiaryDiagState) -> Router {
         .route("/structure", any(serve_diary_diag_structure))
         .route("/logs", any(serve_diary_diag_logs))
         .route("/delegate-brief", any(serve_diary_diag_delegate_brief))
+        .route("/patch-review", any(serve_diary_diag_patch_review))
         .fallback(serve_diary_diag_not_found)
         .with_state(state)
 }
@@ -2520,6 +3252,156 @@ mod tests {
         assert!(!turn_off_cloud_exception_check(true, false));
         assert!(!turn_off_cloud_exception_check(false, true));
         assert!(turn_off_cloud_exception_check(true, true));
+        Ok(())
+    }
+
+    #[test]
+    fn returned_patch_validator_accepts_scoped_diff_and_fails_closed() -> Result<(), DiaryDiagError>
+    {
+        let valid_diff = "\
+diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs
+index 1234567..89abcdef 100644
+--- a/rs/bins/noevia-server/src/diary_diag.rs
++++ b/rs/bins/noevia-server/src/diary_diag.rs
+@@ -10,3 +10,4 @@
+ pub const A: usize = 1;
+-pub const B: usize = 2;
++pub const B: usize = 3;
++pub const C: usize = 4;
+ pub const D: usize = 5;
+";
+        let proposal = SlicePatchProposal::try_new(
+            "audit-20270102-0100",
+            &["rs/bins/noevia-server/src/diary_diag.rs"],
+            false,
+            valid_diff,
+        )?;
+        let receipt = validate_returned_patch(&proposal)?;
+        assert_eq!(receipt.audit_id(), "audit-20270102-0100");
+        assert_eq!(
+            receipt.validated_paths(),
+            &["rs/bins/noevia-server/src/diary_diag.rs".to_owned()]
+        );
+        assert_eq!(receipt.added_lines(), 2);
+        assert_eq!(receipt.removed_lines(), 1);
+        assert_eq!(receipt.verdict(), "accepted_for_review");
+        assert_eq!(receipt.patch_sha256(), server_auth::js::digest(valid_diff));
+
+        // Explicit new file allowed ONLY when allow_new_files == true and mode == 100644.
+        let new_file_diff = "\
+diff --git a/rs/bins/noevia-server/src/new_helper.rs b/rs/bins/noevia-server/src/new_helper.rs
+new file mode 100644
+index 0000000..abcdef1
+--- /dev/null
++++ b/rs/bins/noevia-server/src/new_helper.rs
+@@ -0,0 +1,3 @@
++pub fn ok() -> bool {
++    true
++}
+";
+        let new_denied = SlicePatchProposal::try_new(
+            "audit-20270102-0101",
+            &["rs/bins/noevia-server/src/new_helper.rs"],
+            false,
+            new_file_diff,
+        )?;
+        assert_eq!(
+            validate_returned_patch(&new_denied),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        let new_allowed = SlicePatchProposal::try_new(
+            "audit-20270102-0101",
+            &["rs/bins/noevia-server/src/new_helper.rs"],
+            true,
+            new_file_diff,
+        )?;
+        assert_eq!(validate_returned_patch(&new_allowed)?.added_lines(), 3);
+
+        // Forbidden allowed_paths rejected at proposal construction.
+        let synth_home = format!("{}/novie/notes.rs", "home");
+        let synth_ssh = format!(".{}/config.rs", "ssh");
+        for bad_allowed in [
+            "rs/Cargo.lock",
+            "noevia-diary/store.rs",
+            synth_home.as_str(),
+            synth_ssh.as_str(),
+            "hub/idea-sources/reddit-2027-01-01/src/lib.rs",
+            "rs/bins/noevia-server/.env.json",
+        ] {
+            assert!(
+                SlicePatchProposal::try_new(
+                    "audit-20270102-0102",
+                    &[bad_allowed],
+                    false,
+                    valid_diff,
+                )
+                .is_err(),
+                "expected forbidden allowed_path rejection: {bad_allowed}"
+            );
+        }
+
+        // Adversarial diffs ALL fail closed.
+        let diary_marker = format!("noevia-{}", "diary");
+        let secret_tok = format!("nvs_{}", "supersecret123456");
+        let bad_diffs = [
+            // Path outside allowed_paths.
+            "diff --git a/rs/bins/noevia-server/src/other.rs b/rs/bins/noevia-server/src/other.rs\n--- a/rs/bins/noevia-server/src/other.rs\n+++ b/rs/bins/noevia-server/src/other.rs\n@@ -1 +1 @@\n-a\n+b\n".to_owned(),
+            // Rename mismatch.
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/other.rs\nrename from a\nrename to b\n".to_owned(),
+            // Mode change / symlink 120000.
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\nnew file mode 120000\nindex 0000000..1234567\n--- /dev/null\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -0,0 +1 @@\n+x\n".to_owned(),
+            // Binary patch.
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\nGIT binary patch\n".to_owned(),
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\nBinary files a/x and b/x differ\n".to_owned(),
+            // Deleted file mode.
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\ndeleted file mode 100644\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n".to_owned(),
+            // Secret prefix in hunk line.
+            format!("diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@\n-a\n+let tok = \"{secret_tok}\";\n"),
+            // Diary marker in hunk line.
+            format!("diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@\n-a\n+// read {diary_marker}\n"),
+            // Truncated hunk (declared 2 added lines, only 1 provided).
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1,1 +1,2 @@\n-a\n+b\n".to_owned(),
+            // Unmatched +++ header.
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/other.rs\n@@ -1 +1 @@\n-a\n+b\n".to_owned(),
+        ];
+        for (idx, bad) in bad_diffs.iter().enumerate() {
+            let p = SlicePatchProposal::try_new(
+                "audit-20270102-0103",
+                &["rs/bins/noevia-server/src/diary_diag.rs"],
+                true,
+                bad,
+            )?;
+            assert!(
+                validate_returned_patch(&p).is_err(),
+                "expected rejection for bad_diffs[{idx}]"
+            );
+        }
+
+        // Line-count cap and byte-size cap fail closed.
+        let too_many_lines = format!(
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -0,0 +1,{} @@\n{}",
+            MAX_PATCH_LINES,
+            "+x\n".repeat(MAX_PATCH_LINES)
+        );
+        assert_eq!(
+            SlicePatchProposal::try_new(
+                "audit-20270102-0104",
+                &["rs/bins/noevia-server/src/diary_diag.rs"],
+                false,
+                &too_many_lines,
+            ),
+            Err(DiaryDiagError::Oversized)
+        );
+        let too_big = "x".repeat(MAX_PATCH_BYTES + 1);
+        assert_eq!(
+            SlicePatchProposal::try_new(
+                "audit-20270102-0105",
+                &["rs/bins/noevia-server/src/diary_diag.rs"],
+                false,
+                &too_big,
+            ),
+            Err(DiaryDiagError::Oversized)
+        );
         Ok(())
     }
 }
