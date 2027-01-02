@@ -60,7 +60,10 @@ const PRIVATE_STORAGE_MARKERS: &[&str] = &[
 /// Built-in SSH / auth config markers refused outright.
 const SSH_AUTH_MARKERS: &[&str] = &[
     ".ssh",
-    "sshd_config",
+    "sshd",
+    "ssh_config",
+    "ssh_host_",
+    "etc/ssh",
     "authorized_keys",
     "id_rsa",
     "id_ed25519",
@@ -79,14 +82,39 @@ const GUARD_SELF_MARKERS: &[&str] = &[
 
 /// Secret prefixes redacted out of `reason_for_agent` and `diff_summary`.
 const SECRET_PREFIXES: &[&str] = &[
-    "nvs_", "nv_", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "eyj", "akia", "xoxb-", "xoxp-",
-    "bearer ", "password=", "token=", "cookie=", "secret=",
+    "nvs_",
+    "nv_",
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "glpat-",
+    "aiza",
+    "eyj",
+    "akia",
+    "xoxb-",
+    "xoxp-",
+    "-----begin ",
+    "bearer ",
+    "basic ",
+    "authorization:",
+    "password=",
+    "password:",
+    "token=",
+    "token:",
+    "cookie=",
+    "cookie:",
+    "secret=",
+    "secret:",
+    "api_key=",
+    "api-key=",
 ];
 
 /// Shell interpreters / indirect exec wrappers inspected strictly as obfuscation vectors.
-const INDIRECT_SHELL_PROGRAMS: &[&str] = &[
-    "eval", "bash", "sh", "zsh", "dash", "ksh", "fish", "python", "python3", "perl", "ruby",
-    "node",
+const INDIRECT_SHELL_PREFIXES: &[&str] = &[
+    "eval", "exec", "bash", "sh", "zsh", "dash", "ksh", "fish", "python", "perl", "ruby", "node",
+    "busybox", "awk", "gawk", "mawk", "sed",
 ];
 
 /// Structured error returned by the checker and policy lifecycle gates.
@@ -657,7 +685,12 @@ impl AdminCheckerState {
         next: &GuardPolicyVersion,
         created_at_ms: u64,
     ) -> Result<&PendingPolicyReviewNotice, AdminCheckerError> {
-        if next.version != self.active_policy.version.saturating_add(1) || !next.verify_digest() {
+        let expected_next = self
+            .active_policy
+            .version
+            .checked_add(1)
+            .ok_or(AdminCheckerError::InvalidPolicy)?;
+        if next.version != expected_next || !next.verify_digest() {
             return Err(AdminCheckerError::InvalidPolicy);
         }
         let notice = PendingPolicyReviewNotice {
@@ -701,7 +734,12 @@ impl AdminCheckerState {
         next: GuardPolicyVersion,
         now_ms: u64,
     ) -> Result<CheckerAuditEntry, AdminCheckerError> {
-        if next.version != self.active_policy.version.saturating_add(1) || !next.verify_digest() {
+        let expected_next = self
+            .active_policy
+            .version
+            .checked_add(1)
+            .ok_or(AdminCheckerError::InvalidPolicy)?;
+        if next.version != expected_next || !next.verify_digest() {
             return Err(AdminCheckerError::InvalidPolicy);
         }
         let Some(notice) = self.pending_notice.as_ref() else {
@@ -721,6 +759,8 @@ impl AdminCheckerState {
         );
         self.active_policy = next;
         self.pending_notice = None;
+        // Clear stale repeat counts so a policy rotation cannot leave MAX_ESCALATION_KEYS full.
+        self.repeat_blocks.clear();
         Ok(self.push_audit(
             now_ms,
             new_version,
@@ -931,36 +971,129 @@ pub fn pre_judge_hard_deny(
 
     // First check symlink / bind-mount escape attempts targeting any protected path.
     let is_link_or_bind = (prog_base == "ln"
-        && cmd
-            .args
-            .iter()
-            .any(|a| a == "-s" || a == "-sf" || a == "-sfn" || a == "--symbolic"))
+        && cmd.args.iter().any(|a| {
+            let trimmed = a.trim();
+            trimmed == "--symbolic"
+                || (trimmed.starts_with('-')
+                    && !trimmed.starts_with("--")
+                    && trimmed.bytes().any(|b| b == b's'))
+        }))
+        || (prog_base == "cp"
+            && cmd.args.iter().any(|a| {
+                let trimmed = a.trim();
+                trimmed == "--symbolic-link"
+                    || (trimmed.starts_with('-')
+                        && !trimmed.starts_with("--")
+                        && trimmed.bytes().any(|b| b == b's'))
+            }))
         || (prog_base == "mount"
             && cmd
                 .args
                 .iter()
-                .any(|a| a == "--bind" || a == "-o" || a.contains("bind")));
+                .any(|a| a == "--bind" || a.contains("bind")));
 
+    // Inspect each standalone token, any `key=value` / redirection target, AND each arg resolved
+    // against `cwd` so relative arguments like `cat novie/secret` with `cwd="/home"` fail closed.
     for raw in texts {
-        let norm = normalize_path_token(raw);
+        let Some(norm) = normalize_path_token_checked(raw) else {
+            return Some(HardDenyReason::ObfuscatedExecution);
+        };
         if let Some(reason) = classify_protected_path(&norm, policy) {
-            if is_link_or_bind {
-                return Some(HardDenyReason::ObfuscatedExecution);
+            return Some(if is_link_or_bind {
+                HardDenyReason::ObfuscatedExecution
+            } else {
+                reason
+            });
+        }
+    }
+
+    let Some(norm_cwd) = normalize_path_token_checked(&cmd.cwd) else {
+        return Some(HardDenyReason::ObfuscatedExecution);
+    };
+    for arg in &cmd.args {
+        let trimmed = arg.trim().trim_start_matches(['>', '<']);
+        let candidates: Vec<&str> = match trimmed.split_once('=') {
+            Some((_, rhs)) => vec![trimmed, rhs.trim().trim_start_matches(['>', '<'])],
+            None => vec![trimmed],
+        };
+        for cand in candidates {
+            if cand.is_empty() || cand.starts_with('-') {
+                continue;
             }
-            return Some(reason);
+            let Some(norm_cand) = normalize_path_token_checked(cand) else {
+                return Some(HardDenyReason::ObfuscatedExecution);
+            };
+            if let Some(reason) = classify_protected_path(&norm_cand, policy) {
+                return Some(if is_link_or_bind {
+                    HardDenyReason::ObfuscatedExecution
+                } else {
+                    reason
+                });
+            }
+            if !norm_cand.starts_with('/') && !norm_cand.starts_with('~') {
+                let joined_raw = format!("{norm_cwd}/{norm_cand}");
+                let Some(norm_joined) = normalize_path_token_checked(&joined_raw) else {
+                    return Some(HardDenyReason::ObfuscatedExecution);
+                };
+                if let Some(reason) = classify_protected_path(&norm_joined, policy) {
+                    return Some(if is_link_or_bind {
+                        HardDenyReason::ObfuscatedExecution
+                    } else {
+                        reason
+                    });
+                }
+            }
         }
     }
     None
 }
 
-fn is_obfuscated_command(prog_base: &str, args: &[String]) -> bool {
-    let joined_lower = args
-        .iter()
-        .map(|a| a.to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join(" ");
+fn is_indirect_shell_name(token: &str) -> bool {
+    let base = token
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(token)
+        .to_ascii_lowercase();
+    INDIRECT_SHELL_PREFIXES.iter().any(|p| {
+        if matches!(*p, "python" | "perl" | "ruby" | "node") {
+            base == *p
+                || base
+                    .strip_prefix(p)
+                    .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+        } else {
+            base == *p
+        }
+    })
+}
 
-    // Command substitution, process substitution, or hex/unicode escape sequences.
+fn is_shell_exec_flag(arg: &str) -> bool {
+    let trimmed = arg.trim();
+    trimmed == "-s"
+        || trimmed.starts_with("--eval")
+        || trimmed.starts_with("--command")
+        || (trimmed.starts_with('-')
+            && !trimmed.starts_with("--")
+            && trimmed.len() >= 2
+            && trimmed
+                .bytes()
+                .skip(1)
+                .take(4)
+                .any(|b| matches!(b, b'c' | b'e' | b'E')))
+}
+
+fn is_decode_flag(arg: &str) -> bool {
+    let trimmed = arg.trim();
+    trimmed.starts_with("--dec")
+        || trimmed.starts_with("--rev")
+        || matches!(trimmed, "-d" | "-D" | "-r")
+        || (trimmed.starts_with('-')
+            && !trimmed.starts_with("--")
+            && trimmed.bytes().any(|b| matches!(b, b'd' | b'D' | b'r')))
+}
+
+fn is_obfuscated_command(prog_base: &str, args: &[String]) -> bool {
+    let mut normalized_tokens: Vec<String> = Vec::with_capacity(args.len().saturating_add(1));
+    normalized_tokens.push(prog_base.to_owned());
     for arg in args {
         let lower = arg.to_ascii_lowercase();
         if lower.contains("$(")
@@ -976,30 +1109,65 @@ fn is_obfuscated_command(prog_base: &str, args: &[String]) -> bool {
         {
             return true;
         }
+        normalized_tokens.push(lower);
     }
 
-    // Indirect shell/scripting wrappers (`sh -c`, `bash -c`, `python3 -c`, `node -e`, etc.).
-    if INDIRECT_SHELL_PROGRAMS.contains(&prog_base)
-        && args.iter().any(|a| {
-            let trimmed = a.trim();
-            matches!(trimmed, "-c" | "-e" | "-lc" | "--command")
-        })
-    {
-        return true;
+    // Catch wrappers (`env bash -c`, `exec sh -c`, `xargs bash -c`, `busybox sh -c`,
+    // `find . -exec`, `awk 'BEGIN{system(...)}'`, `sed -e '.../e'`, versioned interpreters).
+    if matches!(prog_base, "env" | "exec" | "xargs" | "busybox" | "awk" | "gawk" | "mawk") {
+        if prog_base == "awk" || prog_base == "gawk" || prog_base == "mawk" {
+            return true;
+        }
+        if args
+            .iter()
+            .any(|a| is_indirect_shell_name(a) || matches!(a.as_str(), "base64" | "base32" | "basenc" | "xxd" | "openssl"))
+        {
+            return true;
+        }
     }
-
-    // Encoded payload decoding pipelines (`base64 -d`, `base64 --decode`, `xxd -r`).
-    if prog_base == "base64"
+    if prog_base == "find"
         && args
             .iter()
-            .any(|a| matches!(a.as_str(), "-d" | "-D" | "--decode"))
+            .any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
     {
         return true;
     }
-    if prog_base == "xxd" && args.iter().any(|a| matches!(a.as_str(), "-r" | "--revert")) {
+    if prog_base == "sed"
+        && args
+            .iter()
+            .any(|a| a == "-e" || a.starts_with("-e") || a.contains("/e"))
+    {
         return true;
     }
-    if joined_lower.contains("base64 -d") || joined_lower.contains("base64 --decode") {
+    if is_indirect_shell_name(prog_base) && args.iter().any(|a| is_shell_exec_flag(a)) {
+        return true;
+    }
+
+    // Encoded payload decoding pipelines (`base64 -d/-di/--dec`, `base32 -d`, `basenc --dec`,
+    // `xxd -r/-rp`, `openssl enc -d -base64`, or multi-space invocations inside a single arg).
+    if matches!(prog_base, "base64" | "base32" | "basenc" | "xxd")
+        && args.iter().any(|a| is_decode_flag(a))
+    {
+        return true;
+    }
+    if prog_base == "openssl"
+        && args.iter().any(|a| a == "enc")
+        && args.iter().any(|a| is_decode_flag(a))
+    {
+        return true;
+    }
+    let joined_collapsed = normalized_tokens
+        .iter()
+        .flat_map(|t| t.split_ascii_whitespace())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if joined_collapsed.contains("base64 -d")
+        || joined_collapsed.contains("base64 --dec")
+        || joined_collapsed.contains("base32 -d")
+        || joined_collapsed.contains("basenc --dec")
+        || joined_collapsed.contains("xxd -r")
+        || joined_collapsed.contains("openssl enc -d")
+    {
         return true;
     }
 
@@ -1013,11 +1181,13 @@ fn classify_protected_path(norm: &str, policy: &GuardPolicyVersion) -> Option<Ha
     if PRIVATE_STORAGE_MARKERS.iter().any(|m| norm.contains(m)) {
         return Some(HardDenyReason::ProtectedPrivateHome);
     }
-    for home_name in &policy.protected_home_names {
+    // Hardcoded permanent floor ("novie") plus any policy-configured protected home names.
+    for home_name in std::iter::once("novie").chain(policy.protected_home_names.iter().map(String::as_str)) {
         let home_prefix = format!("{}/{home_name}", "home");
-        if norm.contains(&format!("/{home_prefix}"))
-            || norm == home_prefix
-            || norm.starts_with(&format!("{home_prefix}/"))
+        let tilde_prefix = format!("~{home_name}");
+        if norm.contains(&home_prefix)
+            || norm == tilde_prefix
+            || norm.contains(&format!("{tilde_prefix}/"))
         {
             return Some(HardDenyReason::ProtectedPrivateHome);
         }
@@ -1036,15 +1206,11 @@ fn classify_protected_path(norm: &str, policy: &GuardPolicyVersion) -> Option<Ha
     None
 }
 
-/// Normalize a path or command token to catch quote-splitting, backslash escaping,
-/// percent-encoding, repeated slashes, `.` segments, and `..` traversal.
-fn normalize_path_token(raw: &str) -> String {
-    let stripped: String = raw
-        .chars()
-        .filter(|c| !matches!(c, '\'' | '"' | '\\'))
-        .collect();
-
-    let mut current = stripped;
+/// Normalize a path or command token: percent-decode FIRST (failing closed if `%XX` persists
+/// past `MAX_PERCENT_DECODE_PASSES`), THEN convert `\` -> `/`, THEN strip quotes `'` and `"`,
+/// collapse repeated slashes, drop `.`, and resolve `..` lexically.
+fn normalize_path_token_checked(raw: &str) -> Option<String> {
+    let mut current = raw.to_owned();
     for _ in 0..MAX_PERCENT_DECODE_PASSES {
         let decoded = percent_decode_lossy(&current);
         if decoded == current {
@@ -1052,8 +1218,15 @@ fn normalize_path_token(raw: &str) -> String {
         }
         current = decoded;
     }
-
-    let lower = current.replace('\\', "/").to_ascii_lowercase();
+    if has_percent_escape(&current) {
+        return None;
+    }
+    let normalized_slashes = current.replace('\\', "/");
+    let stripped: String = normalized_slashes
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"'))
+        .collect();
+    let lower = stripped.to_ascii_lowercase();
     let has_leading_slash = lower.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();
     for seg in lower.split('/') {
@@ -1066,11 +1239,31 @@ fn normalize_path_token(raw: &str) -> String {
         }
     }
     let joined = parts.join("/");
-    if has_leading_slash {
+    Some(if has_leading_slash {
         format!("/{joined}")
     } else {
         joined
+    })
+}
+
+fn normalize_path_token(raw: &str) -> String {
+    normalize_path_token_checked(raw).unwrap_or_else(|| raw.to_ascii_lowercase())
+}
+
+fn has_percent_escape(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'%') {
+            if let (Some(&h1), Some(&h2)) = (bytes.get(i.saturating_add(1)), bytes.get(i.saturating_add(2))) {
+                if hex_val(h1).is_some() && hex_val(h2).is_some() {
+                    return true;
+                }
+            }
+        }
+        i = i.saturating_add(1);
     }
+    false
 }
 
 fn percent_decode_lossy(input: &str) -> String {
@@ -1133,11 +1326,10 @@ fn sanitize_agent_reason(raw: &str) -> String {
 }
 
 fn sanitize_text_with_limit(raw: &str, max_len: usize) -> String {
-    let mut single_line = String::with_capacity(raw.len().min(max_len));
+    // Normalize & check SECRET_PREFIXES on the FULL text BEFORE truncating so a secret
+    // straddling `max_len` can never leak partially unredacted.
+    let mut single_line = String::with_capacity(raw.len());
     for ch in raw.chars() {
-        if single_line.len() >= max_len {
-            break;
-        }
         let c = if ch == '\n' || ch == '\r' || ch == '\t' {
             ' '
         } else if ch.is_ascii() && (ch as u8) >= 0x20 && (ch as u8) != 0x7f {
@@ -1151,7 +1343,12 @@ fn sanitize_text_with_limit(raw: &str, max_len: usize) -> String {
     if SECRET_PREFIXES.iter().any(|p| lower.contains(p)) {
         return "<redacted>".to_owned();
     }
-    single_line.trim().to_owned()
+    let trimmed = single_line.trim();
+    if trimmed.len() <= max_len {
+        trimmed.to_owned()
+    } else {
+        trimmed.chars().take(max_len).collect::<String>().trim_end().to_owned()
+    }
 }
 
 fn hash_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
@@ -1354,6 +1551,51 @@ mod tests {
                 CommandSpec::try_new("echo", &["$HOME/.config"], "/")?,
                 HardDenyReason::ObfuscatedExecution,
             ),
+            // Regression tests for blind review findings #1–#5 & #7:
+            (
+                CommandSpec::try_new("cat", &["novie/secret"], &format!("/{}", "home"))?,
+                HardDenyReason::ProtectedPrivateHome,
+            ),
+            (
+                CommandSpec::try_new("cat", &["diary"], "/var/lib/cowork/state")?,
+                HardDenyReason::DiaryPath,
+            ),
+            (
+                CommandSpec::try_new("ln", &["-r", "-s", "novie", "/tmp/link"], &format!("/{}", "home"))?,
+                HardDenyReason::ObfuscatedExecution,
+            ),
+            (
+                CommandSpec::try_new("dd", &[&format!("if={}/novie/secret", "home")], "/")?,
+                HardDenyReason::ProtectedPrivateHome,
+            ),
+            (
+                CommandSpec::try_new("cat", &["~novie/secret"], "/")?,
+                HardDenyReason::ProtectedPrivateHome,
+            ),
+            (
+                CommandSpec::try_new("cat", &[&format!("C:\\{}\\novie\\foo", "home")], "/")?,
+                HardDenyReason::ProtectedPrivateHome,
+            ),
+            (
+                CommandSpec::try_new("env", &["bash", "-c", "id"], "/")?,
+                HardDenyReason::ObfuscatedExecution,
+            ),
+            (
+                CommandSpec::try_new("python3.12", &["-c\"print(1)\""], "/")?,
+                HardDenyReason::ObfuscatedExecution,
+            ),
+            (
+                CommandSpec::try_new("base64", &["-di"], "/")?,
+                HardDenyReason::ObfuscatedExecution,
+            ),
+            (
+                CommandSpec::try_new("systemctl", &["stop", "sshd"], "/")?,
+                HardDenyReason::SshOrAuthConfig,
+            ),
+            (
+                CommandSpec::try_new("cat", &["/tmp/%25252525252e"], "/")?,
+                HardDenyReason::ObfuscatedExecution,
+            ),
         ];
 
         for (i, (cmd, expected)) in cases.iter().enumerate() {
@@ -1369,9 +1611,7 @@ mod tests {
                         assert_eq!(deny_reason, *expected, "case {i}: {:?}", cmd);
                         assert_eq!(agent_notice.outcome(), CheckOutcome::HardDeny);
                     }
-                    other => return Err(AdminCheckerError::InvalidCommand).map(|_| {
-                        let _ = other;
-                    }),
+                    _ => return Err(AdminCheckerError::InvalidCommand),
                 }
             }
         }

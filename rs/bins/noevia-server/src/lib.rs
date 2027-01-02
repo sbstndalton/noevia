@@ -87,10 +87,10 @@ pub mod code_net;
 pub mod code_relay;
 pub mod code_routes;
 pub mod code_worktree_helper;
+pub mod admin_checker;
 pub mod config;
 pub mod connector_routes;
 // Track R5: the chat's get_current_time in the front (NOEVIA_RUST_CURRENT_TIME).
-pub mod admin_checker;
 pub mod agent_status_routes;
 pub mod code_harness_routes;
 pub mod code_policy_routes;
