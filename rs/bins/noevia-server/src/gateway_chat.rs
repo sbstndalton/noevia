@@ -159,43 +159,29 @@ fn decode_percent_bounded(raw: &str) -> Option<String> {
 }
 
 /// Normalizes a tag/identifier using `policy_leaves::diary_scope::normalise` (strips invisible
-/// chars, folds full-width ASCII, lowercases Unicode), maps separators to `_`, and collapses
-/// consecutive `_`. Returns `None` on malformed/unstabilized percent-encoding (fail closed).
-fn normalize_tag_text(raw: &str) -> Option<String> {
+/// chars, folds full-width ASCII, lowercases Unicode) and retains only alphanumeric characters.
+/// Returns `None` on malformed/unstabilized percent-encoding (fail closed).
+fn normalize_tag_compact(raw: &str) -> Option<String> {
     let decoded = decode_percent_bounded(raw)?;
     let folded = policy_leaves::diary_scope::normalise(&decoded);
-    let mut out = String::with_capacity(folded.len());
-    let mut prev_underscore = false;
-    for ch in folded.chars() {
-        let is_sep = matches!(ch, '_' | '-' | '/' | '.' | ':' | '\\' | '+') || ch.is_whitespace();
-        if is_sep {
-            if !prev_underscore {
-                out.push('_');
-                prev_underscore = true;
-            }
-        } else {
-            out.push(ch);
-            prev_underscore = false;
-        }
-    }
-    Some(out)
+    Some(folded.chars().filter(|c| c.is_alphanumeric()).collect())
 }
 
 /// Returns `true` if `raw` references `novie_live_hermes` (fail closed on unstabilized percent-encoding).
 pub(crate) fn value_targets_novie_live_hermes(raw: &str) -> bool {
-    match normalize_tag_text(raw) {
-        Some(norm) => norm.contains("novie_live_hermes"),
+    match normalize_tag_compact(raw) {
+        Some(compact) => compact.contains("novielivehermes"),
         None => true,
     }
 }
 
 /// Returns `true` if `raw` references a Diary target or temporary/ephemeral session scope.
 fn value_flags_temp_session(raw: &str) -> bool {
-    match normalize_tag_text(raw) {
-        Some(norm) => {
-            norm.contains("temporary")
-                || norm.contains("temp_session")
-                || norm.contains("ephemeral")
+    match normalize_tag_compact(raw) {
+        Some(compact) => {
+            compact.contains("temporary")
+                || compact.contains("tempsession")
+                || compact.contains("ephemeral")
         }
         None => true,
     }
@@ -209,6 +195,7 @@ fn header_name_may_carry_scope(lower: &str) -> bool {
     matches!(
         lower,
         "x-noevia-scope"
+            | "x-noevia-session"
             | "x-noevia-session-scope"
             | "x-noevia-session-type"
             | "x-noevia-surface"
@@ -217,11 +204,13 @@ fn header_name_may_carry_scope(lower: &str) -> bool {
             | "x-noevia-origin"
             | "x-noevia-wall-tags"
             | "x-hermes-scope"
+            | "x-hermes-session"
             | "x-hermes-session-scope"
             | "x-hermes-session-type"
             | "x-hermes-surface"
             | "x-hermes-room"
             | "x-t3-scope"
+            | "x-t3-session"
             | "x-t3-session-scope"
             | "x-t3-session-type"
             | "x-t3-surface"
@@ -3072,15 +3061,31 @@ mod tests {
         // Direct Unicode invisible/full-width & separator variants in body strings.
         for sneaky in [
             "novie\u{200b}live_hermes",
+            "nov\u{200b}ie_live_hermes",
+            "novie_live\u{200b}hermes",
             "ｎｏｖｉｅ_ｌｉｖｅ_ｈｅｒｍｅｓ",
             "novie:live:hermes",
             "novie--live-hermes",
             "novie\\live\\hermes",
             "novie  live  hermes",
+            "novie\u{2013}live\u{2014}hermes",
+            "novie\u{0000}live_hermes",
         ] {
             assert!(
                 value_targets_novie_live_hermes(sneaky),
                 "expected sneaky novie_live_hermes blocked: {sneaky:?}"
+            );
+        }
+        for sneaky_temp in [
+            "temp\u{200b}session",
+            "temp\u{200b}orary",
+            "temp--session",
+            "temp\u{2013}session",
+            "ｔｅｍｐｏｒａｒｙ",
+        ] {
+            assert!(
+                value_flags_temp_session(sneaky_temp),
+                "expected sneaky temp session blocked: {sneaky_temp:?}"
             );
         }
         // Deeply nested (9-pass > MAX_STEER_DECODE_ROUNDS=8) percent-encoding fails closed.
