@@ -1051,9 +1051,12 @@ mod tests {
         assert_eq!(parse_switch(Some("")), Ok(false));
         assert_eq!(parse_switch(Some("0")), Ok(false));
         assert_eq!(parse_switch(Some("1")), Ok(true));
-        for bad in ["true", "false", "yes", "on", " 1", "1 ", "2", "TRUE"] {
+        for bad in ["true", "false", "yes", "on", " 1", "1 ", "2", "TRUE", "secret-val"] {
             let err = parse_switch(Some(bad)).unwrap_err();
-            assert!(!err.contains(bad), "error leaked raw value for {bad:?}");
+            assert_eq!(
+                err, "NOEVIA_TRUSTED_DEVICE must be unset, empty, 0, or 1",
+                "error must be static constant for {bad:?}"
+            );
         }
 
         let (_dir, db, acct) = make_world(false);
