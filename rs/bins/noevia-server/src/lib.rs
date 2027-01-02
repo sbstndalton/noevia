@@ -2498,6 +2498,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             let local_harness_active =
                 app.config.brain_handover_v1 && p.starts_with("/api/brain/harness/");
             if agent_plugin_switch::owns(p)
+                && req.uri().path() == p
                 && !local_wr_active
                 && !local_mem_active
                 && !local_place_active

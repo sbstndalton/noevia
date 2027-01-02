@@ -5,15 +5,21 @@
 //! and changes zero behavior.
 //!
 //! Security invariants:
-//! - Unix domain socket only (`<= 104` bytes, absolute, normalized, no `..`, no symlinks/control
+//! - Unix domain socket only (`<= 103` bytes, absolute, normalized, no `..`, no symlinks/control
 //!   chars, never inside Diary, Novie home, OpenCloud, or system roots).
-//! - Pre-provisioned shared bearer token file (`NOEVIA_AGENT_PLUGIN_TOKEN_FILE`): regular
-//!   non-symlink file, `nlink == 1`, mode `<= 0o640` (`mode & 0o027 == 0`), `32..=256` printable
-//!   ASCII bytes held in [`Zeroizing<String>`].
-//! - Optional Linux `SO_PEERCRED` UID verification (`NOEVIA_AGENT_PLUGIN_PEER_UID`) immediately
-//!   after `connect()` and BEFORE sending any request headers or token bytes.
-//! - Server-side auth, role, Origin/CSRF, manual-owner requirement (for trait decisions), and
-//!   Diary/temporary-session fences run in `noevia-server` BEFORE touching the socket.
+//! - Pre-provisioned shared bearer token file (`NOEVIA_AGENT_PLUGIN_TOKEN_FILE`): ancestor-walked
+//!   via `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`, regular non-symlink file, `nlink == 1`,
+//!   exact mode in `{0400, 0440, 0600, 0640}`, `32..=256` printable ASCII bytes held in
+//!   [`Zeroizing<String>`] without unzeroized copies.
+//! - On Linux, `NOEVIA_AGENT_PLUGIN_PEER_UID` (`SO_PEERCRED`) is **required** when
+//!   `NOEVIA_AGENT_PLUGIN_SOCKET` is set, and verified immediately after `connect()` **before**
+//!   constructing or sending the bearer token header or any request bytes.
+//! - Server-side auth, role, Origin/CSRF, `Credential::Session`-only manual owner check (for trait
+//!   decisions), `gate_embedded_blocking` (for `/app/novies-place*`), and Diary/temporary-session
+//!   fences (duplicate headers, percent-decoded query, non-UTF-8 rejection, JSON escape decoding,
+//!   and ambient taint) run in `noevia-server` BEFORE touching the socket.
+//! - Sandboxing CSP applied on proxied HTML and JSON responses; `Transfer-Encoding: chunked`
+//!   rejected and `Content-Length` verified.
 //! - Bounded request/response sizes and strict timeouts (`150 ms` for helper hooks `decide_flow`,
 //!   `brief_line`, and `health`; `5 s` for proxied control/page routes).
 
@@ -34,17 +40,19 @@ use zeroize::Zeroizing;
 pub const SOCKET_ENV: &str = "NOEVIA_AGENT_PLUGIN_SOCKET";
 /// Required token file env var when [`SOCKET_ENV`] is set.
 pub const TOKEN_FILE_ENV: &str = "NOEVIA_AGENT_PLUGIN_TOKEN_FILE";
-/// Optional expected Linux peer UID (`SO_PEERCRED`) env var.
+/// Expected Linux peer UID (`SO_PEERCRED`) env var (required on Linux when [`SOCKET_ENV`] is set).
 pub const PEER_UID_ENV: &str = "NOEVIA_AGENT_PLUGIN_PEER_UID";
 
-/// Maximum Unix socket path length (`sun_path` limit on Linux/BSD).
-const MAX_SOCKET_PATH_BYTES: usize = 104;
+/// Maximum Unix socket path length (`sun_path` usable bytes across Linux & BSD/macOS).
+const MAX_SOCKET_PATH_BYTES: usize = 103;
 /// Maximum token file size accepted (4 KiB).
 const MAX_TOKEN_FILE_BYTES: u64 = 4_096;
 /// Minimum bearer token length (bytes).
 pub const MIN_TOKEN_BYTES: usize = 32;
 /// Maximum bearer token length (bytes).
 pub const MAX_TOKEN_BYTES: usize = 256;
+/// Maximum query string length accepted on proxied routes.
+const MAX_QUERY_BYTES: usize = 2_048;
 /// Hard deadline for synchronous helper hooks (`decide_flow`, `brief_line`, `health`).
 pub const HOOK_DEADLINE: Duration = Duration::from_millis(150);
 /// Hard deadline for proxied HTTP control/page requests.
@@ -57,6 +65,12 @@ const MAX_JSON_REPLY_BYTES: usize = 64 * 1024;
 const MAX_HTML_REPLY_BYTES: usize = 256 * 1024;
 /// Maximum brief summary line length accepted from `brief_line`.
 const MAX_BRIEF_LINE_CHARS: usize = 240;
+
+/// Strict sandboxing CSP matching `novies_place_routes.rs` for proxied HTML.
+const CSP_HTML_SANDBOX: &str =
+    "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+/// Strict CSP for proxied JSON API responses.
+const CSP_JSON: &str = "default-src 'none'; frame-ancestors 'none'";
 
 const HARNESS_PATHS: [&str; 6] = [
     "/api/brain/harness/now",
@@ -101,6 +115,9 @@ impl Config {
     }
 
     /// Parse from an env lookup closure. Returns `Ok(None)` when [`SOCKET_ENV`] is unset/empty.
+    ///
+    /// On Linux, [`PEER_UID_ENV`] is **required** whenever [`SOCKET_ENV`] is configured so
+    /// `SO_PEERCRED` always authenticates the peer UID before any bearer token bytes leave `web`.
     pub fn from_lookup<F>(get: &F) -> Result<Option<Self>, String>
     where
         F: Fn(&str) -> Option<String>,
@@ -116,7 +133,16 @@ impl Config {
         let token = read_token_file(&raw_tok_path)
             .map_err(|code| format!("{TOKEN_FILE_ENV}: {code}"))?;
         let expected_peer_uid = match get(PEER_UID_ENV).filter(|s| !s.is_empty()) {
-            None => None,
+            None => {
+                #[cfg(target_os = "linux")]
+                {
+                    return Err(format!("{SOCKET_ENV} requires {PEER_UID_ENV}"));
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    None
+                }
+            }
             Some(raw) => {
                 let uid = raw
                     .trim()
@@ -147,8 +173,16 @@ fn is_forbidden_root(path_str: &str) -> bool {
     let low = trimmed.to_ascii_lowercase();
     for marker in [
         "noevia-diary",
+        "noevia_diary",
         "/diary",
+        "/state/diary",
+        "/backup-src/diary",
+        "/api/diary",
+        "diary-reader",
+        "diary_ro",
+        "diary.db",
         "diaryro",
+        "diary-private",
         "opencloud-drive",
         "/home/novie", // host-hygiene: allow home-path -- fail-closed forbidden root deny list
         "novie-home",
@@ -172,6 +206,11 @@ fn is_forbidden_root(path_str: &str) -> bool {
         "/proc",
         "/sys",
         "/dev",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/lib64",
+        "/boot",
     ] {
         if low == exact {
             return true;
@@ -186,6 +225,11 @@ fn is_forbidden_root(path_str: &str) -> bool {
         "/root/",
         "/var/log/",
         "/private/var/log/",
+        "/bin/",
+        "/sbin/",
+        "/lib/",
+        "/lib64/",
+        "/boot/",
     ] {
         if low.starts_with(prefix) {
             return true;
@@ -225,15 +269,69 @@ fn validate_abs_normalized_path(raw: &str, max_bytes: usize) -> Result<PathBuf, 
     Ok(normalized)
 }
 
-/// Validate the plugin Unix domain socket path (`<= 104` bytes, absolute, non-forbidden).
+/// Validate the plugin Unix domain socket path (`<= 103` bytes, absolute, non-forbidden).
 pub fn validate_socket_path(raw: &str) -> Result<PathBuf, &'static str> {
     validate_abs_normalized_path(raw, MAX_SOCKET_PATH_BYTES)
 }
 
+/// Walk every directory component from `/` strictly via `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`
+/// so ancestor symlinks cannot redirect opens to forbidden files or sockets.
+#[cfg(unix)]
+fn open_dir_nofollow_walk(dir_path: &Path) -> Result<std::os::fd::OwnedFd, &'static str> {
+    use nix::fcntl::{open, openat, OFlag};
+    use nix::sys::stat::{fstat, Mode, SFlag};
+
+    let mut cur = open(
+        "/",
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| "open_root_failed")?;
+    for comp in dir_path.components() {
+        match comp {
+            Component::RootDir | Component::CurDir => {}
+            Component::Normal(seg) => {
+                let next = openat(
+                    &cur,
+                    seg,
+                    OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|_| "ancestor_symlink_or_unreadable")?;
+                let st = fstat(&next).map_err(|_| "ancestor_stat_failed")?;
+                if (SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT) != SFlag::S_IFDIR {
+                    return Err("ancestor_not_dir");
+                }
+                cur = next;
+            }
+            _ => return Err("invalid_path_component"),
+        }
+    }
+    Ok(cur)
+}
+
+/// Verify via `openat` + `O_NOFOLLOW` ancestor walk that the socket leaf is a real Unix socket.
+#[cfg(unix)]
+fn verify_socket_nofollow(socket_path: &Path) -> Result<(), &'static str> {
+    use nix::sys::stat::{fstatat, SFlag};
+    use nix::fcntl::AtFlags;
+
+    let parent = socket_path.parent().ok_or("socket_no_parent")?;
+    let leaf = socket_path.file_name().ok_or("socket_no_leaf")?;
+    let parent_fd = open_dir_nofollow_walk(parent)?;
+    let st = fstatat(&parent_fd, leaf, AtFlags::AT_SYMLINK_NOFOLLOW)
+        .map_err(|_| "socket_unavailable")?;
+    if (SFlag::from_bits_truncate(st.st_mode) & SFlag::S_IFMT) != SFlag::S_IFSOCK {
+        return Err("not_a_socket");
+    }
+    Ok(())
+}
+
 /// Read and validate the shared bearer token file into [`Zeroizing<String>`].
 ///
-/// Requires a non-symlink regular file with `st_nlink == 1`, mode `<= 0o640` (`st_mode & 0o027 == 0`),
-/// size `<= 4096` bytes, and trimmed printable ASCII content of length `32..=256`.
+/// Ancestor-walks from `/` with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`, requires a non-symlink
+/// regular file with `st_nlink == 1`, exact mode in `{0400, 0440, 0600, 0640}`, size `<= 4096`
+/// bytes, and trimmed printable ASCII content of length `32..=256`.
 pub fn read_token_file(raw_path: &str) -> Result<Zeroizing<String>, &'static str> {
     use std::io::Read as _;
 
@@ -241,11 +339,15 @@ pub fn read_token_file(raw_path: &str) -> Result<Zeroizing<String>, &'static str
 
     #[cfg(unix)]
     let file = {
-        use nix::fcntl::{open, OFlag};
+        use nix::fcntl::{openat, OFlag};
         use nix::sys::stat::{fstat, Mode, SFlag};
 
-        let fd = open(
-            &normalized,
+        let parent = normalized.parent().ok_or("invalid_token_path")?;
+        let leaf = normalized.file_name().ok_or("invalid_token_path")?;
+        let parent_fd = open_dir_nofollow_walk(parent).map_err(|_| "unreadable_token_file")?;
+        let fd = openat(
+            &parent_fd,
+            leaf,
             OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK,
             Mode::empty(),
         )
@@ -258,8 +360,8 @@ pub fn read_token_file(raw_path: &str) -> Result<Zeroizing<String>, &'static str
         if st.st_nlink > 1 {
             return Err("hardlinked_token_file");
         }
-        // Require mode <= 0640 (no group-write, no world bits).
-        if (st.st_mode & 0o027) != 0 {
+        // Strict allowlist: no execute, no setuid/setgid/sticky, no group-write, no world bits.
+        if !matches!(st.st_mode & 0o7777, 0o400 | 0o440 | 0o600 | 0o640) {
             return Err("insecure_token_mode");
         }
         if st.st_size < 0 || (st.st_size as u64) > MAX_TOKEN_FILE_BYTES {
@@ -286,7 +388,11 @@ pub fn read_token_file(raw_path: &str) -> Result<Zeroizing<String>, &'static str
     if (buf.len() as u64) > MAX_TOKEN_FILE_BYTES {
         return Err("token_file_too_large");
     }
-    let raw = Zeroizing::new(String::from_utf8(buf.to_vec()).map_err(|_| "invalid_token_chars")?);
+    // Move bytes without leaving an unzeroized Vec copy on error (L2).
+    let moved = std::mem::take(&mut *buf);
+    let raw = Zeroizing::new(
+        String::from_utf8(moved).map_err(|_| "invalid_token_chars")?,
+    );
     let trimmed = raw.trim();
     if trimmed.len() < MIN_TOKEN_BYTES || trimmed.len() > MAX_TOKEN_BYTES {
         return Err("weak_token");
@@ -302,6 +408,7 @@ struct MappedRoute {
     plugin_path: String,
     requires_admin: bool,
     requires_manual_owner: bool,
+    is_embedded_place: bool,
     max_reply_bytes: usize,
     is_html: bool,
 }
@@ -317,12 +424,84 @@ fn id_ok(seg: &str) -> bool {
 fn path_has_forbidden_encoding(raw: &str) -> bool {
     let low = raw.to_ascii_lowercase();
     low.contains("..")
+        || low.contains("%00")
         || low.contains("%2e")
         || low.contains("%2f")
         || low.contains("%5c")
         || raw.contains('\\')
         || raw.contains('\0')
         || has_control_chars(raw)
+}
+
+/// Repeatedly percent-decode (up to 3 rounds) to catch single/double-encoded markers.
+fn percent_decode_bounded(raw: &str) -> String {
+    let mut cur = raw.to_owned();
+    for _ in 0..3 {
+        let bytes = cur.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut changed = false;
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                    changed = true;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        if !changed {
+            break;
+        }
+        cur = String::from_utf8_lossy(&out).into_owned();
+    }
+    cur
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Normalize JSON `\u00xx` and `\/` escapes so obfuscated Diary markers are caught.
+fn decode_simple_json_escapes(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'/' {
+                out.push('/');
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] == b'u' && i + 6 <= bytes.len() {
+                if let Ok(hex) = std::str::from_utf8(&bytes[i + 2..i + 6]) {
+                    if let Ok(code) = u32::from_str_radix(hex, 16) {
+                        if let Some(ch) = char::from_u32(code) {
+                            out.push(ch);
+                            i += 6;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ch) = raw[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 /// Map a public request `(method, path)` onto its plugin path and policy requirements.
@@ -336,24 +515,26 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
             plugin_path: "/v1/waiting-room".to_owned(),
             requires_admin: false,
             requires_manual_owner: false,
+            is_embedded_place: false,
             max_reply_bytes: MAX_JSON_REPLY_BYTES,
             is_html: false,
         }),
-        (&Method::POST, ["api", "agents", "waiting-room", id, act @ ("promote" | "dismiss" | "defer")])
-            if id_ok(id) =>
-        {
-            Some(MappedRoute {
-                plugin_path: format!("/v1/waiting-room/{id}/{act}"),
-                requires_admin: false,
-                requires_manual_owner: false,
-                max_reply_bytes: MAX_JSON_REPLY_BYTES,
-                is_html: false,
-            })
-        }
+        (
+            &Method::POST,
+            ["api", "agents", "waiting-room", id, act @ ("promote" | "dismiss" | "defer")],
+        ) if id_ok(id) => Some(MappedRoute {
+            plugin_path: format!("/v1/waiting-room/{id}/{act}"),
+            requires_admin: false,
+            requires_manual_owner: false,
+            is_embedded_place: false,
+            max_reply_bytes: MAX_JSON_REPLY_BYTES,
+            is_html: false,
+        }),
         (&Method::GET, ["api", "agents", "memory"]) => Some(MappedRoute {
             plugin_path: "/v1/memory".to_owned(),
             requires_admin: false,
             requires_manual_owner: false,
+            is_embedded_place: false,
             max_reply_bytes: MAX_JSON_REPLY_BYTES,
             is_html: false,
         }),
@@ -361,34 +542,38 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
             plugin_path: "/v1/identity".to_owned(),
             requires_admin: false,
             requires_manual_owner: false,
+            is_embedded_place: false,
             max_reply_bytes: MAX_JSON_REPLY_BYTES,
             is_html: false,
         }),
-        (&Method::POST, ["api", "agents", "identity", "traits", id, act @ ("approve" | "reject")])
-            if id_ok(id) =>
-        {
-            Some(MappedRoute {
-                plugin_path: format!("/v1/identity/traits/{id}/{act}"),
-                requires_admin: false,
-                requires_manual_owner: true,
-                max_reply_bytes: MAX_JSON_REPLY_BYTES,
-                is_html: false,
-            })
-        }
-        (&Method::GET, ["api", "brain", "harness", leaf @ ("now" | "feed" | "mind" | "memories" | "who" | "tick")]) => {
-            Some(MappedRoute {
-                plugin_path: format!("/v1/harness/{leaf}"),
-                requires_admin: true,
-                requires_manual_owner: false,
-                max_reply_bytes: MAX_JSON_REPLY_BYTES,
-                is_html: false,
-            })
-        }
+        (
+            &Method::POST,
+            ["api", "agents", "identity", "traits", id, act @ ("approve" | "reject")],
+        ) if id_ok(id) => Some(MappedRoute {
+            plugin_path: format!("/v1/identity/traits/{id}/{act}"),
+            requires_admin: false,
+            requires_manual_owner: true,
+            is_embedded_place: false,
+            max_reply_bytes: MAX_JSON_REPLY_BYTES,
+            is_html: false,
+        }),
+        (
+            &Method::GET,
+            ["api", "brain", "harness", leaf @ ("now" | "feed" | "mind" | "memories" | "who" | "tick")],
+        ) => Some(MappedRoute {
+            plugin_path: format!("/v1/harness/{leaf}"),
+            requires_admin: true,
+            requires_manual_owner: false,
+            is_embedded_place: false,
+            max_reply_bytes: MAX_JSON_REPLY_BYTES,
+            is_html: false,
+        }),
         (&Method::GET | &Method::HEAD, ["app", "novies-place"] | ["app", "novies-place", ""]) => {
             Some(MappedRoute {
                 plugin_path: "/v1/place/".to_owned(),
                 requires_admin: true,
                 requires_manual_owner: false,
+                is_embedded_place: true,
                 max_reply_bytes: MAX_HTML_REPLY_BYTES,
                 is_html: true,
             })
@@ -397,6 +582,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
             plugin_path: "/v1/place/meta".to_owned(),
             requires_admin: true,
             requires_manual_owner: false,
+            is_embedded_place: true,
             max_reply_bytes: MAX_JSON_REPLY_BYTES,
             is_html: false,
         }),
@@ -407,7 +593,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
 /// Returns `true` when `path` belongs to the external agent-plugin route surface.
 #[must_use]
 pub fn owns(path: &str) -> bool {
-    if path == "/api/agents/waiting-room"
+    path == "/api/agents/waiting-room"
         || path.starts_with("/api/agents/waiting-room/")
         || path == "/api/agents/memory"
         || path == "/api/agents/identity"
@@ -416,34 +602,50 @@ pub fn owns(path: &str) -> bool {
         || path == "/app/novies-place"
         || path == "/app/novies-place/"
         || path == "/app/novies-place/meta"
-    {
-        return true;
+}
+
+/// Returns `true` when `text` (or its decoded percent/JSON form) carries any Diary/temp marker.
+fn touches_diary_or_temp(text: &str) -> bool {
+    let decoded = decode_simple_json_escapes(&percent_decode_bounded(text));
+    for candidate in [text, decoded.as_str()] {
+        let low = candidate.to_ascii_lowercase();
+        for marker in [
+            "noevia-diary",
+            "noevia_diary",
+            "/diary",
+            "/state/diary",
+            "/backup-src/diary",
+            "/api/diary",
+            "diary-reader",
+            "diary_ro",
+            "diary.db",
+            "diaryro",
+            "diary_private",
+            "diaryprivate",
+            "diary-private",
+            "temporarynorecord",
+            "opencloud-drive",
+            "notes to check",
+        ] {
+            if low.contains(marker) {
+                return true;
+            }
+        }
     }
     false
 }
 
-/// True if `text` carries any Diary/temporary marker that must never leave `noevia-server`.
-fn touches_diary_or_temp(text: &str) -> bool {
-    let low = text.to_ascii_lowercase();
-    low.contains("noevia-diary")
-        || low.contains("/diary")
-        || low.contains("diary_private")
-        || low.contains("diaryprivate")
-        || low.contains("temporarynorecord")
-        || low.contains("opencloud-drive")
-        || low.contains("notes to check")
-}
-
-/// Verify the request has no Diary/temporary headers before connecting to the plugin socket.
+/// Verify **all** values of Diary/temporary headers before connecting to the plugin socket (M3).
 fn header_is_diary_or_temp(parts: &axum::http::request::Parts) -> bool {
     for name in ["x-noevia-diary", "x-noevia-temporary", "x-diary-private"] {
-        if let Some(val) = parts.headers.get(name) {
-            if let Ok(s) = val.to_str() {
-                if !s.is_empty() && s != "0" && !s.eq_ignore_ascii_case("false") {
-                    return true;
+        for val in parts.headers.get_all(name) {
+            match val.to_str() {
+                Ok(s) => {
+                    if !s.is_empty() && s != "0" && !s.eq_ignore_ascii_case("false") {
+                        return true;
+                    }
                 }
-            } else {
-                return true;
+                Err(_) => return true,
             }
         }
     }
@@ -491,52 +693,53 @@ async fn round_trip(
     timeout: Duration,
     max_reply_bytes: usize,
 ) -> Result<PluginHttpResponse, &'static str> {
-    if !path_and_query.starts_with('/') || has_control_chars(path_and_query) {
+    if !path_and_query.starts_with('/')
+        || has_control_chars(path_and_query)
+        || path_and_query.bytes().any(|b| b.is_ascii_whitespace())
+    {
         return Err("invalid_plugin_path");
     }
     if body.len() > MAX_REQUEST_BODY_BYTES {
         return Err("request_too_large");
     }
-    // Check socket metadata (never follow symlinks).
-    let meta = std::fs::symlink_metadata(&cfg.socket_path).map_err(|_| "socket_unavailable")?;
-    if meta.file_type().is_symlink() {
-        return Err("socket_symlink_forbidden");
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt as _;
-        if !meta.file_type().is_socket() {
-            return Err("not_a_socket");
-        }
-    }
-
-    let auth_header = Zeroizing::new(format!("Bearer {}", cfg.token.as_str()));
-    let mut head = Zeroizing::new(format!(
-        "{method} {path_and_query} HTTP/1.1\r\n\
-         Host: localhost\r\n\
-         Connection: close\r\n\
-         Authorization: {}\r\n\
-         Content-Length: {}\r\n",
-        auth_header.as_str(),
-        body.len()
-    ));
     for (k, v) in extra_headers {
         if has_control_chars(k) || has_control_chars(v) {
             return Err("invalid_header");
         }
-        head.push_str(k);
-        head.push_str(": ");
-        head.push_str(v);
-        head.push_str("\r\n");
     }
-    head.push_str("\r\n");
 
+    let sock_for_check = cfg.socket_path.clone();
     let fut = async {
+        // L1 + H2: Ancestor-walk socket verification runs inside spawn_blocking AND timeout.
+        tokio::task::spawn_blocking(move || verify_socket_nofollow(&sock_for_check))
+            .await
+            .map_err(|_| "socket_check_join_failed")??;
+
         let mut stream = tokio::net::UnixStream::connect(&cfg.socket_path)
             .await
             .map_err(|_| "connect_failed")?;
-        // Verify Linux SO_PEERCRED BEFORE transmitting a single byte (including the bearer token).
+
+        // H2: Verify Linux SO_PEERCRED BEFORE constructing or transmitting the bearer token header.
         verify_peer_uid(&stream, cfg.expected_peer_uid)?;
+
+        let auth_header = Zeroizing::new(format!("Bearer {}", cfg.token.as_str()));
+        let mut head = Zeroizing::new(format!(
+            "{method} {path_and_query} HTTP/1.1\r\n\
+             Host: localhost\r\n\
+             Connection: close\r\n\
+             Authorization: {}\r\n\
+             Content-Length: {}\r\n",
+            auth_header.as_str(),
+            body.len()
+        ));
+        for (k, v) in extra_headers {
+            head.push_str(k);
+            head.push_str(": ");
+            head.push_str(v);
+            head.push_str("\r\n");
+        }
+        head.push_str("\r\n");
+
         stream
             .write_all(head.as_bytes())
             .await
@@ -585,14 +788,30 @@ fn parse_http_response(raw: &[u8], max_body_bytes: usize) -> Result<PluginHttpRe
         .and_then(|s| s.parse().ok())
         .ok_or("invalid_status")?;
     let mut content_type = "application/json".to_owned();
+    let mut content_length: Option<usize> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-type") {
-                let ct = v.trim();
-                if !has_control_chars(ct) && ct.len() <= 128 {
-                    content_type = ct.to_owned();
-                }
+            let name = k.trim();
+            let val = v.trim();
+            // L3: Reject chunked transfer encoding cleanly.
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                return Err("chunked_encoding_forbidden");
             }
+            if name.eq_ignore_ascii_case("content-length") {
+                let parsed = val.parse::<usize>().map_err(|_| "invalid_content_length")?;
+                content_length = Some(parsed);
+            }
+            if name.eq_ignore_ascii_case("content-type")
+                && !has_control_chars(val)
+                && val.len() <= 128
+            {
+                content_type = val.to_owned();
+            }
+        }
+    }
+    if let Some(expected_len) = content_length {
+        if body.len() != expected_len {
+            return Err("truncated_or_extra_body");
         }
     }
     Ok(PluginHttpResponse {
@@ -635,6 +854,11 @@ pub async fn decide_flow(
     });
     let encoded = serde_json::to_vec(&body_val).ok()?;
     if encoded.len() > MAX_REQUEST_BODY_BYTES {
+        return None;
+    }
+    // M3 defense-in-depth: never send Diary/temporary markers inside hook payload.
+    let encoded_str = std::str::from_utf8(&encoded).ok()?;
+    if touches_diary_or_temp(encoded_str) {
         return None;
     }
     let resp = round_trip(
@@ -700,15 +924,8 @@ pub async fn serve(app: &Arc<App>, cfg: &Config, req: Request<Body>, path: Strin
             true,
         );
     }
-    if let Some(q) = parts.uri.query() {
-        if path_has_forbidden_encoding(q) || touches_diary_or_temp(q) {
-            return reply::error(StatusCode::BAD_REQUEST, "invalid query", true);
-        }
-    }
-    let Some(mapped) = map_route(&parts.method, &path) else {
-        return reply::error(StatusCode::NOT_FOUND, "Not found", true);
-    };
 
+    // L6: Authenticate FIRST before route matching so unauthenticated probes can't enumerate routes.
     let creds = identity::creds_of(&parts);
     let allow_old = app
         .identity
@@ -719,26 +936,44 @@ pub async fn serve(app: &Arc<App>, cfg: &Config, req: Request<Body>, path: Strin
     {
         return identity::Rejection::Refused(server_auth::Refusal::Unauthorized).into_response();
     }
+    let is_embedded = path == "/app/novies-place"
+        || path == "/app/novies-place/"
+        || path == "/app/novies-place/meta";
     let layer = Arc::clone(&app.identity);
     let now = identity::now_ms();
     let auth_path = path.clone();
-    let gated =
-        tokio::task::spawn_blocking(move || layer.gate_blocking(&creds, &auth_path, now)).await;
+    // M4: Use gate_embedded_blocking (requires Session + Sec-Fetch-Site) for /app/novies-place*.
+    let gated = tokio::task::spawn_blocking(move || {
+        if is_embedded {
+            layer.gate_embedded_blocking(&creds, now)
+        } else {
+            layer.gate_blocking(&creds, &auth_path, now)
+        }
+    })
+    .await;
     let account = match gated {
         Ok(Ok(account)) => account,
         Ok(Err(rejection)) => return rejection.into_response(),
         Err(_) => return identity::Rejection::Unavailable.into_response(),
     };
 
+    if let Some(q) = parts.uri.query() {
+        if q.len() > MAX_QUERY_BYTES || path_has_forbidden_encoding(q) || touches_diary_or_temp(q) {
+            return reply::error(StatusCode::BAD_REQUEST, "invalid query", true);
+        }
+    }
+    let Some(mapped) = map_route(&parts.method, &path) else {
+        return reply::error(StatusCode::NOT_FOUND, "Not found", true);
+    };
+
     let is_admin = account.user.role == server_auth::Role::Admin
         && account.account_role == server_auth::Role::Admin;
-    if mapped.requires_admin && !is_admin {
+    if (mapped.requires_admin || mapped.is_embedded_place) && !is_admin {
         return reply::error(StatusCode::FORBIDDEN, "Administrator required", true);
     }
-    // Only an interactive human session (never service or device tokens) may approve/reject traits.
-    let is_manual = !account.is_service()
-        && !account.is_device()
-        && account.user.role == account.account_role;
+    // M1: Strictly require Credential::Session (never Legacy UI_AUTH_TOKEN, service, or device token).
+    let is_session = matches!(account.credential, server_auth::Credential::Session { .. });
+    let is_manual = is_session && account.user.role == account.account_role;
     if mapped.requires_manual_owner && !is_manual {
         return reply::json(
             StatusCode::FORBIDDEN,
@@ -763,14 +998,16 @@ pub async fn serve(app: &Arc<App>, cfg: &Config, req: Request<Body>, path: Strin
         Err(_) => return reply::error(StatusCode::PAYLOAD_TOO_LARGE, "Request too large", true),
     };
     if !body_bytes.is_empty() {
-        if let Ok(text) = std::str::from_utf8(&body_bytes) {
-            if touches_diary_or_temp(text) {
-                return reply::error(
-                    StatusCode::FORBIDDEN,
-                    "Diary or temporary content cannot be forwarded to external plugins.",
-                    true,
-                );
-            }
+        // M2: Reject non-UTF-8 request bodies instead of silently skipping the Diary marker scan.
+        let Ok(text) = std::str::from_utf8(&body_bytes) else {
+            return reply::error(StatusCode::BAD_REQUEST, "Body must be valid UTF-8", true);
+        };
+        if touches_diary_or_temp(text) {
+            return reply::error(
+                StatusCode::FORBIDDEN,
+                "Diary or temporary content cannot be forwarded to external plugins.",
+                true,
+            );
         }
     }
 
@@ -779,7 +1016,13 @@ pub async fn serve(app: &Arc<App>, cfg: &Config, req: Request<Body>, path: Strin
         _ => mapped.plugin_path.clone(),
     };
     let role_str = if is_admin { "admin" } else { "member" };
-    let trigger_str = if is_manual { "manual" } else { "token" };
+    let trigger_str = if is_manual {
+        "manual"
+    } else if account.is_service() {
+        "service"
+    } else {
+        "token"
+    };
     let mut headers: Vec<(&str, &str)> = vec![
         ("x-noevia-user", account.user.id.as_str()),
         ("x-noevia-role", role_str),
@@ -808,18 +1051,25 @@ pub async fn serve(app: &Arc<App>, cfg: &Config, req: Request<Body>, path: Strin
     .await
     {
         Ok(resp) => {
-            let status =
-                StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            let out_ct = if mapped.is_html && resp.content_type.starts_with("text/html") {
-                "text/html; charset=utf-8"
+            let status = StatusCode::from_u16(resp.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            // H1: Always apply strict sandboxing CSP on HTML and strict CSP on JSON responses.
+            let (out_ct, csp) = if mapped.is_html && resp.content_type.starts_with("text/html") {
+                ("text/html; charset=utf-8", CSP_HTML_SANDBOX)
             } else {
-                "application/json"
+                ("application/json", CSP_JSON)
             };
-            Response::builder()
+            let mut builder = Response::builder()
                 .status(status)
                 .header(header::CONTENT_TYPE, out_ct)
                 .header(header::CACHE_CONTROL, "no-store")
+                .header("content-security-policy", csp)
                 .header("x-content-type-options", "nosniff")
+                .header("referrer-policy", "no-referrer");
+            if mapped.is_html {
+                builder = builder
+                    .header("permissions-policy", "camera=(), microphone=(), geolocation=()");
+            }
+            builder
                 .body(if parts.method == Method::HEAD {
                     Body::empty()
                 } else {
@@ -866,12 +1116,23 @@ mod tests {
     fn socket_path_and_token_file_guards_fail_closed() {
         let dir = tempfile::tempdir().unwrap();
         let good_tok = write_token(dir.path(), "ok.tok", 0o640, &format!("{TEST_TOKEN}\n"));
+        let exec_tok = write_token(dir.path(), "exec.tok", 0o750, TEST_TOKEN);
         let world_tok = write_token(dir.path(), "world.tok", 0o644, TEST_TOKEN);
         let group_w_tok = write_token(dir.path(), "gw.tok", 0o660, TEST_TOKEN);
         let short_tok = write_token(dir.path(), "short.tok", 0o600, "too-short");
         assert!(read_token_file(good_tok.to_str().unwrap()).is_ok());
-        assert_eq!(read_token_file(world_tok.to_str().unwrap()), Err("insecure_token_mode"));
-        assert_eq!(read_token_file(group_w_tok.to_str().unwrap()), Err("insecure_token_mode"));
+        assert_eq!(
+            read_token_file(exec_tok.to_str().unwrap()),
+            Err("insecure_token_mode")
+        );
+        assert_eq!(
+            read_token_file(world_tok.to_str().unwrap()),
+            Err("insecure_token_mode")
+        );
+        assert_eq!(
+            read_token_file(group_w_tok.to_str().unwrap()),
+            Err("insecure_token_mode")
+        );
         assert_eq!(read_token_file(short_tok.to_str().unwrap()), Err("weak_token"));
 
         // Symlink token file rejected.
@@ -879,16 +1140,23 @@ mod tests {
         std::os::unix::fs::symlink(&good_tok, &sym_tok).unwrap();
         assert!(read_token_file(sym_tok.to_str().unwrap()).is_err());
 
-        // Forbidden paths rejected.
+        // Forbidden paths rejected (including system roots & Diary markers).
         for bad in [
             "relative/plugin.sock",
             "/tmp/../etc/plugin.sock",
             "/var/lib/noevia-diary/plugin.sock",
+            "/var/lib/noevia_diary/plugin.sock",
+            "/state/diary/plugin.sock",
             "/home/novie/plugin.sock", // host-hygiene: allow home-path -- synthetic forbidden-path refusal test
             "/tmp/OpenCloud-Drive/plugin.sock",
             "/etc/plugin.sock",
+            "/bin/plugin.sock",
+            "/boot/plugin.sock",
         ] {
-            assert!(validate_socket_path(bad).is_err(), "expected refusal for {bad}");
+            assert!(
+                validate_socket_path(bad).is_err(),
+                "expected refusal for {bad}"
+            );
         }
 
         // Socket requires token file.
@@ -898,6 +1166,52 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains(TOKEN_FILE_ENV));
+
+        // On Linux, socket also requires NOEVIA_AGENT_PLUGIN_PEER_UID (H2).
+        #[cfg(target_os = "linux")]
+        {
+            let err_uid = Config::from_lookup(&|k| match k {
+                SOCKET_ENV => Some("/tmp/synthetic-plugin.sock".into()),
+                TOKEN_FILE_ENV => Some(good_tok.to_str().unwrap().to_owned()),
+                _ => None,
+            })
+            .unwrap_err();
+            assert!(err_uid.contains(PEER_UID_ENV));
+        }
+    }
+
+    #[test]
+    fn diary_fence_catches_percent_encoded_json_escaped_and_duplicate_headers() {
+        assert!(touches_diary_or_temp("noevia%2ddiary"));
+        assert!(touches_diary_or_temp("%64iary_private"));
+        assert!(touches_diary_or_temp(r#"{"x":"noevia\u002ddiary"}"#));
+        assert!(touches_diary_or_temp(r#"{"x":"\/diary\/2027"}"#));
+        assert!(touches_diary_or_temp("temporary%6eorecord"));
+        assert!(touches_diary_or_temp("diary-reader"));
+        assert!(!touches_diary_or_temp("ordinary tasks summary"));
+
+        let req = Request::builder()
+            .uri("/api/agents/waiting-room")
+            .header("x-noevia-diary", "0")
+            .header("x-noevia-diary", "1")
+            .body(())
+            .unwrap();
+        let (parts, _) = req.into_parts();
+        assert!(header_is_diary_or_temp(&parts));
+    }
+
+    #[test]
+    fn parse_http_response_rejects_chunked_and_truncated_bodies() {
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
+        assert_eq!(
+            parse_http_response(chunked, 4096).unwrap_err(),
+            "chunked_encoding_forbidden"
+        );
+        let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nshort";
+        assert_eq!(
+            parse_http_response(truncated, 4096).unwrap_err(),
+            "truncated_or_extra_body"
+        );
     }
 
     #[test]
@@ -916,7 +1230,7 @@ mod tests {
 
         let np = map_route(&Method::GET, "/app/novies-place/").unwrap();
         assert_eq!(np.plugin_path, "/v1/place/");
-        assert!(np.requires_admin && np.is_html);
+        assert!(np.requires_admin && np.is_embedded_place && np.is_html);
 
         assert!(map_route(&Method::GET, "/api/agents/waiting-room/../secret").is_none());
         assert!(map_route(&Method::POST, "/api/agents/identity/traits/bad%2fid/approve").is_none());
@@ -941,9 +1255,9 @@ mod tests {
                 if delay_ms > 0 {
                     tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 }
-                let authorized = req
-                    .lines()
-                    .any(|l| l.eq_ignore_ascii_case(&format!("authorization: bearer {TEST_TOKEN}")));
+                let authorized = req.lines().any(|l| {
+                    l.eq_ignore_ascii_case(&format!("authorization: bearer {TEST_TOKEN}"))
+                });
                 let (status, body) = if !authorized {
                     ("401 Unauthorized", r#"{"error":"unauthorized"}"#)
                 } else if req.starts_with("GET /v1/health ") {
@@ -984,9 +1298,21 @@ mod tests {
             Some("One queued update ready.")
         );
 
-        // 2. Diary/temporary inputs short-circuit BEFORE touching the socket.
+        // 2. Diary/temporary inputs AND Diary payloads short-circuit BEFORE touching the socket.
         assert_eq!(
             decide_flow(&cfg, "user-1", "diary", "flow", true, json!({})).await,
+            None
+        );
+        assert_eq!(
+            decide_flow(
+                &cfg,
+                "user-1",
+                "tasks",
+                "flow",
+                false,
+                json!({"note": "noevia%2ddiary"})
+            )
+            .await,
             None
         );
         assert_eq!(brief_line(&cfg, "user-1", true).await, None);
