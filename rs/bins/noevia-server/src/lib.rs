@@ -263,6 +263,7 @@ pub mod reranker_routes;
 pub mod reranker_settings;
 pub mod research_routes;
 mod residual_fallback;
+pub mod retention_policy;
 pub mod retrieval_health;
 pub mod routes;
 pub mod routing_default_routes;
