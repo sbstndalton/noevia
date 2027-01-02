@@ -474,6 +474,7 @@ impl UpdateReceiptStore {
         Self::default()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn register_receipt(
         &self,
         receipt_id: &str,
