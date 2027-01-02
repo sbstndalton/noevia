@@ -10,9 +10,9 @@ use http_body_util::BodyExt as _;
 use noevia_server::diary_diag::{
     diary_diag_router, filter_sanitized_logs, snapshot_from_sqlite, DiaryDiagAuth, DiaryDiagConfig,
     DiaryDiagError, DiaryDiagSource, DiaryDiagState, DiaryHealthStatus, DiaryStructureSnapshot,
-    SanitizedErrorLogEntry, SliceDelegationRecord, DIARY_DIAG_CACHE_CONTROL, DIARY_DIAG_CSP,
-    DIARY_DIAG_REFERRER_POLICY, DIARY_DIAG_X_CONTENT_TYPE_OPTIONS, DIARY_DIAG_X_FRAME_OPTIONS,
-    MAX_LOG_ENTRIES,
+    SanitizedErrorLogEntry, SliceDelegationRecord, SlicePatchReceipt, DIARY_DIAG_CACHE_CONTROL,
+    DIARY_DIAG_CSP, DIARY_DIAG_REFERRER_POLICY, DIARY_DIAG_X_CONTENT_TYPE_OPTIONS,
+    DIARY_DIAG_X_FRAME_OPTIONS, MAX_LOG_ENTRIES,
 };
 use serde_json::{json, Value};
 use server_auth::{Credential, Identity, PublicUser, Role};
@@ -107,6 +107,7 @@ struct StubSource {
     structure_calls: AtomicUsize,
     log_calls: AtomicUsize,
     recorded_audits: Mutex<Vec<SliceDelegationRecord>>,
+    recorded_receipts: Mutex<Vec<SlicePatchReceipt>>,
 }
 
 impl StubSource {
@@ -115,6 +116,7 @@ impl StubSource {
             structure_calls: AtomicUsize::new(0),
             log_calls: AtomicUsize::new(0),
             recorded_audits: Mutex::new(Vec::new()),
+            recorded_receipts: Mutex::new(Vec::new()),
         }
     }
 }
@@ -161,6 +163,14 @@ impl DiaryDiagSource for StubSource {
             .lock()
             .map_err(|_| DiaryDiagError::SqliteError)?
             .push(record);
+        Ok(())
+    }
+
+    fn record_patch_receipt(&self, receipt: SlicePatchReceipt) -> Result<(), DiaryDiagError> {
+        self.recorded_receipts
+            .lock()
+            .map_err(|_| DiaryDiagError::SqliteError)?
+            .push(receipt);
         Ok(())
     }
 }
@@ -722,4 +732,245 @@ async fn structure_logs_and_delegate_brief_enforce_privacy_wall() {
 
     // Only the 1 valid request was recorded.
     assert_eq!(source.recorded_audits.lock().unwrap().len(), 1);
+}
+
+fn post_patch_req(
+    origin: Option<&str>,
+    fetch_site: Option<&str>,
+    csrf: Option<&str>,
+    body: Vec<u8>,
+) -> Request<Body> {
+    let mut b = Request::builder()
+        .method(Method::POST)
+        .uri("/patch-review")
+        .header(header::COOKIE, SESSION_COOKIE)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(o) = origin {
+        b = b.header(header::ORIGIN, o);
+    }
+    if let Some(s) = fetch_site {
+        b = b.header("sec-fetch-site", s);
+    }
+    if let Some(c) = csrf {
+        b = b.header("x-csrf-token", c);
+    }
+    b.body(Body::from(body)).unwrap()
+}
+
+#[tokio::test]
+async fn patch_review_off_auth_csrf_and_slice_gate() {
+    // 1. Strictly OFF by default -> 404 + security headers + zero source calls.
+    let (off_state, off_source) = make_state(false);
+    let off_app = diary_diag_router(off_state);
+    let off_res = off_app
+        .oneshot(post_patch_req(
+            Some(ORIGIN),
+            Some("same-origin"),
+            Some(CSRF_TOKEN),
+            b"{}".to_vec(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(off_res.status(), StatusCode::NOT_FOUND);
+    assert_security_headers(&off_res);
+    assert!(off_source.recorded_receipts.lock().unwrap().is_empty());
+
+    // 2. Auth, CSRF, and method enforcement when ON.
+    let (state, source) = make_state(true);
+    let app = diary_diag_router(state);
+
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/patch-review")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+    assert_security_headers(&unauth);
+
+    let bad_method = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/patch-review")
+                .header(header::COOKIE, SESSION_COOKIE)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_method.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(bad_method.headers().get(header::ALLOW).unwrap(), "POST");
+    assert_security_headers(&bad_method);
+
+    let valid_diff = "\
+diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs
+index 1234567..89abcdef 100644
+--- a/rs/bins/noevia-server/src/diary_diag.rs
++++ b/rs/bins/noevia-server/src/diary_diag.rs
+@@ -1,2 +1,2 @@
+-pub const X: usize = 1;
++pub const X: usize = 2;
+ pub const Y: usize = 3;
+";
+    let ok_payload = serde_json::to_vec(&json!({
+        "audit_id": "audit-20270102-0200",
+        "allowed_paths": ["rs/bins/noevia-server/src/diary_diag.rs"],
+        "allow_new_files": false,
+        "unified_diff": valid_diff
+    }))
+    .unwrap();
+
+    // Bad CSRF -> 403.
+    let bad_csrf = app
+        .clone()
+        .oneshot(post_patch_req(
+            Some(ORIGIN),
+            Some("same-origin"),
+            Some("wrong-csrf"),
+            ok_payload.clone(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(bad_csrf.status(), StatusCode::FORBIDDEN);
+    assert_security_headers(&bad_csrf);
+
+    // Bearer header -> 403.
+    let bearer_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/patch-review")
+                .header(header::AUTHORIZATION, "Bearer nvs_fake")
+                .header(header::COOKIE, SESSION_COOKIE)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(ok_payload.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bearer_res.status(), StatusCode::FORBIDDEN);
+    assert_security_headers(&bearer_res);
+
+    // 3. Valid patch -> 200 OK SlicePatchReceipt (accepted_for_review, never auto-applied).
+    let ok_res = app
+        .clone()
+        .oneshot(post_patch_req(
+            Some(ORIGIN),
+            Some("same-origin"),
+            Some(CSRF_TOKEN),
+            ok_payload,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ok_res.status(), StatusCode::OK);
+    assert_security_headers(&ok_res);
+    let receipt = body_json(ok_res).await;
+    assert_eq!(
+        receipt.get("audit_id").and_then(Value::as_str),
+        Some("audit-20270102-0200")
+    );
+    assert_eq!(
+        receipt.get("verdict").and_then(Value::as_str),
+        Some("accepted_for_review")
+    );
+    assert_eq!(receipt.get("added_lines").and_then(Value::as_u64), Some(1));
+    assert_eq!(receipt.get("removed_lines").and_then(Value::as_u64), Some(1));
+    assert_eq!(
+        receipt.get("patch_sha256").and_then(Value::as_str),
+        Some(server_auth::js::digest(valid_diff).as_str())
+    );
+    assert_eq!(source.recorded_receipts.lock().unwrap().len(), 1);
+
+    // 4. Out-of-scope file, forbidden Cargo.lock, binary patch, secret in hunk, unknown key, dup key -> 400.
+    let secret_tok = format!("sk-{}", "abcdef0123456789");
+    let bad_bodies = [
+        serde_json::to_vec(&json!({
+            "audit_id": "audit-20270102-0201",
+            "allowed_paths": ["rs/bins/noevia-server/src/diary_diag.rs"],
+            "allow_new_files": false,
+            "unified_diff": "diff --git a/rs/bins/noevia-server/src/other.rs b/rs/bins/noevia-server/src/other.rs\n--- a/rs/bins/noevia-server/src/other.rs\n+++ b/rs/bins/noevia-server/src/other.rs\n@@ -1 +1 @@\n-a\n+b\n"
+        }))
+        .unwrap(),
+        serde_json::to_vec(&json!({
+            "audit_id": "audit-20270102-0202",
+            "allowed_paths": ["rs/Cargo.lock"],
+            "allow_new_files": false,
+            "unified_diff": valid_diff
+        }))
+        .unwrap(),
+        serde_json::to_vec(&json!({
+            "audit_id": "audit-20270102-0203",
+            "allowed_paths": ["rs/bins/noevia-server/src/diary_diag.rs"],
+            "allow_new_files": false,
+            "unified_diff": format!("diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@\n-a\n+// {secret_tok}\n")
+        }))
+        .unwrap(),
+        serde_json::to_vec(&json!({
+            "audit_id": "audit-20270102-0204",
+            "allowed_paths": ["rs/bins/noevia-server/src/diary_diag.rs"],
+            "allow_new_files": false,
+            "unified_diff": valid_diff,
+            "auto_apply": true
+        }))
+        .unwrap(),
+        serde_json::to_vec(&json!({
+            "audit_id": "audit-20270102-0206",
+            "allowed_paths": ["rs/bins/noevia-server/src/diary_diag.rs"],
+            "allow_new_files": false,
+            "unified_diff": "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\nGIT binary patch\n"
+        }))
+        .unwrap(),
+        serde_json::to_vec(&json!({
+            "audit_id": "audit-20270102-0207",
+            "allowed_paths": ["rs/bins/noevia-server/src/diary_diag.rs"],
+            "allow_new_files": false,
+            "unified_diff": format!("diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@ fn f() /* {secret_tok} */\n-a\n+b\n")
+        }))
+        .unwrap(),
+        br#"{"audit_id":"audit-20270102-0205","audit_id":"other","allowed_paths":["rs/a.rs"],"allow_new_files":false,"unified_diff":"x"}"#.to_vec(),
+        br#"{"audit_id":"audit-20270102-0208","\u0061udit_id":"other","allowed_paths":["rs/a.rs"],"allow_new_files":false,"unified_diff":"x"}"#.to_vec(),
+    ];
+    for (i, body) in bad_bodies.into_iter().enumerate() {
+        let res = app
+            .clone()
+            .oneshot(post_patch_req(
+                Some(ORIGIN),
+                Some("same-origin"),
+                Some(CSRF_TOKEN),
+                body,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST, "bad_bodies[{i}]");
+        assert_security_headers(&res);
+    }
+
+    // Wrong Content-Type -> 415 with security headers.
+    let res_ct = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/patch-review")
+                .header(header::COOKIE, SESSION_COOKIE)
+                .header(header::ORIGIN, ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", CSRF_TOKEN)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_ct.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_security_headers(&res_ct);
+    assert_eq!(source.recorded_receipts.lock().unwrap().len(), 1);
 }
