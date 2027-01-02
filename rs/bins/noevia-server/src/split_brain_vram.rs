@@ -1,5 +1,5 @@
 //! Split-brain VRAM telemetry, safe merge-to-one-brain gate, deterministic dynamic split
-//! planner, and fail-closed Axum handler layer (Goal Item 79 Slices 1–2, matching Harness `H118`
+//! planner, and fail-closed Axum handler layer (Goal Item 79 Slices 1–3, matching Harness `H118`
 //! `splitBrainMerge/` contract).
 //!
 //! Strictly OFF by default (`NOEVIA_SPLIT_BRAIN_VRAM` unset or empty) and NOT wired to any live
@@ -10,12 +10,16 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
 use axum::routing::any;
 use axum::Router;
+use rand_core::{OsRng, RngCore as _};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use server_auth::{Credential, Identity, Role};
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+use zeroize::Zeroizing;
 
 /// Environment switch enabling split-brain VRAM telemetry & merge gating (unset or empty = OFF).
 pub const SPLIT_BRAIN_VRAM_ENV: &str = "NOEVIA_SPLIT_BRAIN_VRAM";
@@ -28,6 +32,9 @@ pub const MAX_CARDS: usize = 32;
 pub const MAX_SPLIT_AGENTS: u32 = 8;
 pub const MAX_TRACKED_TASKS: usize = 256;
 pub const MAX_ID_LEN: usize = 64;
+pub const MAX_CONSENT_RECEIPTS: usize = 64;
+pub const MAX_CONSENT_TTL_MS: u64 = 15 * 60 * 1000;
+pub const CONSENT_TOKEN_HEX_LEN: usize = 64;
 pub const MAX_SPLIT_BRAIN_REQUEST_BYTES: usize = 32 * 1024;
 
 /// Security headers stamped on EVERY split-brain handler response (`200`/`400`/`401`/`403`/`404`/`405`/`409`/`413`/`415`).
@@ -56,9 +63,11 @@ pub enum SplitBrainError {
     InvalidCheckpointDigest,
     EmptySecondBrainViolation,
     NovieConsentRequired,
+    InvalidConsent,
     CapacityExceeded,
     InvalidPlanInput,
     ArithmeticOverflow,
+    StatePoisoned,
 }
 
 impl SplitBrainError {
@@ -76,9 +85,11 @@ impl SplitBrainError {
             Self::InvalidCheckpointDigest => "invalid_checkpoint_digest",
             Self::EmptySecondBrainViolation => "empty_second_brain_violation",
             Self::NovieConsentRequired => "novie_consent_required",
+            Self::InvalidConsent => "invalid_consent",
             Self::CapacityExceeded => "capacity_exceeded",
             Self::InvalidPlanInput => "invalid_plan_input",
             Self::ArithmeticOverflow => "arithmetic_overflow",
+            Self::StatePoisoned => "state_poisoned",
         }
     }
 }
@@ -557,6 +568,7 @@ pub enum PreSplitAction {
 
 /// Deterministic split recommendation (exact JSON `camelCase` contract matching `H118`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DynamicSplitPlan {
     #[serde(rename = "recommendedSplitCount")]
     pub recommended_split_count: u32,
@@ -701,6 +713,188 @@ pub fn plan_dynamic_split_from_vram(
     })
 }
 
+/// Authoritative server clock returning epoch milliseconds (never supplied by HTTP clients).
+pub type ServerClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Default production server clock backed by [`SystemTime::now`].
+/// Fails closed to `u64::MAX` on impossible overflow so expired receipts cannot validate.
+pub fn system_clock_ms() -> ServerClock {
+    Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(u64::MAX)
+    })
+}
+
+fn sha256_bytes(input: &str) -> [u8; 32] {
+    let digest = Sha256::digest(input.as_bytes());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+/// Authoritative server-owned store wrapping [`SplitBrainMergeGate`].
+/// HTTP clients can never submit task arrays or assert task drain states.
+#[derive(Clone, Default)]
+pub struct SplitBrainGateStore(Arc<Mutex<SplitBrainMergeGate>>);
+
+impl SplitBrainGateStore {
+    pub fn new(gate: SplitBrainMergeGate) -> Self {
+        Self(Arc::new(Mutex::new(gate)))
+    }
+
+    pub fn with_gate<R>(&self, f: impl FnOnce(&SplitBrainMergeGate) -> R) -> Result<R, SplitBrainError> {
+        let guard = self.0.lock().map_err(|_| SplitBrainError::StatePoisoned)?;
+        Ok(f(&guard))
+    }
+
+    pub fn with_gate_mut<R>(
+        &self,
+        f: impl FnOnce(&mut SplitBrainMergeGate) -> R,
+    ) -> Result<R, SplitBrainError> {
+        let mut guard = self.0.lock().map_err(|_| SplitBrainError::StatePoisoned)?;
+        Ok(f(&mut guard))
+    }
+}
+
+struct StoredConsentEntry {
+    receipt: NovieConsentReceipt,
+    token_sha256: [u8; 32],
+    burned: bool,
+}
+
+#[derive(Default)]
+struct ConsentRegistryInner {
+    entries: Vec<StoredConsentEntry>,
+}
+
+impl ConsentRegistryInner {
+    fn prune_inactive(&mut self, now_ms: u64) {
+        self.entries
+            .retain(|e| !e.burned && e.receipt.expires_at_ms > now_ms);
+    }
+
+    fn find_valid_index(&self, token_sha256: &[u8; 32], now_ms: u64) -> Option<usize> {
+        // Scan all entries without early exit to avoid timing leaks on token lookup.
+        let mut matched: Option<usize> = None;
+        for (idx, entry) in self.entries.iter().enumerate() {
+            let eq = ct_eq_32(&entry.token_sha256, token_sha256);
+            if eq && !entry.burned && entry.receipt.is_valid_at(now_ms) {
+                matched = Some(idx);
+            }
+        }
+        matched
+    }
+}
+
+/// Server-verified single-use Novie consent receipt registry.
+///
+/// Stores ONLY SHA-256 digests of CSPRNG tokens (never raw tokens), enforces bounded capacity and
+/// bounded TTL against the authoritative [`ServerClock`], verifies tokens in constant time, and
+/// atomically burns a receipt strictly once when a merge gate reaches `ReadyToMerge`.
+#[derive(Clone, Default)]
+pub struct AuthoritativeConsentRegistry(Arc<Mutex<ConsentRegistryInner>>);
+
+impl AuthoritativeConsentRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Issue and register a server-owned consent receipt, returning `(receipt, raw_token)`.
+    /// The raw token is returned once and never stored.
+    pub fn issue_consent_receipt(
+        &self,
+        receipt_id: &str,
+        scope: &str,
+        ttl_ms: u64,
+        now_ms: u64,
+    ) -> Result<(NovieConsentReceipt, String), SplitBrainError> {
+        if !is_valid_id(receipt_id, 4)
+            || scope != CONSENT_SCOPE_MERGE_NOVIE_RUNTIME
+            || ttl_ms == 0
+            || ttl_ms > MAX_CONSENT_TTL_MS
+        {
+            return Err(SplitBrainError::InvalidConsent);
+        }
+        let expires_at_ms = now_ms
+            .checked_add(ttl_ms)
+            .ok_or(SplitBrainError::ArithmeticOverflow)?;
+        let mut guard = self.0.lock().map_err(|_| SplitBrainError::StatePoisoned)?;
+        guard.prune_inactive(now_ms);
+        if guard
+            .entries
+            .iter()
+            .any(|e| e.receipt.receipt_id == receipt_id)
+        {
+            return Err(SplitBrainError::InvalidConsent);
+        }
+        if guard.entries.len() >= MAX_CONSENT_RECEIPTS {
+            return Err(SplitBrainError::CapacityExceeded);
+        }
+
+        let mut raw = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(&mut *raw);
+        let token = encode_hex_lower(&*raw);
+        let token_sha256 = sha256_bytes(&token);
+        let receipt = NovieConsentReceipt {
+            receipt_id: receipt_id.to_owned(),
+            granted_by: "novie".to_owned(),
+            scope: scope.to_owned(),
+            issued_at_ms: now_ms,
+            expires_at_ms,
+            explicit_yes: true,
+        };
+        guard.entries.push(StoredConsentEntry {
+            receipt: receipt.clone(),
+            token_sha256,
+            burned: false,
+        });
+        Ok((receipt, token))
+    }
+
+    /// Immediately revoke an active consent receipt by ID.
+    pub fn revoke_consent(&self, receipt_id: &str) -> Result<bool, SplitBrainError> {
+        let mut guard = self.0.lock().map_err(|_| SplitBrainError::StatePoisoned)?;
+        let mut revoked = false;
+        for entry in &mut guard.entries {
+            if entry.receipt.receipt_id == receipt_id && !entry.burned {
+                entry.burned = true;
+                revoked = true;
+            }
+        }
+        Ok(revoked)
+    }
+
+    /// Count active (unburned and unexpired at `now_ms`) consent receipts.
+    pub fn active_count(&self, now_ms: u64) -> Result<usize, SplitBrainError> {
+        let guard = self.0.lock().map_err(|_| SplitBrainError::StatePoisoned)?;
+        Ok(guard
+            .entries
+            .iter()
+            .filter(|e| !e.burned && e.receipt.is_valid_at(now_ms))
+            .count())
+    }
+}
+
 /// Session authenticator and authorization hook for [`split_brain_vram_router`].
 pub trait SplitBrainAuth: Send + Sync {
     /// Extract verified identity from request headers (`401` if missing/invalid).
@@ -715,15 +909,24 @@ pub trait SplitBrainAuth: Send + Sync {
     }
 }
 
-/// Shared state for [`split_brain_vram_router`] (NOT mounted to any live server route yet).
+/// Authoritative shared state for [`split_brain_vram_router`] (NOT mounted to any live server route yet).
 #[derive(Clone)]
-pub struct SplitBrainVramState {
+pub struct SplitBrainHttpState {
     pub config: SplitBrainVramConfig,
     /// Exact canonical lowercase HTTPS origin permitted on `POST` requests.
     /// Empty or non-HTTPS fails closed (`403`).
     pub expected_origin: String,
     pub auth: Arc<dyn SplitBrainAuth>,
+    /// Authoritative server-owned merge gate (HTTP clients cannot submit task lists or states).
+    pub gate_store: SplitBrainGateStore,
+    /// Authoritative server clock in epoch milliseconds (HTTP clients cannot supply `nowMs`).
+    pub clock: ServerClock,
+    /// Authoritative single-use Novie consent receipt registry.
+    pub consent_registry: AuthoritativeConsentRegistry,
 }
+
+/// Backwards-compatible alias for [`SplitBrainHttpState`].
+pub type SplitBrainVramState = SplitBrainHttpState;
 
 #[derive(Serialize)]
 struct SplitBrainErrorBody<'a> {
@@ -816,17 +1019,36 @@ fn is_valid_https_origin(origin: &str) -> bool {
         Some((h, p)) => (h, Some(p)),
         None => (rest, None),
     };
-    if host.is_empty()
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
-    {
+    if host.is_empty() || host.len() > 253 {
         return false;
+    }
+    // Every dot-separated label must be non-empty, <= 63 bytes, lowercase alphanumeric/hyphen,
+    // and start/end with an alphanumeric byte (rejects `..`, `.foo`, `foo.`, `-a`, `a-`).
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
     }
     match port {
         None => true,
         Some(p) => {
             !p.is_empty()
+                && !p.starts_with('0')
                 && p.bytes().all(|b| b.is_ascii_digit())
                 && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
         }
@@ -837,27 +1059,22 @@ fn has_json_content_type(headers: &HeaderMap) -> bool {
     let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
         return false;
     };
-    let mut parts = raw.split(';').map(|s| s.trim().to_ascii_lowercase());
-    let Some(media) = parts.next() else {
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
         return false;
     };
-    if media != "application/json" {
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
         return false;
     }
-    for param in parts {
-        if param.is_empty() {
-            continue;
-        }
-        let compact: String = param.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-        if compact != "charset=utf-8" {
-            return false;
-        }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
     }
-    true
 }
 
 fn authenticate_and_check_csrf(
-    state: &SplitBrainVramState,
+    state: &SplitBrainHttpState,
     headers: &HeaderMap,
 ) -> Result<Identity, Box<Response<Body>>> {
     // Reject any Authorization header outright (prevents Bearer/API-key confusion).
@@ -867,10 +1084,14 @@ fn authenticate_and_check_csrf(
             "bearer_forbidden",
         )));
     }
-    let identity = state
-        .auth
-        .authenticate(headers)
-        .map_err(|status| Box::new(error_response(status, "unauthorized")))?;
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let code = match status {
+            StatusCode::UNAUTHORIZED => "unauthorized",
+            StatusCode::FORBIDDEN => "forbidden",
+            _ => "auth_error",
+        };
+        Box::new(error_response(status, code))
+    })?;
     let csrf_hash = match &identity.credential {
         Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
         _ => {
@@ -934,10 +1155,16 @@ where
     let raw_body =
         match axum::body::to_bytes(req.into_body(), MAX_SPLIT_BRAIN_REQUEST_BYTES).await {
             Ok(b) => b,
-            Err(_) => {
+            Err(err) => {
+                if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                    return Err(Box::new(error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "payload_too_large",
+                    )));
+                }
                 return Err(Box::new(error_response(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "payload_too_large",
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
                 )));
             }
         };
@@ -1045,23 +1272,8 @@ impl<'de> Deserialize<'de> for SplitPlanRequest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct SubmittedSplitTask {
-    id: String,
-    state: TaskState,
-    #[serde(default)]
-    checkpoint_sha256: Option<String>,
-    is_diary_or_private: bool,
-    touches_novie_runtime: bool,
-    #[serde(default)]
-    enqueue_order: Option<u64>,
-}
-
 struct MergeGateRequest {
-    tasks: Vec<SubmittedSplitTask>,
-    novie_consent_receipt: Option<NovieConsentReceipt>,
-    now_ms: u64,
+    consent_token: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for MergeGateRequest {
@@ -1069,7 +1281,7 @@ impl<'de> Deserialize<'de> for MergeGateRequest {
     where
         D: Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["tasks", "novieConsentReceipt", "nowMs"];
+        const FIELDS: &[&str] = &["consentToken"];
 
         struct ReqVisitor;
 
@@ -1077,45 +1289,29 @@ impl<'de> Deserialize<'de> for MergeGateRequest {
             type Value = MergeGateRequest;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a strict JSON object describing a split-brain merge gate request")
+                f.write_str("a strict JSON object containing at most optional consentToken")
             }
 
             fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
             where
                 A: MapAccess<'de>,
             {
-                let mut tasks: Option<Vec<SubmittedSplitTask>> = None;
-                let mut novie_consent_receipt: Option<Option<NovieConsentReceipt>> = None;
-                let mut now_ms: Option<u64> = None;
+                let mut consent_token: Option<Option<String>> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "tasks" => {
-                            if tasks.is_some() {
-                                return Err(de::Error::duplicate_field("tasks"));
+                        "consentToken" => {
+                            if consent_token.is_some() {
+                                return Err(de::Error::duplicate_field("consentToken"));
                             }
-                            tasks = Some(map.next_value()?);
-                        }
-                        "novieConsentReceipt" => {
-                            if novie_consent_receipt.is_some() {
-                                return Err(de::Error::duplicate_field("novieConsentReceipt"));
-                            }
-                            novie_consent_receipt = Some(map.next_value()?);
-                        }
-                        "nowMs" => {
-                            if now_ms.is_some() {
-                                return Err(de::Error::duplicate_field("nowMs"));
-                            }
-                            now_ms = Some(map.next_value()?);
+                            consent_token = Some(map.next_value()?);
                         }
                         other => return Err(de::Error::unknown_field(other, FIELDS)),
                     }
                 }
 
                 Ok(MergeGateRequest {
-                    tasks: tasks.ok_or_else(|| de::Error::missing_field("tasks"))?,
-                    novie_consent_receipt: novie_consent_receipt.unwrap_or(None),
-                    now_ms: now_ms.ok_or_else(|| de::Error::missing_field("nowMs"))?,
+                    consent_token: consent_token.unwrap_or(None),
                 })
             }
         }
@@ -1128,7 +1324,7 @@ impl<'de> Deserialize<'de> for MergeGateRequest {
 /// `userModelNeverEvicted: true`, `reserveMiB >= 1536`) and returns `DynamicSplitPlan`.
 /// Strictly OFF by default (`404` + security headers before touching auth/body).
 pub async fn serve_split_brain_plan(
-    State(state): State<SplitBrainVramState>,
+    State(state): State<SplitBrainHttpState>,
     req: Request,
 ) -> Response<Body> {
     if !state.config.enabled {
@@ -1156,13 +1352,16 @@ pub async fn serve_split_brain_plan(
     }
 }
 
-/// `POST /merge-gate`: evaluates [`SplitBrainMergeGate`] against submitted tasks and optional
-/// [`NovieConsentReceipt`]:
-/// - `403` on `EmptySecondBrainViolation` or `NovieConsentRequired`
-/// - `409` with `HeldDraining { remainingTaskIds }` while any task is incomplete
-/// - `200` with `ReadyToMerge { serialQueueFifo, maxConcurrentTasks: 1 }` once cleanly drained
+/// `POST /merge-gate`: evaluates the authoritative server-owned [`SplitBrainMergeGate`] using
+/// the authoritative [`ServerClock`] and [`AuthoritativeConsentRegistry`]:
+/// - Client-submitted `tasks`, `nowMs`, or `novieConsentReceipt` fields are rejected (`400`).
+/// - `403` on `EmptySecondBrainViolation` or missing/forged/expired/burned/revoked consent.
+/// - `409` with `HeldDraining { remainingTaskIds }` while any server-tracked task is incomplete
+///   (leaving a valid consent receipt unburned for subsequent poll until `ReadyToMerge`).
+/// - `200` with `ReadyToMerge { serialQueueFifo, maxConcurrentTasks: 1 }` once cleanly drained,
+///   atomically burning the single-use consent receipt under lock.
 pub async fn serve_split_brain_merge_check(
-    State(state): State<SplitBrainVramState>,
+    State(state): State<SplitBrainHttpState>,
     req: Request,
 ) -> Response<Body> {
     if !state.config.enabled {
@@ -1178,115 +1377,75 @@ pub async fn serve_split_brain_merge_check(
         Ok(v) => v,
         Err(res) => return *res,
     };
-    if parsed.tasks.len() > MAX_TRACKED_TASKS {
+
+    let token_hash = match parsed.consent_token.as_deref() {
+        Some(tok) if tok.len() == CONSENT_TOKEN_HEX_LEN && is_sha256_hex(tok) => {
+            Some(sha256_bytes(tok))
+        }
+        Some(_) => {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                SplitBrainError::NovieConsentRequired.code(),
+            );
+        }
+        None => None,
+    };
+
+    let now_ms = (state.clock)();
+
+    // Strict lock ordering: gate_store first, then consent_registry.
+    let gate_guard = match state.gate_store.0.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                SplitBrainError::StatePoisoned.code(),
+            );
+        }
+    };
+    let mut consent_guard = match state.consent_registry.0.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                SplitBrainError::StatePoisoned.code(),
+            );
+        }
+    };
+
+    consent_guard.prune_inactive(now_ms);
+
+    let matched_idx = token_hash
+        .as_ref()
+        .and_then(|hash| consent_guard.find_valid_index(hash, now_ms));
+    // If client supplied a token, it must currently be valid, unexpired, and unburned.
+    if token_hash.is_some() && matched_idx.is_none() {
         return error_response(
-            StatusCode::BAD_REQUEST,
-            SplitBrainError::CapacityExceeded.code(),
+            StatusCode::FORBIDDEN,
+            SplitBrainError::NovieConsentRequired.code(),
         );
     }
+    let verified_receipt = matched_idx
+        .and_then(|idx| consent_guard.entries.get(idx))
+        .map(|entry| &entry.receipt);
 
-    let mut gate = SplitBrainMergeGate::new();
-    let mut to_queue: Vec<(u64, String)> = Vec::new();
-    let mut seen_order: HashSet<u64> = HashSet::new();
-
-    for task in &parsed.tasks {
-        if let Err(err) =
-            gate.register_running_task(&task.id, task.is_diary_or_private, task.touches_novie_runtime)
-        {
-            let status = if err == SplitBrainError::EmptySecondBrainViolation {
-                StatusCode::FORBIDDEN
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            return error_response(status, err.code());
-        }
-        match task.state {
-            TaskState::Running => {
-                if task.checkpoint_sha256.is_some() || task.enqueue_order.is_some() {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        SplitBrainError::InvalidTransition.code(),
-                    );
-                }
-            }
-            TaskState::SoftStopped => {
-                if task.checkpoint_sha256.is_some() || task.enqueue_order.is_some() {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        SplitBrainError::InvalidTransition.code(),
-                    );
-                }
-                if let Err(err) = gate.mark_soft_stopped(&task.id) {
-                    return error_response(StatusCode::BAD_REQUEST, err.code());
-                }
-            }
-            TaskState::CheckpointSaved => {
-                if task.enqueue_order.is_some() {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        SplitBrainError::InvalidTransition.code(),
-                    );
-                }
-                let Some(digest) = task.checkpoint_sha256.as_deref() else {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        SplitBrainError::InvalidCheckpointDigest.code(),
-                    );
-                };
-                if let Err(err) = gate
-                    .mark_soft_stopped(&task.id)
-                    .and_then(|()| gate.save_checkpoint(&task.id, digest))
-                {
-                    return error_response(StatusCode::BAD_REQUEST, err.code());
-                }
-            }
-            TaskState::QueuedSerial => {
-                let Some(digest) = task.checkpoint_sha256.as_deref() else {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        SplitBrainError::InvalidCheckpointDigest.code(),
-                    );
-                };
-                let Some(order) = task.enqueue_order else {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        SplitBrainError::InvalidTransition.code(),
-                    );
-                };
-                if !seen_order.insert(order) {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        SplitBrainError::InvalidTransition.code(),
-                    );
-                }
-                if let Err(err) = gate
-                    .mark_soft_stopped(&task.id)
-                    .and_then(|()| gate.save_checkpoint(&task.id, digest))
-                {
-                    return error_response(StatusCode::BAD_REQUEST, err.code());
-                }
-                to_queue.push((order, task.id.clone()));
-            }
-        }
-    }
-
-    to_queue.sort_by_key(|(order, _)| *order);
-    for (_, id) in to_queue {
-        if let Err(err) = gate.queue_serial(&id) {
-            return error_response(StatusCode::BAD_REQUEST, err.code());
-        }
-    }
-
-    match gate.request_merge(parsed.novie_consent_receipt.as_ref(), parsed.now_ms) {
+    match gate_guard.request_merge(verified_receipt, now_ms) {
         Ok(decision @ MergeDecision::ReadyToMerge { .. }) => {
+            // Atomically burn the single-use consent receipt strictly when ReadyToMerge.
+            if let Some(idx) = matched_idx {
+                if let Some(entry) = consent_guard.entries.get_mut(idx) {
+                    entry.burned = true;
+                }
+            }
             json_response(StatusCode::OK, &decision)
         }
         Ok(decision @ MergeDecision::HeldDraining { .. }) => {
             json_response(StatusCode::CONFLICT, &decision)
         }
-        Err(err @ (SplitBrainError::EmptySecondBrainViolation | SplitBrainError::NovieConsentRequired)) => {
-            error_response(StatusCode::FORBIDDEN, err.code())
-        }
+        Err(
+            err @ (SplitBrainError::EmptySecondBrainViolation
+            | SplitBrainError::NovieConsentRequired),
+        ) => error_response(StatusCode::FORBIDDEN, err.code()),
         Err(err) => error_response(StatusCode::BAD_REQUEST, err.code()),
     }
 }
@@ -1296,7 +1455,7 @@ async fn serve_split_brain_not_found() -> Response<Body> {
 }
 
 /// Build the fail-closed split-brain VRAM Axum [`Router`] (NOT wired to any live server route yet).
-pub fn split_brain_vram_router(state: SplitBrainVramState) -> Router {
+pub fn split_brain_vram_router(state: SplitBrainHttpState) -> Router {
     Router::new()
         .route("/plan", any(serve_split_brain_plan))
         .route("/merge-gate", any(serve_split_brain_merge_check))
@@ -1551,9 +1710,8 @@ mod tests {
         assert_eq!(p_multi.context_budget_per_agent_tokens, 32_768);
         assert_eq!(p_multi.pre_split_action, PreSplitAction::None);
 
-        // Tight for full 4096 MiB KV (64k * 64 KiB): 11,536 free -> 10,000 usable (< 12,096 needed).
-        // 75% compaction (48k = 3072 MiB KV -> 11,072 needed) still too tight;
-        // 50% halve (32k = 2048 MiB KV -> 10,048 needed) slightly over; bump usable to 10,048 -> Halve.
+        // Tight for full 4096 MiB KV (64k * 64 KiB): 12,608 free -> 11,072 usable fits 75% compaction;
+        // 11,584 free -> 10,048 usable fits 50% halve.
         let kv_big = 64 * 1024;
         let p_compact = plan_dynamic_split_from_vram(
             &make_tel(11_072 + MIN_CARD_RESERVE_MIB, true)?,
@@ -1625,5 +1783,109 @@ mod tests {
             Err(SplitBrainError::InvalidPlanInput)
         );
         Ok(())
+    }
+
+    #[test]
+    fn authoritative_consent_registry_enforces_ttl_bounds_revocation_and_sha256_only(
+    ) -> Result<(), SplitBrainError> {
+        let reg = AuthoritativeConsentRegistry::new();
+        // Zero / excessive TTL or wrong scope or bad receipt ID rejected.
+        assert_eq!(
+            reg.issue_consent_receipt("bad", CONSENT_SCOPE_MERGE_NOVIE_RUNTIME, 1000, 10),
+            Err(SplitBrainError::InvalidConsent)
+        );
+        assert_eq!(
+            reg.issue_consent_receipt("consent-001", "wrong_scope", 1000, 10),
+            Err(SplitBrainError::InvalidConsent)
+        );
+        assert_eq!(
+            reg.issue_consent_receipt("consent-001", CONSENT_SCOPE_MERGE_NOVIE_RUNTIME, 0, 10),
+            Err(SplitBrainError::InvalidConsent)
+        );
+        assert_eq!(
+            reg.issue_consent_receipt(
+                "consent-001",
+                CONSENT_SCOPE_MERGE_NOVIE_RUNTIME,
+                MAX_CONSENT_TTL_MS + 1,
+                10
+            ),
+            Err(SplitBrainError::InvalidConsent)
+        );
+
+        let (receipt, token) = reg.issue_consent_receipt(
+            "consent-001",
+            CONSENT_SCOPE_MERGE_NOVIE_RUNTIME,
+            5_000,
+            1_000,
+        )?;
+        assert_eq!(token.len(), CONSENT_TOKEN_HEX_LEN);
+        assert!(is_sha256_hex(&token));
+        assert_eq!(receipt.issued_at_ms, 1_000);
+        assert_eq!(receipt.expires_at_ms, 6_000);
+        assert_eq!(reg.active_count(1_000)?, 1);
+        assert_eq!(reg.active_count(6_000)?, 0);
+
+        // Duplicate active receipt_id rejected.
+        assert_eq!(
+            reg.issue_consent_receipt("consent-001", CONSENT_SCOPE_MERGE_NOVIE_RUNTIME, 5_000, 1_000),
+            Err(SplitBrainError::InvalidConsent)
+        );
+
+        // Revocation invalidates immediately.
+        assert!(reg.revoke_consent("consent-001")?);
+        assert_eq!(reg.active_count(1_500)?, 0);
+        assert!(!reg.revoke_consent("consent-001")?);
+
+        // Bounded capacity enforced.
+        for i in 0..MAX_CONSENT_RECEIPTS {
+            let id = format!("cap-{i:04}");
+            let _ = reg.issue_consent_receipt(&id, CONSENT_SCOPE_MERGE_NOVIE_RUNTIME, 5_000, 10_000)?;
+        }
+        assert_eq!(
+            reg.issue_consent_receipt("cap-overflow", CONSENT_SCOPE_MERGE_NOVIE_RUNTIME, 5_000, 10_000),
+            Err(SplitBrainError::CapacityExceeded)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn origin_and_content_type_validators_reject_non_canonical_inputs() {
+        assert!(is_valid_https_origin("https://engine.example.test"));
+        assert!(is_valid_https_origin("https://engine.example.test:8443"));
+        for bad in [
+            "",
+            "http://engine.example.test",
+            "https://Engine.example.test",
+            "https://engine.example.test:443",
+            "https://engine.example.test:08443",
+            "https://engine.example.test:0",
+            "https://..",
+            "https://-a.example.test",
+            "https://a-.example.test",
+            "https://a..b.example.test",
+            "https://engine.example.test/path",
+        ] {
+            assert!(!is_valid_https_origin(bad), "expected reject for {bad}");
+        }
+
+        for good_ct in ["application/json", "application/json; charset=utf-8"] {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(good_ct),
+            );
+            assert!(has_json_content_type(&h), "expected accept for {good_ct}");
+        }
+        for bad_ct in [
+            "text/plain",
+            "application/json;",
+            "application/json; charset=utf-8; charset=utf-8",
+            "application/json; char set = utf-8",
+            "application/json; charset=latin1",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(header::CONTENT_TYPE, HeaderValue::from_static(bad_ct));
+            assert!(!has_json_content_type(&h), "expected reject for {bad_ct}");
+        }
     }
 }
