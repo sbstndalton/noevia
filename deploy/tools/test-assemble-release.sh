@@ -1,11 +1,37 @@
 #!/usr/bin/env bash
-# Tests deploy/tools/assemble-release.sh against a synthetic git repo (no network: curl is a
-# PATH shim). Runs on macOS bash 3.2 and Linux.
+# Tests deploy/tools/assemble-release.sh against a synthetic git repo and synthetic local bare
+# mirrors (zero network: curl is a failing PATH shim). Runs on macOS bash 3.2 and Linux.
 set -u
 here="$(cd -- "$(dirname -- "$0")" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/assemble-release-test.XXXXXX")"
-# A synthetic read token: the private-repo fetches send it on stdin (lib/gh-read.sh), never as an argument.
-export NOEVIA_READ_TOKEN=qa-synthetic-read-token
+export NOEVIA_SPLIT_MIRROR_ROOT="$work/mirrors"
+mkdir -p "$NOEVIA_SPLIT_MIRROR_ROOT"
+mirror_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+# publish_mirror <repo_name> <src_dir> [nested|flat] [root]: commits <src_dir> into a local bare git mirror
+# under <root>/<repo>/<repo>.git (or <root>/<repo>.git when flat), and prints "<ref> <sha256>".
+publish_mirror() {
+  local name="$1" src="$2" layout="${3:-nested}" root="${4:-$NOEVIA_SPLIT_MIRROR_ROOT}" wt bare ref tgz sum
+  mkdir -p "$root"
+  wt="$work/mirror-wt/$layout/$name"
+  if [ "$layout" = flat ]; then bare="$root/$name.git"
+  else mkdir -p "$root/$name"; bare="$root/$name/$name.git"; fi
+  if [ ! -d "$bare" ]; then git init -q --bare "$bare"; fi
+  if [ ! -d "$wt/.git" ]; then mkdir -p "$wt" && git -C "$wt" init -q; fi
+  find "$wt" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+  cp -R "$src/." "$wt/"
+  git -C "$wt" add -A
+  git -C "$wt" -c user.name=t -c user.email=t@example.invalid commit --allow-empty -qm "snapshot $name"
+  ref="$(git -C "$wt" rev-parse HEAD)"
+  git -C "$wt" push -q "$bare" "HEAD:refs/heads/main"
+  tgz="$work/mirror-tmp-$name.tar.gz"
+  git -C "$bare" archive --format=tar.gz --prefix="$name-$ref/" "$ref" > "$tgz"
+  sum="$(mirror_sha256 "$tgz")"
+  rm -f "$tgz"
+  printf '%s %s\n' "$ref" "$sum"
+}
 trap 'rm -rf "$work"' EXIT
 fails=0; passes=0
 check() { if eval "$2"; then passes=$((passes+1)); echo "ok - $1"; else fails=$((fails+1)); echo "FAIL - $1"; fi; }
@@ -116,34 +142,52 @@ g commit -qam bad-ref; bad="$(g rev-parse --short HEAD)"
 bash "$repo/deploy/tools/assemble-release.sh" "$bad" "$out" >/dev/null 2>"$work/err"; rc=$?
 check "non-sha lock ref refused" '[ $rc -ne 0 ] && grep -q NOEVIA_WEB_REF "$work/err" && [ ! -f "$out/noevia-release-$bad.tar.gz" ]'
 
-# Pinned remote refs: curl shim serves a synthetic codeload tarball (top dir stripped).
-mkdir -p "$work/remote/noevia-web-x/src" "$work/remote/noevia-web-x/contracts"
-echo remote > "$work/remote/noevia-web-x/src/main.tsx"
-for f in package.json package-lock.json index.html; do echo remote > "$work/remote/noevia-web-x/$f"; done
-tar -czf "$work/web.tgz" -C "$work/remote" noevia-web-x
-sum="$( (sha256sum "$work/web.tgz" 2>/dev/null || shasum -a 256 "$work/web.tgz") | cut -d' ' -f1)"
+# Pre-consolidation pinned refs: served from local bare git mirrors via NOEVIA_SPLIT_MIRROR_ROOT.
+# curl is a failing shim that records any call, proving zero network activity.
 cat > "$work/bin/curl" <<SHIM
 #!/usr/bin/env bash
 echo "\$*" >> "$work/curl-calls"
-while [ \$# -gt 0 ]; do [ "\$1" = -o ] && { cp "$work/web.tgz" "\$2"; exit 0; }; shift; done
 exit 1
 SHIM
 chmod +x "$work/bin/curl"
-ref="$(printf 'a%.0s' $(seq 1 40))"
+: > "$work/curl-calls"
+mkdir -p "$work/remote/noevia-web-x/src" "$work/remote/noevia-web-x/contracts"
+echo remote > "$work/remote/noevia-web-x/src/main.tsx"
+for f in package.json package-lock.json index.html; do echo remote > "$work/remote/noevia-web-x/$f"; done
+read -r ref sum <<<"$(publish_mirror noevia-web "$work/remote/noevia-web-x" nested)"
 printf 'NOEVIA_WEB_REF=%s\nNOEVIA_WEB_SHA256=%s\nNOEVIA_CORE_REF=self\n' "$ref" "$sum" > "$repo/release/versions.lock"
 g commit -qam remote; rsha="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$rsha" "$out" >/dev/null 2>"$work/err"; rc=$?
-check "pinned web ref with matching checksum assembles" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$rsha.tar.gz" ]'
-check "fetches the codeload url" 'grep -q "https://codeload.github.com/sbstndalton/noevia-web/tar.gz/$ref" "$work/curl-calls"'
-check "the codeload fetch reads its Authorization header from stdin, not argv" 'grep -q -- "-H @-" "$work/curl-calls" && ! grep -q qa-synthetic-read-token "$work/curl-calls"'
+check "pinned web ref with matching checksum assembles from nested bare mirror" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$rsha.tar.gz" ]'
+check "pre-consolidation mirror assembly makes zero curl calls" '[ ! -s "$work/curl-calls" ]'
 y="$work/y"; mkdir -p "$y"; tar -xzf "$out/noevia-release-$rsha.tar.gz" -C "$y" 2>/dev/null
-check "remote repo root becomes web/, refs record the pinned sha" \
+check "mirror repo root becomes web/, refs record the pinned sha" \
   'grep -qx remote "$y/web/src/main.tsx" && grep -qx "NOEVIA_WEB_SHA=$ref" "$y/release-refs"'
 
+# Flat bare mirror layout (<root>/<repo>.git) also works with zero network.
+read -r fref fsum <<<"$(publish_mirror noevia-web "$work/remote/noevia-web-x" flat "$work/mirrors-flat")"
+printf 'NOEVIA_WEB_REF=%s\nNOEVIA_WEB_SHA256=%s\nNOEVIA_CORE_REF=self\n' "$fref" "$fsum" > "$repo/release/versions.lock"
+g commit -qam remote-flat; fsha="$(g rev-parse --short HEAD)"
+NOEVIA_SPLIT_MIRROR_ROOT="$work/mirrors-flat" PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$fsha" "$out" >/dev/null 2>"$work/err"; rc=$?
+check "pinned web ref assembles from flat bare mirror (<root>/<repo>.git)" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$fsha.tar.gz" ] && [ ! -s "$work/curl-calls" ]'
+printf 'NOEVIA_WEB_REF=%s\nNOEVIA_WEB_SHA256=%s\nNOEVIA_CORE_REF=self\n' "$ref" "$sum" > "$repo/release/versions.lock"
+g commit -qam remote-nested-back; rsha="$(g rev-parse --short HEAD)"
+
+# Fail-closed mirror checks: unset, missing dir, missing repo mirror, missing commit.
+env -u NOEVIA_SPLIT_MIRROR_ROOT PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$rsha" "$out" >/dev/null 2>"$work/err"; rc=$?
+check "unset NOEVIA_SPLIT_MIRROR_ROOT fails closed for pre-consolidation commit" '[ $rc -ne 0 ] && grep -q "NOEVIA_SPLIT_MIRROR_ROOT" "$work/err" && [ ! -s "$work/curl-calls" ]'
+NOEVIA_SPLIT_MIRROR_ROOT="$work/no-such-mirrors" PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$rsha" "$out" >/dev/null 2>"$work/err"; rc=$?
+check "missing NOEVIA_SPLIT_MIRROR_ROOT directory fails closed" '[ $rc -ne 0 ] && grep -q "NOEVIA_SPLIT_MIRROR_ROOT" "$work/err" && [ ! -s "$work/curl-calls" ]'
+mkdir -p "$work/empty-mirrors"
+NOEVIA_SPLIT_MIRROR_ROOT="$work/empty-mirrors" PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$rsha" "$out" >/dev/null 2>"$work/err"; rc=$?
+check "missing repo mirror under NOEVIA_SPLIT_MIRROR_ROOT fails closed" '[ $rc -ne 0 ] && grep -q "NOEVIA_SPLIT_MIRROR_ROOT" "$work/err" && [ ! -s "$work/curl-calls" ]'
+printf 'NOEVIA_WEB_REF=%040d\nNOEVIA_WEB_SHA256=%s\nNOEVIA_CORE_REF=self\n' 9 "$sum" > "$repo/release/versions.lock"
+g commit -qam missing-commit; misha="$(g rev-parse --short HEAD)"
+PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$misha" "$out" >/dev/null 2>"$work/err"; rc=$?
+check "missing commit in local mirror fails closed" '[ $rc -ne 0 ] && grep -q "not found in local mirror" "$work/err" && [ ! -s "$work/curl-calls" ]'
+
 # #3157: a pinned archive over a ceiling is refused before anything is extracted, with the checksum still
-# required. The ceilings can be lowered (only) through NOEVIA_RELEASE_*; the download asks curl to stop at the
-# compressed ceiling too.
-check "the codeload fetch caps the download at the compressed ceiling" 'grep -q -- "--max-filesize 268435456 " "$work/curl-calls"'
+# required. The ceilings can be lowered (only) through NOEVIA_RELEASE_*.
 for lim in "NOEVIA_RELEASE_TGZ_MAX_BYTES=100:compressed bytes" "NOEVIA_RELEASE_TAR_MAX_BYTES=1024:expanded bytes" \
            "NOEVIA_RELEASE_TAR_MAX_MEMBERS=1:members"; do
   rm -f "$out/noevia-release-$rsha.tar.gz"
@@ -163,30 +207,20 @@ check "checksum mismatch refused" '[ $rc -ne 0 ] && grep -q "checksum mismatch" 
 printf 'NOEVIA_WEB_REF=%s\nNOEVIA_CORE_REF=self\n' "$ref" > "$repo/release/versions.lock"
 g commit -qam nosum; nsha="$(g rev-parse --short HEAD)"; : > "$work/curl-calls"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$nsha" "$out" >/dev/null 2>"$work/err"; rc=$?
-check "pinned ref without a checksum refused before download" \
+check "pinned ref without a checksum refused before archiving" \
   '[ $rc -ne 0 ] && grep -q NOEVIA_WEB_SHA256 "$work/err" && [ ! -s "$work/curl-calls" ] && [ ! -f "$out/noevia-release-$nsha.tar.gz" ]'
 
 # noevia-rs (M1): with NOEVIA_RS_SHA256 the tarball at NOEVIA_RS_REF becomes rs/.
 mkdir -p "$work/remote/noevia-rs-x/bins/noevia-server"
 echo '[workspace]' > "$work/remote/noevia-rs-x/Cargo.toml"
 echo synthetic > "$work/remote/noevia-rs-x/bins/noevia-server/Cargo.toml"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-x
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
-cat > "$work/bin/curl" <<SHIM
-#!/usr/bin/env bash
-echo "\$*" >> "$work/curl-calls"
-src="$work/web.tgz"; case "\$*" in *noevia-rs*) src="$work/rs.tgz" ;; esac
-while [ \$# -gt 0 ]; do [ "\$1" = -o ] && { cp "\$src" "\$2"; exit 0; }; shift; done
-exit 1
-SHIM
-chmod +x "$work/bin/curl"
-rref="$(printf 'c%.0s' $(seq 1 40))"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-x")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs; rssha="$(g rev-parse --short HEAD)"; : > "$work/curl-calls"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$rssha" "$out" >/dev/null 2>"$work/err"; rc=$?
 z="$work/z"; mkdir -p "$z"; tar -xzf "$out/noevia-release-$rssha.tar.gz" -C "$z" 2>/dev/null
-check "pinned noevia-rs with its checksum becomes rs/" '[ $rc -eq 0 ] && [ -f "$z/rs/bins/noevia-server/Cargo.toml" ] && [ -f "$z/rs/Cargo.toml" ]'
-check "fetches noevia-rs from codeload at NOEVIA_RS_REF" 'grep -q "https://codeload.github.com/sbstndalton/noevia-rs/tar.gz/$rref" "$work/curl-calls"'
+check "pinned noevia-rs with its checksum becomes rs/ from local bare mirror" '[ $rc -eq 0 ] && [ -f "$z/rs/bins/noevia-server/Cargo.toml" ] && [ -f "$z/rs/Cargo.toml" ]'
+check "exports noevia-rs with zero curl calls" '[ ! -s "$work/curl-calls" ]'
 check "release-refs records NOEVIA_RS_SHA" 'grep -qx "NOEVIA_RS_SHA=$rref" "$z/release-refs"'
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%064d\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" 0 > "$repo/release/versions.lock"
 g commit -qam rsbad; rbsha="$(g rev-parse --short HEAD)"
@@ -212,8 +246,7 @@ owner = "rust"
 switch = "NOEVIA_RUST_PROJECTS"
 methods = ["POST"]
 TOML
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-old
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-old")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 cat > "$w/server/rust-projects.cjs" <<'JS'
 function refuseOwnedRoute() {}
@@ -260,8 +293,7 @@ path = "/api/usage"
 owner = "rust"
 methods = ["GET"]
 TOML
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-projects; pa="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pa" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -308,8 +340,7 @@ check "the same front over a core that lists the chat routes assembles" '[ $rc -
 # processes; without that the release is refused, with it the same pins assemble.
 mkdir -p "$work/remote/noevia-rs-y/bins/noevia-server/src"
 echo 'let start_id = get("NOEVIA_START_ID");' > "$work/remote/noevia-rs-y/bins/noevia-server/src/config.rs"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 mkdir -p "$repo/build"
 printf '%s\n' 'NOEVIA_START_ID="$start_id" node server/index.cjs &' > "$repo/build/web-supervisor.sh"
@@ -328,8 +359,7 @@ g add -A && g commit -qm rs-start-id-one-again
 for moved in "settings.rs:let start_id = get(\"NOEVIA_START_ID\");" "lib.rs:pub const FEATURES: &[&str] = &[\"start-id\"];"; do
   rm -f "$work/remote/noevia-rs-y/bins/noevia-server/src/"*.rs
   printf '%s\n' "${moved#*:}" > "$work/remote/noevia-rs-y/bins/noevia-server/src/${moved%%:*}"
-  tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-  rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+  read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
   printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
   g commit -qam "rs-start-id-${moved%%:*}"; pm="$(g rev-parse --short HEAD)"
   PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pm" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -337,23 +367,20 @@ for moved in "settings.rs:let start_id = get(\"NOEVIA_START_ID\");" "lib.rs:pub 
     '[ $rc -ne 0 ] && grep -q "does not hand it to both processes" "$work/err" && [ ! -f "$out/noevia-release-$pm.tar.gz" ]'
 done
 rm -f "$work/remote/noevia-rs-y/bins/noevia-server/src/"*.rs
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 # #4174: a web supervisor that passes NOEVIA_PROJECT_STORE_TOKEN_FD needs a front with
 # `store-token-fd` in FEATURES and a core with `takeTokenFromEnv` in project-store-client.cjs.
 printf '%s\n' 'NOEVIA_PROJECT_STORE_TOKEN_FD=7 node server/index.cjs &' > "$repo/build/web-supervisor.sh"
 printf '%s\n' 'pub const FEATURES: &[&str] = &["project-store"];' > "$work/remote/noevia-rs-y/bins/noevia-server/src/lib.rs"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g add -A && g commit -qm rs-store-token-fd-missing-rs; pfd1="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pfd1" "$out" >/dev/null 2>"$work/err"; rc=$?
 check "#4174: supervisor passing NOEVIA_PROJECT_STORE_TOKEN_FD refuses rs lacking store-token-fd" \
   '[ $rc -ne 0 ] && grep -q "lacks store-token-fd in FEATURES" "$work/err" && [ ! -f "$out/noevia-release-$pfd1.tar.gz" ]'
 printf '%s\n' 'pub const FEATURES: &[&str] = &["project-store", "store-token-fd"];' > "$work/remote/noevia-rs-y/bins/noevia-server/src/lib.rs"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-store-token-fd-missing-core; pfd2="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pfd2" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -365,8 +392,7 @@ PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pfd3" "$o
 check "#4174: matched supervisor + store-token-fd front + takeTokenFromEnv core assembles" \
   '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$pfd3.tar.gz" ]'
 rm -f "$work/remote/noevia-rs-y/bins/noevia-server/src/"*.rs
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g rm -q apps/web/server/project-store-client.cjs
 g rm -q build/web-supervisor.sh && g commit -qam supervisor-plain-again
@@ -385,8 +411,7 @@ methods = ["GET", "POST"]
 path = "/api/freechats/{chatId}"
 owner = "node"
 TOML
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-free-chats; pd="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pd" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -416,8 +441,7 @@ path = "/api/chats/{chatId}/history"
 owner = "rust"
 methods = ["GET"]
 TOML
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-history-get; ph1="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph1" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -433,8 +457,7 @@ g add -A && g commit -qm core-end-partial; ph3="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph3" "$out" >/dev/null 2>"$work/err"; rc=$?
 check "#1071: ...and assembles over a core with both" '[ $rc -eq 0 ] && [ -f "$out/noevia-release-$ph3.tar.gz" ]'
 sed -i.bak 's/methods = \["GET"\]$/methods = ["POST"]/' "$work/remote/noevia-rs-y/contracts/http/routes.toml" && rm -f "$work/remote/noevia-rs-y/contracts/http/routes.toml.bak"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g rm -q apps/web/server/chat-partial.cjs && g commit -qam rs-history-post-only; ph4="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph4" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -450,8 +473,7 @@ check "#1071 slice 4: a core saving transcripts through the store over a front w
   '[ $rc -ne 0 ] && grep -q "does not serve them" "$work/err" && [ ! -f "$out/noevia-release-$ph5.tar.gz" ]'
 mkdir -p "$work/remote/noevia-rs-y/bins/noevia-server/src"
 printf '%s\n' '.route("/v1/history/append-if-last", history_route(Op::Append))' > "$work/remote/noevia-rs-y/bins/noevia-server/src/project_store.rs"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-history-ops; ph6="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph6" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -473,8 +495,7 @@ PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph9" "$ou
 check "#2153: ...and refused while the front does not journal transcript changes" \
   '[ $rc -ne 0 ] && grep -q "does not journal transcript changes" "$work/err" && [ ! -f "$out/noevia-release-$ph9.tar.gz" ]'
 printf '%s\n' '.route("/v1/changes/read", post(handle_changes))' >> "$work/remote/noevia-rs-y/bins/noevia-server/src/project_store.rs"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-change-journal; ph10="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph10" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -545,8 +566,7 @@ check "#2153: ...but a core that needs the journal origin is refused beside a fr
 # that is not journaling one.
 mkdir -p "$work/remote/noevia-rs-y/crates/server-projects/src"
 printf '%s\n' '//! `{"seq":7,"op":"write","origin":"history"|"import"}`' > "$work/remote/noevia-rs-y/crates/server-projects/src/journal.rs"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-journal-origin-comment-only; ph10c="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph10c" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -559,8 +579,7 @@ PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph10r" "$
 check "#2161: ...and a core that tests the origin under another variable name is still refused beside a front that journals none" \
   '[ $rc -ne 0 ] && grep -q "journals no origin" "$work/err" && [ ! -f "$out/noevia-release-$ph10r.tar.gz" ]'
 printf '%s\n' '        "origin": origin.as_str(),' >> "$work/remote/noevia-rs-y/crates/server-projects/src/journal.rs"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-journal-origin; ph10p="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph10p" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -569,8 +588,7 @@ check "#2153: ...and assembles once the front journals the origin" '[ $rc -eq 0 
 # markers (#2161): the front's store "noevia-chat-delete-store/1", the core's client
 # 'noevia-chat-delete-client/1'.
 rs_lock() {
-  tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-  rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+  read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
   printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 }
 assemble_at() { PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$1" "$out" >/dev/null 2>"$work/err"; }
@@ -645,8 +663,7 @@ done
 hn="$(grep -n '^path = "/api/chats/{chatId}/history"$' "$work/remote/noevia-rs-y/contracts/http/routes.toml" | cut -d: -f1)"
 sed -i.bak "$((hn-2)),$((hn+2))d" "$work/remote/noevia-rs-y/contracts/http/routes.toml" && rm -f "$work/remote/noevia-rs-y/contracts/http/routes.toml.bak"
 ! grep -q 'chats/{chatId}/history' "$work/remote/noevia-rs-y/contracts/http/routes.toml" || { echo "FAIL - the history route was not taken out of the fixture"; fails=$((fails+1)); }
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-history-node-again; ph11="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$ph11" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -675,8 +692,7 @@ const PROJECT_WRITE_ROUTES = Object.freeze(new Set([
 ]));
 JS
 context_lock() {
-  tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-  rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+  read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
   printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 }
 context_lock
@@ -738,8 +754,7 @@ path = "/api/auth/session"
 owner = "rust"
 methods = ["GET"]
 TOML
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g rm -q apps/web/server/rust-auth.cjs
 g commit -qam rs-auth-unswitched; ph="$(g rev-parse --short HEAD)"
@@ -759,8 +774,7 @@ check "the same front over a core with the unconditional guard assembles" '[ $rc
 # under this supervisor, which no longer passes that switch, is refused even over a good core.
 rt="$work/remote/noevia-rs-y/contracts/http/routes.toml"
 awk '{ print } s && /^owner = "rust"$/ { print "switch = \"NOEVIA_RUST_AUTH\""; s = 0 } /^path = "\/api\/auth\/session"$/ { s = 1 }' "$rt" > "$rt.new" && mv "$rt.new" "$rt"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-y
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-y")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g commit -qam rs-auth-switched; pk="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$pk" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -788,8 +802,7 @@ printf '%s\n' "function refuseOwned(req, res, pathname, json) { return false; }"
 try_routes() {
   { [ "${auth_route:-1}" = 0 ] || printf '[[route]]\npath = "/api/auth/session"\nowner = "rust"\nmethods = ["GET"]\n\n'; cat; } > "$rz/contracts/http/routes.toml"
   [ "${omit_routes:-0}" != 1 ] || rm -f "$rz/contracts/http/routes.toml"
-  tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-t
-  rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+  read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-t")"
   printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
   [ -z "${try_hook:-}" ] || "$try_hook"
   g add -A && g commit -qm "$1"; tsha="$(g rev-parse --short HEAD)"
@@ -1549,8 +1562,7 @@ TOML
 source_try source-new-core-old-rust
 check "source job new core with old Rust is refused" 'refused "source job store pairing"'
 rm -f "$rz/contracts/http/routes.toml"
-tar -czf "$work/rs.tgz" -C "$work/remote" noevia-rs-t
-rsum="$( (sha256sum "$work/rs.tgz" 2>/dev/null || shasum -a 256 "$work/rs.tgz") | cut -d' ' -f1)"
+read -r rref rsum <<<"$(publish_mirror noevia-rs "$work/remote/noevia-rs-t")"
 printf 'NOEVIA_RS_REF=%s\nNOEVIA_RS_SHA256=%s\nNOEVIA_WEB_REF=self\nNOEVIA_CORE_REF=self\n' "$rref" "$rsum" > "$repo/release/versions.lock"
 g add -A && g commit -qm source-no-routes; tsha="$(g rev-parse --short HEAD)"
 PATH="$work/bin:$PATH" bash "$repo/deploy/tools/assemble-release.sh" "$tsha" "$out" >/dev/null 2>"$work/err"; rc=$?
@@ -6730,7 +6742,7 @@ gm read-tree --prefix=rs/ -u "$rs_old"
 mtree="$(gm write-tree)"; mcommit="$(gm commit-tree "$mtree" -p HEAD -p "$rs_old" -m import-rs)"; gm reset -q --hard "$mcommit"
 msha="$(gm rev-parse HEAD)"
 : > "$work/curl-calls"
-PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$msha" "$mout" >/dev/null 2>"$work/err"; rc=$?
+env -u NOEVIA_SPLIT_MIRROR_ROOT PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$msha" "$mout" >/dev/null 2>"$work/err"; rc=$?
 m="$work/m"; mkdir -p "$m"; tar -xzf "$mout/noevia-release-$msha.tar.gz" -C "$m" 2>/dev/null
 check "monorepo layout assembles" '[ $rc -eq 0 ] && [ -f "$mout/noevia-release-$msha.tar.gz" ]'
 if [ $rc -ne 0 ] || [ ! -f "$mout/noevia-release-$msha.tar.gz" ]; then echo "  monorepo assemble: rc=$rc sha=$msha out=$(ls "$mout" 2>&1)"; sed "s/^/  monorepo assemble: /" "$work/err"; fi
@@ -6753,7 +6765,7 @@ for svc in ocr docling; do
 done
 gm add -A && gm commit -qm phase2-pins; p2="$(gm rev-parse HEAD)"
 : > "$work/curl-calls"
-PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$p2" "$mout" >/dev/null 2>"$work/err"; rc=$?
+env -u NOEVIA_SPLIT_MIRROR_ROOT PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$p2" "$mout" >/dev/null 2>"$work/err"; rc=$?
 m2="$work/m2"; mkdir -p "$m2"; tar -xzf "$mout/noevia-release-$p2.tar.gz" -C "$m2" 2>/dev/null
 check "phase 2: a context that builds from rs-pins/ assembles" '[ $rc -eq 0 ]'
 if [ $rc -ne 0 ]; then sed "s/^/  phase 2 assemble: /" "$work/err"; fi
@@ -6806,5 +6818,6 @@ gm commit -qam dav-parse-bad-subtree
 PATH="$mbin:$PATH" bash "$mrepo/deploy/tools/assemble-release.sh" "$(gm rev-parse HEAD)" "$mout" >/dev/null 2>"$work/err"; rc=$?
 check "dav-parse pin refuses unsupported NOEVIA_RS_SUBTREE" '[ $rc -ne 0 ] && grep -q "unsupported NOEVIA_RS_SUBTREE" "$work/err"'
 
+check "entire test run made zero curl/network calls" '[ ! -s "$work/curl-calls" ]'
 echo "passed $passes, failed $fails"
 [ "$fails" -eq 0 ]
