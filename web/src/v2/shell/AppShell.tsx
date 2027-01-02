@@ -88,6 +88,7 @@ const NextGround = lazyNamed(() => import('../next/NextGround'), 'NextGround');
 const TasksBeside = lazyNamed(() => import('../next/tasks/NextTasks'), 'TasksBeside');
 const NextTasks = lazyNamed(() => import('../next/tasks/NextTasks'), 'NextTasks');
 const NextDiary = lazyNamed(() => import('../next/diary'), 'NextDiary');
+const DiaryOriginHost = lazyNamed(() => import('../next/diary/DiaryOriginHost'), 'DiaryOriginHost');
 const NextMenuPage = lazyNamed(() => import('../next/menu'), 'NextMenuPage');
 const NextPlace = lazyNamed(() => import('../next/menu/place'), 'NextPlace');
 const NextScreen = lazyNamed(() => import('../next/menu/screen'), 'NextScreen');
@@ -215,7 +216,7 @@ function SurfaceView({ surface }: { surface: Surface }) {
   switch (surface) {
     case 'agents': return <AgentsRoute />;
     case 'projects': return isNext() ? <NextGround><ProjectsSurface /></NextGround> : <ProjectsSurface />;
-    case 'diary': return isNext() ? <CoveredDiary /> : <DiarySurface />;
+    case 'diary': return <DiaryOriginHost>{isNext() ? <CoveredDiary /> : <DiarySurface />}</DiaryOriginHost>;
     case 'engine': return <EngineSurface />;
     case 'ai': return <EngineSurface defaultTab="ai" />;
     case 'spaces': return isNext() ? <NextGround><SpacesSurface /></NextGround> : <SpacesSurface />;
@@ -721,7 +722,7 @@ function Shell() {
       <ShellContext.Provider value={shell}>
         <TaskRuns account={userId} enabled={next && novie.on && herAt === 'open' && who.tasks && (!!nav.hers || (hashParts[0] === MORE_SUB && hashParts[1] === 'code' && !!hashParts[2]))}>
         {/* The shell is a column on a phone, including a computer showing the phone layout (A5), whatever the window width says. */}
-        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} data-nav={next ? 'next' : one ? 'one' : undefined} data-sky-ground={next ? '' : undefined} className={cn('flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
+        <div ref={phoneMenu.shell} data-shell={isMobile ? 'phone' : 'desktop'} data-little-room={isMobile && littleRoom ? '' : undefined} data-nav={next ? 'next' : one ? 'one' : undefined} data-sky-ground={next ? '' : undefined} className={cn('relative flex h-dvh-shell w-full flex-col bg-bg text-fg', isMobile && 'phone-shell')}>
           {phoneMenuOn && next && <HerMenu menu={phoneMenu} lines={herLines(() => showPhoneMenu(false))} />}
           {phoneMenuOn && !next && (
             <PhoneMenu
@@ -859,6 +860,14 @@ function Shell() {
         </div>
 
         {next && novie.on && <Later fallback={null}><KeepsLights userId={userId} /></Later>}
+        {typeof __NOEVIA_RELEASE__ !== 'undefined' && __NOEVIA_RELEASE__ && (
+          <span
+            data-noevia-release=""
+            className="pointer-events-none absolute end-3 bottom-1 select-none font-mono text-xs text-fg-subtle opacity-70 print:hidden"
+          >
+            {__NOEVIA_RELEASE__}
+          </span>
+        )}
         <CommandPalette />
 
         <ToastViewport />

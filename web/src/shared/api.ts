@@ -36,6 +36,7 @@ import { withPartialTurn } from './interrupted-reply';
 import { createProjectFileTextSearch, type ProjectFileTextSearch } from './sidebar-search';
 
 const CSRF_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const DIARY_VAULT_CSRF_COOKIE = '__Host-noevia_diary_csrf';
 
 function readCookie(name: string): { present: boolean; value: string } {
   let found: string | null = null;
@@ -62,10 +63,12 @@ function readCookie(name: string): { present: boolean; value: string } {
 
 export { setLegacyCsrfCookieAllowed };
 
-/** The CSRF token the server set: the Noevia cookie first, then the old one only while the server still uses old cookie names. */
+/** The CSRF token the server set: the Noevia cookie first, then the Diary vault cookie, then the old one only while the server still uses old cookie names. */
 export function csrfToken(): string {
   const fresh = readCookie(CSRF_COOKIE);
   if (fresh.present) return fresh.value;
+  const diaryVault = readCookie(DIARY_VAULT_CSRF_COOKIE);
+  if (diaryVault.present) return diaryVault.value;
   if (!isLegacyCsrfCookieAllowed()) return '';
   return readCookie(LEGACY_CSRF_COOKIE).value;
 }

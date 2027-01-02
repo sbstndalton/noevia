@@ -482,6 +482,7 @@ export const IT_IT_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.yourSendKey": "Il tasto di invio si imposta in Chat.",
   "settings.about.hint": "Cosa è in esecuzione ora.",
   "settings.about.build": "Questa pagina (build web)",
+  "settings.about.release": "Versione",
   "settings.about.server": "Servito ora dal server",
   "settings.about.serverHint": "Se è diversa, ricarica per ottenere la più recente.",
   "settings.about.unknown": "Sconosciuto",
