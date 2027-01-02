@@ -1442,10 +1442,7 @@ impl SlicePatchProposal {
         if unified_diff.len() > MAX_PATCH_BYTES {
             return Err(DiaryDiagError::Oversized);
         }
-        if unified_diff
-            .bytes()
-            .any(|b| b == 0 || b == b'\r' || (b < 0x20 && !matches!(b, b'\n' | b'\t')) || b == 0x7f)
-        {
+        if has_disallowed_patch_chars(unified_diff) {
             return Err(DiaryDiagError::PrivacyViolation);
         }
         if unified_diff.lines().count() > MAX_PATCH_LINES {
@@ -1514,6 +1511,23 @@ impl SlicePatchReceipt {
     }
 }
 
+fn is_forbidden_unicode_ctrl(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0080}'..='\u{009f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
+fn has_disallowed_patch_chars(diff: &str) -> bool {
+    diff.bytes()
+        .any(|b| b == 0 || b == b'\r' || (b < 0x20 && !matches!(b, b'\n' | b'\t')) || b == 0x7f)
+        || diff.chars().any(is_forbidden_unicode_ctrl)
+}
+
 fn is_forbidden_patch_path(raw: &str) -> bool {
     let lower = raw.to_ascii_lowercase();
     FORBIDDEN_PATCH_PATH_EXTRA.iter().any(|m| lower.contains(m))
@@ -1561,13 +1575,16 @@ fn is_valid_git_index_header(line: &str) -> bool {
     valid_hex(old_hex) && valid_hex(new_hex)
 }
 
-fn parse_hunk_header(line: &str) -> Result<(u64, u64, u64, u64), DiaryDiagError> {
+fn parse_hunk_header(line: &str) -> Result<(u64, u64, u64, u64, &str), DiaryDiagError> {
     let Some(rest) = line.strip_prefix("@@ -") else {
         return Err(DiaryDiagError::SchemaInvalid);
     };
-    let Some((ranges, _ctx)) = rest.split_once(" @@") else {
+    let Some((ranges, ctx)) = rest.split_once(" @@") else {
         return Err(DiaryDiagError::SchemaInvalid);
     };
+    if !ctx.is_empty() && !ctx.starts_with(' ') {
+        return Err(DiaryDiagError::SchemaInvalid);
+    }
     let Some((old_part, new_part)) = ranges.split_once(" +") else {
         return Err(DiaryDiagError::SchemaInvalid);
     };
@@ -1591,7 +1608,7 @@ fn parse_hunk_header(line: &str) -> Result<(u64, u64, u64, u64), DiaryDiagError>
     };
     let (old_start, old_count) = parse_pair(old_part)?;
     let (new_start, new_count) = parse_pair(new_part)?;
-    Ok((old_start, old_count, new_start, new_count))
+    Ok((old_start, old_count, new_start, new_count, ctx))
 }
 
 /// Strictly validate a returned unified diff against a delegated slice allowlist, size/line/file
@@ -1609,12 +1626,9 @@ pub fn validate_returned_patch(
             DiaryDiagError::Oversized
         });
     }
-    if diff
-        .bytes()
-        .any(|b| b == 0 || b == b'\r' || (b < 0x20 && !matches!(b, b'\n' | b'\t')) || b == 0x7f)
-    {
-        return Err(DiaryDiagError::PrivacyViolation);
-    }
+        if has_disallowed_patch_chars(diff) {
+            return Err(DiaryDiagError::PrivacyViolation);
+        }
     let lines: Vec<&str> = diff.lines().collect();
     if lines.is_empty() || lines.len() > MAX_PATCH_LINES {
         return Err(DiaryDiagError::Oversized);
@@ -1678,7 +1692,7 @@ pub fn validate_returned_patch(
         if !allowed_set.contains(safe.as_str()) {
             return Err(DiaryDiagError::PrivacyViolation);
         }
-        if !seen_paths.insert(safe.as_str().to_owned()) {
+        if !seen_paths.insert(safe.as_str().to_ascii_lowercase()) {
             return Err(DiaryDiagError::SchemaInvalid);
         }
         if validated_paths.len() >= MAX_PATCH_FILES {
@@ -1784,7 +1798,11 @@ pub fn validate_returned_patch(
                         after_hunk_line: false,
                     }
                 } else if line.starts_with("@@ ") {
-                    let (old_start, old_count, _new_start, new_count) = parse_hunk_header(line)?;
+                    let (old_start, old_count, _new_start, new_count, ctx) =
+                        parse_hunk_header(line)?;
+                    if contains_forbidden_patch_content(ctx) {
+                        return Err(DiaryDiagError::PrivacyViolation);
+                    }
                     if is_new && (old_start != 0 || old_count != 0) {
                         return Err(DiaryDiagError::SchemaInvalid);
                     }
@@ -1828,24 +1846,14 @@ pub fn validate_returned_patch(
                     if !after_hunk_line {
                         return Err(DiaryDiagError::SchemaInvalid);
                     }
-                    let next_state = if old_rem == 0 && new_rem == 0 {
-                        SectionState::ExpectHunkOrNext {
-                            path,
-                            is_new,
-                            hunk_count,
-                            after_hunk_line: false,
-                        }
-                    } else {
-                        SectionState::InHunk {
-                            path,
-                            is_new,
-                            hunk_count,
-                            old_rem,
-                            new_rem,
-                            after_hunk_line: false,
-                        }
-                    };
-                    next_state
+                    SectionState::InHunk {
+                        path,
+                        is_new,
+                        hunk_count,
+                        old_rem,
+                        new_rem,
+                        after_hunk_line: false,
+                    }
                 } else if let Some(ctx) = line.strip_prefix(' ') {
                     if old_rem == 0 || new_rem == 0 {
                         return Err(DiaryDiagError::SchemaInvalid);
@@ -3363,6 +3371,14 @@ index 0000000..abcdef1
             "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1,1 +1,2 @@\n-a\n+b\n".to_owned(),
             // Unmatched +++ header.
             "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/other.rs\n@@ -1 +1 @@\n-a\n+b\n".to_owned(),
+            // Forbidden secret / Diary marker in hunk header context tail.
+            format!("diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@ fn f() /* {secret_tok} */\n-a\n+b\n"),
+            format!("diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@ // {diary_marker}\n-a\n+b\n"),
+            // Malformed hunk header trailing text without leading space.
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@garbage\n-a\n+b\n".to_owned(),
+            // Zero-width / Trojan Source bidi override inside hunk.
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@\n-a\n+n\u{200b}vs_split\n".to_owned(),
+            "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@\n-a\n+// \u{202e}bidi\n".to_owned(),
         ];
         for (idx, bad) in bad_diffs.iter().enumerate() {
             let p = SlicePatchProposal::try_new(
@@ -3370,9 +3386,9 @@ index 0000000..abcdef1
                 &["rs/bins/noevia-server/src/diary_diag.rs"],
                 true,
                 bad,
-            )?;
+            );
             assert!(
-                validate_returned_patch(&p).is_err(),
+                p.and_then(|prop| validate_returned_patch(&prop)).is_err(),
                 "expected rejection for bad_diffs[{idx}]"
             );
         }

@@ -921,7 +921,22 @@ index 1234567..89abcdef 100644
             "auto_apply": true
         }))
         .unwrap(),
+        serde_json::to_vec(&json!({
+            "audit_id": "audit-20270102-0206",
+            "allowed_paths": ["rs/bins/noevia-server/src/diary_diag.rs"],
+            "allow_new_files": false,
+            "unified_diff": "diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\nGIT binary patch\n"
+        }))
+        .unwrap(),
+        serde_json::to_vec(&json!({
+            "audit_id": "audit-20270102-0207",
+            "allowed_paths": ["rs/bins/noevia-server/src/diary_diag.rs"],
+            "allow_new_files": false,
+            "unified_diff": format!("diff --git a/rs/bins/noevia-server/src/diary_diag.rs b/rs/bins/noevia-server/src/diary_diag.rs\n--- a/rs/bins/noevia-server/src/diary_diag.rs\n+++ b/rs/bins/noevia-server/src/diary_diag.rs\n@@ -1 +1 @@ fn f() /* {secret_tok} */\n-a\n+b\n")
+        }))
+        .unwrap(),
         br#"{"audit_id":"audit-20270102-0205","audit_id":"other","allowed_paths":["rs/a.rs"],"allow_new_files":false,"unified_diff":"x"}"#.to_vec(),
+        br#"{"audit_id":"audit-20270102-0208","\u0061udit_id":"other","allowed_paths":["rs/a.rs"],"allow_new_files":false,"unified_diff":"x"}"#.to_vec(),
     ];
     for (i, body) in bad_bodies.into_iter().enumerate() {
         let res = app
@@ -937,5 +952,25 @@ index 1234567..89abcdef 100644
         assert_eq!(res.status(), StatusCode::BAD_REQUEST, "bad_bodies[{i}]");
         assert_security_headers(&res);
     }
+
+    // Wrong Content-Type -> 415 with security headers.
+    let res_ct = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/patch-review")
+                .header(header::COOKIE, SESSION_COOKIE)
+                .header(header::ORIGIN, ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", CSRF_TOKEN)
+                .header(header::CONTENT_TYPE, "text/plain")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res_ct.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_security_headers(&res_ct);
     assert_eq!(source.recorded_receipts.lock().unwrap().len(), 1);
 }
