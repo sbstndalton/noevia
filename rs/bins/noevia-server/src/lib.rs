@@ -339,6 +339,7 @@ pub mod video_watcher;
 pub mod web_address_routes;
 pub mod web_chip_turns;
 pub mod web_search_routes;
+pub mod workflow_closet;
 pub mod write_fence;
 
 use axum::body::Body;
