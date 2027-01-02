@@ -87,7 +87,6 @@ until part 5, and nothing of it is dropped without my answer.
 | On a computer | Both at the side: Diary, Chat, Code, and under "Novie" Chat, Tasks, Made, Screen. The menu below leaves out Her screen, What she made and Chat with a model |
 | Settings | No place in the bar: "Settings and account" in the menu behind the logo, under You |
 | "2 things wait for you" | A small button, "2 waiting", at the end of the header. It leads to the same places as the line did |
-| Her dreams | Not there yet, so no line for it |
 
 Her pages are her talk, a channel, her tasks, what she made, her screen and her place. On a phone the menu still has Chat with a model, Her screen and What she made, too.
 

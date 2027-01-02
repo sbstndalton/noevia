@@ -2,7 +2,7 @@
 //! secret-file ownership/mode policy and every secret reader's own permission checks.
 //!
 //! Fails immediately if the release kit plans or accepts a file mode that any reader
-//! (`noevia-server`, `code-worktree-helper`, `tick-executor`, `egress-proxy`/`egress-issuer`)
+//! (`noevia-server`, `code-worktree-helper`, `egress-proxy`/`egress-issuer`)
 //! would reject at runtime, or if a new secret category is added to the kit without a
 //! corresponding reader parity check here.
 
@@ -255,9 +255,6 @@ fn kit_secret_policy_matches_every_reader_permission_check() {
                         bad
                     );
                 }
-                covered.insert(row.category.clone());
-            }
-            "tick_executor_token" => {
                 covered.insert(row.category.clone());
             }
             "code_worktree_helper_token" => {

@@ -3,7 +3,7 @@
 #
 #   - NEVER touches <APP_DATA_DIR>/state/diary or any sealed Diary store.
 #   - Verifies egress-control dir/key at Stage-3 10001:1006 (0750/0440) with SHA-256 unchanged.
-#   - Verifies ALL Stage-3 containers (web, code-worktree-helper, cli-runner, tick-executor,
+#   - Verifies ALL Stage-3 containers (web, code-worktree-helper, cli-runner,
 #     code-verify, code-sandbox, egress-rs) and confirms cowork-diary-1 is untouched.
 #   - Applies the Stage-3 one-shot code-verify exemption: cowork-code-verify-1 may be running
 #     with RestartCount=0, or restarting with ExitCode=0.
@@ -212,16 +212,6 @@ else
   fail web_cannot_access_cli_runner
 fi
 
-TICK_STATE="$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' cowork-tick-executor-1 2>/dev/null || true)"
-[ "$TICK_STATE" = "running 0" ] && ok tick_executor_running_rc0 || fail "tick_executor_state got=${TICK_STATE:-none}"
-TICK_ERRS="$(docker logs cowork-tick-executor-1 2>&1 | grep -Eci 'Operation not permitted|EPERM|EACCES|Permission denied|startup refused|Traceback|FATAL' || true)"
-[ "${TICK_ERRS:-0}" -eq 0 ] && ok tick_executor_zero_errors || fail "tick_executor_error_lines=$TICK_ERRS"
-if docker exec cowork-web-1 sh -c 'test -r /run/tick-executor-secrets/token && test -S /run/tick-executor/tick.sock' >/dev/null 2>&1; then
-  ok web_sees_tick_executor_token_and_sock
-else
-  fail web_cannot_access_tick_executor
-fi
-
 for svc in cowork-code-sandbox-1 cowork-code-verify-1 cowork-egress-rs-1; do
   if [ "$svc" = "cowork-code-verify-1" ]; then
     # Stage-3 one-shot code-verify exemption: accept running with rc=0, or restarting after clean exit 0.
@@ -312,7 +302,7 @@ else
 fi
 SHARED_MODE=440
 [ "$HARDENING_MODE" = "reduced-root" ] && SHARED_MODE=640
-for sf in "$A/secrets/code-worktree-helper.token" "$A/secrets/tick-executor.token"; do
+for sf in "$A/secrets/code-worktree-helper.token"; do
   if [ -e "$sf" ]; then
     st="$(stat -c '%u:%g:%a:%F' "$sf" 2>/dev/null || true)"
     [ "$st" = "0:10001:${SHARED_MODE}:regular file" ] && ok "shared_secret $(basename "$sf") $st" || fail "shared_secret $(basename "$sf") got=$st want=0:10001:${SHARED_MODE}:regular file"

@@ -626,20 +626,13 @@ for pair in \
     env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_WTB" --plan-sha256 "$P_WTB_SHA" --restore "$R_WTB" --allow-root "$T/root"
 done
 
-for shared_cat in code_worktree_helper_token tick_executor_token; do
+for shared_cat in code_worktree_helper_token; do
   P_SBO="$T/p_sbo_${shared_cat}.tsv"; R_SBO="$T/r_sbo_${shared_cat}.tsv"
   P_SBO_SHA="$(make_pair "$P_SBO" "$R_SBO" \
     "$(printf 'CHOWN_CHMOD\t%s\t%s:%s\t0640\t%s:%s\t0440\t%s' "$shared_cat" "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$WT_TOK")")"
   run_t_match "Stage-3 policy: apply rejects non-root owner on ${shared_cat}" 1 "${shared_cat}_owner_must_be_root_and_nonroot_gid" \
     env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_SBO" --plan-sha256 "$P_SBO_SHA" --restore "$R_SBO" --allow-root "$T/root"
 done
-
-# Legacy 0640 on tick_executor_token is check-only; apply must reject 0640.
-P_TK640="$T/p_tk640.tsv"; R_TK640="$T/r_tk640.tsv"
-P_TK640_SHA="$(make_pair "$P_TK640" "$R_TK640" \
-  "$(printf 'CHOWN_CHMOD\ttick_executor_token\t%s:%s\t0640\t0:%s\t0640\t%s' "$MY_UID" "$MY_GID" "$MY_GID" "$WT_TOK")")"
-run_t_match "Stage-3 policy: apply rejects legacy 0640 on tick_executor_token" 1 "tick_executor_token_mode_must_be_0440" \
-  env PREP_WEB_NONROOT_TEST_SKIP_CHOWN=1 bash "$PREP" apply --plan "$P_TK640" --plan-sha256 "$P_TK640_SHA" --restore "$R_TK640" --allow-root "$T/root"
 
 # 21. Stage-3 reader-derived policy: apply.py enforces non-root owner + 0400 on web-only secrets and round-trips restore --plan --journal
 WO_DIR="$T/root/config"

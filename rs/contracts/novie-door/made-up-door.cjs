@@ -346,7 +346,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     return null;
   };
   /** `older`: 'keys' is the last one before `add_key`, and has all the rest; true is a door from before steps and reasons, 'days' the one that was installed first (novie 8c27f1d6), 'waiting' one that lists what waits
-   *  and can't be told anything in the middle of an answer, 'steer' one before files and began, 'silent' the last one before she could write first,
+   *  and can't be told anything in the middle of an answer, 'steer' one before files and began, 'silent' an older door without proactive notices,
    *  'notes' the one before section 12, 'notes_no_names' a notes door without `names` map,
    *  'unmarked' the last one that doesn't know whose line in a list is whose, and has all the rest,
    *  'choices' one that only can't say how much she thinks, 'chats' one with a single talk, 'made' the

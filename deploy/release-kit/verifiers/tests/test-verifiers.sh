@@ -146,7 +146,7 @@ grep -q "count_ge" "$DIR/post-stage3.sh"
 grep -q "count_eq" "$DIR/post-stage3.sh"
 echo "PASS: post-stage3.sh growing-table rules present"
 
-# 6. Unit checks: verify-never-expire.py scope matches server canonical Scope list; verify-rhythm-tick.py quotes awk $1/$2
+# 6. Unit check: verify-never-expire.py scope matches server canonical Scope list
 python3 - "$DIR" <<'PY'
 import importlib.util
 import re

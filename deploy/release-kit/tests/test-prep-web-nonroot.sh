@@ -155,16 +155,6 @@ run_t "4318#15: symlink secret refused" 1 \
 rm -f "$F_SEC/appdata/config/hermes-dashboard.token"
 printf 'tok\n' > "$F_SEC/appdata/config/hermes-dashboard.token"; chmod 0400 "$F_SEC/appdata/config/hermes-dashboard.token"
 
-printf 'tick-tok\n' > "$F_SEC/appdata/config/tick-executor.token"; chmod 0640 "$F_SEC/appdata/config/tick-executor.token"
-printf '      - %s/appdata/config/tick-executor.token:/run/tick-executor-secrets/token:ro\n' "$F_SEC" >> "$F_SEC/compose/docker-compose.yml"
-if [ "$MY_UID" -ne 0 ]; then
-  run_t "4318#16: tick-executor.token requires owner=0 (non-root owner fails)" 1 \
-    bash "$PREP" check --appdata "$F_SEC/appdata" --compose-dir "$F_SEC/compose" --uid "$MY_UID" --gid "$MY_GID"
-else
-  PASS=$((PASS + 1))
-fi
-sed -i '/tick-executor-secrets/d' "$F_SEC/compose/docker-compose.yml"
-
 chmod 0000 "$F_SEC/appdata/state/diary"
 run_t "4318#17: untraversable state/diary fails (metadata-only stat)" 1 \
   bash "$PREP" check --appdata "$F_SEC/appdata" --compose-dir "$F_SEC/compose" --uid "$MY_UID" --gid "$MY_GID"
@@ -584,12 +574,11 @@ volumes:
 YAML
 }
 
-# 4.1 Plan lists ALL 6 peer/key UIDs (compose wins over .env!) and emits exact CHOWN_CHMOD + RESTORE for code_worktree_helper_token
+# 4.1 Plan lists ALL 5 peer/key UIDs (compose wins over .env!) and emits exact CHOWN_CHMOD + RESTORE for code_worktree_helper_token
 F_S3_PLAN="$T/f_stage3_plan"; make_valid_helper_fixture "$F_S3_PLAN"
 chmod 0640 "$F_S3_PLAN/appdata/secrets/code-worktree-helper.token"
 cat >> "$F_S3_PLAN/appdata/config/.env" <<ENVEOF
 CLI_RUNNER_PEER_UID=${MY_UID}
-TICK_EXECUTOR_PEER_UID=${MY_UID}
 CODE_EGRESS_CONTROL_KEY_UID=${MY_UID}
 CODE_EGRESS_KEY_UID=${MY_UID}
 WORKTREE_HELPER_PEER_UID=${MY_UID}
@@ -618,10 +607,6 @@ services:
     image: cowork-cli-runner:test
     environment:
       CLI_RUNNER_PEER_UID: "0"
-  tick-executor:
-    image: noevia-tick-executor:test
-    environment:
-      TICK_EXECUTOR_PEER_UID: "0"
   egress-rs:
     image: cowork-egress-rs:test
     environment:
@@ -646,7 +631,6 @@ want_plan_row="$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t0
 want_restore_row="$(printf 'RESTORE\t%s:%s\t0640\t0:%s\t0440\t%s/appdata/secrets/code-worktree-helper.token' "$MY_UID" "$MY_GID" "$MY_GID" "$F_S3_PLAN")"
 if [ "$s3_plan_rc" -eq 0 ] \
   && grep -qE "(^| )CLI_RUNNER_PEER_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
-  && grep -qE "(^| )TICK_EXECUTOR_PEER_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
   && grep -qE "(^| )CODE_EGRESS_CONTROL_KEY_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
   && grep -qE "(^| )CODE_EGRESS_KEY_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
   && grep -qE "(^| )WORKTREE_HELPER_PEER_UID=0->${MY_UID}( |$)" <<<"$s3_plan" \
@@ -852,10 +836,9 @@ sed -i 's|read_only: true|read_only: true\n    privileged: true|' "$F_S3_PRIV/co
 run_t_match "Stage-3: privileged code-worktree-helper rejected" 1 "code_worktree_helper:privileged_forbidden" \
   bash "$PREP" check --mode unprivileged --appdata "$F_S3_PRIV/appdata" --compose-dir "$F_S3_PRIV/compose" --uid "$MY_UID" --gid "$MY_GID"
 
-# 4.7 Each of the 6 peer UIDs set to 0 MUST BLOCK check --mode unprivileged (and compose overrides .env)
+# 4.7 Each of the 5 peer UIDs set to 0 MUST BLOCK check --mode unprivileged (and compose overrides .env)
 for spec in \
   "cli-runner:CLI_RUNNER_PEER_UID" \
-  "tick-executor:TICK_EXECUTOR_PEER_UID" \
   "egress-rs:CODE_EGRESS_CONTROL_KEY_UID" \
   "web:CODE_EGRESS_KEY_UID" \
   "code-worktree-helper:WORKTREE_HELPER_PEER_UID" \
@@ -1079,7 +1062,6 @@ run_t_match "Stage-3: 20-digit CODE_EGRESS_KEY_GID rejected in plan" 1   "web_no
 wrong_peer_uid=$((MY_UID + 77))
 for spec in \
   "cli-runner:cli-runner:CLI_RUNNER_PEER_UID" \
-  "tick-executor:tick-executor:TICK_EXECUTOR_PEER_UID" \
   "egress-rs:code:CODE_EGRESS_CONTROL_KEY_UID" \
   "code-worktree-helper:code:WORKTREE_HELPER_PEER_UID" \
   "code-verify:code:VERIFY_PEER_UID"; do
@@ -1135,17 +1117,6 @@ run_t_match "Stage-3: missing depended-on cli-runner service reported by check_p
   "peer_uid:CLI_RUNNER_PEER_UID:missing_service_cli-runner" \
   bash "$PREP" check --mode unprivileged --appdata "$F_MISS_CLI/appdata" --compose-dir "$F_MISS_CLI/compose" --uid "$MY_UID" --gid "$MY_GID"
 
-F_MISS_TICK="$T/f_miss_tick"; make_fixture "$F_MISS_TICK"
-cat > "$F_MISS_TICK/compose/docker-compose.override.yml" <<YAML
-services:
-  web:
-    environment:
-      NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET: /run/tick-executor/tick.sock
-YAML
-run_t_match "Stage-3: missing depended-on tick-executor service reported by check_peer_uid" 1 \
-  "peer_uid:TICK_EXECUTOR_PEER_UID:missing_service_tick-executor" \
-  bash "$PREP" check --mode unprivileged --appdata "$F_MISS_TICK/appdata" --compose-dir "$F_MISS_TICK/compose" --uid "$MY_UID" --gid "$MY_GID"
-
 F_MISS_EG="$T/f_miss_eg"; make_fixture "$F_MISS_EG"
 cat > "$F_MISS_EG/compose/docker-compose.override.yml" <<YAML
 services:
@@ -1162,14 +1133,13 @@ run_t_match "Stage-3: missing depended-on egress-rs service reported by check_pe
 # ==============================================================================
 F_POL="$T/f_policy"; make_fixture "$F_POL"
 mkdir -p "$F_POL/appdata/secrets"
-printf 'tick-secret-token-1234567890abcdef1234567890\n' > "$F_POL/appdata/secrets/tick-executor.token"
 printf 'helper-secret-token-1234567890abcdef12345678\n' > "$F_POL/appdata/secrets/code-worktree-helper.token"
 printf 'store-secret-token-1234567890abcdef123456789\n' > "$F_POL/appdata/config/project-store.token"
 chmod 0600 "$F_POL/appdata/config/offsite-backup.key" \
            "$F_POL/appdata/config/hermes-dashboard.token" \
            "$F_POL/appdata/config/n8n-owner-login.json" \
            "$F_POL/appdata/config/project-store.token"
-chmod 0640 "$F_POL/appdata/secrets/tick-executor.token" "$F_POL/appdata/secrets/code-worktree-helper.token"
+chmod 0640 "$F_POL/appdata/secrets/code-worktree-helper.token"
 
 cat > "$F_POL/compose/docker-compose.override.yml" <<YAML
 services:
@@ -1178,7 +1148,6 @@ services:
       NOEVIA_PROJECT_STORE_TOKEN_FILE: /run/project-store/token
     volumes:
       - ${F_POL}/appdata/config/project-store.token:/run/project-store/token:ro
-      - ${F_POL}/appdata/secrets/tick-executor.token:/run/tick-executor-secrets/token:ro
       - ${F_POL}/appdata/secrets/code-worktree-helper.token:/run/code-worktree-helper-secrets/token:ro
 YAML
 
@@ -1191,7 +1160,6 @@ if [ "$pol_rc" -eq 0 ] \
   && grep -qFx "$(printf 'CHOWN_CHMOD\thermes_dashboard_token\t%s:%s\t0600\t%s:%s\t0400\t%s/appdata/config/hermes-dashboard.token' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$F_POL")" "$pol_plan" \
   && grep -qFx "$(printf 'CHOWN_CHMOD\tn8n_owner_login\t%s:%s\t0600\t%s:%s\t0400\t%s/appdata/config/n8n-owner-login.json' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$F_POL")" "$pol_plan" \
   && grep -qFx "$(printf 'CHOWN_CHMOD\tproject_store_token\t%s:%s\t0600\t%s:%s\t0400\t%s/appdata/config/project-store.token' "$MY_UID" "$MY_GID" "$MY_UID" "$MY_GID" "$F_POL")" "$pol_plan" \
-  && grep -qFx "$(printf 'CHOWN_CHMOD\ttick_executor_token\t%s:%s\t0640\t0:%s\t0440\t%s/appdata/secrets/tick-executor.token' "$MY_UID" "$MY_GID" "$MY_GID" "$F_POL")" "$pol_plan" \
   && grep -qFx "$(printf 'CHOWN_CHMOD\tcode_worktree_helper_token\t%s:%s\t0640\t0:%s\t0440\t%s/appdata/secrets/code-worktree-helper.token' "$MY_UID" "$MY_GID" "$MY_GID" "$F_POL")" "$pol_plan"; then
   PASS=$((PASS + 1))
 else
