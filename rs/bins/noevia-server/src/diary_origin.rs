@@ -1824,10 +1824,7 @@ pub async fn serve_diary_origin(
         if method != Method::POST {
             return diary_json_error(policy, StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
         }
-        if req
-            .headers()
-            .get(header::ORIGIN)
-            .is_some_and(|v| !v.is_empty())
+        if req.headers().get(header::ORIGIN).is_some()
             || req.headers().get("sec-fetch-site").is_some()
         {
             return diary_json_error(policy, StatusCode::FORBIDDEN, "forbidden_origin");
@@ -4379,10 +4376,11 @@ frame-ancestors {PUB}"
             .map_err(|_| DiaryOriginError::new("test_error", "bare body failed"))?;
         assert!(String::from_utf8_lossy(&bare_body).contains("not found"));
 
-        // 2. Anti-confusion: vault cookie paired with conflicting Bearer or public session -> 401.
+        // 2. Anti-confusion: vault cookie paired with conflicting Bearer, public, or legacy session -> 401.
         for extra in [
             (header::AUTHORIZATION, "Bearer nvs_fake"),
             (header::COOKIE, "__Host-noevia_session=other-session"),
+            (header::COOKIE, "cowork_session=legacy-session"),
         ] {
             let mut b = Request::builder()
                 .method(Method::GET)
@@ -4473,7 +4471,7 @@ frame-ancestors {PUB}"
         assert_ne!(conn_res.status(), StatusCode::FORBIDDEN);
         assert_ne!(conn_res.status(), StatusCode::NOT_FOUND);
 
-        for origin in [DIARY, PUB, "https://next.example.test"] {
+        for origin in ["", DIARY, PUB, "https://next.example.test"] {
             let r = Request::builder()
                 .method(Method::POST)
                 .uri("/api/diary-connector")
@@ -4482,6 +4480,19 @@ frame-ancestors {PUB}"
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from("{}"))
                 .map_err(|_| DiaryOriginError::new("test_error", "conn origin req failed"))?;
+            assert_eq!(call_app(&app, conn, r).await.status(), StatusCode::FORBIDDEN);
+        }
+        // Duplicate Origin: empty first header followed by non-empty second header -> 403.
+        for second in [DIARY, PUB] {
+            let r = Request::builder()
+                .method(Method::POST)
+                .uri("/api/diary-connector")
+                .header(header::HOST, "diary.example.test")
+                .header(header::ORIGIN, "")
+                .header(header::ORIGIN, second)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .map_err(|_| DiaryOriginError::new("test_error", "conn dup origin req failed"))?;
             assert_eq!(call_app(&app, conn, r).await.status(), StatusCode::FORBIDDEN);
         }
         let conn_sfs = Request::builder()
@@ -4525,10 +4536,10 @@ frame-ancestors {PUB}"
         );
 
         // 7. Planted-fault test: bumping credential_epoch in SQLite instantly kills DiaryApi (401).
-        if let Ok(db) = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
-        {
-            let _ = db.execute("UPDATE users SET credential_epoch=3 WHERE id='u1'", []);
-        }
+        let db = server_store::rusqlite::Connection::open(server_store::db_path(dir.path()))
+            .map_err(|_| DiaryOriginError::new("test_error", "db open failed for epoch bump"))?;
+        db.execute("UPDATE users SET credential_epoch=3 WHERE id='u1'", [])
+            .map_err(|_| DiaryOriginError::new("test_error", "epoch bump update failed"))?;
         let after_epoch = Request::builder()
             .method(Method::GET)
             .uri("/api/diary")

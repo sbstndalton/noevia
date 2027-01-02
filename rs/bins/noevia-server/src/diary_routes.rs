@@ -304,7 +304,7 @@ fn check_vault_origin_and_csrf(
 ) -> Result<(), Response<Body>> {
     let origin = single_hdr(headers, header::ORIGIN.as_str())
         .map_err(|_| error(403, "invalid origin"))?;
-    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+    if matches!(*method, Method::GET | Method::HEAD) {
         if let Some(o) = origin {
             if o != vault.diary_origin {
                 return Err(error(403, "forbidden origin"));
@@ -1010,11 +1010,12 @@ async fn connector_endpoint(
     if parts.method != Method::POST {
         return error(405, "POST required");
     }
-    // `if (req.headers.origin)`: a header with no value is no origin.
+    // `if (req.headers.origin)`: inspect ALL Origin headers so empty + non-empty duplicate cannot bypass.
     if parts
         .headers
-        .get(header::ORIGIN)
-        .is_some_and(|v| !v.is_empty())
+        .get_all(header::ORIGIN)
+        .iter()
+        .any(|v| !v.is_empty())
     {
         return error(403, "Use the authenticated connector client");
     }
