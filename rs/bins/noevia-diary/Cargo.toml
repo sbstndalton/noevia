@@ -1,6 +1,6 @@
 [package]
 name = "noevia-diary"
-version = "0.1.0"
+version.workspace = true
 description = "Diary server process (D4/D5): serves the routes Python forwards to it on 127.0.0.1:8011; with --main (R9) the container's main process"
 edition.workspace = true
 rust-version.workspace = true

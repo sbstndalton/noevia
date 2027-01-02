@@ -7,6 +7,7 @@ members = ["crates/*", "bins/*", "tools/replay"]
 exclude = ["vendor/ae-plan"]
 
 [workspace.package]
+version = "3.0.0"
 edition = "2021"
 rust-version = "1.99"
 license = "MIT"
