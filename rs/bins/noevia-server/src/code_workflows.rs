@@ -408,7 +408,6 @@ fn is_invisible_or_format(ch: char) -> bool {
         ch,
         '\u{00AD}'
             | '\u{0300}'..='\u{036F}'
-            | '\u{034F}'
             | '\u{061C}'
             | '\u{115F}'
             | '\u{1160}'
@@ -722,7 +721,7 @@ fn contains_destructive_shell_escalation(ws_lower: &str) -> bool {
                         return true;
                     }
                     has_r = true;
-                } else if *arg == "-r" || *arg == "-R" {
+                } else if *arg == "-r" {
                     has_r = true;
                 } else if *arg == "-f" || *arg == "--force" {
                     has_f = true;
@@ -1765,8 +1764,8 @@ mod tests {
             }
             assert!(validate_workflow(&candidate).is_err());
         }
-        for secret in [synth_sk, synth_gh, synth_jwt, synth_pem] {
-            assert!(scan_forbidden_content(&secret, "master_prompt").is_err());
+        for secret in [&synth_sk, &synth_gh, &synth_jwt, &synth_pem] {
+            assert!(scan_forbidden_content(secret, "master_prompt").is_err());
         }
 
         // Underscore-joined, newline/whitespace-split, Unicode confusable, and mixed-'1' bypasses.
