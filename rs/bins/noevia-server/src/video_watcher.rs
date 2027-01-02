@@ -55,7 +55,15 @@ impl VideoWatcherConfig {
     }
 
     pub fn from_env() -> Result<Self, VideoWatcherError> {
-        Self::from_lookup(&|k| std::env::var(k).ok())
+        match std::env::var_os(VIDEO_WATCHER_ENV) {
+            None => Ok(Self { enabled: false }),
+            Some(os_val) => {
+                let s = os_val
+                    .to_str()
+                    .ok_or(VideoWatcherError::InvalidConfig)?;
+                Self::from_lookup(&|_| Some(s.to_owned()))
+            }
+        }
     }
 }
 
@@ -208,10 +216,16 @@ fn percent_decode_once(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn percent_decode_lower(input: &str) -> String {
-    let p1 = percent_decode_once(input);
-    let p2 = percent_decode_once(&p1);
-    p2.to_ascii_lowercase()
+fn percent_decode_lower_fixed_point(input: &str) -> Result<String, VideoWatcherError> {
+    let mut current = input.to_owned();
+    for _ in 0..8 {
+        let next = percent_decode_once(&current);
+        if next == current {
+            return Ok(next.to_ascii_lowercase());
+        }
+        current = next;
+    }
+    Err(VideoWatcherError::UnsafeUrlTarget)
 }
 
 fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
@@ -224,7 +238,9 @@ fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
         || ip.is_multicast()
         || first == 0 // 0.0.0.0/8
         || (first == 100 && (64..=127).contains(&second)) // CGNAT /10 (RFC 6598)
+        || (first == 192 && second == 0 && third == 0) // IETF Protocol Assignments
         || (first == 192 && second == 0 && third == 2) // TEST-NET-1
+        || (first == 192 && second == 88 && third == 99) // Deprecated 6to4 relay
         || (first == 198 && (second == 18 || second == 19)) // Benchmarking
         || (first == 198 && second == 51 && third == 100) // TEST-NET-2
         || (first == 203 && second == 0 && third == 113) // TEST-NET-3
@@ -248,6 +264,7 @@ fn is_forbidden_domain(domain: &str) -> bool {
     let lower = domain.to_ascii_lowercase();
     if lower.is_empty()
         || lower.len() > 253
+        || !lower.contains('.')
         || lower.ends_with('.')
         || lower.starts_with('.')
         || lower.contains("..")
@@ -273,10 +290,10 @@ fn is_forbidden_domain(domain: &str) -> bool {
     if has_private_or_diary_marker(&lower) {
         return true;
     }
-    // Validate DNS labels and block numeric/hex/octal obfuscated IPv4 host literals.
+    // Validate DNS labels, block punycode IDNs (`xn--`), and block numeric/hex obfuscated IPs.
     let mut last_label = "";
     for label in lower.split('.') {
-        if label.is_empty() || label.len() > 63 {
+        if label.is_empty() || label.len() > 63 || label.starts_with("xn--") {
             return true;
         }
         let bytes = label.as_bytes();
@@ -318,15 +335,14 @@ impl SafeVideoStreamUrl {
         {
             return Err(VideoWatcherError::InvalidUrl);
         }
-        let parsed = Url::parse(raw).map_err(|_| VideoWatcherError::InvalidUrl)?;
-        if parsed.scheme() != "https" {
+        // Require explicit `https://` prefix (case-insensitive) and forbid any raw `@` in authority.
+        let Some(scheme_head) = raw.get(..8) else {
+            return Err(VideoWatcherError::UnsafeUrlTarget);
+        };
+        if !scheme_head.eq_ignore_ascii_case("https://") {
             return Err(VideoWatcherError::UnsafeUrlTarget);
         }
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(VideoWatcherError::UnsafeUrlTarget);
-        }
-        // Reject raw `@` inside authority prefix before path/query/fragment.
-        if let Some(after_scheme) = raw.strip_prefix("https://") {
+        if let Some(after_scheme) = raw.get(8..) {
             let auth_end = after_scheme
                 .find(['/', '?', '#'])
                 .unwrap_or(after_scheme.len());
@@ -336,6 +352,25 @@ impl SafeVideoStreamUrl {
             {
                 return Err(VideoWatcherError::UnsafeUrlTarget);
             }
+        }
+        // Inspect fixed-point percent-decoded raw URL BEFORE `Url::parse` collapses encoded dot segments.
+        let raw_decoded = percent_decode_lower_fixed_point(raw)?;
+        if raw_decoded
+            .chars()
+            .any(|ch| is_forbidden_char(ch, false) || ch == '\\')
+            || raw.contains("..")
+            || raw_decoded.contains("..")
+            || has_private_or_diary_marker(&raw_decoded)
+        {
+            return Err(VideoWatcherError::UnsafeUrlTarget);
+        }
+
+        let parsed = Url::parse(raw).map_err(|_| VideoWatcherError::InvalidUrl)?;
+        if parsed.scheme() != "https" {
+            return Err(VideoWatcherError::UnsafeUrlTarget);
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(VideoWatcherError::UnsafeUrlTarget);
         }
         if parsed.port() == Some(0) {
             return Err(VideoWatcherError::InvalidUrl);
@@ -355,20 +390,22 @@ impl SafeVideoStreamUrl {
             None => return Err(VideoWatcherError::InvalidUrl),
         }
 
-        let decoded_path = percent_decode_lower(parsed.path());
-        let decoded_query = parsed
-            .query()
-            .map(percent_decode_lower)
-            .unwrap_or_default();
+        let decoded_path = percent_decode_lower_fixed_point(parsed.path())?;
+        let decoded_query = match parsed.query() {
+            Some(q) => percent_decode_lower_fixed_point(q)?,
+            None => String::new(),
+        };
+        let decoded_fragment = match parsed.fragment() {
+            Some(f) => percent_decode_lower_fixed_point(f)?,
+            None => String::new(),
+        };
         if decoded_path.split('/').any(|seg| seg == "..")
             || decoded_query.contains("..")
+            || decoded_fragment.contains("..")
             || has_private_or_diary_marker(&decoded_path)
             || has_private_or_diary_marker(&decoded_query)
+            || has_private_or_diary_marker(&decoded_fragment)
         {
-            return Err(VideoWatcherError::UnsafeUrlTarget);
-        }
-        // Also reject raw `..` in unnormalized URL path/query.
-        if raw.contains("..") {
             return Err(VideoWatcherError::UnsafeUrlTarget);
         }
 
@@ -394,7 +431,11 @@ impl FallbackUrlChain {
         }
         let mut seen = HashSet::with_capacity(urls.len());
         for u in &urls {
-            if !seen.insert(u.as_str().to_owned()) {
+            let key = u
+                .as_str()
+                .split_once('#')
+                .map_or(u.as_str(), |(base, _)| base);
+            if !seen.insert(key.to_owned()) {
                 return Err(VideoWatcherError::DuplicateFallbackUrl);
             }
         }
@@ -646,12 +687,33 @@ pub fn align_video_timeline(
         };
 
         let mut cap_pieces: Vec<&str> = Vec::new();
+        let mut cap_joined_bytes: u64 = 0;
         for &c_idx in &caption_order {
             if let Some(cap) = caption_segments.get(c_idx) {
                 if cap.start_ms < audio.end_ms && cap.end_ms > audio.start_ms {
+                    let piece_len = u64::try_from(cap.text.len())
+                        .map_err(|_| VideoWatcherError::ArithmeticOverflow)?;
+                    let sep = if cap_pieces.is_empty() { 0u64 } else { 1u64 };
+                    cap_joined_bytes = cap_joined_bytes
+                        .checked_add(sep)
+                        .and_then(|v| v.checked_add(piece_len))
+                        .ok_or(VideoWatcherError::ArithmeticOverflow)?;
+                    if peak_ram_bytes
+                        .checked_add(cap_joined_bytes)
+                        .is_none_or(|sum| sum > budget.max_ram_bytes)
+                    {
+                        return Err(VideoWatcherError::RamBudgetExceeded);
+                    }
                     cap_pieces.push(cap.text.as_str());
                 }
             }
+        }
+        // Charge materialized per-entry caption_text heap bytes against RamOnlyBudget before allocating.
+        peak_ram_bytes = peak_ram_bytes
+            .checked_add(cap_joined_bytes)
+            .ok_or(VideoWatcherError::ArithmeticOverflow)?;
+        if peak_ram_bytes > budget.max_ram_bytes {
+            return Err(VideoWatcherError::RamBudgetExceeded);
         }
         let caption_text = (!cap_pieces.is_empty()).then(|| cap_pieces.join(" "));
 
@@ -685,6 +747,14 @@ pub fn align_video_timeline(
             for (f_idx, frame) in nearby {
                 if audio_caption_mismatch || frame.change_score_bps >= HIGH_SCENE_CHANGE_THRESHOLD_BPS
                 {
+                    let cloned_note_bytes = u64::try_from(frame.visual_note.len())
+                        .map_err(|_| VideoWatcherError::ArithmeticOverflow)?;
+                    peak_ram_bytes = peak_ram_bytes
+                        .checked_add(cloned_note_bytes)
+                        .ok_or(VideoWatcherError::ArithmeticOverflow)?;
+                    if peak_ram_bytes > budget.max_ram_bytes {
+                        return Err(VideoWatcherError::RamBudgetExceeded);
+                    }
                     inspected_indices.insert(f_idx);
                     attached_frames.push(frame.clone());
                 }
@@ -806,23 +876,41 @@ mod tests {
             "data:text/html,<script>alert(1)</script>",
             "javascript:alert(1)",
             "https://user:pass@media.example.org/v1",
+            "HTTPS://@media.example.org/v1",
+            "https:@media.example.org/v1",
             "https://127.0.0.1/v1",
+            "https://127.1/v1",
+            "https://0177.0.0.1/v1",
+            "https://127.0.0.1./v1",
             "https://10.0.0.1/v1", // host-hygiene: allow private-ipv4 -- synthetic SSRF test literal
             "https://172.16.5.4/v1", // host-hygiene: allow private-ipv4 -- synthetic SSRF test literal
             "https://192.168.1.10/v1", // host-hygiene: allow private-ipv4 -- synthetic SSRF test literal
+            "https://192.0.0.1/v1",
+            "https://192.88.99.1/v1",
             "https://169.254.169.254/latest/meta-data", // host-hygiene: allow link-local-ula -- synthetic SSRF test literal
             "https://100.64.0.1/v1", // host-hygiene: allow cgnat-tailnet -- synthetic SSRF test literal
             "https://[::1]/v1",
             "https://[fe80::1]/v1", // host-hygiene: allow link-local-ula -- synthetic SSRF test literal
             "https://[fc00::1]/v1", // host-hygiene: allow link-local-ula -- synthetic SSRF test literal
             "https://localhost/v1",
+            "https://localhost./v1",
+            "https://internal/v1",
+            "https://metadata/v1",
             "https://app.local/v1", // host-hygiene: allow local-hostname -- synthetic SSRF suffix test
             "https://box.internal/v1", // host-hygiene: allow local-hostname -- synthetic SSRF suffix test
             "https://host.ts.net/v1", // host-hygiene: allow local-hostname -- synthetic SSRF suffix test
             "https://2130706433/v1",
             "https://0x7f000001/v1",
+            "https://xn--dary-vpa.example.org/v1",
             "https://media.example.org/../secret",
             "https://media.example.org/%2e%2e/secret",
+            "https://media.example.org/%2e./secret",
+            "https://media.example.org/.%2e/secret",
+            "https://media.example.org/diary/%2e%2e/v1",
+            "https://media.example.org/d%69ary/v1",
+            "https://media.example.org/v1#diary",
+            "https://media.example.org/v1#%2e%2e",
+            "https://media.example.org/%e2%80%ae/v1",
             "https://media.example.org/diary/entry",
             "https://media.example.org/v1\u{202E}mp4",
             "https://media.example.org/v1\\evil",
@@ -837,6 +925,31 @@ mod tests {
         if let (Ok(a), Ok(b)) = (u1, u2) {
             let dup = FallbackUrlChain::try_new(vec![a.clone(), a.clone()]);
             assert_eq!(dup, Err(VideoWatcherError::DuplicateFallbackUrl));
+
+            if let (Ok(frag1), Ok(frag2)) = (
+                SafeVideoStreamUrl::try_new("https://media.example.org/watch/v1#t=1"),
+                SafeVideoStreamUrl::try_new("https://media.example.org/watch/v1#t=2"),
+            ) {
+                assert_eq!(
+                    FallbackUrlChain::try_new(vec![frag1, frag2]),
+                    Err(VideoWatcherError::DuplicateFallbackUrl)
+                );
+            }
+
+            if let (Ok(norm1), Ok(norm2)) = (
+                SafeVideoStreamUrl::try_new("https://MEDIA.example.org:443"),
+                SafeVideoStreamUrl::try_new("https://media.example.org/"),
+            ) {
+                assert_eq!(
+                    FallbackUrlChain::try_new(vec![norm1, norm2]),
+                    Err(VideoWatcherError::DuplicateFallbackUrl)
+                );
+            }
+
+            assert_eq!(
+                FallbackUrlChain::try_new(vec![]),
+                Err(VideoWatcherError::InvalidUrl)
+            );
 
             let ok = FallbackUrlChain::try_new(vec![a.clone(), b.clone()]);
             assert!(ok.is_ok());
@@ -1070,6 +1183,39 @@ mod tests {
         assert_eq!(
             align_video_timeline(on_cfg(), &budget, &[], &[], &overflow_frames, 100),
             Err(VideoWatcherError::ArithmeticOverflow)
+        );
+
+        // Output heap amplification from overlapping captions fails closed against RamOnlyBudget.
+        let tight_amp_budget = RamOnlyBudget::try_new(400)?;
+        let amp_audio = vec![
+            AudioSegment {
+                start_ms: 0,
+                end_ms: 100,
+                text: "a".to_owned(),
+                confidence_bps: 9_000,
+            },
+            AudioSegment {
+                start_ms: 0,
+                end_ms: 100,
+                text: "b".to_owned(),
+                confidence_bps: 9_000,
+            },
+            AudioSegment {
+                start_ms: 0,
+                end_ms: 100,
+                text: "c".to_owned(),
+                confidence_bps: 9_000,
+            },
+        ];
+        let amp_captions = vec![CaptionSegment {
+            start_ms: 0,
+            end_ms: 100,
+            text: "x".repeat(150),
+        }];
+        // Raw input sum is 153 B (<= 400 B), but materializing 3 x 150 B captions exceeds 400 B.
+        assert_eq!(
+            align_video_timeline(on_cfg(), &tight_amp_budget, &amp_audio, &amp_captions, &[], 10),
+            Err(VideoWatcherError::RamBudgetExceeded)
         );
         Ok(())
     }
