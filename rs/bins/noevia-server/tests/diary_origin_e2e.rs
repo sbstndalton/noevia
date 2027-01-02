@@ -11,7 +11,8 @@ use base64::Engine as _;
 use noevia_server::config::Config;
 use noevia_server::diary_origin::{
     DiaryOriginPolicy, DIARY_CSRF_COOKIE, DIARY_HANDOVER_HEADER, DIARY_HANDOVER_HEADER_VALUE,
-    DIARY_HANDOVER_MINT_PATH, DIARY_HANDOVER_PATH, DIARY_HANDOVER_SCRIPT, DIARY_VAULT_COOKIE,
+    DIARY_HANDOVER_MINT_PATH, DIARY_HANDOVER_PATH, DIARY_HANDOVER_SCRIPT, DIARY_LOCK_PATH,
+    DIARY_VAULT_COOKIE, MAX_TICKETS_PER_USER, MAX_VAULT_SESSIONS_PER_USER,
 };
 use noevia_server::serve::{serve, Limits};
 use noevia_server::App;
@@ -1259,5 +1260,360 @@ async fn revocation_logout_dead_ticket_feature_disable_admin_disable_and_delete(
         off_conn_list.status, off_conn_list.body
     );
 
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_rs1_per_user_cap_and_rate_limit_isolate_other_user() -> TestResult<()> {
+    let h = start_harness(Some(DIARY_ORIGIN)).await?;
+    let now = noevia_server::identity::now_ms();
+    let (s_adm, c_adm) = ("rs1-adm-sess", "rs1-adm-csrf");
+    let (s_mem, c_mem) = ("rs1-mem-sess", "rs1-mem-csrf");
+    let (s_del, c_del) = ("rs1-del-sess", "rs1-del-csrf");
+    insert_session(&h.data_dir, ADMIN_ID, s_adm, c_adm, Some(now))?;
+    insert_session(&h.data_dir, MEMBER_ID, s_mem, c_mem, Some(now))?;
+    insert_session(&h.data_dir, DELETE_ID, s_del, c_del, Some(now))?;
+
+    // 1. ADMIN_ID fills per-user pending ticket cap (8) -> 9th mint returns 429 capacity_exceeded.
+    let adm_cookie = format!("__Host-noevia_session={s_adm}; __Host-noevia_csrf={c_adm}");
+    for i in 0..MAX_TICKETS_PER_USER {
+        let mint = raw_http(
+            h.addr,
+            "POST",
+            DIARY_HANDOVER_MINT_PATH,
+            &[
+                ("host", PUB_HOST),
+                ("origin", PUB_ORIGIN),
+                ("sec-fetch-site", "same-origin"),
+                ("content-type", "application/json"),
+                ("x-csrf-token", c_adm),
+                ("cookie", &adm_cookie),
+            ],
+            r#"{"targetPath":"/diary"}"#,
+        )
+        .await?;
+        assert_eq!(mint.status, 200, "admin mint #{i}: {}", mint.body);
+    }
+    let adm_overflow = raw_http(
+        h.addr,
+        "POST",
+        DIARY_HANDOVER_MINT_PATH,
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+            ("x-csrf-token", c_adm),
+            ("cookie", &adm_cookie),
+        ],
+        r#"{"targetPath":"/diary"}"#,
+    )
+    .await?;
+    assert_eq!(adm_overflow.status, 429, "overflow: {}", adm_overflow.body);
+    assert!(adm_overflow.body.contains("capacity_exceeded"));
+
+    // 2. MEMBER_ID is completely unaffected and fills per-user active vault cap (8).
+    let mut mem_vaults = Vec::with_capacity(MAX_VAULT_SESSIONS_PER_USER);
+    for i in 0..MAX_VAULT_SESSIONS_PER_USER {
+        let (_, v, _) = mint_and_exchange(&h, s_mem, c_mem).await?;
+        assert!(!v.is_empty(), "member vault #{i}");
+        mem_vaults.push(v);
+    }
+    // 9th mint succeeds, 9th exchange fails closed with 429 (leaving ticket unburned).
+    let mem_cookie = format!("__Host-noevia_session={s_mem}; __Host-noevia_csrf={c_mem}");
+    let m9 = raw_http(
+        h.addr,
+        "POST",
+        DIARY_HANDOVER_MINT_PATH,
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+            ("x-csrf-token", c_mem),
+            ("cookie", &mem_cookie),
+        ],
+        r#"{"targetPath":"/diary"}"#,
+    )
+    .await?;
+    assert_eq!(m9.status, 200, "member mint #9: {}", m9.body);
+    let m9_json: serde_json::Value = serde_json::from_str(&m9.body)?;
+    let t9 = m9_json
+        .get("handoverUrl")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|u| u.strip_prefix(&format!("{DIARY_ORIGIN}{DIARY_HANDOVER_PATH}#")))
+        .ok_or("missing t9")?
+        .to_owned();
+    let ex9 = raw_http(
+        h.addr,
+        "POST",
+        DIARY_HANDOVER_PATH,
+        &[
+            ("host", DIARY_HOST),
+            ("origin", DIARY_ORIGIN),
+            ("sec-fetch-site", "same-site"),
+            ("content-type", "application/json"),
+            (DIARY_HANDOVER_HEADER, DIARY_HANDOVER_HEADER_VALUE),
+        ],
+        &serde_json::json!({ "ticket": t9 }).to_string(),
+    )
+    .await?;
+    assert_eq!(ex9.status, 429, "member exchange #9: {}", ex9.body);
+    assert!(ex9.body.contains("capacity_exceeded"));
+    assert!(ex9.first_header("set-cookie").is_none());
+
+    // 3. DELETE_ID can still mint, exchange, and hit /api/diary/context cleanly.
+    let (_, del_vault, _) = mint_and_exchange(&h, s_del, c_del).await?;
+    let del_ctx = raw_http(
+        h.addr,
+        "GET",
+        "/api/diary/context",
+        &[
+            ("host", DIARY_HOST),
+            ("sec-fetch-site", "same-origin"),
+            ("cookie", &format!("{DIARY_VAULT_COOKIE}={del_vault}")),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(del_ctx.status, 200, "other user ctx: {}", del_ctx.body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_rs2_http_diary_lock_invalidates_all_user_vaults_and_tickets() -> TestResult<()> {
+    let h = start_harness(Some(DIARY_ORIGIN)).await?;
+    let now = noevia_server::identity::now_ms();
+    let (s_mem, c_mem) = ("rs2-mem-sess", "rs2-mem-csrf");
+    let (s_adm, c_adm) = ("rs2-adm-sess", "rs2-adm-csrf");
+    insert_session(&h.data_dir, MEMBER_ID, s_mem, c_mem, Some(now))?;
+    insert_session(&h.data_dir, ADMIN_ID, s_adm, c_adm, Some(now))?;
+
+    // MEMBER opens 2 active vaults + 1 pending handover ticket.
+    let (_, vault_a, csrf_a) = mint_and_exchange(&h, s_mem, c_mem).await?;
+    let (_, vault_b, _) = mint_and_exchange(&h, s_mem, c_mem).await?;
+    let mem_mint = raw_http(
+        h.addr,
+        "POST",
+        DIARY_HANDOVER_MINT_PATH,
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", "application/json"),
+            ("x-csrf-token", c_mem),
+            (
+                "cookie",
+                &format!("__Host-noevia_session={s_mem}; __Host-noevia_csrf={c_mem}"),
+            ),
+        ],
+        r#"{"targetPath":"/diary"}"#,
+    )
+    .await?;
+    assert_eq!(mem_mint.status, 200, "mem pending mint: {}", mem_mint.body);
+    let mem_ticket = serde_json::from_str::<serde_json::Value>(&mem_mint.body)?
+        .get("handoverUrl")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|u| u.strip_prefix(&format!("{DIARY_ORIGIN}{DIARY_HANDOVER_PATH}#")))
+        .ok_or("missing mem_ticket")?
+        .to_owned();
+
+    // ADMIN opens 1 active vault that must NOT be affected when MEMBER locks.
+    let (_, adm_vault, _) = mint_and_exchange(&h, s_adm, c_adm).await?;
+
+    // 1. public_origin refuses /api/diary/lock with 404 no-store and strict CSP (RS-5).
+    let pub_lock = raw_http(
+        h.addr,
+        "POST",
+        DIARY_LOCK_PATH,
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(pub_lock.status, 404);
+    assert_eq!(pub_lock.first_header("cache-control"), Some("no-store"));
+    assert_eq!(
+        pub_lock.first_header("content-security-policy"),
+        Some("default-src 'none'; frame-ancestors 'none'")
+    );
+
+    // 2. Wrong method on diary_origin returns 405.
+    let get_lock = raw_http(
+        h.addr,
+        "GET",
+        DIARY_LOCK_PATH,
+        &[("host", DIARY_HOST), ("sec-fetch-site", "same-origin")],
+        "",
+    )
+    .await?;
+    assert_eq!(get_lock.status, 405);
+    assert_isolated_diary_api_headers(&get_lock, "GET /api/diary/lock")?;
+
+    // 3. Forged origin, bad Sec-Fetch-Site, bad CSRF, and conflicting session cookie are refused
+    // without revoking MEMBER's vaults.
+    let good_cookie = format!("{DIARY_VAULT_COOKIE}={vault_a}; {DIARY_CSRF_COOKIE}={csrf_a}");
+    for (label, hdrs, want) in [
+        (
+            "bad-origin",
+            vec![
+                ("host", DIARY_HOST),
+                ("origin", EVIL_ORIGIN),
+                ("sec-fetch-site", "same-origin"),
+                ("x-csrf-token", csrf_a.as_str()),
+                ("cookie", good_cookie.as_str()),
+            ],
+            403u16,
+        ),
+        (
+            "bad-sfs",
+            vec![
+                ("host", DIARY_HOST),
+                ("origin", DIARY_ORIGIN),
+                ("sec-fetch-site", "cross-site"),
+                ("x-csrf-token", csrf_a.as_str()),
+                ("cookie", good_cookie.as_str()),
+            ],
+            403u16,
+        ),
+        (
+            "bad-csrf",
+            vec![
+                ("host", DIARY_HOST),
+                ("origin", DIARY_ORIGIN),
+                ("sec-fetch-site", "same-origin"),
+                ("x-csrf-token", "wrong-csrf"),
+                ("cookie", good_cookie.as_str()),
+            ],
+            403u16,
+        ),
+        (
+            "conflicting-auth-hdr",
+            vec![
+                ("host", DIARY_HOST),
+                ("origin", DIARY_ORIGIN),
+                ("sec-fetch-site", "same-origin"),
+                ("authorization", "Bearer nvs_fake"),
+                ("x-csrf-token", csrf_a.as_str()),
+                ("cookie", good_cookie.as_str()),
+            ],
+            401u16,
+        ),
+    ] {
+        let r = raw_http(h.addr, "POST", DIARY_LOCK_PATH, &hdrs, "").await?;
+        assert_eq!(r.status, want, "{label}: {} {}", r.status, r.body);
+        assert_isolated_diary_api_headers(&r, label)?;
+    }
+    let mixed_cookie = format!(
+        "{DIARY_VAULT_COOKIE}={vault_a}; {DIARY_CSRF_COOKIE}={csrf_a}; __Host-noevia_session={s_mem}"
+    );
+    let mixed = raw_http(
+        h.addr,
+        "POST",
+        DIARY_LOCK_PATH,
+        &[
+            ("host", DIARY_HOST),
+            ("origin", DIARY_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("x-csrf-token", csrf_a.as_str()),
+            ("cookie", mixed_cookie.as_str()),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(mixed.status, 401, "mixed cookie: {}", mixed.body);
+
+    // Vault A still works after all rejected lock attempts.
+    let still_ok = raw_http(
+        h.addr,
+        "GET",
+        "/api/diary/context",
+        &[
+            ("host", DIARY_HOST),
+            ("sec-fetch-site", "same-origin"),
+            ("cookie", &format!("{DIARY_VAULT_COOKIE}={vault_a}")),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(still_ok.status, 200);
+
+    // 4. Valid POST /api/diary/lock clears cookies, invalidates BOTH vaults + pending ticket for
+    // MEMBER, and leaves ADMIN untouched.
+    let lock = raw_http(
+        h.addr,
+        "POST",
+        DIARY_LOCK_PATH,
+        &[
+            ("host", DIARY_HOST),
+            ("origin", DIARY_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("x-csrf-token", csrf_a.as_str()),
+            ("cookie", good_cookie.as_str()),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(lock.status, 200, "lock: {}", lock.body);
+    assert!(lock.body.contains("\"locked\":true"));
+    assert_isolated_diary_api_headers(&lock, "POST /api/diary/lock")?;
+    let (clr_v, clr_v_raw) =
+        cookie_value_from_set_cookies(&lock, DIARY_VAULT_COOKIE).ok_or("missing vault clear")?;
+    let (clr_c, clr_c_raw) =
+        cookie_value_from_set_cookies(&lock, DIARY_CSRF_COOKIE).ok_or("missing csrf clear")?;
+    assert!(clr_v.is_empty() && clr_v_raw.contains("Max-Age=0") && clr_v_raw.contains("HttpOnly"));
+    assert!(clr_c.is_empty() && clr_c_raw.contains("Max-Age=0") && !clr_c_raw.contains("HttpOnly"));
+    assert!(!clr_v_raw.to_ascii_lowercase().contains("domain="));
+    assert!(!clr_c_raw.to_ascii_lowercase().contains("domain="));
+
+    for (label, tok) in [("vault_a", vault_a), ("vault_b", vault_b)] {
+        let after = raw_http(
+            h.addr,
+            "GET",
+            "/api/diary/context",
+            &[
+                ("host", DIARY_HOST),
+                ("sec-fetch-site", "same-origin"),
+                ("cookie", &format!("{DIARY_VAULT_COOKIE}={tok}")),
+            ],
+            "",
+        )
+        .await?;
+        assert_eq!(after.status, 401, "{label} should be revoked");
+    }
+    let after_ticket = raw_http(
+        h.addr,
+        "POST",
+        DIARY_HANDOVER_PATH,
+        &[
+            ("host", DIARY_HOST),
+            ("origin", DIARY_ORIGIN),
+            ("sec-fetch-site", "same-site"),
+            ("content-type", "application/json"),
+            (DIARY_HANDOVER_HEADER, DIARY_HANDOVER_HEADER_VALUE),
+        ],
+        &serde_json::json!({ "ticket": mem_ticket }).to_string(),
+    )
+    .await?;
+    assert_eq!(after_ticket.status, 401);
+    assert!(after_ticket.first_header("set-cookie").is_none());
+
+    // ADMIN's vault remains active.
+    let adm_ctx = raw_http(
+        h.addr,
+        "GET",
+        "/api/diary/context",
+        &[
+            ("host", DIARY_HOST),
+            ("sec-fetch-site", "same-origin"),
+            ("cookie", &format!("{DIARY_VAULT_COOKIE}={adm_vault}")),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(adm_ctx.status, 200);
     Ok(())
 }

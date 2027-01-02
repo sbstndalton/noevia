@@ -1519,6 +1519,14 @@ impl Config {
         let t3_bridge = crate::t3_bridge::Settings::read(&get)?;
         let diary_origin = crate::diary_origin::DiaryOriginPolicy::from_lookup(&get)
             .map_err(|e| format!("{}: {}", crate::diary_origin::DIARY_ORIGIN_ENV, e.message))?;
+        if let Some(ref diary_pol) = diary_origin {
+            diary_pol
+                .check_host_collisions(
+                    fork_door.as_ref().map(|f| f.door_host_only.as_str()),
+                    t3_bridge.as_ref().and_then(|t| t.frame_host.as_deref()),
+                )
+                .map_err(|e| format!("{}: {}", crate::diary_origin::DIARY_ORIGIN_ENV, e.message))?;
+        }
         if fork_door.is_some() && t3_bridge.is_some() {
             return Err(format!(
                 "{}=1 cannot be enabled alongside {}=1",
@@ -3747,6 +3755,48 @@ mod export_tests {
             let err = lookup(&[up, DATA, (DEFAULT_HARNESS, bad)]).unwrap_err();
             assert_eq!(err, expected, "unexpected error for {bad:?}");
             assert!(!err.contains(bad), "error echoed raw value {bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diary_origin_rejects_collision_with_t3_frame_host() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("t3.key");
+        std::fs::write(&key_path, "11".repeat(32)).unwrap();
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let key_s = key_path.display().to_string();
+
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"),
+            DATA,
+            ("PUBLIC_ORIGIN", "https://app.example.test"),
+            ("NOEVIA_T3_UNIFIED_BRIDGE", "1"),
+            ("NOEVIA_T3_UPSTREAM_ORIGIN", "http://127.0.0.1:3773"),
+            ("NOEVIA_T3_SIGNING_KEY_FILE", key_s.as_str()),
+        ];
+
+        // Distinct diary and t3 frame hosts pass startup validation.
+        let mut distinct = base.to_vec();
+        distinct.push(("NOEVIA_DIARY_ORIGIN", "https://diary.example.test"));
+        distinct.push(("NOEVIA_T3_FRAME_ORIGIN", "https://next.example.test"));
+        assert!(lookup(&distinct).is_ok());
+
+        // Same hostname (with or without explicit port) fails closed at startup.
+        for colliding_frame in [
+            "https://diary.example.test",
+            "https://diary.example.test:8444",
+        ] {
+            let mut colliding = base.to_vec();
+            colliding.push(("NOEVIA_DIARY_ORIGIN", "https://diary.example.test"));
+            colliding.push(("NOEVIA_T3_FRAME_ORIGIN", colliding_frame));
+            let err = lookup(&colliding).unwrap_err();
+            assert!(
+                err.contains("collides"),
+                "expected collision error for {colliding_frame}, got: {err}"
+            );
         }
     }
 }
