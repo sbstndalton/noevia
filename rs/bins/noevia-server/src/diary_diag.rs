@@ -468,6 +468,7 @@ fn has_forbidden_token_prefix(lower: &str) -> bool {
         lower.starts_with(p)
             || lower.contains(&format!(".{p}"))
             || lower.contains(&format!("_{p}"))
+            || lower.contains(&format!("-{p}"))
     })
 }
 
@@ -1045,12 +1046,14 @@ impl SafeRepoCodePath {
         if first_seg.is_empty()
             || first_seg == "."
             || first_seg == ".."
+            || first_seg == "ssh"
             || FORBIDDEN_RELATIVE_ROOTS.contains(&first_seg)
             || has_forbidden_token_prefix(first_seg)
             || contains_long_opaque_run(first_seg, 32)
         {
             return Err(DiaryDiagError::PrivacyViolation);
         }
+        let mut last_seg = first_seg;
         for seg in segments {
             if seg.is_empty()
                 || seg == "."
@@ -1061,6 +1064,10 @@ impl SafeRepoCodePath {
             {
                 return Err(DiaryDiagError::PrivacyViolation);
             }
+            last_seg = seg;
+        }
+        if last_seg.starts_with('.') {
+            return Err(DiaryDiagError::PrivacyViolation);
         }
         Ok(Self(raw.to_owned()))
     }
@@ -1094,6 +1101,9 @@ impl SafeAuditId {
         let lower = raw.to_ascii_lowercase();
         if FORBIDDEN_PATH_MARKERS.iter().any(|m| lower.contains(m))
             || has_forbidden_token_prefix(&lower)
+            || lower
+                .split(['-', '_'])
+                .any(|seg| contains_long_opaque_run(seg, 32))
         {
             return Err(DiaryDiagError::PrivacyViolation);
         }
@@ -1155,9 +1165,9 @@ impl SliceDelegateEnvelope {
             None => None,
         };
         // Non-synthetic real-slice delegation is permitted ONLY in explicit testing mode with
-        // an attached validated audit identifier; any audit ID outside testing mode fails closed.
+        // an attached validated audit identifier; synthetic envelopes must not carry one.
         if (!synthetic_first && (!testing_mode || audit_id.is_none()))
-            || (audit_id.is_some() && !testing_mode)
+            || (synthetic_first && audit_id.is_some())
         {
             return Err(DiaryDiagError::PrivacyViolation);
         }
@@ -1249,6 +1259,11 @@ impl DiaryFixAccessAuditRecord {
         actor: DiaryFixActor,
         envelope: &SliceDelegateEnvelope,
     ) -> Result<Self, DiaryDiagError> {
+        if let Some(expected) = envelope.real_slice_audit_id() {
+            if audit_id != expected {
+                return Err(DiaryDiagError::PrivacyViolation);
+            }
+        }
         let synthetic = envelope.synthetic_first();
         let testing_mode_only = envelope.testing_mode() || !synthetic;
         Self::try_new(
@@ -1620,6 +1635,7 @@ mod tests {
         for bad_scope in [
             "rs/src/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ",
             "rs/src/token_nvs_0123456789abcdef.rs",
+            "rs/src/token-nvs_0123456789abcdef.rs",
             "rs/bins/0123456789abcdef0123456789abcdef.rs",
         ] {
             assert_eq!(
@@ -1628,9 +1644,25 @@ mod tests {
                 "expected rejection for {bad_scope}"
             );
         }
-        // Underscore-joined token prefix rejected in SafeSummaryText as well.
+        // Underscore- and hyphen-joined token prefixes rejected in SafeSummaryText & SafeCodeToken.
         assert_eq!(
             SafeSummaryText::try_new("Saw token_nvs_0123456789abcdef"),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        assert_eq!(
+            SafeSummaryText::try_new("Saw token-nvs_0123456789abcdef"),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        assert_eq!(
+            SafeCodeToken::try_new("err-sk-0123456789abcdef"),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        assert_eq!(
+            SafeAuditId::try_new("audit-nvs_0123456789abcdef"),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
+        assert_eq!(
+            SafeAuditId::try_new("0123456789abcdef0123456789abcdef"),
             Err(DiaryDiagError::PrivacyViolation)
         );
         Ok(())
@@ -1713,11 +1745,15 @@ mod tests {
         // Forbidden repo code paths (licence wall, Diary, home, memory, env, secrets, traversal).
         let synth_home_path = format!("{}/alice/diary.rs", "home");
         let synth_ssh_path = format!("rs/{}/config.rs", "ssh");
+        let synth_leading_ssh_path = format!("{}/config.rs", "ssh");
         let bad_paths = [
             "rs/../../etc/passwd.rs",
             "/abs/src/main.rs",
             synth_home_path.as_str(),
             synth_ssh_path.as_str(),
+            synth_leading_ssh_path.as_str(),
+            ".rs",
+            "rs/.json",
             "hub/idea-sources/reddit-2027-01-01/src/lib.rs",
             "rs/bins/noevia-server/.env.json",
             "rs/bins/noevia-server/secrets.toml",
@@ -1730,6 +1766,7 @@ mod tests {
             "rs/bins/noevia-server/src/tls.pem",
             "rs/bins/noevia-server/src/signing.key",
             "rs/src/nvs_0123456789abcdef.rs",
+            "rs/src/token-nvs_0123456789.rs",
             "rs/bins/noevia-server/src/0123456789abcdef0123456789abcdef.rs",
         ];
         for bad in bad_paths {
@@ -1786,6 +1823,15 @@ mod tests {
             Some("audit-20270102-0001"),
             true,
         )?;
+        assert_eq!(
+            DiaryFixAccessAuditRecord::from_envelope(
+                "wrong-audit-id-0001",
+                1_700_000_020_000,
+                DiaryFixActor::Novie,
+                &env,
+            ),
+            Err(DiaryDiagError::PrivacyViolation)
+        );
         let rec = DiaryFixAccessAuditRecord::from_envelope(
             "audit-20270102-0001",
             1_700_000_020_000,
