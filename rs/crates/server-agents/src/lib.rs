@@ -760,7 +760,7 @@ impl Store {
     pub fn put_settings(&self, user: &str, s: &Settings) -> Result<()> {
         let non_default_quiet = s.quiet_start_hour != DEFAULT_QUIET_START_HOUR
             || s.quiet_end_hour != DEFAULT_QUIET_END_HOUR;
-        self.with(|c| put_settings_in(c, user, s, non_default_quiet, false))
+        self.with(|c| put_settings_in(c, user, s, non_default_quiet))
     }
 
     /// Persist user settings, running additive quiet-hours DDL only when `allow_quiet_ddl` is true
