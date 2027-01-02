@@ -3470,12 +3470,14 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().trusted_device);
-        for bad in ["true", "on", "yes", "2", " 1", "01"] {
+        for bad in ["true", "on", "yes", "2", " 1", "01", "secret-val"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));
             let err = lookup(&pairs).unwrap_err();
-            assert!(err.contains(key), "{bad:?}");
-            assert!(!err.contains(bad), "error leaked raw value for {bad:?}");
+            assert_eq!(
+                err, "NOEVIA_TRUSTED_DEVICE must be unset, empty, 0, or 1",
+                "error must be static constant for {bad:?}"
+            );
         }
     }
 
