@@ -3892,6 +3892,19 @@ frame-ancestors {PUB}"
         Ok(())
     }
 
+    async fn call_app(
+        app: &Arc<crate::App>,
+        conn: crate::serve::Conn,
+        req: Request<Body>,
+    ) -> Response<Body> {
+        Box::pin(crate::handle_request(
+            axum::extract::State(Arc::clone(app)),
+            axum::extract::ConnectInfo(conn),
+            req,
+        ))
+        .await
+    }
+
     #[tokio::test]
     async fn wiring_enabled_end_to_end_handover_replay_and_instant_revocation(
     ) -> Result<(), DiaryOriginError> {
@@ -3914,12 +3927,7 @@ frame-ancestors {PUB}"
             )
             .body(Body::empty())
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let stale_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&stale_app)),
-            axum::extract::ConnectInfo(conn),
-            stale_req,
-        )
-        .await;
+        let stale_res = call_app(&stale_app, conn, stale_req).await;
         assert_eq!(stale_res.status(), StatusCode::FORBIDDEN);
         let stale_bytes = axum::body::to_bytes(stale_res.into_body(), 4096)
             .await
@@ -3936,12 +3944,7 @@ frame-ancestors {PUB}"
             .header(header::HOST, "noevia.example.test")
             .body(Body::empty())
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let pub_diary_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            pub_diary,
-        )
-        .await;
+        let pub_diary_res = call_app(&app, conn, pub_diary).await;
         assert_eq!(pub_diary_res.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             pub_diary_res
@@ -3958,12 +3961,7 @@ frame-ancestors {PUB}"
             .header(header::HOST, "diary.example.test")
             .body(Body::empty())
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let diary_t3_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            diary_t3,
-        )
-        .await;
+        let diary_t3_res = call_app(&app, conn, diary_t3).await;
         assert_eq!(diary_t3_res.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             diary_t3_res
@@ -3988,12 +3986,7 @@ frame-ancestors {PUB}"
             )
             .body(Body::from(r#"{"targetPath":"/diary/today"}"#))
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let mint_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            mint_req,
-        )
-        .await;
+        let mint_res = call_app(&app, conn, mint_req).await;
         assert_eq!(mint_res.status(), StatusCode::OK);
         let mint_bytes = axum::body::to_bytes(mint_res.into_body(), 4096)
             .await
@@ -4016,12 +4009,7 @@ frame-ancestors {PUB}"
             .header(header::HOST, "diary.example.test")
             .body(Body::empty())
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let get_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            get_handover,
-        )
-        .await;
+        let get_res = call_app(&app, conn, get_handover).await;
         assert_eq!(get_res.status(), StatusCode::OK);
         assert!(get_res.headers().get(header::X_FRAME_OPTIONS).is_none());
         let csp = get_res
@@ -4042,12 +4030,7 @@ frame-ancestors {PUB}"
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.clone()))
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let ex_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            ex_req,
-        )
-        .await;
+        let ex_res = call_app(&app, conn, ex_req).await;
         assert_eq!(ex_res.status(), StatusCode::OK);
         let cookie_hdr = ex_res
             .headers()
@@ -4079,12 +4062,7 @@ frame-ancestors {PUB}"
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body))
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let replay_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            replay_req,
-        )
-        .await;
+        let replay_res = call_app(&app, conn, replay_req).await;
         assert_eq!(replay_res.status(), StatusCode::UNAUTHORIZED);
 
         // Logout -> instant cut of active vault session.
@@ -4101,12 +4079,7 @@ frame-ancestors {PUB}"
             )
             .body(Body::empty())
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let logout_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            logout_req,
-        )
-        .await;
+        let logout_res = call_app(&app, conn, logout_req).await;
         assert_eq!(logout_res.status(), StatusCode::OK);
         let now_u64 = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
         assert!(app
@@ -4185,12 +4158,7 @@ frame-ancestors {PUB}"
             .header("sec-fetch-site", "same-origin")
             .body(Body::empty())
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let unauth_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            unauth_api,
-        )
-        .await;
+        let unauth_res = call_app(&app, conn, unauth_api).await;
         assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
 
         // (d) Unknown /api/diary/* subpath returns 404 (never proxied to Node).
@@ -4201,12 +4169,7 @@ frame-ancestors {PUB}"
             .header("sec-fetch-site", "same-origin")
             .body(Body::empty())
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let unknown_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            unknown_api,
-        )
-        .await;
+        let unknown_res = call_app(&app, conn, unknown_api).await;
         assert_eq!(unknown_res.status(), StatusCode::NOT_FOUND);
 
         // (e) Trailing-slash /diary/_handover/ returns 404.
@@ -4217,12 +4180,7 @@ frame-ancestors {PUB}"
             .header("sec-fetch-site", "same-origin")
             .body(Body::empty())
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let slash_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            slash_handover,
-        )
-        .await;
+        let slash_res = call_app(&app, conn, slash_handover).await;
         assert_eq!(slash_res.status(), StatusCode::NOT_FOUND);
 
         // (f) POST /diary/_handover checks Origin/headers BEFORE parsing malformed JSON (403).
@@ -4236,12 +4194,7 @@ frame-ancestors {PUB}"
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from("{not-json"))
             .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
-        let bad_origin_res = crate::handle_request(
-            axum::extract::State(Arc::clone(&app)),
-            axum::extract::ConnectInfo(conn),
-            bad_origin_json,
-        )
-        .await;
+        let bad_origin_res = call_app(&app, conn, bad_origin_json).await;
         assert_eq!(bad_origin_res.status(), StatusCode::FORBIDDEN);
         Ok(())
     }

@@ -1761,10 +1761,10 @@ async fn handle_request(
             }
             let res = match route {
                 diary_origin::AppRoute::DiaryHost => {
-                    diary_origin::serve_diary_origin(&app, conn, req).await
+                    Box::pin(diary_origin::serve_diary_origin(&app, conn, req)).await
                 }
                 diary_origin::AppRoute::PublicHandoverMint => {
-                    diary_origin::serve_public_handover_mint(&app, req).await
+                    Box::pin(diary_origin::serve_public_handover_mint(&app, req)).await
                 }
                 diary_origin::AppRoute::PublicDiaryRefused => {
                     diary_origin::public_diary_not_found()
