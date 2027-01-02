@@ -7225,9 +7225,11 @@ img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
         )
         .await;
         assert_eq!(st, StatusCode::OK, "handover mint body={body}");
-        let ticket = serde_json::from_str::<serde_json::Value>(&body).unwrap()["ticket"]
-            .as_str()
-            .unwrap()
+        let mint: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let handover_url = mint["handoverUrl"].as_str().unwrap();
+        let ticket = handover_url
+            .strip_prefix(&format!("{FRAME_ORIGIN}{FRAME_HANDOVER_PATH}#"))
+            .expect("handoverUrl format")
             .to_owned();
         let (st, hdrs, body) = send_oneshot(
             &fx.app,
