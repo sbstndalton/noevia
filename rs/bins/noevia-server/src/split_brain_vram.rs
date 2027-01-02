@@ -1,12 +1,21 @@
-//! Split-brain VRAM telemetry, safe merge-to-one-brain gate, and deterministic dynamic split
-//! planner (Goal Item 79 Slice 1, matching Harness `H118` `splitBrainMerge/` contract).
+//! Split-brain VRAM telemetry, safe merge-to-one-brain gate, deterministic dynamic split
+//! planner, and fail-closed Axum handler layer (Goal Item 79 Slices 1–2, matching Harness `H118`
+//! `splitBrainMerge/` contract).
 //!
 //! Strictly OFF by default (`NOEVIA_SPLIT_BRAIN_VRAM` unset or empty) and NOT wired to any live
 //! HTTP route. Zero `std::fs`, zero GPU or host mutations, zero network calls, zero live Novie edits.
 
-use serde::{Deserialize, Serialize};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity, Role};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 /// Environment switch enabling split-brain VRAM telemetry & merge gating (unset or empty = OFF).
 pub const SPLIT_BRAIN_VRAM_ENV: &str = "NOEVIA_SPLIT_BRAIN_VRAM";
@@ -19,6 +28,14 @@ pub const MAX_CARDS: usize = 32;
 pub const MAX_SPLIT_AGENTS: u32 = 8;
 pub const MAX_TRACKED_TASKS: usize = 256;
 pub const MAX_ID_LEN: usize = 64;
+pub const MAX_SPLIT_BRAIN_REQUEST_BYTES: usize = 32 * 1024;
+
+/// Security headers stamped on EVERY split-brain handler response (`200`/`400`/`401`/`403`/`404`/`405`/`409`/`413`/`415`).
+pub const SPLIT_BRAIN_CACHE_CONTROL: &str = "no-store";
+pub const SPLIT_BRAIN_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const SPLIT_BRAIN_X_FRAME_OPTIONS: &str = "DENY";
+pub const SPLIT_BRAIN_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const SPLIT_BRAIN_REFERRER_POLICY: &str = "no-referrer";
 
 const BYTES_PER_MIB: u64 = 1024 * 1024;
 const CONSENT_SCOPE_MERGE_NOVIE_RUNTIME: &str = "split_brain_merge_novie_runtime";
@@ -102,6 +119,7 @@ impl SplitBrainVramConfig {
 
 /// Per-card VRAM snapshot (exact JSON `camelCase` contract matching `H118`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CardVramSnapshot {
     #[serde(rename = "cardIndex")]
     pub card_index: u32,
@@ -180,6 +198,7 @@ impl CardVramSnapshot {
 
 /// Aggregate multi-GPU VRAM telemetry payload (exact JSON `camelCase` contract matching `H118`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VramTelemetryPayload {
     #[serde(rename = "cards")]
     pub cards: Vec<CardVramSnapshot>,
@@ -307,7 +326,7 @@ pub enum TaskState {
 
 /// Explicit consent receipt required before merging any task that touches Novie's live runtime.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NovieConsentReceipt {
     pub receipt_id: String,
     pub granted_by: String,
@@ -680,6 +699,609 @@ pub fn plan_dynamic_split_from_vram(
         context_budget_per_agent_tokens: active_context_tokens,
         pre_split_action: PreSplitAction::HoldSingleBrain,
     })
+}
+
+/// Session authenticator and authorization hook for [`split_brain_vram_router`].
+pub trait SplitBrainAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for authenticated browser sessions.
+    /// Defaults to active Admin owner session only.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+            && identity.user.role == Role::Admin
+            && identity.account_role == Role::Admin
+    }
+}
+
+/// Shared state for [`split_brain_vram_router`] (NOT mounted to any live server route yet).
+#[derive(Clone)]
+pub struct SplitBrainVramState {
+    pub config: SplitBrainVramConfig,
+    /// Exact canonical lowercase HTTPS origin permitted on `POST` requests.
+    /// Empty or non-HTTPS fails closed (`403`).
+    pub expected_origin: String,
+    pub auth: Arc<dyn SplitBrainAuth>,
+}
+
+#[derive(Serialize)]
+struct SplitBrainErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(SPLIT_BRAIN_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(SPLIT_BRAIN_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(SPLIT_BRAIN_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(SPLIT_BRAIN_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(SPLIT_BRAIN_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&SplitBrainErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+    {
+        return false;
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';').map(|s| s.trim().to_ascii_lowercase());
+    let Some(media) = parts.next() else {
+        return false;
+    };
+    if media != "application/json" {
+        return false;
+    }
+    for param in parts {
+        if param.is_empty() {
+            continue;
+        }
+        let compact: String = param.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        if compact != "charset=utf-8" {
+            return false;
+        }
+    }
+    true
+}
+
+fn authenticate_and_check_csrf(
+    state: &SplitBrainVramState,
+    headers: &HeaderMap,
+) -> Result<Identity, Box<Response<Body>>> {
+    // Reject any Authorization header outright (prevents Bearer/API-key confusion).
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    let identity = state
+        .auth
+        .authenticate(headers)
+        .map_err(|status| Box::new(error_response(status, "unauthorized")))?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let csrf_token = single_header_str(headers, "x-csrf-token")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+        .unwrap_or("");
+    if csrf_token.is_empty() || csrf_hash.is_empty() {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "csrf_mismatch",
+        )));
+    }
+    let computed_hash = server_auth::js::digest(csrf_token);
+    if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "csrf_mismatch",
+        )));
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body =
+        match axum::body::to_bytes(req.into_body(), MAX_SPLIT_BRAIN_REQUEST_BYTES).await {
+            Ok(b) => b,
+            Err(_) => {
+                return Err(Box::new(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                )));
+            }
+        };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct SplitPlanRequest {
+    telemetry: VramTelemetryPayload,
+    active_context_tokens: u64,
+    kv_bytes_per_token: u64,
+    base_model_vram_mib: u64,
+    max_context_tokens: u64,
+}
+
+impl<'de> Deserialize<'de> for SplitPlanRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &[
+            "telemetry",
+            "activeContextTokens",
+            "kvBytesPerToken",
+            "baseModelVramMiB",
+            "maxContextTokens",
+        ];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = SplitPlanRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object describing a split-brain VRAM plan request")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut telemetry: Option<VramTelemetryPayload> = None;
+                let mut active_context_tokens: Option<u64> = None;
+                let mut kv_bytes_per_token: Option<u64> = None;
+                let mut base_model_vram_mib: Option<u64> = None;
+                let mut max_context_tokens: Option<u64> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "telemetry" => {
+                            if telemetry.is_some() {
+                                return Err(de::Error::duplicate_field("telemetry"));
+                            }
+                            telemetry = Some(map.next_value()?);
+                        }
+                        "activeContextTokens" => {
+                            if active_context_tokens.is_some() {
+                                return Err(de::Error::duplicate_field("activeContextTokens"));
+                            }
+                            active_context_tokens = Some(map.next_value()?);
+                        }
+                        "kvBytesPerToken" => {
+                            if kv_bytes_per_token.is_some() {
+                                return Err(de::Error::duplicate_field("kvBytesPerToken"));
+                            }
+                            kv_bytes_per_token = Some(map.next_value()?);
+                        }
+                        "baseModelVramMiB" => {
+                            if base_model_vram_mib.is_some() {
+                                return Err(de::Error::duplicate_field("baseModelVramMiB"));
+                            }
+                            base_model_vram_mib = Some(map.next_value()?);
+                        }
+                        "maxContextTokens" => {
+                            if max_context_tokens.is_some() {
+                                return Err(de::Error::duplicate_field("maxContextTokens"));
+                            }
+                            max_context_tokens = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(SplitPlanRequest {
+                    telemetry: telemetry.ok_or_else(|| de::Error::missing_field("telemetry"))?,
+                    active_context_tokens: active_context_tokens
+                        .ok_or_else(|| de::Error::missing_field("activeContextTokens"))?,
+                    kv_bytes_per_token: kv_bytes_per_token
+                        .ok_or_else(|| de::Error::missing_field("kvBytesPerToken"))?,
+                    base_model_vram_mib: base_model_vram_mib
+                        .ok_or_else(|| de::Error::missing_field("baseModelVramMiB"))?,
+                    max_context_tokens: max_context_tokens
+                        .ok_or_else(|| de::Error::missing_field("maxContextTokens"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SubmittedSplitTask {
+    id: String,
+    state: TaskState,
+    #[serde(default)]
+    checkpoint_sha256: Option<String>,
+    is_diary_or_private: bool,
+    touches_novie_runtime: bool,
+    #[serde(default)]
+    enqueue_order: Option<u64>,
+}
+
+struct MergeGateRequest {
+    tasks: Vec<SubmittedSplitTask>,
+    novie_consent_receipt: Option<NovieConsentReceipt>,
+    now_ms: u64,
+}
+
+impl<'de> Deserialize<'de> for MergeGateRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["tasks", "novieConsentReceipt", "nowMs"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = MergeGateRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object describing a split-brain merge gate request")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut tasks: Option<Vec<SubmittedSplitTask>> = None;
+                let mut novie_consent_receipt: Option<Option<NovieConsentReceipt>> = None;
+                let mut now_ms: Option<u64> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "tasks" => {
+                            if tasks.is_some() {
+                                return Err(de::Error::duplicate_field("tasks"));
+                            }
+                            tasks = Some(map.next_value()?);
+                        }
+                        "novieConsentReceipt" => {
+                            if novie_consent_receipt.is_some() {
+                                return Err(de::Error::duplicate_field("novieConsentReceipt"));
+                            }
+                            novie_consent_receipt = Some(map.next_value()?);
+                        }
+                        "nowMs" => {
+                            if now_ms.is_some() {
+                                return Err(de::Error::duplicate_field("nowMs"));
+                            }
+                            now_ms = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(MergeGateRequest {
+                    tasks: tasks.ok_or_else(|| de::Error::missing_field("tasks"))?,
+                    novie_consent_receipt: novie_consent_receipt.unwrap_or(None),
+                    now_ms: now_ms.ok_or_else(|| de::Error::missing_field("nowMs"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+/// `POST /plan`: validates `VramTelemetryPayload` (`liveSsdKvAllowed: false`,
+/// `userModelNeverEvicted: true`, `reserveMiB >= 1536`) and returns `DynamicSplitPlan`.
+/// Strictly OFF by default (`404` + security headers before touching auth/body).
+pub async fn serve_split_brain_plan(
+    State(state): State<SplitBrainVramState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_csrf(&state, req.headers()) {
+        return *res;
+    }
+    let parsed: SplitPlanRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match plan_dynamic_split_from_vram(
+        &parsed.telemetry,
+        parsed.active_context_tokens,
+        parsed.kv_bytes_per_token,
+        parsed.base_model_vram_mib,
+        parsed.max_context_tokens,
+    ) {
+        Ok(plan) => json_response(StatusCode::OK, &plan),
+        Err(err) => error_response(StatusCode::BAD_REQUEST, err.code()),
+    }
+}
+
+/// `POST /merge-gate`: evaluates [`SplitBrainMergeGate`] against submitted tasks and optional
+/// [`NovieConsentReceipt`]:
+/// - `403` on `EmptySecondBrainViolation` or `NovieConsentRequired`
+/// - `409` with `HeldDraining { remainingTaskIds }` while any task is incomplete
+/// - `200` with `ReadyToMerge { serialQueueFifo, maxConcurrentTasks: 1 }` once cleanly drained
+pub async fn serve_split_brain_merge_check(
+    State(state): State<SplitBrainVramState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_csrf(&state, req.headers()) {
+        return *res;
+    }
+    let parsed: MergeGateRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    if parsed.tasks.len() > MAX_TRACKED_TASKS {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            SplitBrainError::CapacityExceeded.code(),
+        );
+    }
+
+    let mut gate = SplitBrainMergeGate::new();
+    let mut to_queue: Vec<(u64, String)> = Vec::new();
+    let mut seen_order: HashSet<u64> = HashSet::new();
+
+    for task in &parsed.tasks {
+        if let Err(err) =
+            gate.register_running_task(&task.id, task.is_diary_or_private, task.touches_novie_runtime)
+        {
+            let status = if err == SplitBrainError::EmptySecondBrainViolation {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return error_response(status, err.code());
+        }
+        match task.state {
+            TaskState::Running => {
+                if task.checkpoint_sha256.is_some() || task.enqueue_order.is_some() {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        SplitBrainError::InvalidTransition.code(),
+                    );
+                }
+            }
+            TaskState::SoftStopped => {
+                if task.checkpoint_sha256.is_some() || task.enqueue_order.is_some() {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        SplitBrainError::InvalidTransition.code(),
+                    );
+                }
+                if let Err(err) = gate.mark_soft_stopped(&task.id) {
+                    return error_response(StatusCode::BAD_REQUEST, err.code());
+                }
+            }
+            TaskState::CheckpointSaved => {
+                if task.enqueue_order.is_some() {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        SplitBrainError::InvalidTransition.code(),
+                    );
+                }
+                let Some(digest) = task.checkpoint_sha256.as_deref() else {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        SplitBrainError::InvalidCheckpointDigest.code(),
+                    );
+                };
+                if let Err(err) = gate
+                    .mark_soft_stopped(&task.id)
+                    .and_then(|()| gate.save_checkpoint(&task.id, digest))
+                {
+                    return error_response(StatusCode::BAD_REQUEST, err.code());
+                }
+            }
+            TaskState::QueuedSerial => {
+                let Some(digest) = task.checkpoint_sha256.as_deref() else {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        SplitBrainError::InvalidCheckpointDigest.code(),
+                    );
+                };
+                let Some(order) = task.enqueue_order else {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        SplitBrainError::InvalidTransition.code(),
+                    );
+                };
+                if !seen_order.insert(order) {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        SplitBrainError::InvalidTransition.code(),
+                    );
+                }
+                if let Err(err) = gate
+                    .mark_soft_stopped(&task.id)
+                    .and_then(|()| gate.save_checkpoint(&task.id, digest))
+                {
+                    return error_response(StatusCode::BAD_REQUEST, err.code());
+                }
+                to_queue.push((order, task.id.clone()));
+            }
+        }
+    }
+
+    to_queue.sort_by_key(|(order, _)| *order);
+    for (_, id) in to_queue {
+        if let Err(err) = gate.queue_serial(&id) {
+            return error_response(StatusCode::BAD_REQUEST, err.code());
+        }
+    }
+
+    match gate.request_merge(parsed.novie_consent_receipt.as_ref(), parsed.now_ms) {
+        Ok(decision @ MergeDecision::ReadyToMerge { .. }) => {
+            json_response(StatusCode::OK, &decision)
+        }
+        Ok(decision @ MergeDecision::HeldDraining { .. }) => {
+            json_response(StatusCode::CONFLICT, &decision)
+        }
+        Err(err @ (SplitBrainError::EmptySecondBrainViolation | SplitBrainError::NovieConsentRequired)) => {
+            error_response(StatusCode::FORBIDDEN, err.code())
+        }
+        Err(err) => error_response(StatusCode::BAD_REQUEST, err.code()),
+    }
+}
+
+async fn serve_split_brain_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed split-brain VRAM Axum [`Router`] (NOT wired to any live server route yet).
+pub fn split_brain_vram_router(state: SplitBrainVramState) -> Router {
+    Router::new()
+        .route("/plan", any(serve_split_brain_plan))
+        .route("/merge-gate", any(serve_split_brain_merge_check))
+        .fallback(serve_split_brain_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
