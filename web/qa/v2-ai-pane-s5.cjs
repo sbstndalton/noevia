@@ -174,6 +174,9 @@ async function adminFlow(browser, base) {
     await unfold(p);
     check(await came(p.waitForSelector('[data-downloads-tray] [data-tray-job][data-job-status="downloading"]', { timeout: 10000 })), 'a reload keeps the tray (read from the server)');
     await p.click('[data-downloads-tray] [data-tray-cancel]');
+    const confirmCancel = p.locator('[data-tray-cancel-confirm]');
+    check(await came(confirmCancel.waitFor({ timeout: 4000 })), 'Cancel over 1 GB asks before deleting');
+    await confirmCancel.click();
     check(await came(p.waitForSelector('[data-downloads-tray] [data-tray-job][data-job-status="canceled"]', { timeout: 8000 })), 'Cancel stops the download');
   }
 

@@ -30,7 +30,7 @@ const winState = (): WinState => {
   return s;
 };
 
-const isRunning = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading';
+const isRunning = (j: DownloadJob) => j.status === 'queued' || j.status === 'downloading' || j.status === 'paused';
 const isFail = (j: DownloadJob) => j.status === 'error' || j.status === 'canceled' || j.status === 'cancelled';
 const jobTime = (j: DownloadJob) => (j.completedAt || 0) || (j.startedAt || 0);
 const baseName = (p: string) => p.split('/').pop() ?? p;

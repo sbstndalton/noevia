@@ -12,11 +12,13 @@ export function statusOf(e: unknown): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
-export interface PollOptions {
+export interface PollOptions<T = unknown> {
   /** Keep trying after failures, slowing down to at most every 30 s, instead of giving up after five (a dashboard must recover by itself). */
   keepRetrying?: boolean;
   /** False reads nothing at all (the screen has no business asking, for example a member's page for an administrator's route): no data, no error. */
   enabled?: boolean;
+  /** Optional per-response delay in ms (e.g. slower polling while only paused jobs remain). */
+  pollInterval?: (v: T) => number;
 }
 
 /** Longest wait between two tries after a failure (a poll slower than this keeps its own pace: a failed read is never retried sooner than the next
@@ -36,15 +38,15 @@ export const ONE_SHOT_RETRIES = 5;
  *  (it will not change by asking again); other failures keep the last good data, say so in `error` and try again, slowing down (see `retryDelay`).
  *  `load` and `keepPolling` are read through a ref on every look, so an inline function never goes stale and never restarts the poll; only a new
  *  `pollMs`, `enabled` or `reload()` does. Closing the screen clears the timer and the listener, and an answer that arrives after that is ignored. */
-export function usePolled<T>(load: () => Promise<T>, pollMs: number, keepPolling: (v: T) => boolean = () => true, options: PollOptions = {}): { data: T | null; error: string; status: number | undefined; reload: () => void } {
+export function usePolled<T>(load: () => Promise<T>, pollMs: number, keepPolling: (v: T) => boolean = () => true, options: PollOptions<T> = {}): { data: T | null; error: string; status: number | undefined; reload: () => void } {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState('');
   const [status, setStatus] = useState<number | undefined>(undefined);
   const [tick, setTick] = useState(0);
   const keepRetrying = options.keepRetrying === true;
   const enabled = options.enabled !== false;
-  const latest = useRef({ load, keepPolling });
-  latest.current = { load, keepPolling };
+  const latest = useRef({ load, keepPolling, pollInterval: options.pollInterval });
+  latest.current = { load, keepPolling, pollInterval: options.pollInterval };
   useEffect(() => {
     if (!enabled) return undefined;
     let live = true;
@@ -63,7 +65,7 @@ export function usePolled<T>(load: () => Promise<T>, pollMs: number, keepPolling
         failures = 0;
         lastOkAt = Date.now();
         setData(v); setError(''); setStatus(undefined);
-        if (latest.current.keepPolling(v)) later(pollMs);
+        if (latest.current.keepPolling(v)) later(latest.current.pollInterval ? latest.current.pollInterval(v) : pollMs);
       }).catch((e: unknown) => {
         if (!live) return;
         const code = statusOf(e);

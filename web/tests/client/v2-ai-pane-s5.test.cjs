@@ -223,6 +223,9 @@ test('the tray reads the server on load (folded on desktop: the downloads were a
     assert.equal(textOf(j2.querySelector('[data-tray-bytes]')), '3.1 GB so far, size unknown');
     assert.equal(j2.querySelector('[data-indeterminate]') !== null, true, 'unknown size: an indeterminate bar');
     await d.click(j1.querySelector('[data-tray-cancel]'));
+    await d.waitFor(() => d.q('[data-tray-cancel-confirm]'), { what: 'cancel confirmation for > 1 GB' });
+    assert.equal(posts(d, /cancel$/).length, 0, 'does not delete before confirming');
+    await d.click(d.q('[data-tray-cancel-confirm]'));
     await d.waitFor(() => posts(d, /cancel$/).length > 0, { what: 'cancel request' });
     assert.deepEqual(posts(d, /cancel$/).map((r) => r.url), ['/api/model-manager/downloads/j1/cancel']);
   });

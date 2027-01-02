@@ -3305,6 +3305,8 @@ pub enum DownloadRoute {
     List,
     Start,
     Cancel(String),
+    Pause(String),
+    Resume(String),
     Clear,
 }
 
@@ -3347,6 +3349,12 @@ pub fn downloads_route(method: &Method, path: &str) -> Option<DownloadRoute> {
         ("POST", ["", "api", "v1", "downloads", id, "cancel"]) => {
             segment(id).map(DownloadRoute::Cancel)
         }
+        ("POST", ["", "api", "v1", "downloads", id, "pause"]) => {
+            segment(id).map(DownloadRoute::Pause)
+        }
+        ("POST", ["", "api", "v1", "downloads", id, "resume"]) => {
+            segment(id).map(DownloadRoute::Resume)
+        }
         ("POST", ["", "api", "v1", "sections", name, "draft-heads", "download"]) => {
             segment(name).map(|_| DownloadRoute::Start)
         }
@@ -3377,6 +3385,108 @@ async fn native_downloads(
         DownloadRoute::List => json_bytes(StatusCode::OK, table.list()),
         DownloadRoute::Cancel(id) => {
             json_bytes(StatusCode::OK, format!("{{\"ok\":{}}}", table.cancel(&id)))
+        }
+        DownloadRoute::Pause(id) => match table.pause(&id).await {
+            downloads::PauseOutcome::Paused => {
+                json_bytes(StatusCode::OK, r#"{"ok":true,"status":"paused"}"#)
+            }
+            downloads::PauseOutcome::NotFound => json_bytes(
+                StatusCode::NOT_FOUND,
+                r#"{"ok":false,"code":"not_found","detail":"Download not found.","error":"Download not found."}"#,
+            ),
+            downloads::PauseOutcome::NotPausable => json_bytes(
+                StatusCode::CONFLICT,
+                r#"{"ok":false,"code":"not_running","detail":"Download is not running.","error":"Download is not running."}"#,
+            ),
+        },
+        DownloadRoute::Resume(id) => {
+            let body_bytes = match to_bytes(req.into_body(), 16 * 1024).await {
+                Ok(b) => b,
+                Err(_) => {
+                    return json_bytes(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        r#"{"ok":false,"code":"body_too_large","detail":"Request body exceeded limit.","error":"Request body exceeded limit."}"#,
+                    );
+                }
+            };
+            let restart = if body_bytes.iter().all(|b| b.is_ascii_whitespace()) {
+                false
+            } else {
+                let parsed = match serde_json::from_slice::<serde_json::Value>(&body_bytes) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return json_bytes(
+                            StatusCode::BAD_REQUEST,
+                            r#"{"ok":false,"code":"bad_request","detail":"Invalid JSON body.","error":"Invalid JSON body."}"#,
+                        );
+                    }
+                };
+                match parsed.get("restart") {
+                    None => false,
+                    Some(v) => match v.as_bool() {
+                        Some(b) => b,
+                        None => {
+                            return json_bytes(
+                                StatusCode::BAD_REQUEST,
+                                r#"{"ok":false,"code":"bad_request","detail":"restart must be a boolean.","error":"restart must be a boolean."}"#,
+                            );
+                        }
+                    },
+                }
+            };
+            match table.resume(&id, restart).await {
+                downloads::ResumeOutcome::Resumed => {
+                    json_bytes(StatusCode::OK, r#"{"ok":true,"status":"queued"}"#)
+                }
+                downloads::ResumeOutcome::NotFound => json_bytes(
+                    StatusCode::NOT_FOUND,
+                    r#"{"ok":false,"code":"not_found","detail":"Download not found.","error":"Download not found."}"#,
+                ),
+                downloads::ResumeOutcome::NotResumable => json_bytes(
+                    StatusCode::CONFLICT,
+                    r#"{"ok":false,"code":"not_paused","detail":"Download is not paused.","error":"Download is not paused."}"#,
+                ),
+                downloads::ResumeOutcome::Deleting => {
+                    detail(StatusCode::CONFLICT, downloads::DELETE_IN_PROGRESS)
+                }
+                downloads::ResumeOutcome::FileChanged {
+                    saved_bytes,
+                    new_bytes,
+                } => json_bytes(
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "file_changed",
+                        "detail": "The file changed at the publisher. Start over to download the new file.",
+                        "error": "The file changed at the publisher. Start over to download the new file.",
+                        "savedBytes": saved_bytes,
+                        "newBytes": new_bytes,
+                    })
+                    .to_string(),
+                ),
+                downloads::ResumeOutcome::NoSpace { needed, free } => json_bytes(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "no_space",
+                        "detail": "Not enough free space to continue this download.",
+                        "error": "Not enough free space to continue this download.",
+                        "neededBytes": needed,
+                        "freeBytes": free,
+                    })
+                    .to_string(),
+                ),
+                downloads::ResumeOutcome::Failed(err) => json_bytes(
+                    StatusCode::BAD_GATEWAY,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "check_failed",
+                        "detail": err,
+                        "error": err,
+                    })
+                    .to_string(),
+                ),
+            }
         }
         DownloadRoute::Clear => {
             json_bytes(StatusCode::OK, format!("{{\"cleared\":{}}}", table.clear()))
@@ -3523,6 +3633,32 @@ fn download_plan_response_with_setups(
                     "too many downloads are held; clear the finished ones",
                 )
             }
+            downloads::Queued::Changed => {
+                return json_bytes(
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "file_changed",
+                        "detail": "The file changed at the publisher. Start over to download the new file.",
+                        "error": "The file changed at the publisher. Start over to download the new file.",
+                    })
+                    .to_string(),
+                );
+            }
+            downloads::Queued::NoSpace { needed, free } => {
+                return json_bytes(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "no_space",
+                        "detail": "Not enough free space on the models disk.",
+                        "error": "Not enough free space on the models disk.",
+                        "neededBytes": needed,
+                        "freeBytes": free,
+                    })
+                    .to_string(),
+                );
+            }
         }
     }
     json_bytes(code, plan.body)
@@ -3545,6 +3681,32 @@ fn download_plan_response(table: &Arc<downloads::Downloads>, plan: downloads::Pl
                     StatusCode::SERVICE_UNAVAILABLE,
                     "too many downloads are held; clear the finished ones",
                 )
+            }
+            downloads::Queued::Changed => {
+                return json_bytes(
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "file_changed",
+                        "detail": "The file changed at the publisher. Start over to download the new file.",
+                        "error": "The file changed at the publisher. Start over to download the new file.",
+                    })
+                    .to_string(),
+                );
+            }
+            downloads::Queued::NoSpace { needed, free } => {
+                return json_bytes(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    serde_json::json!({
+                        "ok": false,
+                        "code": "no_space",
+                        "detail": "Not enough free space on the models disk.",
+                        "error": "Not enough free space on the models disk.",
+                        "neededBytes": needed,
+                        "freeBytes": free,
+                    })
+                    .to_string(),
+                );
             }
         }
     }
