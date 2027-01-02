@@ -223,7 +223,7 @@ async fn gate_with_vault(
     // Reconcile Origin / Sec-Fetch-Site / CSRF strictly against `v.diary_origin` without
     // widening `ADDITIONAL_TRUSTED_ORIGINS` (so `diary_origin` can never mutate `public_origin`).
     if let Err(resp) = check_vault_origin_and_csrf(&parts.method, &parts.headers, v) {
-        return Err(Box::new(resp));
+        return Err(resp);
     }
 
     let layer = Arc::clone(&app.identity);
@@ -301,13 +301,13 @@ fn check_vault_origin_and_csrf(
     method: &Method,
     headers: &HeaderMap,
     vault: &VerifiedVaultAuth,
-) -> Result<(), Response<Body>> {
+) -> Result<(), Box<Response<Body>>> {
     let origin = single_hdr(headers, header::ORIGIN.as_str())
-        .map_err(|_| error(403, "invalid origin"))?;
+        .map_err(|_| Box::new(error(403, "invalid origin")))?;
     if matches!(*method, Method::GET | Method::HEAD) {
         if let Some(o) = origin {
             if o != vault.diary_origin {
-                return Err(error(403, "forbidden origin"));
+                return Err(Box::new(error(403, "forbidden origin")));
             }
         }
         return Ok(());
@@ -316,19 +316,19 @@ fn check_vault_origin_and_csrf(
     // Mutating requests on `diary_origin` require exact Origin == diary_origin,
     // Sec-Fetch-Site: same-origin, and double-submit __Host-noevia_diary_csrf.
     if origin != Some(vault.diary_origin.as_str()) {
-        return Err(error(403, "forbidden origin"));
+        return Err(Box::new(error(403, "forbidden origin")));
     }
     let fetch_site = single_hdr(headers, "sec-fetch-site")
-        .map_err(|_| error(403, "invalid fetch metadata"))?;
+        .map_err(|_| Box::new(error(403, "invalid fetch metadata")))?;
     if fetch_site != Some("same-origin") {
-        return Err(error(403, "forbidden fetch metadata"));
+        return Err(Box::new(error(403, "forbidden fetch metadata")));
     }
     let csrf_hdr = single_hdr(headers, "x-csrf-token")
-        .map_err(|_| error(403, "invalid CSRF token"))?
+        .map_err(|_| Box::new(error(403, "invalid CSRF token")))?
         .unwrap_or("");
     let csrf_cookie =
         extract_single_cookie_value(headers, crate::diary_origin::DIARY_CSRF_COOKIE)
-            .map_err(|_| error(403, "invalid CSRF token"))?
+            .map_err(|_| Box::new(error(403, "invalid CSRF token")))?
             .unwrap_or_default();
     let digest = Sha256::digest(csrf_hdr.as_bytes());
     let mut digest_arr = [0u8; 32];
@@ -336,7 +336,7 @@ fn check_vault_origin_and_csrf(
     let same_pair = server_auth::js::ct_eq(csrf_hdr, &csrf_cookie);
     let matches_hash = crate::fork_door::ct_eq_32(&digest_arr, &vault.csrf_hash);
     if csrf_hdr.is_empty() || !same_pair || !matches_hash {
-        return Err(error(403, "invalid CSRF token"));
+        return Err(Box::new(error(403, "invalid CSRF token")));
     }
     Ok(())
 }
