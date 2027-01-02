@@ -922,7 +922,7 @@ async fn connectors(
         Ok(g) => g,
         Err(rejection) => return *rejection,
     };
-    if !identity.user.diary_enabled {
+    if app.config.diary_origin.is_some() && !identity.user.diary_enabled {
         return error(404, "Diary add-on is disabled");
     }
     let user = identity.user.id.clone();
