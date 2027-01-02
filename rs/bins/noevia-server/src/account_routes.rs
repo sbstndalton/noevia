@@ -347,6 +347,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
             && path.starts_with("/api/admin/users/")
             && path.ends_with("/disabled"))
         || (parts.method == "POST" && path == "/api/auth/recovery/complete")
+        || (parts.method == "POST" && path == server_account::trusted_devices::REFRESH_PATH)
         || is_trusted_device_revoke
     {
         crate::diary_origin::before_sessions_ended(app)

@@ -1537,6 +1537,57 @@ impl DiaryVaultHandoverStore {
         )
     }
 
+    /// Constant-time lookup of an active, unexpired vault session without removing it.
+    pub fn lookup_vault_owner(
+        &self,
+        raw_token: &str,
+        now_ms: u64,
+    ) -> Result<ActiveVaultSession, HandoverError> {
+        if raw_token.is_empty()
+            || raw_token.len() > 128
+            || has_control_or_newline(raw_token)
+            || raw_token.chars().any(char::is_whitespace)
+        {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "invalid vault token",
+            ));
+        }
+        let token_hash = sha256_bytes(raw_token.as_bytes());
+        let mut state = self.lock_state()?;
+        state.prune_expired(now_ms);
+        let matched_key = state
+            .vaults
+            .keys()
+            .find(|k| crate::fork_door::ct_eq_32(k, &token_hash))
+            .copied();
+        let Some(key) = matched_key else {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "vault session missing or expired",
+            ));
+        };
+        let Some(rec) = state.vaults.get(&key) else {
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "vault session missing or expired",
+            ));
+        };
+        if rec.expires_at_ms <= now_ms {
+            state.vaults.remove(&key);
+            return Err(HandoverError::new(
+                HandoverErrorKind::Unauthorized,
+                "vault session expired",
+            ));
+        }
+        Ok(ActiveVaultSession {
+            user_id: rec.user_id.clone(),
+            session_id_hash: rec.session_id_hash,
+            credential_epoch: rec.credential_epoch,
+            expires_at_ms: rec.expires_at_ms,
+        })
+    }
+
     /// Snapshot `(user_id, session_id_hash, credential_epoch)` for all pending tickets and active
     /// vault sessions so account-revocation hooks can verify liveness against SQLite.
     pub fn active_sessions(&self) -> Vec<(String, [u8; 32], u64)> {
@@ -1562,31 +1613,35 @@ pub enum AppRoute {
     DiaryHost,
     /// `public_origin` `/api/diary/handover` mint endpoint (when `diary_origin` is active).
     PublicHandoverMint,
-    /// Direct `/api/diary*` (or Diary connector API) on `public_origin` -> `404 no-store`.
+    /// Direct `/api/diary*` (or Diary connector API) on any non-`diary_origin` host -> `404 no-store`.
     PublicDiaryRefused,
+    /// Missing, duplicate, malformed, or trailing-dot `Host` header while policy is active -> `400`.
+    InvalidHost,
 }
 
 /// Classify an incoming request against the active Option A policy.
 /// Returns `None` immediately when `app.config.diary_origin` is `None`.
 pub fn classify_for_app(app: &crate::App, req: &Request<Body>) -> Option<AppRoute> {
     let policy = app.config.diary_origin.as_ref()?;
-    let raw_host = single_header(req.headers(), header::HOST.as_str())
-        .ok()
-        .flatten()?;
-    let req_host = normalize_request_host(raw_host).ok()?;
+    let raw_host = match single_header(req.headers(), header::HOST.as_str()) {
+        Ok(Some(h)) => h,
+        Ok(None) | Err(()) => return Some(AppRoute::InvalidHost),
+    };
+    let Ok(req_host) = normalize_request_host(raw_host) else {
+        return Some(AppRoute::InvalidHost);
+    };
     if req_host == policy.diary.host {
         return Some(AppRoute::DiaryHost);
     }
-    if req_host != policy.public.host {
-        return None;
-    }
     let raw_path = req.uri().path();
     let norm_path = crate::identity::whatwg_pathname_of(req.uri());
-    if raw_path == DIARY_HANDOVER_MINT_PATH
+    if req_host == policy.public.host
+        && raw_path == DIARY_HANDOVER_MINT_PATH
         && norm_path.as_deref() == Some(DIARY_HANDOVER_MINT_PATH)
     {
         return Some(AppRoute::PublicHandoverMint);
     }
+    // Fail closed for Diary API targets on ANY non-`diary_origin` host (including alt hosts).
     if raw_path.len() > MAX_PATH_LEN || is_diary_api_target_any_form(raw_path) {
         return Some(AppRoute::PublicDiaryRefused);
     }
@@ -1597,6 +1652,36 @@ pub fn classify_for_app(app: &crate::App, req: &Request<Body>) -> Option<AppRout
         return Some(AppRoute::PublicDiaryRefused);
     }
     None
+}
+
+/// `400 bad_request` response for missing, duplicate, or malformed `Host` headers when active.
+pub fn invalid_host_response() -> Response<Body> {
+    let mut res = crate::reply::json(
+        StatusCode::BAD_REQUEST,
+        &serde_json::json!({ "error": "bad_request", "code": "bad_request" }),
+        true,
+    );
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(CACHE_CONTROL_NO_STORE),
+    );
+    res.headers_mut().insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("DENY"),
+    );
+    res.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'"),
+    );
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    res.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    res
 }
 
 /// `404 no-store` response used on `public_origin` when `diary_origin` is active so T3 JS can
@@ -1690,6 +1775,9 @@ pub async fn serve_diary_origin(
     if raw_path == DIARY_HANDOVER_PATH {
         return serve_diary_handover_endpoint(app, policy, req).await;
     }
+    if raw_path.starts_with("/diary/_handover/") {
+        return diary_json_error(policy, StatusCode::NOT_FOUND, "not_found");
+    }
 
     let method = req.method().clone();
     if let Err(err) = policy.check_diary_request(&method, decision, req.headers()) {
@@ -1698,6 +1786,54 @@ pub async fn serve_diary_origin(
 
     match decision {
         DiaryOriginDecision::DiaryApi => {
+            if !is_rust_owned_diary_api_route(&raw_path) {
+                return diary_json_error(policy, StatusCode::NOT_FOUND, "not_found");
+            }
+            if raw_path == "/api/diary/context"
+                && !matches!(method, Method::GET | Method::POST)
+            {
+                return diary_json_error(
+                    policy,
+                    StatusCode::METHOD_NOT_ALLOWED,
+                    "method_not_allowed",
+                );
+            }
+            // Strictly enforce the single-use step-up-gated `__Host-noevia_diary_vault` cookie
+            // and live parent session + `credential_epoch` on every Diary API call.
+            let vault_tok = match extract_single_vault_cookie(req.headers()) {
+                Ok(Some(tok)) => tok,
+                Ok(None) | Err(()) => {
+                    return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+                }
+            };
+            let now_ms = u64::try_from(crate::identity::now_ms()).unwrap_or(0);
+            let Ok(owner) = app
+                .diary_vault_handover
+                .lookup_vault_owner(&vault_tok, now_ms)
+            else {
+                return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+            };
+            let app_c = Arc::clone(app);
+            let sid_hex = encode_hex_32(&owner.session_id_hash);
+            let uid = owner.user_id.clone();
+            let epoch = owner.credential_epoch;
+            let live = tokio::task::spawn_blocking(move || {
+                diary_parent_session_live_sync(&app_c, &sid_hex, &uid, epoch)
+            })
+            .await;
+            if !matches!(live, Ok(Ok(true))) {
+                app.diary_vault_handover
+                    .revoke_session(&owner.session_id_hash);
+                return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+            }
+            if app
+                .diary_vault_handover
+                .verify_vault_token(&vault_tok, epoch, now_ms)
+                .is_err()
+            {
+                return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+            }
+
             let mut res = crate::diary_routes::serve(app, conn, req, raw_path).await;
             if policy.validate_diary_response_cookies(res.headers()).is_err() {
                 res.headers_mut().remove(header::SET_COOKIE);
@@ -1763,6 +1899,10 @@ async fn serve_diary_handover_endpoint(
         }
         Method::POST => {
             let (parts, body) = req.into_parts();
+            // Validate Origin / Sec-Fetch-Site / X-Noevia-Diary-Handover BEFORE reading body.
+            if let Err(err) = check_handover_exchange_headers(policy, &parts.headers) {
+                return diary_json_error(policy, err.status_code(), err.code);
+            }
             let Ok(bytes) = axum::body::to_bytes(body, MAX_HANDOVER_BODY_BYTES).await else {
                 return diary_json_error(policy, StatusCode::BAD_REQUEST, "invalid_body");
             };
@@ -2096,6 +2236,47 @@ fn decode_hex_32(s: &str) -> Option<[u8; 32]> {
         *slot = (hi << 4) | lo;
     }
     Some(out)
+}
+
+fn is_rust_owned_diary_api_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/diary"
+            | "/api/diary-connector"
+            | "/api/diary/context"
+            | "/api/diary/local-exchange"
+            | "/api/diary/tag-suggestions"
+            | "/api/profile/diary-connectors"
+    ) || path
+        .strip_prefix("/api/profile/diary-connectors/")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+        || server_diary::routes::Route::from_path(path).is_some()
+}
+
+fn extract_single_vault_cookie(headers: &HeaderMap) -> Result<Option<String>, ()> {
+    let mut found: Option<String> = None;
+    for raw_hdr in headers.get_all(header::COOKIE) {
+        let s = raw_hdr.to_str().map_err(|_| ())?;
+        if has_control_or_newline(s) {
+            return Err(());
+        }
+        for pair in s.split(';') {
+            let trimmed = pair.trim();
+            if let Some((name, val)) = trimmed.split_once('=') {
+                if name.trim() == DIARY_VAULT_COOKIE {
+                    if found.is_some() {
+                        return Err(());
+                    }
+                    let v = val.trim();
+                    if v.is_empty() {
+                        return Err(());
+                    }
+                    found = Some(v.to_owned());
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn encode_hex_32(bytes: &[u8; 32]) -> String {
@@ -3959,6 +4140,109 @@ frame-ancestors {PUB}"
             .diary_vault_handover
             .verify_vault_token(v_lock.vault_token(), 2, now_u64)
             .is_err());
+
+        // Blocking-fix regressions:
+        // (a) Missing / duplicate / malformed / trailing-dot Host headers fail closed (400).
+        for bad_host in [None, Some("noevia.example.test."), Some("bad host")] {
+            let mut b = Request::builder().method(Method::GET).uri("/api/diary/today");
+            if let Some(h) = bad_host {
+                b = b.header(header::HOST, h);
+            }
+            let r = b
+                .body(Body::empty())
+                .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+            assert_eq!(classify_for_app(&app, &r), Some(AppRoute::InvalidHost));
+        }
+        let dup_host_req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/today")
+            .header(header::HOST, "noevia.example.test")
+            .header(header::HOST, "diary.example.test")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        assert_eq!(
+            classify_for_app(&app, &dup_host_req),
+            Some(AppRoute::InvalidHost)
+        );
+
+        // (b) Alternate valid host cannot bypass PublicDiaryRefused.
+        let alt_host_req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/today")
+            .header(header::HOST, "127.0.0.1:8021")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        assert_eq!(
+            classify_for_app(&app, &alt_host_req),
+            Some(AppRoute::PublicDiaryRefused)
+        );
+
+        // (c) DiaryApi requires valid __Host-noevia_diary_vault (401 without or after revoke).
+        let unauth_api = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/today")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let unauth_res = crate::handle_request(
+            axum::extract::State(Arc::clone(&app)),
+            axum::extract::ConnectInfo(conn),
+            unauth_api,
+        )
+        .await;
+        assert_eq!(unauth_res.status(), StatusCode::UNAUTHORIZED);
+
+        // (d) Unknown /api/diary/* subpath returns 404 (never proxied to Node).
+        let unknown_api = Request::builder()
+            .method(Method::GET)
+            .uri("/api/diary/nonexistent-subpath")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let unknown_res = crate::handle_request(
+            axum::extract::State(Arc::clone(&app)),
+            axum::extract::ConnectInfo(conn),
+            unknown_api,
+        )
+        .await;
+        assert_eq!(unknown_res.status(), StatusCode::NOT_FOUND);
+
+        // (e) Trailing-slash /diary/_handover/ returns 404.
+        let slash_handover = Request::builder()
+            .method(Method::GET)
+            .uri("/diary/_handover/")
+            .header(header::HOST, "diary.example.test")
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::empty())
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let slash_res = crate::handle_request(
+            axum::extract::State(Arc::clone(&app)),
+            axum::extract::ConnectInfo(conn),
+            slash_handover,
+        )
+        .await;
+        assert_eq!(slash_res.status(), StatusCode::NOT_FOUND);
+
+        // (f) POST /diary/_handover checks Origin/headers BEFORE parsing malformed JSON (403).
+        let bad_origin_json = Request::builder()
+            .method(Method::POST)
+            .uri(DIARY_HANDOVER_PATH)
+            .header(header::HOST, "diary.example.test")
+            .header(header::ORIGIN, PUB)
+            .header("sec-fetch-site", "same-site")
+            .header(DIARY_HANDOVER_HEADER, "1")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{not-json"))
+            .map_err(|_| DiaryOriginError::new("test_error", "req build failed"))?;
+        let bad_origin_res = crate::handle_request(
+            axum::extract::State(Arc::clone(&app)),
+            axum::extract::ConnectInfo(conn),
+            bad_origin_json,
+        )
+        .await;
+        assert_eq!(bad_origin_res.status(), StatusCode::FORBIDDEN);
         Ok(())
     }
 }
