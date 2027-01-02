@@ -604,10 +604,20 @@ pub fn owns(path: &str) -> bool {
         || path == "/app/novies-place/meta"
 }
 
-/// Returns `true` when `text` (or its decoded percent/JSON form) carries any Diary/temp marker.
+/// Returns `true` when `text` (or its decoded JSON/percent form) carries any Diary/temp marker.
 fn touches_diary_or_temp(text: &str) -> bool {
-    let decoded = decode_simple_json_escapes(&percent_decode_bounded(text));
-    for candidate in [text, decoded.as_str()] {
+    let mut cur = text.to_owned();
+    let mut candidates = Vec::with_capacity(4);
+    candidates.push(cur.clone());
+    for _ in 0..3 {
+        let next = percent_decode_bounded(&decode_simple_json_escapes(&cur));
+        if next == cur {
+            break;
+        }
+        candidates.push(next.clone());
+        cur = next;
+    }
+    for candidate in &candidates {
         let low = candidate.to_ascii_lowercase();
         for marker in [
             "noevia-diary",
@@ -624,6 +634,8 @@ fn touches_diary_or_temp(text: &str) -> bool {
             "diaryprivate",
             "diary-private",
             "temporarynorecord",
+            "temporary-no-record",
+            "temporary_no_record",
             "opencloud-drive",
             "notes to check",
         ] {
@@ -635,7 +647,11 @@ fn touches_diary_or_temp(text: &str) -> bool {
     false
 }
 
-/// Verify **all** values of Diary/temporary headers before connecting to the plugin socket (M3).
+/// Verify **all** values of Diary/temporary/privacy headers before connecting to the plugin socket.
+///
+/// `x-noevia-privacy` uses a strict **fail-closed allowlist**: only empty or standard non-private
+/// labels (`normal`, `standard`, `default`, `public`) are permitted; every unknown value,
+/// comma-separated list, or non-UTF-8 byte sequence is rejected.
 fn header_is_diary_or_temp(parts: &axum::http::request::Parts) -> bool {
     for name in ["x-noevia-diary", "x-noevia-temporary", "x-diary-private"] {
         for val in parts.headers.get_all(name) {
@@ -653,15 +669,9 @@ fn header_is_diary_or_temp(parts: &axum::http::request::Parts) -> bool {
         match val.to_str() {
             Ok(s) => {
                 let low = s.trim().to_ascii_lowercase();
-                if matches!(
+                if !matches!(
                     low.as_str(),
-                    "diary"
-                        | "diary_private"
-                        | "diaryprivate"
-                        | "private"
-                        | "temporary"
-                        | "no-record"
-                        | "temp"
+                    "" | "normal" | "standard" | "default" | "public"
                 ) {
                     return true;
                 }
@@ -811,17 +821,23 @@ fn parse_http_response(
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or("invalid_status")?;
+    if !(200..600).contains(&status) {
+        return Err("invalid_status");
+    }
     let mut content_type = "application/json".to_owned();
     let mut content_length: Option<usize> = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
             let name = k.trim();
             let val = v.trim();
-            // L3: Reject chunked transfer encoding cleanly.
+            // L3: Reject chunked transfer encoding and duplicate Content-Length headers.
             if name.eq_ignore_ascii_case("transfer-encoding") {
                 return Err("chunked_encoding_forbidden");
             }
             if name.eq_ignore_ascii_case("content-length") {
+                if content_length.is_some() {
+                    return Err("duplicate_content_length");
+                }
                 let parsed = val.parse::<usize>().map_err(|_| "invalid_content_length")?;
                 content_length = Some(parsed);
             }
@@ -935,14 +951,14 @@ pub async fn decide_flow(
     if is_diary_or_temp || crate::egress::is_current_context_tainted_async().await {
         return None;
     }
-    if !id_ok(user_id) {
+    if !id_ok(user_id) || touches_diary_or_temp(channel) || touches_diary_or_temp(family) {
         return None;
     }
     let body_val = match payload {
         Value::Object(mut map) => {
-            map.entry("schemaVersion".to_owned()).or_insert_with(|| json!(1));
-            map.entry("channel".to_owned()).or_insert_with(|| json!(channel));
-            map.entry("family".to_owned()).or_insert_with(|| json!(family));
+            map.insert("schemaVersion".to_owned(), json!(1));
+            map.insert("channel".to_owned(), json!(channel));
+            map.insert("family".to_owned(), json!(family));
             Value::Object(map)
         }
         other => json!({
@@ -1346,6 +1362,41 @@ mod tests {
             parse_http_response(head_bad, 4096, true).unwrap_err(),
             "truncated_or_extra_body"
         );
+        let dup_cl = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nok";
+        assert_eq!(
+            parse_http_response(dup_cl, 4096, false).unwrap_err(),
+            "duplicate_content_length"
+        );
+        let info_status = b"HTTP/1.1 100 Continue\r\n\r\n";
+        assert_eq!(
+            parse_http_response(info_status, 4096, false).unwrap_err(),
+            "invalid_status"
+        );
+    }
+
+    #[test]
+    fn privacy_header_allowlist_and_json_percent_decode_ordering() {
+        for bad in ["diary", "diary-private", "temporarynorecord", "ephemeral", "incognito", "normal, diary"] {
+            let req = Request::builder()
+                .uri("/api/agents/memory")
+                .header("x-noevia-privacy", bad)
+                .body(())
+                .unwrap();
+            let (parts, _) = req.into_parts();
+            assert!(header_is_diary_or_temp(&parts), "expected refusal for {bad}");
+        }
+        for ok in ["", "normal", "Standard", "default", "public"] {
+            let req = Request::builder()
+                .uri("/api/agents/memory")
+                .header("x-noevia-privacy", ok)
+                .body(())
+                .unwrap();
+            let (parts, _) = req.into_parts();
+            assert!(!header_is_diary_or_temp(&parts), "expected allow for {ok}");
+        }
+        assert!(touches_diary_or_temp(r#"noevia\u00252ddiary"#));
+        assert!(touches_diary_or_temp(r#"\u002564iary_private"#));
+        assert!(touches_diary_or_temp("temporary-no-record"));
     }
 
     #[test]
