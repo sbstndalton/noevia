@@ -503,8 +503,10 @@ pub struct Config {
     /// Wave 4 Mechanic 3 (`NOEVIA_ATTENTION_WAITING_ROOM_V1=1`, strict, off by default): enforces
     /// coupled cognitive attention cap + owner interruption budget and enables the Waiting Room API.
     pub attention_waiting_room_v1: bool,
-    /// Wave 4 Mechanic 3 optional resident NPU decision brain hook (`NOEVIA_NPU_ATTENTION_HOOK_V1=1`,
-    /// strict, off by default; requires `NOEVIA_ATTENTION_WAITING_ROOM_V1=1`).
+    /// Optional resident NPU S1 helper hook (`NOEVIA_NPU_ATTENTION_HOOK_V1=1`, strict, off by
+    /// default). Requires either `NOEVIA_ATTENTION_WAITING_ROOM_V1=1` (in-tree Wave 4 waiting-room
+    /// path) or `NOEVIA_AGENT_PLUGIN_SOCKET` (decoupled generic NPU S1 helper path, which requires
+    /// a valid explicit `NOEVIA_NPU_S1_URL` and CIDR allowlist).
     pub npu_attention_hook_v1: bool,
     /// Calibrated NPU web/tool gating policy (`NOEVIA_NPU_TOOL_GATE_V1=1`, strict, off by default).
     /// Wired into `chat_native.rs` (`crate::npu_tool_gate::apply`) via `autorouter::Autorouter::route_with_npu_tool_gate`.
@@ -1104,23 +1106,37 @@ impl Config {
             NPU_ATTENTION_HOOK_V1,
             get(NPU_ATTENTION_HOOK_V1).as_deref(),
         )?;
-        if npu_attention_hook_v1 && !attention_waiting_room_v1 {
+        let npu_attention_decoupled =
+            npu_attention_hook_v1 && !attention_waiting_room_v1 && agent_plugin.is_some();
+        if npu_attention_hook_v1 && !attention_waiting_room_v1 && agent_plugin.is_none() {
             return Err(format!(
-                "{NPU_ATTENTION_HOOK_V1}=1 requires {ATTENTION_WAITING_ROOM_V1}=1"
+                "{NPU_ATTENTION_HOOK_V1}=1 requires {ATTENTION_WAITING_ROOM_V1}=1 or {}",
+                crate::agent_plugin_switch::SOCKET_ENV
             ));
         }
         let npu_tool_gate_v1 =
             crate::node_presence::parse_strict(NPU_TOOL_GATE_V1, get(NPU_TOOL_GATE_V1).as_deref())?;
-        let npu_s1_url = get(NPU_S1_URL)
+        let raw_npu_s1_url = get(NPU_S1_URL)
             .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
+            .filter(|v| !v.is_empty());
+        if npu_attention_decoupled && raw_npu_s1_url.is_none() {
+            return Err(format!(
+                "{NPU_ATTENTION_HOOK_V1}=1 without {ATTENTION_WAITING_ROOM_V1}=1 requires {NPU_S1_URL}"
+            ));
+        }
+        let npu_s1_url = raw_npu_s1_url
             .unwrap_or_else(|| crate::npu_tool_gate::DEFAULT_NPU_S1_URL.to_string());
-        let npu_s1_allowed_cidrs = if npu_tool_gate_v1 {
+        let npu_s1_allowed_cidrs = if npu_tool_gate_v1 || npu_attention_decoupled {
             let cidrs =
                 crate::npu_tool_gate::parse_allowed_cidrs(get(NPU_S1_ALLOWED_CIDRS).as_deref())?;
             if crate::npu_tool_gate::validate_s1_origin(&npu_s1_url, &cidrs).is_err() {
+                let trigger_env = if npu_tool_gate_v1 {
+                    NPU_TOOL_GATE_V1
+                } else {
+                    NPU_ATTENTION_HOOK_V1
+                };
                 return Err(format!(
-                    "{NPU_S1_URL} must be an IP-literal http(s)://ip:port origin in loopback or {NPU_S1_ALLOWED_CIDRS} when {NPU_TOOL_GATE_V1}=1"
+                    "{NPU_S1_URL} must be an IP-literal http(s)://ip:port origin in loopback or {NPU_S1_ALLOWED_CIDRS} when {trigger_env}=1"
                 ));
             }
             cidrs
@@ -3171,7 +3187,135 @@ mod export_tests {
             (AGENTS_FEED, "1"),
             (NPU_ATTENTION_HOOK_V1, "1"),
         ]);
-        assert!(lookup(&npu_no_attn).is_err());
+        let err_npu_no_attn = lookup(&npu_no_attn).unwrap_err();
+        assert!(err_npu_no_attn.contains(NPU_ATTENTION_HOOK_V1));
+        assert!(err_npu_no_attn.contains(ATTENTION_WAITING_ROOM_V1));
+        assert!(err_npu_no_attn.contains(crate::agent_plugin_switch::SOCKET_ENV));
+
+        // Gap #3 decoupled mode: NOEVIA_NPU_ATTENTION_HOOK_V1=1 + NOEVIA_AGENT_PLUGIN_SOCKET
+        // starts cleanly even when all 6 other Wave 4 flags are 0, and requires explicit valid
+        // NOEVIA_NPU_S1_URL / NOEVIA_NPU_S1_ALLOWED_CIDRS (fail-closed if missing or invalid).
+        {
+            let plugin_dir = tempfile::tempdir().unwrap();
+            let tok_path = plugin_dir.path().join("plugin.tok");
+            std::fs::write(
+                &tok_path,
+                "synthetic-decoupled-npu-plugin-token-0123456789abcdef\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
+            let sock_str = plugin_dir
+                .path()
+                .join("plugin.sock")
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let tok_str = tok_path.to_str().unwrap().to_owned();
+
+            let mut decoupled = base.to_vec();
+            decoupled.extend([
+                (NPU_ATTENTION_HOOK_V1, "1"),
+                (ATTENTION_WAITING_ROOM_V1, "0"),
+                (crate::brain_harness::SWITCH, "0"),
+                (DECIDE_SPEAK_V1, "0"),
+                (RHYTHM_TICK_V1, "0"),
+                (MEMORY_IDENTITY_V1, "0"),
+                (crate::novies_place_routes::ENABLE_ENV, "0"),
+                (crate::agent_plugin_switch::SOCKET_ENV, sock_str.as_str()),
+                (crate::agent_plugin_switch::TOKEN_FILE_ENV, tok_str.as_str()),
+                (crate::agent_plugin_switch::PEER_UID_ENV, "1000"),
+            ]);
+
+            // Missing NOEVIA_NPU_S1_URL fails closed.
+            let err_missing_url = lookup(&decoupled).unwrap_err();
+            assert!(err_missing_url.contains(NPU_S1_URL));
+
+            // Public / hostname / unallowlisted CGNAT URLs fail closed without echoing raw value.
+            let mut bad_url = decoupled.clone();
+            bad_url.push((NPU_S1_URL, "https://public.example.com"));
+            let err_bad_url = lookup(&bad_url).unwrap_err();
+            assert!(err_bad_url.contains(NPU_S1_URL));
+            assert!(err_bad_url.contains(NPU_ATTENTION_HOOK_V1));
+            assert!(!err_bad_url.contains("public.example.com"));
+
+            let mut host_url = decoupled.clone();
+            host_url.push((NPU_S1_URL, "http://s1-router.local:18096")); // host-hygiene: allow local-hostname -- synthetic hostname refusal test
+            assert!(lookup(&host_url).is_err());
+
+            let mut cgnat_no_cidr = decoupled.clone();
+            cgnat_no_cidr.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist refusal test
+            assert!(lookup(&cgnat_no_cidr).is_err());
+
+            // Invalid CIDR fails closed without echoing raw value.
+            let mut bad_cidr = decoupled.clone();
+            bad_cidr.push((NPU_S1_URL, "http://127.0.0.1:18096"));
+            bad_cidr.push((NPU_S1_ALLOWED_CIDRS, "secret-decoupled-cidr-val"));
+            let err_bad_cidr = lookup(&bad_cidr).unwrap_err();
+            assert!(err_bad_cidr.contains(NPU_S1_ALLOWED_CIDRS));
+            assert!(!err_bad_cidr.contains("secret-decoupled-cidr-val"));
+
+            // Valid loopback URL parses cleanly with all 6 other Wave 4 flags OFF.
+            let mut decoupled_ok = decoupled.clone();
+            decoupled_ok.push((NPU_S1_URL, "http://127.0.0.1:18096"));
+            let parsed_dec = lookup(&decoupled_ok).unwrap();
+            assert!(parsed_dec.npu_attention_hook_v1);
+            assert!(parsed_dec.agent_plugin.is_some());
+            assert!(!parsed_dec.attention_waiting_room_v1);
+            assert!(!parsed_dec.brain_handover_v1);
+            assert!(!parsed_dec.decide_speak_v1);
+            assert!(parsed_dec.rhythm_tick.is_none());
+            assert!(!parsed_dec.memory_identity_v1);
+            assert!(parsed_dec.workspace_novies_place.is_none());
+            assert_eq!(parsed_dec.npu_s1_url, "http://127.0.0.1:18096");
+            assert!(parsed_dec.npu_s1_allowed_cidrs.is_empty());
+
+            // Valid allowlisted CGNAT URL parses cleanly and retains the parsed CIDR.
+            let mut decoupled_cgnat = decoupled;
+            decoupled_cgnat.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist accept test
+            decoupled_cgnat.push((NPU_S1_ALLOWED_CIDRS, "100.64.1.2/32")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT CIDR test
+            let parsed_cgnat = lookup(&decoupled_cgnat).unwrap();
+            assert!(parsed_cgnat.npu_attention_hook_v1);
+            assert_eq!(parsed_cgnat.npu_s1_allowed_cidrs.len(), 1);
+        }
+
+        // In-tree Wave 4 regression check: with NOEVIA_AGENT_PLUGIN_SOCKET unset and all 7 local
+        // flags ON, behavior is unchanged.
+        {
+            let ws = tempfile::tempdir().unwrap();
+            let place = tempfile::tempdir().unwrap();
+            let img = format!("python@sha256:{}", "b".repeat(64));
+            let ws_str = ws.path().to_str().unwrap().to_owned();
+            let place_str = place.path().to_str().unwrap().to_owned();
+            let mut all_seven = base.to_vec();
+            all_seven.extend([
+                (crate::brain_harness::SWITCH, "1"),
+                (AGENTS_FEED, "1"),
+                (ATTENTION_WAITING_ROOM_V1, "1"),
+                (NPU_ATTENTION_HOOK_V1, "1"),
+                (DECIDE_SPEAK_V1, "1"),
+                (MEMORY_IDENTITY_V1, "1"),
+                (RHYTHM_TICK_V1, "1"),
+                (RHYTHM_TICK_WORKSPACE_ROOT, ws_str.as_str()),
+                (RHYTHM_TICK_IMAGE, img.as_str()),
+                (RHYTHM_TICK_USER, "qa-member"),
+                (crate::novies_place_routes::ENABLE_ENV, "1"),
+                (crate::novies_place_routes::DIR_ENV, place_str.as_str()),
+            ]);
+            let parsed_seven = lookup(&all_seven).unwrap();
+            assert!(parsed_seven.agent_plugin.is_none());
+            assert!(parsed_seven.brain_handover_v1);
+            assert!(parsed_seven.attention_waiting_room_v1);
+            assert!(parsed_seven.npu_attention_hook_v1);
+            assert!(parsed_seven.decide_speak_v1);
+            assert!(parsed_seven.memory_identity_v1);
+            assert!(parsed_seven.rhythm_tick.is_some());
+            assert!(parsed_seven.workspace_novies_place.is_some());
+        }
 
         let mut attn_ok = base.to_vec();
         attn_ok.extend([

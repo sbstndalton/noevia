@@ -1321,7 +1321,7 @@ impl App {
             if app.config.attention_waiting_room_v1 {
                 agents.set_attention_waiting_room_v1(true);
             }
-            if app.config.npu_attention_hook_v1 {
+            if app.config.npu_attention_hook_v1 && app.config.attention_waiting_room_v1 {
                 agents.set_npu_attention_hook_v1(true);
             }
             if app.config.memory_identity_v1 {

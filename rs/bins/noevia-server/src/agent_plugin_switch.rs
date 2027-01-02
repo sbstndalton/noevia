@@ -1009,6 +1009,36 @@ pub async fn decide_flow(
     })
 }
 
+/// Optional generic local NPU S1 classification helper for callers paired with a
+/// `network_mode: none` external agent plugin (`NOEVIA_NPU_ATTENTION_HOOK_V1=1` +
+/// `NOEVIA_AGENT_PLUGIN_SOCKET`, with local waiting room OFF).
+///
+/// Fails closed to `None` when disabled, when `is_diary_or_temp` is true, when ambient Diary
+/// taint is active, when `text` carries any Diary/temporary marker, or when the local NPU S1
+/// `/classify` call fails origin/CIDR validation, times out, or returns invalid data.
+/// Contains **zero** attention-waiting-room, own-will, or heartbeat logic and performs zero
+/// network access from the plugin sidecar.
+#[cfg(unix)]
+pub async fn local_npu_classify_hint(
+    enabled: bool,
+    s1_base_url: &str,
+    allowed_cidrs: &[crate::npu_tool_gate::NpuS1Cidr],
+    text: &str,
+    is_diary_or_temp: bool,
+    timeout_ms: u64,
+) -> Option<crate::npu_tool_gate::GenericNpuClassification> {
+    if !enabled
+        || is_diary_or_temp
+        || crate::egress::is_current_context_tainted_async().await
+        || touches_diary_or_temp(text)
+    {
+        return None;
+    }
+    crate::npu_tool_gate::classify_s1_generic(s1_base_url, allowed_cidrs, text, timeout_ms)
+        .await
+        .ok()
+}
+
 /// Bounded (`<= 150 ms`) optional single-line brief hook (`GET /v1/hooks/brief-line`).
 ///
 /// Returns `None` on timeout/error/privacy fence or empty line. Control chars are rejected and the
@@ -1572,5 +1602,69 @@ mod tests {
             assert!(!health(&uid_cfg).await);
             uid_srv.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn local_npu_classify_hint_is_generic_diary_fenced_and_fail_closed() {
+        use axum::{extract::State, http::StatusCode, routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::net::TcpListener;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/classify",
+                post(|State(cnt): State<Arc<AtomicUsize>>| async move {
+                    cnt.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        r#"{"category":"planning","category_p":0.88,"flags":{"needs_tools":0.2,"needs_vision":0.0}}"#,
+                    )
+                }),
+            )
+            .with_state(Arc::clone(&calls));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // Disabled, Diary/temp flag, and Diary marker (including percent-encoded) make 0 HTTP calls.
+        assert!(local_npu_classify_hint(false, &url, &[], "Plan tomorrow", false, 150)
+            .await
+            .is_none());
+        assert!(local_npu_classify_hint(true, &url, &[], "Plan tomorrow", true, 150)
+            .await
+            .is_none());
+        assert!(local_npu_classify_hint(true, &url, &[], "noevia%2ddiary note", false, 150)
+            .await
+            .is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Clean enabled call returns generic classification result without plugin network access.
+        let got = local_npu_classify_hint(true, &url, &[], "Plan tomorrow", false, 150)
+            .await
+            .expect("clean enabled call must succeed");
+        assert_eq!(got.category, "planning");
+        assert!((got.confidence - 0.88).abs() < 1e-5);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Disallowed URL and zero timeout fail closed without hitting the server.
+        assert!(local_npu_classify_hint(
+            true,
+            "http://s1-router.local:18096", // host-hygiene: allow local-hostname -- synthetic hostname refusal test
+            &[],
+            "Plan tomorrow",
+            false,
+            150,
+        )
+        .await
+        .is_none());
+        assert!(local_npu_classify_hint(true, &url, &[], "Plan tomorrow", false, 0)
+            .await
+            .is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        srv.abort();
     }
 }
