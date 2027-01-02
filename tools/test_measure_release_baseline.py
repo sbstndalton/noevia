@@ -598,10 +598,12 @@ class RenderNotesAndLeakGuardTests(unittest.TestCase):
         with self.assertRaises(mrb.BaselineError):
             mrb.compare_baselines(prev, bad_bool)
 
-        huge = copy.deepcopy(prev)
+        prev_num = copy.deepcopy(prev)
+        prev_num["metrics"]["size"]["kit_tar_bytes"] = 1
+        huge = copy.deepcopy(prev_num)
         huge["metrics"]["size"]["kit_tar_bytes"] = 10**400
         with self.assertRaises(mrb.BaselineError):
-            mrb.compare_baselines(prev, huge)
+            mrb.compare_baselines(prev_num, huge)
 
     def test_mixed_nested_tests_and_plural_notes_render_cleanly(self) -> None:
         manifest = _make_manifest("V3-0102")
