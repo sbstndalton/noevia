@@ -1,14 +1,23 @@
 //! RAM-only streaming video watcher primitives, time-aligned audio/caption/scene-change
-//! timeline, and integer reading-speed benchmark telemetry (Goal Item 75 Slice 1 & Item 47d).
+//! timeline, integer reading-speed benchmark telemetry, and fail-closed Axum handler layer
+//! (Goal Item 75 Slices 1–2 & Item 47d).
 //!
 //! Strictly OFF by default (`NOEVIA_VIDEO_WATCHER` unset or empty) and NOT wired to any live
 //! route. Pure in-memory code: zero downloads, zero `std::fs`, zero temp files, zero network
 //! calls, zero live Novie edits.
 
-use serde::{Deserialize, Serialize};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity, Role};
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::net::Ipv4Addr;
+use std::sync::Arc;
 use url::{Host, Url};
 
 /// Environment switch enabling the video watcher (unset or empty = OFF).
@@ -26,6 +35,14 @@ pub const MAX_CAPTION_SEGMENTS: usize = 2048;
 pub const MAX_SCENE_FRAMES: usize = 512;
 pub const MAX_SEGMENT_TEXT_BYTES: usize = 1024;
 pub const MAX_VISUAL_NOTE_BYTES: usize = 512;
+pub const MAX_VIDEO_REQUEST_BYTES: usize = 64 * 1024;
+
+/// Security headers stamped on EVERY video watcher handler response.
+pub const VIDEO_WATCHER_CACHE_CONTROL: &str = "no-store";
+pub const VIDEO_WATCHER_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const VIDEO_WATCHER_X_FRAME_OPTIONS: &str = "DENY";
+pub const VIDEO_WATCHER_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const VIDEO_WATCHER_REFERRER_POLICY: &str = "no-referrer";
 
 /// Thresholds in basis points (10_000 = 100%).
 pub const BPS_SCALE: u32 = 10_000;
@@ -793,6 +810,520 @@ pub fn align_video_timeline(
             disk_bytes_written: 0,
         },
     })
+}
+
+/// Session authenticator and authorization hook for [`video_watcher_router`].
+pub trait VideoWatcherAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for authenticated browser sessions.
+    /// Defaults to active Admin owner session only.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+            && identity.user.role == Role::Admin
+            && identity.account_role == Role::Admin
+    }
+}
+
+/// Shared state for [`video_watcher_router`] (NOT mounted to any live server route yet).
+#[derive(Clone)]
+pub struct VideoWatcherHttpState {
+    pub config: VideoWatcherConfig,
+    /// Exact canonical lowercase HTTPS origin permitted on `POST` requests.
+    /// Empty or non-HTTPS fails closed (`403`).
+    pub expected_origin: String,
+    pub auth: Arc<dyn VideoWatcherAuth>,
+}
+
+/// Response body for `POST /validate-stream`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ValidateStreamResponse {
+    pub ram_only: bool,
+    pub disk_writes_allowed: bool,
+    pub urls: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct VideoErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(VIDEO_WATCHER_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(VIDEO_WATCHER_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(VIDEO_WATCHER_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(VIDEO_WATCHER_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(VIDEO_WATCHER_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&VideoErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+fn authenticate_and_check_csrf(
+    state: &VideoWatcherHttpState,
+    headers: &HeaderMap,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let (safe_status, code) = match status {
+            StatusCode::UNAUTHORIZED => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            _ => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        Box::new(error_response(safe_status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let csrf_token = single_header_str(headers, "x-csrf-token")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+        .unwrap_or("");
+    if csrf_token.is_empty() || csrf_hash.is_empty() {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "csrf_mismatch",
+        )));
+    }
+    let computed_hash = server_auth::js::digest(csrf_token);
+    if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "csrf_mismatch",
+        )));
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body = match axum::body::to_bytes(req.into_body(), MAX_VIDEO_REQUEST_BYTES).await {
+        Ok(b) => b,
+        Err(err) => {
+            if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                return Err(Box::new(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                )));
+            }
+            return Err(Box::new(error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            )));
+        }
+    };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct ValidateStreamRequest {
+    urls: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for ValidateStreamRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["urls"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = ValidateStreamRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object containing urls")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut urls: Option<Vec<String>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "urls" => {
+                            if urls.is_some() {
+                                return Err(de::Error::duplicate_field("urls"));
+                            }
+                            urls = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+                Ok(ValidateStreamRequest {
+                    urls: urls.ok_or_else(|| de::Error::missing_field("urls"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+struct AlignTimelineRequest {
+    budget: RamOnlyBudget,
+    audio_segments: Vec<AudioSegment>,
+    caption_segments: Vec<CaptionSegment>,
+    scene_frames: Vec<SceneChangeFrame>,
+    elapsed_read_ms: u64,
+}
+
+impl<'de> Deserialize<'de> for AlignTimelineRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &[
+            "budget",
+            "audioSegments",
+            "captionSegments",
+            "sceneFrames",
+            "elapsedReadMs",
+        ];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = AlignTimelineRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object describing a video timeline alignment request")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut budget: Option<RamOnlyBudget> = None;
+                let mut audio_segments: Option<Vec<AudioSegment>> = None;
+                let mut caption_segments: Option<Vec<CaptionSegment>> = None;
+                let mut scene_frames: Option<Vec<SceneChangeFrame>> = None;
+                let mut elapsed_read_ms: Option<u64> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "budget" => {
+                            if budget.is_some() {
+                                return Err(de::Error::duplicate_field("budget"));
+                            }
+                            budget = Some(map.next_value()?);
+                        }
+                        "audioSegments" => {
+                            if audio_segments.is_some() {
+                                return Err(de::Error::duplicate_field("audioSegments"));
+                            }
+                            audio_segments = Some(map.next_value()?);
+                        }
+                        "captionSegments" => {
+                            if caption_segments.is_some() {
+                                return Err(de::Error::duplicate_field("captionSegments"));
+                            }
+                            caption_segments = Some(map.next_value()?);
+                        }
+                        "sceneFrames" => {
+                            if scene_frames.is_some() {
+                                return Err(de::Error::duplicate_field("sceneFrames"));
+                            }
+                            scene_frames = Some(map.next_value()?);
+                        }
+                        "elapsedReadMs" => {
+                            if elapsed_read_ms.is_some() {
+                                return Err(de::Error::duplicate_field("elapsedReadMs"));
+                            }
+                            elapsed_read_ms = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(AlignTimelineRequest {
+                    budget: budget.ok_or_else(|| de::Error::missing_field("budget"))?,
+                    audio_segments: audio_segments
+                        .ok_or_else(|| de::Error::missing_field("audioSegments"))?,
+                    caption_segments: caption_segments
+                        .ok_or_else(|| de::Error::missing_field("captionSegments"))?,
+                    scene_frames: scene_frames
+                        .ok_or_else(|| de::Error::missing_field("sceneFrames"))?,
+                    elapsed_read_ms: elapsed_read_ms
+                        .ok_or_else(|| de::Error::missing_field("elapsedReadMs"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+/// `POST /validate-stream`: validates a [`FallbackUrlChain`] (`1..=4` distinct HTTPS URLs).
+/// Strictly OFF by default (`404` + all 5 security headers before touching method/auth/body).
+/// Returns redacted static reason codes only (`422`), never echoing rejected URLs.
+pub async fn serve_video_validate_stream(
+    State(state): State<VideoWatcherHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_csrf(&state, req.headers()) {
+        return *res;
+    }
+    let parsed: ValidateStreamRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    if parsed.urls.len() > MAX_FALLBACK_URLS {
+        return error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            VideoWatcherError::TooManyFallbackUrls.code(),
+        );
+    }
+    let mut safe_urls = Vec::with_capacity(parsed.urls.len());
+    for raw in &parsed.urls {
+        match SafeVideoStreamUrl::try_new(raw) {
+            Ok(u) => safe_urls.push(u),
+            Err(err) => return error_response(StatusCode::UNPROCESSABLE_ENTITY, err.code()),
+        }
+    }
+    match FallbackUrlChain::try_new(safe_urls) {
+        Ok(chain) => json_response(
+            StatusCode::OK,
+            &ValidateStreamResponse {
+                ram_only: true,
+                disk_writes_allowed: false,
+                urls: chain.urls().iter().map(|u| u.as_str().to_owned()).collect(),
+            },
+        ),
+        Err(err) => error_response(StatusCode::UNPROCESSABLE_ENTITY, err.code()),
+    }
+}
+
+/// `POST /align-timeline`: validates [`RamOnlyBudget`] and aligns audio (primary), captions,
+/// and conditional RAM-only scene-change frames.
+/// Strictly OFF by default (`404` + all 5 security headers before touching method/auth/body).
+/// Returns redacted static reason codes only (`422`) on invariant/budget violations.
+pub async fn serve_video_align_timeline(
+    State(state): State<VideoWatcherHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_csrf(&state, req.headers()) {
+        return *res;
+    }
+    let parsed: AlignTimelineRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match align_video_timeline(
+        state.config,
+        &parsed.budget,
+        &parsed.audio_segments,
+        &parsed.caption_segments,
+        &parsed.scene_frames,
+        parsed.elapsed_read_ms,
+    ) {
+        Ok(report) => json_response(StatusCode::OK, &report),
+        Err(err @ VideoWatcherError::Disabled) => {
+            error_response(StatusCode::NOT_FOUND, err.code())
+        }
+        Err(err) => error_response(StatusCode::UNPROCESSABLE_ENTITY, err.code()),
+    }
+}
+
+async fn serve_video_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed video watcher Axum [`Router`] (NOT wired to any live server route yet).
+pub fn video_watcher_router(state: VideoWatcherHttpState) -> Router {
+    Router::new()
+        .route("/validate-stream", any(serve_video_validate_stream))
+        .route("/align-timeline", any(serve_video_align_timeline))
+        .fallback(serve_video_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
