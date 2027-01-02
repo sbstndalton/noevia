@@ -178,7 +178,15 @@ fn is_v_date_ref(raw: &str) -> bool {
     let Ok(dd) = dd_s.parse::<u8>() else {
         return false;
     };
-    if !(1..=12).contains(&mm) || !(1..=31).contains(&dd) {
+    if !(1..=12).contains(&mm) || dd < 1 {
+        return false;
+    }
+    let max_day = match mm {
+        2 => 29,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if dd > max_day {
         return false;
     }
     match opt_rev {
@@ -216,6 +224,12 @@ fn is_valid_semver(raw: &str) -> bool {
             {
                 return false;
             }
+            if seg.len() > 1
+                && seg.starts_with('0')
+                && seg.bytes().all(|b| b.is_ascii_digit())
+            {
+                return false;
+            }
         }
     }
     true
@@ -248,8 +262,11 @@ impl SafeVersionRef {
         ) {
             return Err(UpdateWatchError::InvalidVersionRef);
         }
-        if is_v_date_ref(raw) || is_valid_semver(raw) || is_valid_commit_sha1(raw) {
+        if is_v_date_ref(raw) || is_valid_commit_sha1(raw) {
             Ok(Self(raw.to_owned()))
+        } else if is_valid_semver(raw) {
+            let canonical = raw.strip_prefix('v').unwrap_or(raw);
+            Ok(Self(canonical.to_owned()))
         } else {
             Err(UpdateWatchError::InvalidVersionRef)
         }
@@ -685,13 +702,37 @@ mod tests {
     }
 
     #[test]
-    fn safe_version_ref_accepts_canonical_formats_and_rejects_unpinned() {
-        for good in ["V1-0102", "V2-1231.1", "1.2.3", "v0.9.10-rc.1", COMMIT_A] {
+    fn safe_version_ref_accepts_canonical_formats_and_rejects_unpinned() -> Result<(), UpdateWatchError>
+    {
+        for good in [
+            "V1-0102",
+            "V1-0229",
+            "V1-0430",
+            "V2-1231.1",
+            "1.2.3",
+            "1.0.0-0",
+            "1.0.0-0a",
+            "1.0.0-rc.0",
+            "v0.9.10-rc.1",
+            COMMIT_A,
+        ] {
             assert!(
                 SafeVersionRef::try_new(good).is_ok(),
                 "expected accept for {good}"
             );
         }
+        // Canonical semver form strips optional leading 'v'.
+        let with_v = SafeVersionRef::try_new("v1.0.0")?;
+        let without_v = SafeVersionRef::try_new("1.0.0")?;
+        assert_eq!(with_v, without_v);
+        assert_eq!(with_v.as_str(), "1.0.0");
+
+        let over_max = "1".repeat(MAX_VERSION_REF_LEN + 1);
+        let upper_commit = "0123456789ABCDEF0123456789ABCDEF01234567";
+        let short_commit = "0123456789abcdef0123456789abcdef0123456";
+        let long_commit = "0123456789abcdef0123456789abcdef012345678";
+        let bidi = "1.0.0\u{202E}";
+        let non_ascii = "1.0.0-α";
         for bad in [
             "",
             "latest",
@@ -700,15 +741,33 @@ mod tests {
             "master",
             "edge",
             "nightly",
+            "stable",
+            "STABLE",
             "V01-0102",
             "V1-1301",
             "V1-0132",
+            "V1-0230",
+            "V1-0231",
+            "V1-0431",
+            "V1-0631",
+            "V1-0931",
+            "V1-1131",
+            "V1-0001",
+            "V1-0100",
             "01.2.3",
             "1.2",
+            "1.0.0-01",
+            "1.0.0-alpha.001",
             "image:latest",
             "1.2.3 ",
             "1.2.3\n",
             "0000000000000000000000000000000000000000",
+            upper_commit,
+            short_commit,
+            long_commit,
+            over_max.as_str(),
+            bidi,
+            non_ascii,
         ] {
             assert_eq!(
                 SafeVersionRef::try_new(bad),
@@ -716,6 +775,7 @@ mod tests {
                 "expected reject for {bad:?}"
             );
         }
+        Ok(())
     }
 
     #[test]
@@ -945,6 +1005,331 @@ mod tests {
             gate.evaluate_apply(on_cfg(), &base_req, &clock),
             Err(UpdateWatchError::SecurityReviewRequired)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn non_hermes_targeting_novie_runtime_and_v_prefix_canonicalization(
+    ) -> Result<(), UpdateWatchError> {
+        let inputs = vec![
+            ComponentVersionInput {
+                component: TrackedComponent::LlamaForkThing,
+                current_ref: "v1.0.0".to_owned(),
+                latest_ref: "1.0.0".to_owned(),
+                targets_live_novie_runtime: true,
+            },
+            ComponentVersionInput {
+                component: TrackedComponent::OpenCode,
+                current_ref: "v2.0.0".to_owned(),
+                latest_ref: "2.0.1".to_owned(),
+                targets_live_novie_runtime: false,
+            },
+        ];
+        let rows = build_daily_update_table(on_cfg(), &inputs)?;
+        let llama_row = rows.first().ok_or(UpdateWatchError::InvalidConfig)?;
+        assert_eq!(llama_row.component, TrackedComponent::LlamaForkThing);
+        assert!(!llama_row.update_available);
+        assert_eq!(llama_row.current_ref, llama_row.latest_ref);
+        assert_eq!(llama_row.current_ref.as_str(), "1.0.0");
+        assert!(llama_row.affects_novie_runtime);
+        assert!(llama_row.requires_novie_yes);
+        assert!(!llama_row.requires_security_review);
+        assert!(!llama_row.requires_owner_tap);
+        assert!(!llama_row.auto_apply_allowed);
+
+        // Apply gate rejects v1.0.0 -> 1.0.0 as NoUpdateAvailable.
+        let store = UpdateReceiptStore::new();
+        let gate = UpdateApplyGate::new(store.clone());
+        let (clock, _now_ms) = clock_at(1_000_000);
+        let noop_req = UpdateApplyRequest {
+            component: TrackedComponent::LlamaForkThing,
+            current_ref: "v1.0.0".to_owned(),
+            target_ref: "1.0.0".to_owned(),
+            targets_live_novie_runtime: true,
+            pinned_sha256: format!("sha256:{SHA_A}"),
+            auto_apply_requested: false,
+            owner_tap: true,
+            security_review_receipt_id: "sec-llama-001".to_owned(),
+            novie_yes_receipt_id: Some("novie-llama-001".to_owned()),
+        };
+        assert_eq!(
+            gate.evaluate_apply(on_cfg(), &noop_req, &clock),
+            Err(UpdateWatchError::NoUpdateAvailable)
+        );
+
+        // Non-Hermes with targets_live_novie_runtime: true still requires NovieYes,
+        // and canonicalized "v1.1.0" receipt binds cleanly to target_ref "1.1.0".
+        store.register_receipt(
+            "sec-llama-001",
+            ReceiptKind::SecurityReview,
+            TrackedComponent::LlamaForkThing,
+            "v1.1.0",
+            SHA_A,
+            60_000,
+            1_000_000,
+        )?;
+        let mut live_req = noop_req.clone();
+        live_req.target_ref = "1.1.0".to_owned();
+        live_req.novie_yes_receipt_id = None;
+        assert_eq!(
+            gate.evaluate_apply(on_cfg(), &live_req, &clock),
+            Err(UpdateWatchError::NovieConsentRequired)
+        );
+
+        store.register_receipt(
+            "novie-llama-001",
+            ReceiptKind::NovieYes,
+            TrackedComponent::LlamaForkThing,
+            "1.1.0",
+            SHA_A,
+            60_000,
+            1_000_000,
+        )?;
+        live_req.novie_yes_receipt_id = Some("novie-llama-001".to_owned());
+        let ok = gate.evaluate_apply(on_cfg(), &live_req, &clock)?;
+        assert!(ok.affects_novie_runtime);
+        assert_eq!(ok.from_ref.as_str(), "1.0.0");
+        assert_eq!(ok.to_ref.as_str(), "1.1.0");
+        assert!(!ok.auto_apply_allowed);
+
+        // TooManyComponents enforced.
+        let too_many: Vec<ComponentVersionInput> = (0..=MAX_TABLE_ROWS)
+            .map(|_| ComponentVersionInput {
+                component: TrackedComponent::Noevia,
+                current_ref: "V1-0101".to_owned(),
+                latest_ref: "V1-0102".to_owned(),
+                targets_live_novie_runtime: false,
+            })
+            .collect();
+        assert_eq!(
+            build_daily_update_table(on_cfg(), &too_many),
+            Err(UpdateWatchError::TooManyComponents)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_store_bounds_expiry_revocation_and_replay_protection() -> Result<(), UpdateWatchError>
+    {
+        let store = UpdateReceiptStore::new();
+        let gate = UpdateApplyGate::new(store.clone());
+        let (clock, now_ms) = clock_at(1_000_000);
+
+        // Unknown addon rejected on both register and evaluate.
+        assert_eq!(
+            store.register_receipt(
+                "sec-unk-001",
+                ReceiptKind::SecurityReview,
+                TrackedComponent::CuratedAddon(AddonId::Unknown),
+                "1.0.0",
+                SHA_A,
+                60_000,
+                1_000_000,
+            ),
+            Err(UpdateWatchError::InvalidReceipt)
+        );
+        let unk_req = UpdateApplyRequest {
+            component: TrackedComponent::CuratedAddon(AddonId::Unknown),
+            current_ref: "1.0.0".to_owned(),
+            target_ref: "1.0.1".to_owned(),
+            targets_live_novie_runtime: false,
+            pinned_sha256: SHA_A.to_owned(),
+            auto_apply_requested: false,
+            owner_tap: true,
+            security_review_receipt_id: "sec-unk-001".to_owned(),
+            novie_yes_receipt_id: None,
+        };
+        assert_eq!(
+            gate.evaluate_apply(on_cfg(), &unk_req, &clock),
+            Err(UpdateWatchError::UnknownComponent)
+        );
+
+        // Invalid receipt IDs, TTL bounds, and overflow fail closed.
+        let over_id = "a".repeat(MAX_RECEIPT_ID_LEN + 1);
+        for bad_id in ["abc", "-bad", "bad id", over_id.as_str()] {
+            assert_eq!(
+                store.register_receipt(
+                    bad_id,
+                    ReceiptKind::SecurityReview,
+                    TrackedComponent::T3Code,
+                    "1.0.1",
+                    SHA_A,
+                    60_000,
+                    1_000_000,
+                ),
+                Err(UpdateWatchError::InvalidReceipt),
+                "expected reject for receipt_id={bad_id:?}"
+            );
+        }
+        assert_eq!(
+            store.register_receipt(
+                "sec-ttl-0",
+                ReceiptKind::SecurityReview,
+                TrackedComponent::T3Code,
+                "1.0.1",
+                SHA_A,
+                0,
+                1_000_000,
+            ),
+            Err(UpdateWatchError::InvalidReceipt)
+        );
+        assert_eq!(
+            store.register_receipt(
+                "sec-ttl-big",
+                ReceiptKind::SecurityReview,
+                TrackedComponent::T3Code,
+                "1.0.1",
+                SHA_A,
+                MAX_RECEIPT_TTL_MS + 1,
+                1_000_000,
+            ),
+            Err(UpdateWatchError::InvalidReceipt)
+        );
+        assert_eq!(
+            store.register_receipt(
+                "sec-overflow",
+                ReceiptKind::SecurityReview,
+                TrackedComponent::T3Code,
+                "1.0.1",
+                SHA_A,
+                1000,
+                u64::MAX - 500,
+            ),
+            Err(UpdateWatchError::InvalidReceipt)
+        );
+
+        // Register valid receipt, reject duplicate ID.
+        store.register_receipt(
+            "sec-t3-main",
+            ReceiptKind::SecurityReview,
+            TrackedComponent::T3Code,
+            "1.2.3",
+            SHA_A,
+            60_000,
+            1_000_000,
+        )?;
+        assert_eq!(
+            store.register_receipt(
+                "sec-t3-main",
+                ReceiptKind::SecurityReview,
+                TrackedComponent::T3Code,
+                "1.2.3",
+                SHA_A,
+                60_000,
+                1_000_000,
+            ),
+            Err(UpdateWatchError::InvalidReceipt)
+        );
+
+        let req = UpdateApplyRequest {
+            component: TrackedComponent::T3Code,
+            current_ref: "1.2.2".to_owned(),
+            target_ref: "1.2.3".to_owned(),
+            targets_live_novie_runtime: false,
+            pinned_sha256: SHA_A.to_owned(),
+            auto_apply_requested: false,
+            owner_tap: true,
+            security_review_receipt_id: "sec-t3-main".to_owned(),
+            novie_yes_receipt_id: None,
+        };
+
+        // Cross-component and cross-target_ref replay fail closed.
+        let mut wrong_comp = req.clone();
+        wrong_comp.component = TrackedComponent::OpenCode;
+        assert_eq!(
+            gate.evaluate_apply(on_cfg(), &wrong_comp, &clock),
+            Err(UpdateWatchError::SecurityReviewRequired)
+        );
+        let mut wrong_ref = req.clone();
+        wrong_ref.target_ref = "1.2.4".to_owned();
+        assert_eq!(
+            gate.evaluate_apply(on_cfg(), &wrong_ref, &clock),
+            Err(UpdateWatchError::SecurityReviewRequired)
+        );
+
+        // Future-dated receipt rejected (now_ms < issued_at_ms).
+        now_ms.store(999_999, Ordering::SeqCst);
+        assert_eq!(
+            gate.evaluate_apply(on_cfg(), &req, &clock),
+            Err(UpdateWatchError::SecurityReviewRequired)
+        );
+
+        // Boundary validity: valid at issued_at_ms and expires_at_ms - 1, rejected at expires_at_ms.
+        now_ms.store(1_000_000, Ordering::SeqCst);
+        assert!(gate.evaluate_apply(on_cfg(), &req, &clock).is_ok());
+        now_ms.store(1_059_999, Ordering::SeqCst);
+        assert!(gate.evaluate_apply(on_cfg(), &req, &clock).is_ok());
+        now_ms.store(1_060_000, Ordering::SeqCst);
+        assert_eq!(
+            gate.evaluate_apply(on_cfg(), &req, &clock),
+            Err(UpdateWatchError::SecurityReviewRequired)
+        );
+
+        // Revocation invalidates active receipt immediately.
+        let rev_store = UpdateReceiptStore::new();
+        let rev_gate = UpdateApplyGate::new(rev_store.clone());
+        now_ms.store(1_000_000, Ordering::SeqCst);
+        rev_store.register_receipt(
+            "sec-rev-001",
+            ReceiptKind::SecurityReview,
+            TrackedComponent::T3Code,
+            "1.2.3",
+            SHA_A,
+            60_000,
+            1_000_000,
+        )?;
+        assert!(rev_store.revoke_receipt("sec-rev-001")?);
+        assert!(!rev_store.revoke_receipt("sec-rev-001")?);
+        let mut rev_req = req;
+        rev_req.security_review_receipt_id = "sec-rev-001".to_owned();
+        assert_eq!(
+            rev_gate.evaluate_apply(on_cfg(), &rev_req, &clock),
+            Err(UpdateWatchError::SecurityReviewRequired)
+        );
+
+        // MAX_RECEIPTS enforced.
+        let cap_store = UpdateReceiptStore::new();
+        for i in 0..MAX_RECEIPTS {
+            cap_store.register_receipt(
+                &format!("cap-{i:04}"),
+                ReceiptKind::SecurityReview,
+                TrackedComponent::T3Code,
+                "1.2.3",
+                SHA_A,
+                60_000,
+                1_000_000,
+            )?;
+        }
+        assert_eq!(
+            cap_store.register_receipt(
+                "cap-overflow",
+                ReceiptKind::SecurityReview,
+                TrackedComponent::T3Code,
+                "1.2.3",
+                SHA_A,
+                60_000,
+                1_000_000,
+            ),
+            Err(UpdateWatchError::InvalidReceipt)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn serde_rejects_unknown_fields_and_maps_unknown_addon() -> Result<(), serde_json::Error> {
+        let bad_input = r#"{"component":{"kind":"hermes"},"currentRef":"0.9.0","latestRef":"0.9.1","targetsLiveNovieRuntime":false,"extra":true}"#;
+        assert!(serde_json::from_str::<ComponentVersionInput>(bad_input).is_err());
+
+        let bad_req = r#"{"component":{"kind":"t3_code"},"currentRef":"1.0.0","targetRef":"1.0.1","targetsLiveNovieRuntime":false,"pinnedSha256":"abc","autoApplyRequested":false,"ownerTap":true,"securityReviewReceiptId":"sec-1","novieYesReceiptId":null,"sneaky":1}"#;
+        assert!(serde_json::from_str::<UpdateApplyRequest>(bad_req).is_err());
+
+        let unknown_addon = r#"{"component":{"kind":"curated_addon","addonId":"not_a_real_addon"},"currentRef":"1.0.0","latestRef":"1.0.1","targetsLiveNovieRuntime":false}"#;
+        let parsed: ComponentVersionInput = serde_json::from_str(unknown_addon)?;
+        assert_eq!(
+            parsed.component,
+            TrackedComponent::CuratedAddon(AddonId::Unknown)
+        );
+        assert!(!parsed.component.is_curated());
         Ok(())
     }
 }
