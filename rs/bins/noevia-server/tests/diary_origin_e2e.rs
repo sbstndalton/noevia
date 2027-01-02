@@ -76,6 +76,9 @@ async fn start_harness(diary_origin_env: Option<&str>) -> TestResult<Harness> {
     let db = Connection::open(server_store::db_path(&data_dir))?;
     db.execute_batch(SCHEMA)?;
     let _ = db.execute("ALTER TABLE sessions ADD COLUMN reauth_at INTEGER", []);
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS diary_connectors(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,name TEXT NOT NULL,token_hash TEXT NOT NULL,created_at INTEGER NOT NULL);",
+    )?;
     let now = noevia_server::identity::now_ms();
     db.execute(
         "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at,credential_epoch)
