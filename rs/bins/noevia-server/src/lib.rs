@@ -4,6 +4,7 @@
 
 pub mod account_routes;
 pub mod admin_user_routes;
+pub mod agent_plugin_switch;
 pub mod agent_schedules;
 pub mod agents_attention;
 pub mod agents_decide;
@@ -2478,6 +2479,34 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             return reply::error(StatusCode::NOT_FOUND, "not found", true);
         }
         return account_routes::serve(&app, conn, req, p).await;
+    }
+    // Thin generic external agent-plugin Unix-socket switch (strictly OFF by default).
+    // When NOEVIA_AGENT_PLUGIN_SOCKET is set and local Wave 4 handlers are disabled/absent,
+    // forwards waiting-room/memory/identity/novies-place routes to the authenticated plugin socket.
+    if let Some(plugin_cfg) = app.config.agent_plugin.as_ref() {
+        if let Some(p) = whatwg.as_deref() {
+            let local_wr_active = app.config.attention_waiting_room_v1
+                && (p == "/api/agents/waiting-room" || p.starts_with("/api/agents/waiting-room/"));
+            let local_mem_active = app.config.memory_identity_v1
+                && (p == "/api/agents/memory"
+                    || p == "/api/agents/identity"
+                    || p.starts_with("/api/agents/identity/"));
+            let local_place_active = app.config.workspace_novies_place.is_some()
+                && (p == "/app/novies-place"
+                    || p == "/app/novies-place/"
+                    || p == "/app/novies-place/meta");
+            let local_harness_active =
+                app.config.brain_handover_v1 && p.starts_with("/api/brain/harness/");
+            if agent_plugin_switch::owns(p)
+                && !local_wr_active
+                && !local_mem_active
+                && !local_place_active
+                && !local_harness_active
+            {
+                let owned_p = p.to_owned();
+                return agent_plugin_switch::serve(&app, plugin_cfg, req, owned_p).await;
+            }
+        }
     }
     // Agents S1: with NOEVIA_AGENTS_FEED=1 the front answers /api/agents/* and /api/admin/agents*
     // (agents_routes.rs); unset, they stay unowned paths, Node's.
