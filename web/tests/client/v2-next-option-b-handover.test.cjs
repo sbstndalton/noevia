@@ -343,3 +343,183 @@ test('option-b: NextTopLevelHandover performs 1-hop navigate, recovers on 503 Re
     }
   });
 });
+
+test('pb250: isNextTopLevelHandoverBlocked enforces Diary, Noevia-exclusive Settings, and locked Novie Tasks walls', async () => {
+  const { isNextTopLevelHandoverBlocked } = await server.ssrLoadModule('/src/v2/next/menu/code/t3-bridge.ts');
+
+  // Hard Diary wall
+  for (const [surface, hash] of [
+    ['diary', '#/agents'],
+    ['chat', '#/diary'],
+    ['chat', '#/diary/2027-01-01'],
+    ['chat', '#/%64iary'],
+    ['chat', '#/notes-to-check'],
+    ['settings', '#/journal'],
+    ['chat', '#/code?thread=../diary'],
+  ]) {
+    assert.equal(isNextTopLevelHandoverBlocked({ surface, hash, herAt: 'open' }), true, `expected blocked for diary ${surface} ${hash}`);
+  }
+
+  // Noevia-exclusive Settings panes (exact, subpaths, trailing/repeated slashes, query/fragment, uppercase)
+  for (const hash of [
+    '#/settings/privacy',
+    '#/settings/privacy/',
+    '#/settings/privacy/keys',
+    '#/SETTINGS//PRIVACY/?tab=1#top',
+    '#/settings/appearance',
+    '#/settings/appearance/theme',
+    '#/SETTINGS/APPEARANCE/',
+    '#/settings/about',
+    '#/settings/about/licenses',
+    '#/settings/about#notices',
+    '#/settings/account',
+    '#/settings/account/security',
+    '#/SETTINGS/ACCOUNT?from=menu',
+  ]) {
+    assert.equal(isNextTopLevelHandoverBlocked({ surface: 'settings', hash, herAt: 'open' }), true, `expected blocked for exclusive settings ${hash}`);
+    assert.equal(isNextTopLevelHandoverBlocked({ surface: 'settings', hash, herAt: 'locked' }), true, `expected blocked for exclusive settings (locked) ${hash}`);
+  }
+
+  // Locked Novie Tasks wall: blocked unless herAt === 'open'
+  for (const hash of ['#/agents/our-tasks', '#/agents/our-tasks/task-1', '#/agents/tasks', '#/AGENTS//OUR-TASKS/?tab=open']) {
+    for (const herAt of [undefined, null, 'checking', 'locked', 'unreachable']) {
+      assert.equal(
+        isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt }),
+        true,
+        `expected blocked for ${hash} with herAt=${String(herAt)}`,
+      );
+    }
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt: 'open' }),
+      false,
+      `expected allowed for ${hash} with herAt=open`,
+    );
+  }
+
+  // Allowed hashes (even while Novie is locked/checking)
+  for (const hash of [
+    '',
+    '#',
+    '#/',
+    '#/chat',
+    '#/code',
+    '#/tasks',
+    '#/agents',
+    '#/settings',
+    '#/settings/providers',
+    '#/settings/schedules',
+    '#/settings/models',
+    '#/settings/notices',
+    '#/settings/usage',
+    '#/settings/accounts-ai',
+    '#/settings/accounts-ai#providers',
+    '#/settings/agents-automation',
+    '#/settings/engine',
+  ]) {
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt: 'locked' }),
+      false,
+      `expected allowed for ${JSON.stringify(hash)} while locked`,
+    );
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt: 'open' }),
+      false,
+      `expected allowed for ${JSON.stringify(hash)} while open`,
+    );
+  }
+});
+
+test('pb250: NextTopLevelHandover zero fetches on exclusive Settings & locked Novie Tasks, unblocks cleanly when eligible or unlocked', async () => {
+  const { tellHer } = await server.ssrLoadModule('/src/v2/data/novie-mood.ts');
+  const closedHer = (at) => ({ at, mood: null, working: false, running: false, asleepOver: false, wrote: false, stop: null });
+
+  // 1. All 4 Noevia-exclusive settings panes -> 0 /api/t3/status, 0 /api/t3/handover, 0 navigate.
+  for (const hash of ['#/settings/privacy', '#/settings/appearance', '#/settings/about', '#/settings/account']) {
+    let statusCalls = 0;
+    let handoverCalls = 0;
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash,
+      handler: (rel) => {
+        if (rel === '/api/t3/status') { statusCalls += 1; return TOP_LEVEL_ON; }
+        if (rel === HANDOVER_PATH) { handoverCalls += 1; return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#never` }); }
+        return undefined;
+      },
+    }, async (d) => {
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, { surface: 'settings', onNavigate: (u) => navs.push(u) }));
+      await tick(35);
+      assert.equal(statusCalls, 0, `${hash}: expected 0 /api/t3/status`);
+      assert.equal(handoverCalls, 0, `${hash}: expected 0 /api/t3/handover`);
+      assert.deepEqual(navs, []);
+    });
+  }
+
+  // 2. Navigating from blocked #/settings/privacy -> allowed #/settings/providers triggers handover once.
+  {
+    let statusCalls = 0;
+    const postedTargets = [];
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash: '#/settings/privacy',
+      handler: (rel, method, body) => {
+        if (rel === '/api/t3/status') { statusCalls += 1; return TOP_LEVEL_ON; }
+        if (rel === HANDOVER_PATH && method === 'POST') {
+          postedTargets.push(body?.targetPath);
+          return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#settings_ok_ticket`, frameOrigin: TARGET_ORIGIN });
+        }
+        return undefined;
+      },
+    }, async (d) => {
+      document.cookie = `cowork_csrf=${VALID_CSRF}; Path=/`;
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, { surface: 'settings', onNavigate: (u) => navs.push(u) }));
+      await tick(35);
+      assert.equal(statusCalls, 0, 'blocked initial mount makes 0 status calls');
+
+      window.location.hash = '#/settings/providers';
+      window.dispatchEvent(new window.HashChangeEvent('hashchange'));
+      await d.waitFor(() => navs.length === 1, { what: 'handover after leaving exclusive settings pane' });
+      assert.equal(statusCalls, 1);
+      assert.deepEqual(postedTargets, ['/t3/settings']);
+    });
+  }
+
+  // 3. Locked Novie on #/agents/our-tasks makes 0 calls, then unlocking (herAt='open') runs ONCE and targets /t3/tasks.
+  {
+    let statusCalls = 0;
+    const postedTargets = [];
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash: '#/agents/our-tasks',
+      handler: (rel, method, body) => {
+        if (rel === '/api/t3/status') { statusCalls += 1; return TOP_LEVEL_ON; }
+        if (rel === HANDOVER_PATH && method === 'POST') {
+          postedTargets.push(body?.targetPath);
+          return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#tasks_unlock_ticket`, frameOrigin: TARGET_ORIGIN });
+        }
+        return undefined;
+      },
+    }, async (d) => {
+      const moodMod = await d.ssr('/src/v2/data/novie-mood.ts');
+      moodMod.tellHer(closedHer('locked'));
+      document.cookie = `cowork_csrf=${VALID_CSRF}; Path=/`;
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, { surface: 'agents', onNavigate: (u) => navs.push(u) }));
+      await tick(35);
+      assert.equal(statusCalls, 0, 'locked Novie on our-tasks makes 0 status calls');
+      assert.deepEqual(postedTargets, []);
+
+      moodMod.tellHer(closedHer('open'));
+      await d.waitFor(() => navs.length === 1, { what: 'handover after Novie unlock' });
+      assert.equal(statusCalls, 1);
+      assert.deepEqual(postedTargets, ['/t3/tasks']);
+      moodMod.tellHer(closedHer('checking'));
+    });
+  }
+
+  tellHer(closedHer('checking'));
+});

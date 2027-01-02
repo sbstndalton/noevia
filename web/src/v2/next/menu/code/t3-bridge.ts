@@ -107,6 +107,46 @@ export function isOnDiaryHash(): boolean {
   return typeof window !== 'undefined' && DIARY_HASH_RE.test(window.location.hash);
 }
 
+const NOEVIA_EXCLUSIVE_SETTINGS_PREFIXES = [
+  '/settings/privacy',
+  '/settings/appearance',
+  '/settings/about',
+  '/settings/account',
+] as const;
+
+const LOCKED_NOVIE_TASKS_PREFIXES = [
+  '/agents/our-tasks',
+  '/agents/tasks',
+] as const;
+
+function matchesPathOrPrefix(normalizedPath: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => normalizedPath === prefix || normalizedPath.startsWith(`${prefix}/`));
+}
+
+/** Fail-closed guard for Option B `/next` top-level handover: returns true when `GET /api/t3/status` must not run. */
+export function isNextTopLevelHandoverBlocked(opts: {
+  surface: string;
+  hash: string;
+  herAt?: string | null;
+}): boolean {
+  if (typeof opts.surface !== 'string' || typeof opts.hash !== 'string') return true;
+  if (opts.surface === 'diary' || isOnDiaryOrForbiddenHash(opts.hash)) return true;
+
+  const raw = opts.hash.trim();
+  const withoutHash = raw.startsWith('#') ? raw.slice(1) : raw;
+  const qIdx = withoutHash.indexOf('?');
+  const noQuery = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const sIdx = noQuery.indexOf('#');
+  const noFrag = sIdx >= 0 ? noQuery.slice(0, sIdx) : noQuery;
+  const collapsed = noFrag.replace(/\/+/g, '/');
+  const withLeadingSlash = collapsed.startsWith('/') ? collapsed : `/${collapsed}`;
+  const normalized = (withLeadingSlash.replace(/\/+$/, '') || '/').toLowerCase();
+
+  if (matchesPathOrPrefix(normalized, NOEVIA_EXCLUSIVE_SETTINGS_PREFIXES)) return true;
+  if (matchesPathOrPrefix(normalized, LOCKED_NOVIE_TASKS_PREFIXES) && opts.herAt !== 'open') return true;
+  return false;
+}
+
 /** Returns true when `hash` (default: live browser hash) targets Diary or contains forbidden/encoded/traversal/control needles. */
 export function isOnDiaryOrForbiddenHash(hash?: string): boolean {
   const h = hash !== undefined ? hash : (typeof window !== 'undefined' ? window.location.hash : '');
