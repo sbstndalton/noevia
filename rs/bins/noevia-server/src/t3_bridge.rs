@@ -65,6 +65,7 @@ const ALLOWED_MODES: &[&str] = &["code", "chat", "settings", "tasks"];
 
 pub const DEFAULT_AUD: &str = "noevia-unified-t3-v1";
 pub const STATUS_PATH: &str = "/api/t3/status";
+pub const NOVIE_STATUS_UPSTREAM_PATH: &str = "/api/noevia/novie/status";
 pub const HANDOVER_PATH: &str = "/api/t3/handover";
 pub const FRAME_HANDOVER_PATH: &str = "/t3/_handover";
 pub const FRAME_COOKIE: &str = "__Host-noevia_t3_frame";
@@ -1104,6 +1105,61 @@ fn not_found_response() -> Response<Body> {
         HeaderValue::from_static("no-store"),
     );
     res
+}
+
+/// Thin fail-closed intercept for `GET /t3/api/noevia/novie/status` (`H66` / `S7`).
+///
+/// Called from both `serve_bridge` (Option B) and `serve_frame_host` (Option C) after Diary path/
+/// query/header walls, authentication, and account allowlist checks, and before static asset lookup
+/// or upstream proxying. Never caches `Pass`, never widens `noevia_novie_pass`, and never emits
+/// `Set-Cookie`.
+async fn serve_novie_status(
+    app: &Arc<App>,
+    method: &Method,
+    upstream_query: Option<&str>,
+    user_id: &str,
+) -> Response<Body> {
+    let finalize = |mut res: Response<Body>| -> Response<Body> {
+        apply_single_plain_security_headers(res.headers_mut());
+        res.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        res.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Cookie"));
+        res.headers_mut().remove(header::SET_COOKIE);
+        res
+    };
+    if crate::hermes_diary_bridge::diary_egress_tainted_for_ctx(app, user_id).await {
+        if let Some(ctx) = egress::current_context() {
+            ctx.mark_refused();
+        }
+        return finalize(crate::hermes_diary_bridge::diary_tainted_refused_response());
+    }
+    if *method != Method::GET {
+        return finalize(error_json(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "Method not allowed.",
+            "method_not_allowed",
+        ));
+    }
+    if upstream_query.is_some_and(|q| !q.is_empty()) {
+        return finalize(error_json(
+            StatusCode::BAD_REQUEST,
+            "Query parameters are not allowed.",
+            "bad_query",
+        ));
+    }
+    let Some(tab) = app.config.novie_tab.as_ref().filter(|t| t.is_for(user_id)) else {
+        return finalize(not_found_response());
+    };
+    match crate::novie_tab::room_status(app, tab, user_id, None).await {
+        Ok(val) => finalize(reply::json(StatusCode::OK, &val, true)),
+        Err(crate::novie_tab::RoomStatusError::NotForAccount) => finalize(not_found_response()),
+        Err(crate::novie_tab::RoomStatusError::DoorUnavailable) => finalize(error_json(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Novie status is unavailable right now.",
+            "novie_unavailable",
+        )),
+    }
 }
 
 fn account_allowed(id: &server_auth::Identity, allowed_accounts: &[String]) -> bool {
@@ -2607,6 +2663,9 @@ pub async fn serve_bridge(app: &Arc<App>, req: Request<Body>) -> Response<Body> 
     if state.is_session_revoked(&session_id_hash) {
         return unauthorized_response();
     }
+    if upstream_path == NOVIE_STATUS_UPSTREAM_PATH {
+        return serve_novie_status(app, req.method(), upstream_query.as_deref(), &user_id).await;
+    }
     if is_ws {
         return serve_ws(
             app,
@@ -2775,6 +2834,9 @@ pub async fn serve_frame_host(app: &Arc<App>, req: Request<Body>) -> Response<Bo
             ctx.mark_refused();
         }
         return crate::hermes_diary_bridge::diary_tainted_refused_response();
+    }
+    if upstream_path == NOVIE_STATUS_UPSTREAM_PATH {
+        return serve_novie_status(app, req.method(), upstream_query.as_deref(), &user_id).await;
     }
     if is_ws {
         return serve_ws(
@@ -6849,6 +6911,443 @@ img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
         }
 
         assert_eq!(hit_count.load(Ordering::SeqCst), 0, "upstream must not be touched");
+        srv.abort();
+    }
+
+    fn assert_novie_status_headers(hdrs: &HeaderMap, label: &str) {
+        assert_eq!(
+            hdrs.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "{label}: expected Cache-Control: no-store"
+        );
+        assert_eq!(
+            hdrs.get(header::VARY).and_then(|v| v.to_str().ok()),
+            Some("Cookie"),
+            "{label}: expected Vary: Cookie"
+        );
+        assert_eq!(
+            hdrs.get_all(header::CONTENT_SECURITY_POLICY).iter().count(),
+            1,
+            "{label}: expected exactly one CSP header"
+        );
+        assert!(
+            hdrs.get(header::SET_COOKIE).is_none(),
+            "{label}: must not emit Set-Cookie"
+        );
+    }
+
+    fn write_novie_tab_env(dir: &Path, account: &str) -> Vec<(&'static str, String)> {
+        let key = dir.join("novie-tab.key");
+        let host = dir.join("novie-tab.host");
+        std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic\n").unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o400)).unwrap();
+        std::fs::write(
+            &host,
+            "novie-door ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMadeUpMadeUpMadeUpMadeUpMadeUpMadeUp00\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o444)).unwrap();
+        vec![
+            (crate::novie_tab::ENABLE_ENV, "1".into()),
+            (crate::novie_tab::ACCOUNT_ENV, account.into()),
+            (crate::novie_tab::DOOR_ENV, "novie@127.0.0.1:9".into()),
+            (crate::novie_tab::KEY_FILE_ENV, key.display().to_string()),
+            (crate::novie_tab::HOST_KEY_FILE_ENV, host.display().to_string()),
+        ]
+    }
+
+    fn insert_second_user_session(data_dir: &Path, user_id: &str, token: &str, csrf: &str) {
+        let db = Connection::open(db_path(data_dir)).unwrap();
+        let now = identity::now_ms();
+        db.execute(
+            "INSERT INTO users(id,username,username_norm,display_name,role,password_hash,webauthn_user_id,created_at,updated_at) \
+             VALUES(?1,'other','other','Other','member','unused','wa-other',?2,?2)",
+            (user_id, now),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sessions(id_hash,user_id,csrf_hash,created_at,last_seen_at,expires_at,user_agent,ip) \
+             VALUES(?1,?2,?3,?4,?4,?5,'test-ua','127.0.0.1')",
+            (digest(token), user_id, digest(csrf), now, now + 3_600_000),
+        )
+        .unwrap();
+    }
+
+    async fn spawn_ok_mock_upstream() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let srv = tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"hit\":true}";
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), hits, srv)
+    }
+
+    #[tokio::test]
+    async fn h66_novie_status_option_b_auth_walls_headers_and_zero_upstream_hits() {
+        let (upstream, hits, srv) = spawn_ok_mock_upstream().await;
+        let fx = build_fixture_with_extra(true, Some(&upstream), None, &[(ALLOWED_ACCOUNTS_ENV, OWNER_ID)]);
+        let other_id = "00000000-0000-4000-8000-000000000099";
+        let other_sess = "t3-other-session-token-99";
+        let other_csrf = "t3-other-csrf-token-99";
+        insert_second_user_session(&fx._dir.path().join("data"), other_id, other_sess, other_csrf);
+        let owner_cookie = format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}");
+
+        // 1. Unauth -> 401.
+        let (st, _, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 2. Duplicate auth cookie -> 401.
+        let (st, _, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .header(
+                    header::COOKIE,
+                    format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_session={OWNER_SESSION}"),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // 3. Non-person (device bearer) -> 403.
+        let (st, _, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::AUTHORIZATION, format!("Bearer {DEVICE_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // 4. Valid session outside allowed_accounts -> 403.
+        let (st, _, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::COOKIE, format!("__Host-noevia_session={other_sess}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // 5. Diary query and Diary Referer header -> 403 diary_forbidden (never 400).
+        for (label, req) in [
+            (
+                "diary query",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/api/noevia/novie/status?diary=1")
+                    .header(header::COOKIE, &owner_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            (
+                "diary referer",
+                Request::builder()
+                    .method(Method::GET)
+                    .uri("/t3/api/noevia/novie/status")
+                    .header(header::COOKIE, &owner_cookie)
+                    .header(header::REFERER, "https://noevia.example.test/diary")
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+        ] {
+            let (st, _, body) = send_oneshot(&fx.app, req).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "{label} body={body}");
+            assert!(body.contains("diary_forbidden"), "{label} body={body}");
+        }
+
+        // 6. Non-GET (POST) -> 405 with required headers.
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::ORIGIN, fx.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::METHOD_NOT_ALLOWED, "POST body={body}");
+        assert_novie_status_headers(&hdrs, "opt-b POST 405");
+
+        // 7. Non-empty non-Diary query -> 400 with required headers.
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status?foo=bar")
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "query body={body}");
+        assert_novie_status_headers(&hdrs, "opt-b query 400");
+
+        // 8. novie_tab off -> 404 not_found with required headers and zero upstream hits.
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "tab-off body={body}");
+        assert!(body.contains("not_found"), "tab-off body={body}");
+        assert_novie_status_headers(&hdrs, "opt-b tab-off 404");
+
+        // 9. Diary-tainted session -> 403 diary_tainted_external_refused.
+        let now = identity::now_ms();
+        fx.app.hermes_diary_bridge.test_set_tenant_taint_times_for_verification(
+            &fx._dir.path().join("data"),
+            OWNER_ID,
+            now,
+            now + 86_400_000,
+        );
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "tainted body={body}");
+        assert!(body.contains("diary_tainted_external_refused"), "tainted body={body}");
+
+        // 10. novie_tab configured for a DIFFERENT account -> 404 not_found (never calls door or upstream).
+        let tab_dir = tempfile::tempdir().unwrap();
+        let tab_owned = write_novie_tab_env(tab_dir.path(), "different-account-id");
+        let mut extra: Vec<(&str, &str)> = vec![(ALLOWED_ACCOUNTS_ENV, OWNER_ID)];
+        for (k, v) in &tab_owned {
+            extra.push((*k, v.as_str()));
+        }
+        let fx_wrong = build_fixture_with_extra(true, Some(&upstream), None, &extra);
+        let (st, hdrs, body) = send_oneshot(
+            &fx_wrong.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::COOKIE, &owner_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "wrong-account body={body}");
+        assert!(body.contains("not_found"), "wrong-account body={body}");
+        assert_novie_status_headers(&hdrs, "opt-b wrong-account 404");
+
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "upstream must never be touched for novie status");
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn h66_novie_status_option_c_frame_host_walls_headers_and_zero_upstream_hits() {
+        const FRAME_ORIGIN: &str = "https://next.example.test";
+        const FRAME_HOST: &str = "next.example.test";
+        let (upstream, hits, srv) = spawn_ok_mock_upstream().await;
+        let tab_dir = tempfile::tempdir().unwrap();
+        let tab_owned = write_novie_tab_env(tab_dir.path(), "different-account-id");
+        let mut extra: Vec<(&str, &str)> = vec![
+            (ALLOWED_ACCOUNTS_ENV, OWNER_ID),
+            (FRAME_ORIGIN_ENV, FRAME_ORIGIN),
+            (TOP_LEVEL_ENV, "1"),
+        ];
+        for (k, v) in &tab_owned {
+            extra.push((*k, v.as_str()));
+        }
+        let fx = build_fixture_with_extra(true, Some(&upstream), None, &extra);
+
+        // 1. Unauth (even with Accept: text/html + TOP_LEVEL=1) -> 401 (never 302).
+        let (st, hdrs, _) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ACCEPT, "text/html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert!(hdrs.get(header::LOCATION).is_none());
+
+        // Mint valid frame cookie.
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(HANDOVER_PATH)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, fx.origin.as_str())
+                .header("sec-fetch-site", "same-origin")
+                .header("x-csrf-token", OWNER_CSRF)
+                .header(
+                    header::COOKIE,
+                    format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}"),
+                )
+                .body(Body::from(r#"{"targetPath":"/t3/"}"#))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "handover mint body={body}");
+        let mint: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let handover_url = mint["handoverUrl"].as_str().unwrap();
+        let ticket = handover_url
+            .strip_prefix(&format!("{FRAME_ORIGIN}{FRAME_HANDOVER_PATH}#"))
+            .expect("handoverUrl format")
+            .to_owned();
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(FRAME_HANDOVER_PATH)
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ORIGIN, FRAME_ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(FRAME_HANDOVER_HEADER, "1")
+                .body(Body::from(json!({"ticket": ticket}).to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "handover exchange body={body}");
+        let set_cookie = hdrs.get(header::SET_COOKIE).unwrap().to_str().unwrap();
+        let frame_cookie_val = set_cookie
+            .split(';')
+            .next()
+            .unwrap()
+            .strip_prefix(&format!("{FRAME_COOKIE}="))
+            .unwrap()
+            .to_owned();
+        let frame_cookie_hdr = format!("{FRAME_COOKIE}={frame_cookie_val}");
+        // Record baseline hits after handover reachability probe; novie status must add 0 hits.
+        let hits_after_handover = hits.load(Ordering::SeqCst);
+
+        // 2. Diary query -> 403 diary_forbidden.
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status?diary=1")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, &frame_cookie_hdr)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "frame diary query body={body}");
+        assert!(body.contains("diary_forbidden"), "frame diary query body={body}");
+
+        // 3. Non-GET (POST) with matching frame Origin -> 405 + headers.
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::POST)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::ORIGIN, FRAME_ORIGIN)
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &frame_cookie_hdr)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::METHOD_NOT_ALLOWED, "frame POST body={body}");
+        assert_novie_status_headers(&hdrs, "opt-c POST 405");
+
+        // 4. Non-empty query -> 400 + headers.
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status?x=1")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, &frame_cookie_hdr)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "frame query body={body}");
+        assert_novie_status_headers(&hdrs, "opt-c query 400");
+
+        // 5. Wrong novie_tab account -> 404 not_found + headers + zero upstream hits.
+        let (st, hdrs, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, &frame_cookie_hdr)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "frame wrong-account body={body}");
+        assert!(body.contains("not_found"), "frame wrong-account body={body}");
+        assert_novie_status_headers(&hdrs, "opt-c wrong-account 404");
+
+        // 6. Diary-tainted frame session -> 403 diary_tainted_external_refused.
+        let now = identity::now_ms();
+        fx.app.hermes_diary_bridge.test_set_tenant_taint_times_for_verification(
+            &fx._dir.path().join("data"),
+            OWNER_ID,
+            now,
+            now + 86_400_000,
+        );
+        let (st, _, body) = send_oneshot(
+            &fx.app,
+            Request::builder()
+                .method(Method::GET)
+                .uri("/t3/api/noevia/novie/status")
+                .header(header::HOST, FRAME_HOST)
+                .header(header::COOKIE, &frame_cookie_hdr)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "frame tainted body={body}");
+        assert!(body.contains("diary_tainted_external_refused"), "frame tainted body={body}");
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            hits_after_handover,
+            "upstream must never be touched for novie status"
+        );
         srv.abort();
     }
 }

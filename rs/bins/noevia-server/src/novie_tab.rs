@@ -1987,6 +1987,606 @@ pub fn after_sign_out(app: &Arc<App>, pass: Pass, res: &mut Response<Body>) {
     });
 }
 
+/// Errors returned by [`room_status`] to the T3 bridge (`H66`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoomStatusError {
+    NotForAccount,
+    DoorUnavailable,
+}
+
+/// Inputs for pure room-status projection ([`project_room_status`]).
+pub(crate) struct RoomStatusInput<'a> {
+    pub unlocked: bool,
+    pub novie: Option<&'a door::Mood>,
+    pub doing: Option<door::Doing>,
+    pub screen_open: Option<bool>,
+    pub screen_configured_for_account: bool,
+    pub made_raw: &'a [Value],
+}
+
+const ROOM_LIVE_LINE_MAX: usize = 240;
+const ROOM_ITEM_ID_MAX: usize = 128;
+const ROOM_ITEM_TITLE_MAX: usize = 180;
+const ROOM_ITEMS_MAX: usize = 200;
+const ROOM_MADE_ALL_PAGE: u64 = 50;
+const ROOM_MADE_ALL_MAX_PAGES: usize = 8;
+
+/// Mirrors `FORBIDDEN_ROOM_NEEDLES` in `apps/web/src/noevia/rooms/novieRoomsClient.ts`.
+const FORBIDDEN_ROOM_NEEDLES: &[&str] = &[
+    "/var/lib/noevia-diary",
+    "/mnt/docker/appdata/cowork/state/diary",
+    "/var/lib/diaryro",
+    "noevia-diary",
+    "diaryro",
+    "diary://",
+    "notes-to-check",
+    "notes_to_check",
+    "notes to check",
+    "/home/novie", // host-hygiene: allow home-path -- forbidden-needle reject list matching S7 spec
+    "novie-home",
+    "opencloud-drive",
+    "opencloud_drive",
+    "opencloud drive",
+    ".ssh",
+];
+
+fn is_room_combining_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F
+    )
+}
+
+fn is_room_invisible_or_control(c: char) -> bool {
+    c.is_control()
+        || door::is_invisible(c)
+        || policy_leaves::diary_scope::is_invisible(c)
+        || is_room_combining_mark(c)
+        || matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2028}' | '\u{2029}')
+}
+
+fn is_ascii_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn contains_diary_word(normalized: &str) -> bool {
+    let bytes = normalized.as_bytes();
+    let needle = b"diary";
+    let mut offset = 0usize;
+    while let Some(hay) = bytes.get(offset..) {
+        let Some(rel) = hay.windows(needle.len()).position(|w| w == needle) else {
+            return false;
+        };
+        let start = offset + rel;
+        let end = start + needle.len();
+        let prev_is_word = start
+            .checked_sub(1)
+            .and_then(|i| bytes.get(i))
+            .is_some_and(|&b| is_ascii_word_byte(b));
+        let next_is_word = bytes.get(end).is_some_and(|&b| is_ascii_word_byte(b));
+        if !prev_is_word && !next_is_word {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+/// Defense-in-depth mirror of `containsForbiddenRoomNeedle` in `novieRoomsClient.ts`.
+fn contains_forbidden_room_needle(raw: &str) -> bool {
+    let folded = policy_leaves::diary_scope::normalise(raw);
+    let normalized: String = folded
+        .chars()
+        .filter(|&c| !is_room_invisible_or_control(c))
+        .collect();
+    if contains_diary_word(&normalized) {
+        return true;
+    }
+    FORBIDDEN_ROOM_NEEDLES
+        .iter()
+        .any(|needle| normalized.contains(needle))
+}
+
+fn clean_room_text(raw: &str) -> String {
+    raw.chars()
+        .map(|c| {
+            if is_room_invisible_or_control(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+fn sanitize_room_live_line(raw: &str) -> Option<String> {
+    let cleaned = clean_room_text(raw);
+    if cleaned.is_empty() {
+        return None;
+    }
+    if contains_forbidden_room_needle(raw) || contains_forbidden_room_needle(&cleaned) {
+        return None;
+    }
+    Some(cleaned.chars().take(ROOM_LIVE_LINE_MAX).collect())
+}
+
+fn format_since_hm(since_ms: Option<u64>) -> Option<String> {
+    let ms = i64::try_from(since_ms?).ok()?;
+    let dt = chrono::DateTime::from_timestamp_millis(ms)?;
+    Some(dt.format("%H:%M").to_string())
+}
+
+/// Conservative fail-closed mapping from door `(Mood, Doing.kind)` to T3 room `privacyMode`.
+fn derive_privacy_mode(novie: Option<&door::Mood>, doing_kind: Option<&str>) -> &'static str {
+    if matches!(novie, Some(door::Mood::Asleep)) || doing_kind == Some("night") {
+        return "sleep";
+    }
+    if matches!(novie, None | Some(door::Mood::Away)) {
+        return "stopped";
+    }
+    if doing_kind == Some("own") {
+        return "private";
+    }
+    match (novie, doing_kind) {
+        (Some(door::Mood::Awake | door::Mood::Answering), None | Some("here") | Some("elsewhere")) => {
+            "open"
+        }
+        _ => "stopped",
+    }
+}
+
+#[derive(Deserialize)]
+struct RawRoomMadeEntry {
+    made: String,
+    name: String,
+    #[serde(default)]
+    gone: bool,
+}
+
+/// Projects raw `made_all` JSON entries into `{ id, title, source: "hers" }` (strictly NO `href`).
+/// Checks forbidden needles against the raw `name` BEFORE any stripping so path prefixes such as
+/// `/var/lib/noevia-diary/...` are always caught and dropped.
+fn project_made_items(raw_items: &[Value]) -> Vec<Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in raw_items {
+        if out.len() >= ROOM_ITEMS_MAX {
+            break;
+        }
+        let Ok(entry) = serde_json::from_value::<RawRoomMadeEntry>(raw.clone()) else {
+            continue;
+        };
+        if entry.gone {
+            continue;
+        }
+        if contains_forbidden_room_needle(&entry.made)
+            || contains_forbidden_room_needle(&entry.name)
+        {
+            continue;
+        }
+        if entry.made.chars().any(is_room_invisible_or_control) {
+            continue;
+        }
+        let id = entry.made.trim();
+        if id.is_empty()
+            || id.chars().count() > ROOM_ITEM_ID_MAX
+            || Id::try_from(id.to_owned()).is_err()
+        {
+            continue;
+        }
+        let title = clean_room_text(&entry.name);
+        if title.is_empty()
+            || title.chars().count() > ROOM_ITEM_TITLE_MAX
+            || contains_forbidden_room_needle(&title)
+        {
+            continue;
+        }
+        if !seen.insert(id.to_owned()) {
+            continue;
+        }
+        out.push(json!({
+            "id": id,
+            "title": title,
+            "source": "hers",
+        }));
+    }
+    out
+}
+
+/// Pure, fail-closed projection of door state into the `S7` T3 room-status schema.
+pub(crate) fn project_room_status(input: RoomStatusInput<'_>) -> Value {
+    let doing_json = input
+        .doing
+        .and_then(|d| serde_json::to_value(d.told()).ok());
+    let doing_kind = doing_json
+        .as_ref()
+        .and_then(|v| v.get("kind"))
+        .and_then(Value::as_str);
+    let raw_words = doing_json
+        .as_ref()
+        .and_then(|v| v.get("words"))
+        .and_then(Value::as_str);
+    let raw_since = doing_json
+        .as_ref()
+        .and_then(|v| v.get("since"))
+        .and_then(Value::as_u64);
+    let privacy_mode = derive_privacy_mode(input.novie, doing_kind);
+
+    if !input.unlocked {
+        return json!({
+            "unlocked": false,
+            "privacyMode": privacy_mode,
+            "computerReady": false,
+        });
+    }
+    if privacy_mode != "open" {
+        return json!({
+            "unlocked": true,
+            "privacyMode": privacy_mode,
+            "computerReady": false,
+        });
+    }
+
+    let computer_ready = input.screen_configured_for_account && input.screen_open == Some(true);
+    let mut map = serde_json::Map::new();
+    map.insert("unlocked".into(), Value::Bool(true));
+    map.insert("privacyMode".into(), Value::String("open".into()));
+    map.insert("computerReady".into(), Value::Bool(computer_ready));
+    if let Some(line) = raw_words.and_then(sanitize_room_live_line) {
+        map.insert("liveLine".into(), Value::String(line));
+    }
+    if let Some(hm) = format_since_hm(raw_since) {
+        map.insert("sinceHm".into(), Value::String(hm));
+    }
+    let items = project_made_items(input.made_raw);
+    if !items.is_empty() {
+        map.insert("madeItems".into(), Value::Array(items));
+    }
+    Value::Object(map)
+}
+
+/// Thin fail-closed status reader for `GET /t3/api/noevia/novie/status` (`H66`).
+///
+/// Never caches `Pass`, never widens `COOKIE` scope, and logs zero content, names, or IDs.
+pub(crate) async fn room_status(
+    app: &Arc<App>,
+    tab: &Settings,
+    user_id: &str,
+    pass: Option<Pass>,
+) -> Result<Value, RoomStatusError> {
+    if !tab.is_for(user_id) {
+        return Err(RoomStatusError::NotForAccount);
+    }
+    let permit = place(&tab.shorts)
+        .await
+        .map_err(|_| RoomStatusError::DoorUnavailable)?;
+    let fields = pass
+        .as_ref()
+        .map_or_else(|| json!({}), |p| json!({"pass": p.secret()}));
+    let Event::State {
+        unlocked,
+        novie,
+        doing,
+        screen_open,
+        made_all,
+        ..
+    } = only(
+        door::once(tab, Ask::new("status", fields))
+            .await
+            .map_err(|_| RoomStatusError::DoorUnavailable)?,
+    )
+    .map_err(|_| RoomStatusError::DoorUnavailable)?
+    else {
+        return Err(RoomStatusError::DoorUnavailable);
+    };
+    drop(permit);
+
+    let privacy_preview = {
+        let doing_json = doing.as_ref().and_then(|d| serde_json::to_value(d).ok());
+        let kind = doing_json
+            .as_ref()
+            .and_then(|v| v.get("kind"))
+            .and_then(Value::as_str);
+        derive_privacy_mode(novie.as_ref(), kind)
+    };
+    let mut made_raw: Vec<Value> = Vec::new();
+    let pass_for_made = pass
+        .as_ref()
+        .filter(|_| unlocked && privacy_preview == "open" && made_all == Some(true));
+    if let Some(p) = pass_for_made {
+        let mut before: Option<Id> = None;
+        for _ in 0..ROOM_MADE_ALL_MAX_PAGES {
+            let mut req = json!({"pass": p.secret(), "limit": ROOM_MADE_ALL_PAGE});
+            if let (Some(b), Some(o)) = (before.as_ref(), req.as_object_mut()) {
+                o.insert("before".into(), json!(b));
+            }
+            let Ok(mp) = place(&tab.shorts).await else {
+                break;
+            };
+            let Ok(events) = door::once(tab, Ask::new("made_all", req)).await else {
+                break;
+            };
+            drop(mp);
+            let Ok(Event::MadeAll { list, older, .. }) = only(events) else {
+                break;
+            };
+            let empty = list.is_empty();
+            made_raw.extend(list);
+            if made_raw.len() >= ROOM_ITEMS_MAX * 2 || empty {
+                break;
+            }
+            match older {
+                Some(next) if before.as_ref() != Some(&next) => before = Some(next),
+                _ => break,
+            }
+        }
+    }
+
+    let screen_configured_for_account = app
+        .config
+        .novie_screen
+        .as_ref()
+        .is_some_and(|s| s.is_for(tab.account()));
+    Ok(project_room_status(RoomStatusInput {
+        unlocked,
+        novie: novie.as_ref(),
+        doing: doing.map(|d| *d),
+        screen_open,
+        screen_configured_for_account,
+        made_raw: &made_raw,
+    }))
+}
+
 #[cfg(test)]
 #[path = "novie_tab/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod room_status_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+    use super::*;
+
+    fn doing(v: Value) -> door::Doing {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn locked_strips_all_content_and_forces_computer_not_ready() {
+        let out = project_room_status(RoomStatusInput {
+            unlocked: false,
+            novie: Some(&door::Mood::Awake),
+            doing: Some(doing(json!({
+                "kind": "elsewhere",
+                "words": "writing release notes",
+                "since": 1_700_000_000_000u64,
+            }))),
+            screen_open: Some(true),
+            screen_configured_for_account: true,
+            made_raw: &[json!({"made": "m-1", "name": "notes.md", "gone": false})],
+        });
+        assert_eq!(out["unlocked"], false);
+        assert_eq!(out["privacyMode"], "open");
+        assert_eq!(out["computerReady"], false);
+        assert!(out.get("liveLine").is_none());
+        assert!(out.get("sinceHm").is_none());
+        assert!(out.get("madeItems").is_none());
+
+        let stopped = project_room_status(RoomStatusInput {
+            unlocked: false,
+            novie: None,
+            doing: None,
+            screen_open: Some(true),
+            screen_configured_for_account: true,
+            made_raw: &[],
+        });
+        assert_eq!(
+            stopped,
+            json!({"unlocked": false, "privacyMode": "stopped", "computerReady": false})
+        );
+    }
+
+    #[test]
+    fn non_open_modes_strip_all_content_and_force_computer_not_ready() {
+        let cases = [
+            (
+                "private",
+                Some(&door::Mood::Awake),
+                Some(doing(json!({
+                    "kind": "own",
+                    "words": "personal reading",
+                    "since": 1_700_000_000_000u64,
+                }))),
+            ),
+            (
+                "sleep",
+                Some(&door::Mood::Asleep),
+                Some(doing(json!({
+                    "kind": "elsewhere",
+                    "words": "should be stripped",
+                    "since": 1_700_000_000_000u64,
+                }))),
+            ),
+            (
+                "sleep",
+                Some(&door::Mood::Awake),
+                Some(doing(json!({
+                    "kind": "night",
+                    "words": "overnight task",
+                    "since": 1_700_000_000_000u64,
+                }))),
+            ),
+            (
+                "stopped",
+                Some(&door::Mood::Away),
+                Some(doing(json!({
+                    "kind": "elsewhere",
+                    "words": "should be stripped",
+                    "since": 1_700_000_000_000u64,
+                }))),
+            ),
+            ("stopped", None, None),
+        ];
+        for (expected_mode, mood, d) in cases {
+            let out = project_room_status(RoomStatusInput {
+                unlocked: true,
+                novie: mood,
+                doing: d,
+                screen_open: Some(true),
+                screen_configured_for_account: true,
+                made_raw: &[json!({"made": "m-1", "name": "artifact.pdf", "gone": false})],
+            });
+            assert_eq!(out["unlocked"], true);
+            assert_eq!(out["privacyMode"], expected_mode);
+            assert_eq!(out["computerReady"], false);
+            assert!(out.get("liveLine").is_none(), "mode={expected_mode} leaked liveLine");
+            assert!(out.get("sinceHm").is_none(), "mode={expected_mode} leaked sinceHm");
+            assert!(out.get("madeItems").is_none(), "mode={expected_mode} leaked madeItems");
+        }
+    }
+
+    #[test]
+    fn open_mode_projects_sanitized_fields_and_gates_computer_ready() {
+        // 2023-11-14T22:13:20Z -> 22:13
+        let out = project_room_status(RoomStatusInput {
+            unlocked: true,
+            novie: Some(&door::Mood::Answering),
+            doing: Some(doing(json!({
+                "kind": "elsewhere",
+                "words": "Drafting\u{200b} summary\nfor you",
+                "since": 1_700_000_000_000u64,
+            }))),
+            screen_open: Some(true),
+            screen_configured_for_account: true,
+            made_raw: &[
+                json!({"made": "item-1", "name": "report.pdf", "gone": false, "href": "/api/novie-tab/made?made=item-1"}),
+                json!({"made": "item-gone", "name": "old.pdf", "gone": true}),
+                json!({"made": "item-1", "name": "dup.pdf", "gone": false}),
+            ],
+        });
+        assert_eq!(out["unlocked"], true);
+        assert_eq!(out["privacyMode"], "open");
+        assert_eq!(out["computerReady"], true);
+        assert_eq!(out["liveLine"], "Drafting summary for you");
+        assert_eq!(sanitize_room_live_line("Alpha\u{200b}\nBeta").as_deref(), Some("Alpha  Beta"));
+        assert_eq!(out["sinceHm"], "22:13");
+        let items = out["madeItems"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0],
+            json!({"id": "item-1", "title": "report.pdf", "source": "hers"})
+        );
+        assert!(items[0].get("href").is_none());
+
+        // Without novie_screen configured for this account, computerReady stays false.
+        let no_screen_cfg = project_room_status(RoomStatusInput {
+            unlocked: true,
+            novie: Some(&door::Mood::Awake),
+            doing: None,
+            screen_open: Some(true),
+            screen_configured_for_account: false,
+            made_raw: &[],
+        });
+        assert_eq!(no_screen_cfg["computerReady"], false);
+        assert!(no_screen_cfg.get("madeItems").is_none());
+        assert!(no_screen_cfg.get("liveLine").is_none());
+        assert!(no_screen_cfg.get("sinceHm").is_none());
+
+        // With screen_open != Some(true), computerReady stays false.
+        let screen_closed = project_room_status(RoomStatusInput {
+            unlocked: true,
+            novie: Some(&door::Mood::Awake),
+            doing: None,
+            screen_open: Some(false),
+            screen_configured_for_account: true,
+            made_raw: &[],
+        });
+        assert_eq!(screen_closed["computerReady"], false);
+    }
+
+    #[test]
+    fn forbidden_needles_obfuscation_and_length_caps_fail_closed() {
+        let forbidden_samples = [
+            "d\u{200b}iary summary",
+            "DIARY notes",
+            "\u{ff24}\u{ff49}\u{ff41}\u{ff52}\u{ff59}",
+            "d\u{0301}iary check",
+            "/var/lib/noevia-diary/file.txt",
+            "/mnt/docker/appdata/cowork/state/diary/x",
+            "/var/lib/diaryro/a",
+            "noevia-diary",
+            "diaryro",
+            "diary://entry",
+            "/home/novie/secret", // host-hygiene: allow home-path -- negative test verifying forbidden-needle rejection
+            "novie-home",
+            "opencloud-drive/doc",
+            "opencloud_drive",
+            "opencloud drive",
+            "notes-to-check",
+            "notes_to_check",
+            "notes to check",
+            ".ssh/id_ed25519",
+        ];
+        for sample in forbidden_samples {
+            assert!(
+                contains_forbidden_room_needle(sample),
+                "expected forbidden needle match for {sample:?}"
+            );
+            let out = project_room_status(RoomStatusInput {
+                unlocked: true,
+                novie: Some(&door::Mood::Awake),
+                doing: Some(doing(json!({
+                    "kind": "elsewhere",
+                    "words": sample,
+                }))),
+                screen_open: Some(false),
+                screen_configured_for_account: false,
+                made_raw: &[
+                    json!({"made": "bad-title", "name": sample, "gone": false}),
+                    json!({"made": "good-1", "name": "safe-notes.md", "gone": false}),
+                ],
+            });
+            assert!(out.get("liveLine").is_none(), "liveLine leaked for {sample:?}");
+            let items = out["madeItems"].as_array().unwrap();
+            assert_eq!(items.len(), 1, "madeItems leaked for {sample:?}");
+            assert_eq!(items[0]["id"], "good-1");
+        }
+
+        // Benign word containing "diary" as a substring inside another word is not a word-boundary match.
+        assert!(!contains_forbidden_room_needle("subsidiary report"));
+        assert!(!contains_forbidden_room_needle("intermediary steps"));
+
+        // Enforce length caps and 200-item ceiling.
+        let mut many: Vec<Value> = (0..220)
+            .map(|i| json!({"made": format!("id-{i}"), "name": format!("file-{i}.txt"), "gone": false}))
+            .collect();
+        many.push(json!({"made": "a".repeat(129), "name": "ok.txt", "gone": false}));
+        many.push(json!({"made": "ok-long-title", "name": "b".repeat(181), "gone": false}));
+        let out = project_room_status(RoomStatusInput {
+            unlocked: true,
+            novie: Some(&door::Mood::Awake),
+            doing: None,
+            screen_open: None,
+            screen_configured_for_account: false,
+            made_raw: &many,
+        });
+        let items = out["madeItems"].as_array().unwrap();
+        assert_eq!(items.len(), ROOM_ITEMS_MAX);
+        assert!(items.iter().all(|it| {
+            it["id"].as_str().is_some_and(|s| s.len() <= ROOM_ITEM_ID_MAX)
+                && it["title"]
+                    .as_str()
+                    .is_some_and(|s| s.len() <= ROOM_ITEM_TITLE_MAX)
+                && it.get("href").is_none()
+        }));
+
+        // Out-of-range epoch ms omits sinceHm cleanly.
+        assert!(format_since_hm(Some(u64::MAX)).is_none());
+        assert!(format_since_hm(None).is_none());
+    }
+}
