@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "cli-runner"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "cli-runner-proto",
  "egress",
@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "egress-proxy"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "bytes",
  "egress",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "noevia-diary"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -2881,7 +2881,7 @@ dependencies = [
 
 [[package]]
 name = "noevia-server"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "aes-gcm",
  "agent-schedule",

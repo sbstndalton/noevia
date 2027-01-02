@@ -1,7 +1,7 @@
 {
   "name": "@noevia/look",
   "private": true,
-  "version": "0.1.0",
+  "version": "3.0.0",
   "type": "module",
   "description": "React-free visual engine, action-to-movement contract, motion helpers, logo data, and design tokens for Noevia.",
   "sideEffects": [

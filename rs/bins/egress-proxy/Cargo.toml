@@ -1,6 +1,6 @@
 [package]
 name = "egress-proxy"
-version = "0.1.0"
+version.workspace = true
 description = "Deny-by-default HTTP CONNECT + forward proxy for sandboxed coding tasks (noevia code-egress port)"
 edition.workspace = true
 rust-version.workspace = true

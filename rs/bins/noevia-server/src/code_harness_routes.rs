@@ -42,7 +42,11 @@ const CANNOT_PIN: &str = "cannot_pin";
 
 /// The harness a deployment runs: its id and pinned version.
 pub(crate) fn installed(app: &App) -> (String, String) {
-    let list = app.config.code.resolved_harnesses();
+    let s = &app.config.code;
+    let list = code_harness::service::default_harnesses(
+        s.harness_name.as_deref(),
+        s.harness_version.as_deref(),
+    );
     list.into_iter()
         .next()
         .map(|h| (h.id, h.version.unwrap_or_default()))
