@@ -934,6 +934,8 @@ pub struct App {
     pub fork_door: Option<Arc<fork_door::State>>,
     /// Same-origin `/t3/*` unified bridge state (t3_bridge.rs); `None` when `NOEVIA_T3_UNIFIED_BRIDGE` is off.
     pub t3_bridge: Option<Arc<t3_bridge::State>>,
+    /// Option A separate-origin Diary vault handover store (active only when `config.diary_origin` is `Some`).
+    pub diary_vault_handover: Arc<diary_origin::DiaryVaultHandoverStore>,
     /// Active Unix-domain Home model wire listener handle (t3_model_wire.rs), stopped on drop.
     pub t3_model_wire: std::sync::Mutex<Option<t3_model_wire::ListenerHandle>>,
     /// Abort-on-drop handle for the sanitized QuotaHub -> `usage-snapshot.jsonl` feed (t3_usage_feed.rs).
@@ -1294,6 +1296,7 @@ impl App {
                 .t3_bridge
                 .is_some()
                 .then(|| Arc::new(t3_bridge::State::new())),
+            diary_vault_handover: Arc::new(diary_origin::DiaryVaultHandoverStore::new()),
             t3_model_wire: std::sync::Mutex::new(None),
             t3_usage_feed_task: std::sync::Mutex::new(None),
             egress_source,
@@ -1728,6 +1731,19 @@ async fn handle_request(
             .await;
         }
         return t3_bridge::frame_not_found_response();
+    }
+    if let Some(route) = diary_origin::classify_for_app(&app, &req) {
+        return match route {
+            diary_origin::AppRoute::DiaryHost => {
+                diary_origin::serve_diary_origin(&app, conn, req).await
+            }
+            diary_origin::AppRoute::PublicHandoverMint => {
+                diary_origin::serve_public_handover_mint(&app, req).await
+            }
+            diary_origin::AppRoute::PublicDiaryRefused => {
+                diary_origin::public_diary_not_found()
+            }
+        };
     }
     let egress_ctx = egress::EgressContext::for_app(&app);
     // Extract optional additive session-lineage header (never exempts a tainted token; malformed
