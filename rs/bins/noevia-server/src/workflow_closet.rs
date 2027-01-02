@@ -1,25 +1,44 @@
-//! Pure workflow-closet template engine, integer accuracy/speed benchmark comparator, and
-//! opt-in 5-outcome activity audit classifier (Goal Item 78 Slice 1).
+//! Pure workflow-closet template engine, integer accuracy/speed benchmark comparator,
+//! opt-in 5-outcome activity audit classifier, and fail-closed Axum handler layer
+//! (Goal Item 78 Slices 1–2).
 //!
 //! Strictly OFF by default (`NOEVIA_WORKFLOW_CLOSET` unset or empty) and NOT wired to any live
-//! route. Pure in-memory planning and classification logic: zero `std::fs`, zero
+//! route. Pure in-memory planning, classification, and handler logic: zero `std::fs`, zero
 //! `std::process::Command`, zero network calls, zero `std::net` DNS lookups, zero auto-execution,
-//! and zero floating-point arithmetic (integer basis points only).
+//! zero raw secret/protected-path echoing, and zero floating-point arithmetic (integer basis
+//! points only).
 
-use serde::{Deserialize, Serialize};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity};
 use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
 
 /// Environment switch enabling the workflow closet engine (unset or empty = OFF).
 pub const WORKFLOW_CLOSET_ENV: &str = "NOEVIA_WORKFLOW_CLOSET";
 
-/// Hard bounds on text blanks, URLs, activity fields, and fixed-step thinking token budgets.
+/// Hard bounds on text blanks, URLs, activity fields, HTTP body, and thinking token budgets.
 pub const MAX_TEXT_BLANK_LEN: usize = 160;
 pub const MAX_URL_LEN: usize = 512;
 pub const MAX_ACTIVITY_LABEL_LEN: usize = 120;
 pub const MAX_ACTIVITY_NOTES_LEN: usize = 240;
 pub const MAX_BLANKS_PER_REQUEST: usize = 16;
+pub const MAX_WORKFLOW_CLOSET_REQUEST_BYTES: usize = 32 * 1024;
 pub const DEFAULT_MAX_GAP_THINKING_TOKENS: u32 = 2_048;
 pub const MAX_BPS: u16 = 10_000;
+
+/// Security headers stamped on EVERY workflow-closet HTTP response.
+pub const WORKFLOW_CLOSET_CACHE_CONTROL: &str = "no-store";
+pub const WORKFLOW_CLOSET_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const WORKFLOW_CLOSET_X_FRAME_OPTIONS: &str = "DENY";
+pub const WORKFLOW_CLOSET_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const WORKFLOW_CLOSET_REFERRER_POLICY: &str = "no-referrer";
 
 /// Fail-closed sensitive/Diary/private/secret markers rejected from blanks and activity audits.
 const FORBIDDEN_PRIVACY_MARKERS: &[&str] = &[
@@ -745,6 +764,13 @@ fn has_secret_prefix_boundary(view: &str) -> bool {
                     | '.'
                     | '$'
                     | '?'
+                    | '"'
+                    | '\''
+                    | '#'
+                    | '@'
+                    | '+'
+                    | '~'
+                    | '!'
             )
     }) {
         if seg.is_empty() {
@@ -1454,6 +1480,679 @@ pub fn classify_activity_audit(
     })
 }
 
+// ============================================================================
+// Slice 2: Authoritative Server State & Fail-Closed Axum Handler Layer
+// ============================================================================
+
+/// Authoritative server-owned registry holding only the curated built-in templates.
+/// Prevents clients from injecting or executing arbitrary template definitions.
+#[derive(Clone, Debug)]
+pub struct WorkflowRegistry {
+    templates: Vec<WorkflowTemplate>,
+}
+
+impl Default for WorkflowRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkflowRegistry {
+    pub fn new() -> Self {
+        Self {
+            templates: built_in_workflow_templates(),
+        }
+    }
+
+    pub fn list(&self) -> &[WorkflowTemplate] {
+        &self.templates
+    }
+
+    pub fn get(&self, id: BuiltInWorkflowId) -> Option<&WorkflowTemplate> {
+        if matches!(id, BuiltInWorkflowId::Unknown) {
+            return None;
+        }
+        self.templates.iter().find(|t| t.template_id == id)
+    }
+}
+
+/// Session authenticator and authorization hook for [`workflow_closet_router`].
+pub trait WorkflowClosetAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for active authenticated session users.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+    }
+}
+
+/// Authoritative shared state for [`workflow_closet_router`]
+/// (NOT mounted to any live server route yet).
+#[derive(Clone)]
+pub struct WorkflowClosetHttpState {
+    /// Authoritative feature flag (from `NOEVIA_WORKFLOW_CLOSET`; strictly `false` by default).
+    pub enabled: bool,
+    /// Authoritative server-owned activity audit opt-in posture (default `false`; clients cannot
+    /// forge `opt_in_enabled: true`).
+    pub activity_audit_opt_in: bool,
+    /// Curated built-in template registry (no client-injected templates).
+    pub registry: WorkflowRegistry,
+    /// Exact canonical lowercase HTTPS origin permitted on `GET` and `POST`.
+    pub expected_origin: String,
+    pub auth: Arc<dyn WorkflowClosetAuth>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TemplatesHttpResponse<'a> {
+    templates: &'a [WorkflowTemplate],
+    activity_audit_opt_in: bool,
+    auto_execute_allowed: bool,
+}
+
+#[derive(Serialize)]
+struct ClosetErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(WORKFLOW_CLOSET_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(WORKFLOW_CLOSET_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(WORKFLOW_CLOSET_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(WORKFLOW_CLOSET_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(WORKFLOW_CLOSET_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&ClosetErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+/// Fence out Diary, private-time, temporary-session, or vault headers and cookie markers.
+fn has_forbidden_context_header(headers: &HeaderMap) -> bool {
+    for (name, val) in headers {
+        let lower_name = name.as_str().to_ascii_lowercase();
+        if lower_name.contains("diary")
+            || lower_name.contains("private-time")
+            || lower_name.contains("private_time")
+            || lower_name.contains("temp-session")
+            || lower_name.contains("temp_session")
+            || lower_name.contains("testing-mode")
+            || lower_name.contains("testing_mode")
+        {
+            return true;
+        }
+        if name == header::COOKIE {
+            if let Ok(raw_cookie) = val.to_str() {
+                let low = raw_cookie.to_ascii_lowercase();
+                if low.contains("noevia_diary")
+                    || low.contains("diary_vault")
+                    || low.contains("temp_session")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn authenticate_and_check_origin_and_csrf(
+    state: &WorkflowClosetHttpState,
+    headers: &HeaderMap,
+    require_csrf: bool,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    if has_forbidden_context_header(headers) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_context",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let (safe_status, code) = match status {
+            StatusCode::UNAUTHORIZED => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            _ => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        Box::new(error_response(safe_status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    if require_csrf {
+        let csrf_token = single_header_str(headers, "x-csrf-token")
+            .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+            .unwrap_or("");
+        if csrf_token.is_empty() || csrf_hash.is_empty() {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+        let computed_hash = server_auth::js::digest(csrf_token);
+        if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body =
+        match axum::body::to_bytes(req.into_body(), MAX_WORKFLOW_CLOSET_REQUEST_BYTES).await {
+            Ok(b) => b,
+            Err(err) => {
+                if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                    return Err(Box::new(error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "payload_too_large",
+                    )));
+                }
+                return Err(Box::new(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                )));
+            }
+        };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct RenderPlanHttpRequest {
+    template_id: BuiltInWorkflowId,
+    filled_blanks: BTreeMap<String, BlankValue>,
+    mode: WorkflowExecutionMode,
+}
+
+impl<'de> Deserialize<'de> for RenderPlanHttpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["templateId", "filledBlanks", "mode"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = RenderPlanHttpRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object containing only templateId, filledBlanks, and mode")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut template_id: Option<BuiltInWorkflowId> = None;
+                let mut filled_blanks: Option<BTreeMap<String, BlankValue>> = None;
+                let mut mode: Option<WorkflowExecutionMode> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "templateId" => {
+                            if template_id.is_some() {
+                                return Err(de::Error::duplicate_field("templateId"));
+                            }
+                            template_id = Some(map.next_value()?);
+                        }
+                        "filledBlanks" => {
+                            if filled_blanks.is_some() {
+                                return Err(de::Error::duplicate_field("filledBlanks"));
+                            }
+                            filled_blanks = Some(map.next_value()?);
+                        }
+                        "mode" => {
+                            if mode.is_some() {
+                                return Err(de::Error::duplicate_field("mode"));
+                            }
+                            mode = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(RenderPlanHttpRequest {
+                    template_id: template_id.ok_or_else(|| de::Error::missing_field("templateId"))?,
+                    filled_blanks: filled_blanks
+                        .ok_or_else(|| de::Error::missing_field("filledBlanks"))?,
+                    mode: mode.ok_or_else(|| de::Error::missing_field("mode"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+struct CompareBenchmarkHttpRequest {
+    baseline: BenchmarkMetrics,
+    guided: BenchmarkMetrics,
+}
+
+impl<'de> Deserialize<'de> for CompareBenchmarkHttpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["baseline", "guided"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = CompareBenchmarkHttpRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object containing only baseline and guided")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut baseline: Option<BenchmarkMetrics> = None;
+                let mut guided: Option<BenchmarkMetrics> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "baseline" => {
+                            if baseline.is_some() {
+                                return Err(de::Error::duplicate_field("baseline"));
+                            }
+                            baseline = Some(map.next_value()?);
+                        }
+                        "guided" => {
+                            if guided.is_some() {
+                                return Err(de::Error::duplicate_field("guided"));
+                            }
+                            guided = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(CompareBenchmarkHttpRequest {
+                    baseline: baseline.ok_or_else(|| de::Error::missing_field("baseline"))?,
+                    guided: guided.ok_or_else(|| de::Error::missing_field("guided"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+struct ActivityAuditHttpRequest {
+    input: ActivityAuditInput,
+}
+
+impl<'de> Deserialize<'de> for ActivityAuditHttpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["input"];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = ActivityAuditHttpRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object containing only input")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut input: Option<ActivityAuditInput> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "input" => {
+                            if input.is_some() {
+                                return Err(de::Error::duplicate_field("input"));
+                            }
+                            input = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(ActivityAuditHttpRequest {
+                    input: input.ok_or_else(|| de::Error::missing_field("input"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+fn map_workflow_error(err: WorkflowClosetError) -> Response<Body> {
+    let status = match err {
+        WorkflowClosetError::Disabled => StatusCode::NOT_FOUND,
+        WorkflowClosetError::OptInRequired
+        | WorkflowClosetError::UnsafeBlankContent
+        | WorkflowClosetError::UnsafeUrl
+        | WorkflowClosetError::SensitiveActivityForbidden => StatusCode::FORBIDDEN,
+        WorkflowClosetError::TooManyBlanks => StatusCode::UNPROCESSABLE_ENTITY,
+        WorkflowClosetError::UnknownTemplate
+        | WorkflowClosetError::MissingBlank
+        | WorkflowClosetError::UnknownBlank
+        | WorkflowClosetError::BlankTypeMismatch
+        | WorkflowClosetError::InvalidBlankValue
+        | WorkflowClosetError::InvalidDimension
+        | WorkflowClosetError::InvalidDuration
+        | WorkflowClosetError::InvalidChoice
+        | WorkflowClosetError::InvalidBenchmarkInput
+        | WorkflowClosetError::InvalidActivityInput => StatusCode::BAD_REQUEST,
+    };
+    error_response(status, err.code())
+}
+
+/// `GET /templates`: list the curated built-in workflow templates from [`WorkflowRegistry`].
+/// Strictly OFF by default (`404` + security headers before touching method/auth).
+pub async fn serve_workflow_templates(
+    State(state): State<WorkflowClosetHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::GET {
+        return method_not_allowed("GET");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), false) {
+        return *res;
+    }
+    json_response(
+        StatusCode::OK,
+        &TemplatesHttpResponse {
+            templates: state.registry.list(),
+            activity_audit_opt_in: state.activity_audit_opt_in,
+            auto_execute_allowed: false,
+        },
+    )
+}
+
+/// `POST /render-plan`: validate typed blanks and render a built-in template from the
+/// authoritative [`WorkflowRegistry`] (no client-injected templates, never auto-executes).
+pub async fn serve_workflow_render_plan(
+    State(state): State<WorkflowClosetHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        return *res;
+    }
+    let parsed: RenderPlanHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    if state.registry.get(parsed.template_id).is_none() {
+        return map_workflow_error(WorkflowClosetError::UnknownTemplate);
+    }
+    match render_workflow_plan(
+        state.enabled,
+        parsed.template_id,
+        &parsed.filled_blanks,
+        parsed.mode,
+    ) {
+        Ok(plan) => json_response(StatusCode::OK, &plan),
+        Err(err) => map_workflow_error(err),
+    }
+}
+
+/// `POST /compare-benchmark`: compare baseline vs workflow-guided runs strictly with integer
+/// basis points (zero floats).
+pub async fn serve_workflow_compare_benchmark(
+    State(state): State<WorkflowClosetHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        return *res;
+    }
+    let parsed: CompareBenchmarkHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match compare_workflow_benchmark(parsed.baseline, parsed.guided) {
+        Ok(cmp) => json_response(StatusCode::OK, &cmp),
+        Err(err) => map_workflow_error(err),
+    }
+}
+
+/// `POST /activity-audit`: classify one repeatable activity using the authoritative server-owned
+/// `activity_audit_opt_in` flag (clients cannot forge opt-in).
+pub async fn serve_workflow_activity_audit(
+    State(state): State<WorkflowClosetHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        return *res;
+    }
+    let parsed: ActivityAuditHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match classify_activity_audit(state.enabled, state.activity_audit_opt_in, &parsed.input) {
+        Ok(plan) => json_response(StatusCode::OK, &plan),
+        Err(err) => map_workflow_error(err),
+    }
+}
+
+async fn serve_closet_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed workflow-closet Axum [`Router`]
+/// (NOT wired to any live server route yet).
+pub fn workflow_closet_router(state: WorkflowClosetHttpState) -> Router {
+    Router::new()
+        .route("/templates", any(serve_workflow_templates))
+        .route("/render-plan", any(serve_workflow_render_plan))
+        .route("/compare-benchmark", any(serve_workflow_compare_benchmark))
+        .route("/activity-audit", any(serve_workflow_activity_audit))
+        .fallback(serve_closet_not_found)
+        .with_state(state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1611,6 +2310,13 @@ mod tests {
             "novie-home/notes",
             "Notes  to  check",
             "tok_sk-123456",
+            "\"sk-123456\"",
+            "'ghp_abc123'",
+            "#sk-123456",
+            "@ghp_abc123",
+            "+sk_abc123",
+            "~gho_abc123",
+            "!glpat-abc123",
             "bad\0null",
             "bidi\u{202E}name",
             "tag\u{E0061}smuggle",
@@ -1691,6 +2397,7 @@ mod tests {
             "https://example.org/noevia-diary".to_owned(),
             "https://example.org/noevia%2ddiary".to_owned(),
             "https://example.org/notes%20to%20check".to_owned(),
+            "https://example.org/?q=%22sk-123456%22".to_owned(),
             "https://example.org/{{evil}}".to_owned(),
             "http://0177.0.0.1/".to_owned(),
             "http://+0177.0.0.1/".to_owned(),
