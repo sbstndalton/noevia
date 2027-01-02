@@ -7366,7 +7366,25 @@ img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
         std::fs::write(assets.path().join(".well-known/other"), "no").unwrap();
         std::fs::write(assets.path().join(".well-known/t3/environment"), "{\"disk\":true}").unwrap();
 
-        let (upstream, hits, srv) = spawn_ok_mock_upstream().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let upstream = format!("http://127.0.0.1:{port}");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let srv = tokio::spawn(async move {
+            const PAYLOAD: &str = "{\"upstream\":true}";
+            while let Ok((mut sock, _)) = listener.accept().await {
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    PAYLOAD.len(),
+                    PAYLOAD,
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
         let owner_cookie = format!("__Host-noevia_session={OWNER_SESSION}; __Host-noevia_csrf={OWNER_CSRF}");
 
         // 1. Same-origin Option B (`serve_bridge`) with assets_dir configured.
@@ -7388,7 +7406,7 @@ img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
         )
         .await;
         assert_eq!(st, StatusCode::OK, "same-origin well-known body={body}");
-        assert_eq!(body, "{\"hit\":true}", "must proxy upstream, never serve from disk");
+        assert_eq!(body, "{\"upstream\":true}", "must proxy upstream, never serve from disk");
         assert_eq!(hits.load(Ordering::SeqCst), hits_before_b + 1);
 
         let hits_after_ok_b = hits.load(Ordering::SeqCst);
@@ -7491,7 +7509,7 @@ img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
         )
         .await;
         assert_eq!(st, StatusCode::OK, "frame host well-known body={body}");
-        assert_eq!(body, "{\"hit\":true}", "must proxy upstream, never serve from disk");
+        assert_eq!(body, "{\"upstream\":true}", "must proxy upstream, never serve from disk");
         assert_eq!(hits.load(Ordering::SeqCst), hits_before_c + 1);
 
         let hits_after_ok_c = hits.load(Ordering::SeqCst);
