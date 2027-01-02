@@ -45,6 +45,19 @@ def fold(key):
     return FOLD.get(key, key)
 
 
+def banned_disk_cache_key(key):
+    """Canonical name of a forbidden disk-cache / slot-save key, or None."""
+    trimmed = key.strip()
+    if trimmed[:4].lower() == "env.":
+        trimmed = trimmed[4:]
+    norm = trimmed.lstrip("-").lower()
+    if norm in ("cache-disk", "cdisk", "llama_arg_cache_disk"):
+        return "cache-disk"
+    if norm in ("slot-save-path", "llama_arg_slot_save_path"):
+        return "slot-save-path"
+    return None
+
+
 def check(text):
     """The problems of one models.ini text: a list of (line number, message). Empty: it passes."""
     problems = []
@@ -85,6 +98,10 @@ def check(text):
         key, value = key.strip(), value.strip()
         if not KEY.match(key):
             problems.append((n, "bad key"))
+            continue
+        banned = banned_disk_cache_key(key)
+        if banned is not None:
+            problems.append((n, "banned key %s (%s is forbidden)" % (key, banned)))
             continue
         if not in_section:
             if key == "version" and not seen_version and re.fullmatch(r"[0-9]{1,6}", value):

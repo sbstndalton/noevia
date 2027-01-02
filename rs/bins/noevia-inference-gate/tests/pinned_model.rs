@@ -637,3 +637,62 @@ async fn clear_kept_remains_fully_functional_when_pinned_model_is_enabled() {
     assert!(eventually(2_000, || router.status(BRAIN) == St::Loaded).await);
     assert_eq!(unloads_of(&router), vec![BRAIN.to_owned()]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pinned_model_unload_fails_closed_when_alias_listing_refresh_fails() {
+    let router = FakeRouter::start(
+        &[(BRAIN, St::Loaded, false), (OTHER, St::Loaded, false)],
+        FakeConfig {
+            models_max: 2,
+            ..FakeConfig::default()
+        },
+    )
+    .await;
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let gate = start_gate(base_cfg(router.url(), Some(BRAIN), Arc::clone(&logs))).await;
+    assert!(eventually(2_000, || router.listings() > 0).await);
+
+    // Add a new alias for BRAIN while the router's /models listing is failing (500).
+    // Before the fix, `let _ = gate.known(&model).await;` ignored the failed refresh and forwarded
+    // the unload using the raw alias name, bypassing `is_pinned_model` and evicting BRAIN!
+    router.set_aliases(BRAIN, &["late-brain-alias"]);
+    router.configure(|c| c.listing_status = Some(500));
+
+    let resp = client()
+        .post(gate.url("/models/unload"))
+        .header("content-type", "application/json")
+        .header("x-noevia-gate-admin", ADMIN_SECRET)
+        .body(json!({ "model": "late-brain-alias", "force": true }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        502,
+        "unknown alias unload during failed listing refresh must fail closed"
+    );
+    assert_eq!(json_of(resp).await["error"]["code"], "engine_unavailable");
+    assert!(
+        unloads_of(&router).is_empty(),
+        "zero unloads may reach router when alias resolution fails"
+    );
+    assert_eq!(router.status(BRAIN), St::Loaded);
+
+    // Once /models recovers, the alias resolves to BRAIN and is refused 409 pinned_model_protected.
+    router.configure(|c| c.listing_status = None);
+    let resp = client()
+        .post(gate.url("/models/unload"))
+        .header("content-type", "application/json")
+        .header("x-noevia-gate-admin", ADMIN_SECRET)
+        .body(json!({ "model": "late-brain-alias", "force": true }).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 409);
+    assert_eq!(
+        json_of(resp).await["error"]["code"],
+        "pinned_model_protected"
+    );
+    assert!(unloads_of(&router).is_empty());
+    assert_eq!(router.status(BRAIN), St::Loaded);
+}

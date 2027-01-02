@@ -619,11 +619,26 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
                 );
                 return refuse(&gate, &parts, Refusal::AdminRequired);
             }
-            if gate.cfg.admission.pinned_model.is_some() {
-                let _ = gate.known(&model).await;
-            }
             let clear_kept_internal = parts.extensions.get::<InternalClearKeptUnload>().is_some();
             let allow_pinned = clear_kept_internal || allow_pinned_unload;
+            if gate.cfg.admission.pinned_model.is_some()
+                && !clear_kept_internal
+                && gate
+                    .confirm_known_within(&model, UNLOAD_LISTING_TIMEOUT)
+                    .await
+                    .is_none()
+            {
+                log(
+                    "gate.unload_refused",
+                    &[
+                        ("model", model.as_str().into()),
+                        ("code", Refusal::EngineUnavailable.code().into()),
+                        ("reason", "pinned_alias_check_unavailable".into()),
+                        ("client", crate::client_label(&parts.headers).into()),
+                    ],
+                );
+                return refuse(&gate, &parts, Refusal::EngineUnavailable);
+            }
             let (canonical, is_pinned) = gate.with(|inner, _| {
                 let canon = inner.sched.canon(&model);
                 let pinned = inner.sched.is_pinned_model(&canon);
@@ -763,6 +778,8 @@ pub(crate) async fn proxy(gate: Arc<Gate>, request: Request) -> Response {
 
 /// The longest the router may take to answer an unload.
 const UNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest a pinned-alias verification listing read may wait before failing closed.
+const UNLOAD_LISTING_TIMEOUT: Duration = Duration::from_secs(5);
 /// The largest reload answer buffered (it is the model listing).
 const MAX_RELOAD_ANSWER: usize = 8 * 1024 * 1024;
 

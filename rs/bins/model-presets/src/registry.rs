@@ -353,6 +353,14 @@ pub fn is_valid_threshold_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
+/// Case-insensitive check (after trim) against strictly forbidden disk-cache / slot-save
+/// environment keys (`LLAMA_ARG_CACHE_DISK`, `LLAMA_ARG_SLOT_SAVE_PATH`).
+pub fn is_banned_disk_cache_env_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    trimmed.eq_ignore_ascii_case("LLAMA_ARG_CACHE_DISK")
+        || trimmed.eq_ignore_ascii_case("LLAMA_ARG_SLOT_SAVE_PATH")
+}
+
 /// Case-insensitive check (after trim) against reserved tiered-KV environment keys and prefixes.
 pub fn is_tiered_kv_env_key(key: &str) -> bool {
     let trimmed = key.trim();
@@ -812,6 +820,12 @@ pub fn validate_registry(reg: &Registry) -> Result<(), RegistryError> {
                     escape_control_chars(key)
                 ));
             }
+            if is_banned_disk_cache_env_key(key) {
+                errs.push(format!(
+                    "{ctx}: disk-cache env key '{}' is strictly forbidden",
+                    escape_control_chars(key)
+                ));
+            }
             if is_tiered_kv_env_key(key) {
                 errs.push(format!(
                     "{ctx}: tiered KV env key '{}' must be declared in [models.engine.tiered_kv], not raw env",
@@ -1200,5 +1214,25 @@ pub fn match_preset_with_options<'a>(
         PresetStatus::Retired => MatchOutcome::UnknownModel {
             reason: format!("preset '{}' is retired and will not be applied", preset.id),
         },
+    }
+}
+
+#[cfg(test)]
+mod disk_cache_guard_tests {
+    use super::is_banned_disk_cache_env_key;
+
+    #[test]
+    fn rejects_banned_disk_cache_env_keys_case_insensitively() {
+        for bad in [
+            "LLAMA_ARG_CACHE_DISK",
+            "llama_arg_cache_disk",
+            " LLAMA_ARG_SLOT_SAVE_PATH ",
+            "llama_arg_slot_save_path",
+        ] {
+            assert!(is_banned_disk_cache_env_key(bad), "must reject {bad:?}");
+        }
+        for ok in ["LLAMA_ARG_CACHE_RAM", "GGML_SYCL_ASYNC_H2D", ""] {
+            assert!(!is_banned_disk_cache_env_key(ok), "must allow {ok:?}");
+        }
     }
 }
