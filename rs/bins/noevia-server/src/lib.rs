@@ -3,6 +3,7 @@
 //! gives to Rust and proxies every other request to Node ([`legacy_proxy`], deleted with Node).
 
 pub mod account_routes;
+pub mod addon_catalogue;
 pub mod admin_user_routes;
 pub mod agent_plugin_switch;
 pub mod agent_schedules;
