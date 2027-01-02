@@ -11,7 +11,6 @@
 //!
 //! [`brief`]: the daily brief's strict JSON check (reject, never repair) and its facts-only fallback.
 pub mod brief;
-pub mod waiting_room;
 
 use rand_core::RngCore;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};

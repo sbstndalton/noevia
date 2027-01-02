@@ -2036,11 +2036,11 @@ class Mine(play.Hermes):
         gone = run["stop"].is_set()
         self.finish(say, text, **({"interrupted": True, "completed": False} if gone else {}))
 play.Hermes = Mine
-# Her heartbeat, as far as a Stop needs it: it says who lives, takes what the door asks, and ends them only after a while.
+# Fake background helper process stub for Stop coordination tests.
 import json, os, pathlib, threading
 def beats():
     import helping
-    her = pathlib.Path(sys.argv[1]) / "her/plugin-data/novie-heartbeat"
+    her = pathlib.Path(sys.argv[1]) / "her/plugin-data/helper-stub"
     if not hasattr(helping, "ASK"): return
     while not her.is_dir(): time.sleep(0.05)
     (her / helping.FILE).write_text(json.dumps({"pid": os.getpid(), "born": helping._born(os.getpid()), "ends": True, "helpers": []}))
@@ -2160,7 +2160,7 @@ async fn her_real_door_and_this_server_understand_each_other() {
     // A door that ends her helpers, too, does it after that, when nobody here listens any more: an older one has no such thing.
     let ends = std::fs::read_to_string(Path::new(&root).join("integrations/agents-door/door/helping.py"));
     if ends.is_ok_and(|text| text.contains("def end(")) {
-        let ended = place.path().join("p/her/plugin-data/novie-heartbeat/ended-by-stop");
+        let ended = place.path().join("p/her/plugin-data/helper-stub/ended-by-stop");
         assert!(since.elapsed() < Duration::from_millis(2_500) && !ended.exists(), "answered before they have ended");
         for _ in 0..200 {
             if ended.exists() {

@@ -127,9 +127,6 @@ pub struct Config {
     /// Part 8 task offer signal (`NOEVIA_TASK_OFFER`, strict, off by default): read-only
     /// `POST /api/chat/task-offer` gated by `try_new` membership.
     pub task_offer: bool,
-    /// Brain Handover + Mode 1<->2 + Bounded Mind harness (`NOEVIA_BRAIN_HANDOVER_V1`, strict, off by default):
-    /// admin-only read-only `/api/brain/harness/{now,feed,mind,memories,who}` and atomic local handover store.
-    pub brain_handover_v1: bool,
     /// Brain memory views (`NOEVIA_BRAIN_VIEWS_V1`, strict, off by default): administrator-only
     /// `GET /api/brain/views`, the account's own graph as the seven memory kinds with provenance.
     pub brain_views_v1: bool,
@@ -230,9 +227,6 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_HERMES_BODY_IDLE_MS` (default 30000, 10..=3600000): per-frame idle read timeout for
     /// non-WS, non-SSE streamed Hermes HTTP responses. Releases the HTTP slot on a stalled upstream.
     pub workspace_hermes_body_idle: std::time::Duration,
-    /// `NOEVIA_WORKSPACE_NOVIE_PLACE=1` + `NOEVIA_WORKSPACE_NOVIE_PLACE_DIR`: read-only static
-    /// workspace directory for `/app/novies-place/` (novies_place_routes.rs). Default off.
-    pub workspace_novies_place: Option<PathBuf>,
     /// `NOEVIA_NOVIE_SCREEN=1` and its four settings: one account watches the screen of Novie's computer
     /// (novie_screen.rs). Default off.
     pub novie_screen: Option<crate::novie_screen::Settings>,
@@ -979,10 +973,6 @@ impl Config {
             crate::task_offer_routes::SWITCH,
             get(crate::task_offer_routes::SWITCH).as_deref(),
         )?;
-        let brain_handover_v1 = crate::node_presence::parse_strict(
-            crate::brain_harness::SWITCH,
-            get(crate::brain_harness::SWITCH).as_deref(),
-        )?;
         let brain_views_v1 = crate::node_presence::parse_strict(
             crate::brain_routes::VIEWS_SWITCH,
             get(crate::brain_routes::VIEWS_SWITCH).as_deref(),
@@ -1218,10 +1208,6 @@ impl Config {
                 }
             },
         };
-        let workspace_novies_place = crate::novies_place_routes::parse_config(
-            get(crate::novies_place_routes::ENABLE_ENV).as_deref(),
-            get(crate::novies_place_routes::DIR_ENV).as_deref(),
-        )?;
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
         let notices_dir = get("UI_DATA_DIR")
@@ -1328,7 +1314,6 @@ impl Config {
             workspace_hermes_token,
             workspace_ws_recheck,
             workspace_hermes_body_idle,
-            workspace_novies_place,
             novie_screen,
             novie_tab,
             notices,
@@ -1385,7 +1370,6 @@ impl Config {
             memory_v2,
             autorouter_v2_shadow,
             task_offer,
-            brain_handover_v1,
             brain_views_v1,
             framing_suggest_native,
             node_presence,
@@ -2815,27 +2799,6 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().brain_views_v1);
-        for bad in ["true", "on", "2", " 1", "01"] {
-            let mut pairs = base.to_vec();
-            pairs.push((key, bad));
-            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn brain_handover_v1_switch_is_strict_and_off_by_default() {
-        let base = [
-            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
-            ("UI_DATA_DIR", "/tmp"),
-        ];
-        assert!(!lookup(&base).unwrap().brain_handover_v1);
-        let key = crate::brain_harness::SWITCH;
-        let mut off = base.to_vec();
-        off.push((key, "0"));
-        assert!(!lookup(&off).unwrap().brain_handover_v1);
-        let mut on = base.to_vec();
-        on.push((key, "1"));
-        assert!(lookup(&on).unwrap().brain_handover_v1);
         for bad in ["true", "on", "2", " 1", "01"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));
