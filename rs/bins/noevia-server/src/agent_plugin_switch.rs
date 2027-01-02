@@ -610,8 +610,8 @@ pub fn owns(path: &str) -> bool {
         || path == "/app/novies-place/meta"
 }
 
-/// Returns `true` when `text` (or its decoded JSON/percent form) carries any Diary/temp marker.
-fn touches_diary_or_temp(text: &str) -> bool {
+/// Returns raw `text` plus up to 3 rounds of bounded JSON-escape and percent-decoded variants.
+fn decoded_candidates(text: &str) -> Vec<String> {
     let mut cur = text.to_owned();
     let mut candidates = Vec::with_capacity(4);
     candidates.push(cur.clone());
@@ -623,6 +623,12 @@ fn touches_diary_or_temp(text: &str) -> bool {
         candidates.push(next.clone());
         cur = next;
     }
+    candidates
+}
+
+/// Returns `true` when `text` (or its decoded JSON/percent form) carries any Diary/temp marker.
+fn touches_diary_or_temp(text: &str) -> bool {
+    let candidates = decoded_candidates(text);
     for candidate in &candidates {
         let low = candidate.to_ascii_lowercase();
         for marker in [
@@ -1009,13 +1015,25 @@ pub async fn decide_flow(
     })
 }
 
+/// Returns `true` when `text` (or its decoded JSON/percent form) carries any Diary/temp marker
+/// or canonical free-text Diary/privacy-lock phrase (`autorouter::npu_tool_gate::is_privacy_locked_message`).
+fn is_privacy_locked_or_diary(text: &str) -> bool {
+    if touches_diary_or_temp(text) {
+        return true;
+    }
+    decoded_candidates(text)
+        .iter()
+        .any(|c| autorouter::npu_tool_gate::is_privacy_locked_message(c))
+}
+
 /// Optional generic local NPU S1 classification helper for callers paired with a
 /// `network_mode: none` external agent plugin (`NOEVIA_NPU_ATTENTION_HOOK_V1=1` +
 /// `NOEVIA_AGENT_PLUGIN_SOCKET`, with local waiting room OFF).
 ///
 /// Fails closed to `None` when disabled, when `is_diary_or_temp` is true, when ambient Diary
-/// taint is active, when `text` carries any Diary/temporary marker, or when the local NPU S1
-/// `/classify` call fails origin/CIDR validation, times out, or returns invalid data.
+/// taint is active, when `text` carries any Diary/temporary marker or free-text privacy-lock
+/// phrase (including percent-/JSON-escaped forms), or when the local NPU S1 `/classify` call
+/// fails origin/CIDR validation, times out, or returns invalid data.
 /// Contains **zero** attention-waiting-room, own-will, or heartbeat logic and performs zero
 /// network access from the plugin sidecar.
 #[cfg(unix)]
@@ -1030,7 +1048,7 @@ pub async fn local_npu_classify_hint(
     if !enabled
         || is_diary_or_temp
         || crate::egress::is_current_context_tainted_async().await
-        || touches_diary_or_temp(text)
+        || is_privacy_locked_or_diary(text)
     {
         return None;
     }
@@ -1629,16 +1647,55 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        // Disabled, Diary/temp flag, and Diary marker (including percent-encoded) make 0 HTTP calls.
+        // Disabled, Diary/temp flag, path markers, and free-text privacy phrases (plain,
+        // percent-encoded, and JSON-escaped) make 0 HTTP calls.
+        for blocked in [
+            "noevia%2ddiary note",
+            "my sealed diary entry",
+            "personal journal notes",
+            "my%20personal%20journal",
+            r#"my\u0020local\u0020only note"#,
+            "do not send to external server",
+        ] {
+            assert!(
+                local_npu_classify_hint(true, &url, &[], blocked, false, 150)
+                    .await
+                    .is_none(),
+                "expected refusal for {blocked:?}"
+            );
+        }
         assert!(local_npu_classify_hint(false, &url, &[], "Plan tomorrow", false, 150)
             .await
             .is_none());
         assert!(local_npu_classify_hint(true, &url, &[], "Plan tomorrow", true, 150)
             .await
             .is_none());
-        assert!(local_npu_classify_hint(true, &url, &[], "noevia%2ddiary note", false, 150)
-            .await
-            .is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Active ambient Diary taint makes 0 HTTP calls even for clean text on loopback.
+        let taint_dir = tempfile::tempdir().unwrap();
+        let bridge = Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+        let uid = "00000000-0000-4000-8000-0000000000b1";
+        let now = 1_700_000_000_000i64;
+        bridge.test_set_tenant_taint_times_for_verification(
+            taint_dir.path(),
+            uid,
+            now,
+            now + crate::hermes_diary_bridge::MIN_TAINT_CLEAR_WAIT_MS,
+        );
+        let src = crate::egress::TaintSource::from_bridge(
+            Arc::clone(&bridge),
+            Some(taint_dir.path().to_path_buf()),
+            "default".into(),
+            None,
+            Vec::new(),
+        );
+        let ctx = crate::egress::EgressContext::for_source(src, Some(uid.into()));
+        let tainted_res = crate::egress::scope_context(ctx, async {
+            local_npu_classify_hint(true, &url, &[], "Plan tomorrow", false, 150).await
+        })
+        .await;
+        assert!(tainted_res.is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
         // Clean enabled call returns generic classification result without plugin network access.
@@ -1649,7 +1706,12 @@ mod tests {
         assert!((got.confidence - 0.88).abs() < 1e-5);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        // Disallowed URL and zero timeout fail closed without hitting the server.
+        // Disallowed URL, CIDR allowlist mismatch, and zero timeout fail closed without hitting the server.
+        let cgnat_allow =
+            crate::npu_tool_gate::parse_allowed_cidrs(Some("100.64.1.2/32")).unwrap(); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist test
+        assert!(local_npu_classify_hint(true, &url, &cgnat_allow, "Plan tomorrow", false, 150)
+            .await
+            .is_none());
         assert!(local_npu_classify_hint(
             true,
             "http://s1-router.local:18096", // host-hygiene: allow local-hostname -- synthetic hostname refusal test

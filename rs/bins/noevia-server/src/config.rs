@@ -1130,13 +1130,13 @@ impl Config {
             let cidrs =
                 crate::npu_tool_gate::parse_allowed_cidrs(get(NPU_S1_ALLOWED_CIDRS).as_deref())?;
             if crate::npu_tool_gate::validate_s1_origin(&npu_s1_url, &cidrs).is_err() {
-                let trigger_env = if npu_tool_gate_v1 {
-                    NPU_TOOL_GATE_V1
-                } else {
-                    NPU_ATTENTION_HOOK_V1
+                let trigger_desc = match (npu_tool_gate_v1, npu_attention_decoupled) {
+                    (true, true) => format!("{NPU_TOOL_GATE_V1}=1 / {NPU_ATTENTION_HOOK_V1}=1"),
+                    (true, false) => format!("{NPU_TOOL_GATE_V1}=1"),
+                    (false, _) => format!("{NPU_ATTENTION_HOOK_V1}=1"),
                 };
                 return Err(format!(
-                    "{NPU_S1_URL} must be an IP-literal http(s)://ip:port origin in loopback or {NPU_S1_ALLOWED_CIDRS} when {trigger_env}=1"
+                    "{NPU_S1_URL} must be an IP-literal http(s)://ip:port origin in loopback or {NPU_S1_ALLOWED_CIDRS} when {trigger_desc}"
                 ));
             }
             cidrs

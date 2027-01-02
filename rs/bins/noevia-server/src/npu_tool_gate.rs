@@ -513,10 +513,12 @@ pub struct GenericNpuClassification {
 ///
 /// Enforces:
 /// - Strict IP-literal origin validation against loopback or explicit `NOEVIA_NPU_S1_ALLOWED_CIDRS`
-/// - Ambient Diary-taint skip for non-local allowlisted targets (never poisons refusal state)
+/// - Ambient Diary-taint skip only for non-local allowlisted targets (`!ip_is_local`, never poisons
+///   refusal state); direct callers MUST fence Diary/privacy-locked text before invoking this helper
+///   (as `apply_with_allowlist` and `agent_plugin_switch::local_npu_classify_hint` do)
 /// - `crate::egress::Client` (`no_redirects`, `no_proxy`)
 /// - Fail-closed bounded timeout (`timeout_ms == 0` fails immediately; capped at `NPU_S1_DEADLINE_MS`)
-/// - Bounded request (`MAX_MESSAGE_BYTES`) and reply (`REPLY_CAP_BYTES`) sizes
+/// - Bounded request (`MAX_MESSAGE_BYTES`) and streaming reply (`REPLY_CAP_BYTES`) sizes
 /// - Strict category and finite `[0.0, 1.0]` probability validation
 ///
 /// Contains **zero** attention-waiting-room, own-will, or heartbeat logic.
@@ -566,9 +568,19 @@ pub async fn classify_s1_generic(
         if !res.status().is_success() {
             return Err("s1_http_error");
         }
-        let bytes = res.bytes().await.map_err(|_| "s1_body_read_failed")?;
-        if bytes.len() > REPLY_CAP_BYTES {
+        if res
+            .content_length()
+            .is_some_and(|n| n > REPLY_CAP_BYTES as u64)
+        {
             return Err("s1_reply_too_large");
+        }
+        let mut res = res;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = res.chunk().await.map_err(|_| "s1_body_read_failed")? {
+            if bytes.len().saturating_add(chunk.len()) > REPLY_CAP_BYTES {
+                return Err("s1_reply_too_large");
+            }
+            bytes.extend_from_slice(&chunk);
         }
         let text = std::str::from_utf8(&bytes).map_err(|_| "s1_invalid_utf8")?;
         let val: serde_json::Value = serde_json::from_str(text).map_err(|_| "s1_invalid_json")?;
@@ -1864,14 +1876,52 @@ mod tests {
         );
         assert_eq!(ok_calls.load(Ordering::SeqCst), 1);
 
-        // 4. Slow server exceeding caller's tight timeout fails closed.
+        // 4. Slow server exceeding tight timeout AND timeout clamping (> NPU_S1_DEADLINE_MS) fail closed.
         let (slow_url, _) = spawn_mock(MockMode::SlowMs(120)).await;
         assert_eq!(
             classify_s1_generic(&slow_url, &[], "hello", 40).await,
             Err("s1_timeout")
         );
+        let (clamp_slow_url, _) = spawn_mock(MockMode::SlowMs(240)).await;
+        assert_eq!(
+            classify_s1_generic(&clamp_slow_url, &[], "hello", 5_000).await,
+            Err("s1_timeout")
+        );
 
-        // 5. Redirect, server error, oversized body, unknown category, and bad probability fail closed.
+        // 5. Ambient Diary taint skips non-local allowlisted CGNAT target without poisoning refusal state.
+        let taint_dir = tempfile::tempdir().unwrap();
+        let bridge = Arc::new(crate::hermes_diary_bridge::BridgeState::new());
+        let uid = "00000000-0000-4000-8000-0000000000c1";
+        let now = 1_700_000_000_000i64;
+        bridge.test_set_tenant_taint_times_for_verification(
+            taint_dir.path(),
+            uid,
+            now,
+            now + crate::hermes_diary_bridge::MIN_TAINT_CLEAR_WAIT_MS,
+        );
+        let src = crate::egress::TaintSource::from_bridge(
+            Arc::clone(&bridge),
+            Some(taint_dir.path().to_path_buf()),
+            "default".into(),
+            None,
+            Vec::new(),
+        );
+        let ctx = crate::egress::EgressContext::for_source(src, Some(uid.into()));
+        let taint_out = crate::egress::scope_context(ctx.clone(), async {
+            classify_s1_generic(
+                "http://100.64.1.2:18096", // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT taint-skip test
+                &cgnat_allow,
+                "hello",
+                150,
+            )
+            .await
+        })
+        .await;
+        assert_eq!(taint_out, Err("s1_taint_skip"));
+        assert!(!ctx.was_taint_refused());
+
+        // 6. Redirect, server error, oversized body (Content-Length & chunked), unknown category,
+        // missing flags, and out-of-range/negative probabilities fail closed.
         let (redir_url, _) = spawn_mock(MockMode::Redirect).await;
         assert!(classify_s1_generic(&redir_url, &[], "hello", 150).await.is_err());
         let (err_url, _) = spawn_mock(MockMode::ServerError).await;
@@ -1884,6 +1934,26 @@ mod tests {
             classify_s1_generic(&big_url, &[], "hello", 150).await,
             Err("s1_reply_too_large")
         );
+        let stream_app = Router::new().route(
+            "/classify",
+            post(|| async move {
+                let body = futures_util::stream::iter(vec![
+                    Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(vec![b'x'; 10_000])),
+                    Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from(vec![b'y'; 10_000])),
+                ]);
+                (StatusCode::OK, axum::body::Body::from_stream(body))
+            }),
+        );
+        let stream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream_url = format!("http://{}", stream_listener.local_addr().unwrap());
+        let stream_srv = tokio::spawn(async move {
+            let _ = axum::serve(stream_listener, stream_app).await;
+        });
+        assert_eq!(
+            classify_s1_generic(&stream_url, &[], "hello", 150).await,
+            Err("s1_reply_too_large")
+        );
+        stream_srv.abort();
         let (bad_cat_url, _) = spawn_mock(MockMode::Json(
             r#"{"category":"unknown_x","category_p":0.9,"flags":{"needs_tools":0.1,"needs_vision":0.0}}"#
                 .to_string(),
@@ -1893,14 +1963,18 @@ mod tests {
             classify_s1_generic(&bad_cat_url, &[], "hello", 150).await,
             Err("s1_invalid_category")
         );
-        let (bad_p_url, _) = spawn_mock(MockMode::Json(
-            r#"{"category":"chat","category_p":1.5,"flags":{"needs_tools":0.1,"needs_vision":0.0}}"#
-                .to_string(),
-        ))
-        .await;
-        assert_eq!(
-            classify_s1_generic(&bad_p_url, &[], "hello", 150).await,
-            Err("s1_invalid_probability")
-        );
+        for (payload, expected_err) in [
+            (r#"{"category":"chat","category_p":1.5,"flags":{"needs_tools":0.1,"needs_vision":0.0}}"#, "s1_invalid_probability"),
+            (r#"{"category":"chat","category_p":0.9,"flags":{"needs_tools":1.2,"needs_vision":0.0}}"#, "s1_invalid_probability"),
+            (r#"{"category":"chat","category_p":0.9,"flags":{"needs_tools":0.1,"needs_vision":-0.1}}"#, "s1_invalid_probability"),
+            (r#"{"category":"chat","category_p":0.9}"#, "s1_missing_flags"),
+        ] {
+            let (bad_url, _) = spawn_mock(MockMode::Json(payload.to_string())).await;
+            assert_eq!(
+                classify_s1_generic(&bad_url, &[], "hello", 150).await,
+                Err(expected_err),
+                "payload={payload}"
+            );
+        }
     }
 }
