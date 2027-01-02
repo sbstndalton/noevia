@@ -83,6 +83,7 @@ pub mod code_facts;
 pub mod code_net;
 pub mod code_relay;
 pub mod code_routes;
+pub mod code_workflows;
 pub mod code_worktree_helper;
 pub mod admin_checker;
 pub mod config;
