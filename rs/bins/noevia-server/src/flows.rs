@@ -621,29 +621,9 @@ impl Ports for ServerPorts<'_> {
                 .as_ref()
                 .ok_or_else(|| StepError::fixed("The Noevia feed is switched off."))?;
             let now = now_ms();
-            // r3-MED-1: User-clicked `"manual"` flow runs are never autonomous and must bypass
-            // the Decide-Then-Speak gate even during quiet hours or when autonomous agents are paused.
-            if self.trigger != "manual" && agents.decide_speak_v1() {
-                match agents.decide_gate_feed_post(
-                    self.user,
-                    "tasks",
-                    "flow_notify",
-                    "flow-note",
-                    false,
-                    title,
-                    body,
-                    now,
-                ) {
-                    Ok(true) => {}
-                    Ok(false) => return Ok(()),
-                    Err(_) => {
-                        return Err(StepError::fixed(
-                            "The note was blocked by Decide-Then-Speak policy.",
-                        ));
-                    }
-                }
-            } else if self.trigger != "manual" {
-                #[cfg(unix)]
+            // Generic external agent-plugin hook for non-manual flow runs (OFF when unset).
+            #[cfg(unix)]
+            if self.trigger != "manual" {
                 if let Some(plugin_cfg) = agents.agent_plugin() {
                     let payload = crate::agent_plugin_switch::decide_flow_payload(
                         "tasks",

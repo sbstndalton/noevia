@@ -66,7 +66,7 @@ const MAX_HTML_REPLY_BYTES: usize = 256 * 1024;
 /// Maximum brief summary line length accepted from `brief_line`.
 const MAX_BRIEF_LINE_CHARS: usize = 240;
 
-/// Strict sandboxing CSP matching `novies_place_routes.rs` for proxied HTML.
+/// Strict sandboxing CSP for proxied HTML responses.
 const CSP_HTML_SANDBOX: &str =
     "sandbox; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 /// Strict CSP for proxied JSON API responses.

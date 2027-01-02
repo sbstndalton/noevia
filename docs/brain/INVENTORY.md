@@ -17,7 +17,6 @@ Synthetic data only. Paths are relative to `rs/` unless they start with `web/`.
 | S7 | Legacy project memories | `projects.json` `project.memories[]` (<=20 x 500 chars; `server-projects/src/config.rs`) | JSON strings inside the project record | project edit routes | same `memory::part` block | always on |
 | S8 | Chat transcripts | `history-<id>.json`, `deleted-chats.json` tombstones, `chat-changes.jsonl` journal (`server-projects/src/{transcript,journal}.rs`) | JSON; the journal is a bounded append log | chat turns, history save, import | `chat_graph` (`messages_of`, taint check `history_tainted`), Diary mirror schedule | always on |
 | S9 | Free-chat list / project chat list | `FREE_CHATS_FILE`, `projects.json` | JSON | chat create/move/delete | `chat_graph::list_entry` (chat eligibility, titles) | always on |
-| S10 | Brain handover + mind harness | `FileHandoverStore` `<id>.json` (0600, atomic), `MindHarness` in memory (`brain_harness.rs`, `autorouter/{handover,mind}.rs`) | JSON checkpoint with SHA-256 digest; mind pools bounded (short 32, long 128, methods 64) | autorouter on mode switch | admin `GET /api/brain/harness/{now,feed,mind,memories,who}` | `NOEVIA_BRAIN_HANDOVER_V1`, default off, 404 when off |
 | S11 | Project RAG index (embeddings) | `<user dir>/rag/<project>.db`, `index-outbox.db`, `embedding-config.json` (`embedding-worker/src/sqlite.rs`) | SQLite with `vec0` slot per embedding model + content-hash map; active/next/previous targets (`embedding-migration`) | `embedding-worker` outbox | `project-retrieval` (cosine search, optional rerank), `native_retrieval.rs` (research jobs) | `NOEVIA_RUST_RETRIEVAL` off/shadow/on |
 | S12 | Diary stores (sealed) | `managed-diary.db`, `managed-index.db` behind the Diary sidecar; `diary-retrieval` chunk index with per-model vec slots | SQLite | Diary only | Diary only. Never read by Brain code; `brain_path_deny.rs` refuses tool args naming the Brain or Diary folders on non-local turns | sealed |
 | S13 | Service-token scope `brain_read` | `server-auth/src/service.rs`, `server-account/src/service_tokens.rs` | token scope | admin | `GET /api/brain/pages/<name>` for n8n and others | n/a |
@@ -31,7 +30,6 @@ Synthetic data only. Paths are relative to `rs/` unless they start with `web/`.
 | `GET /api/brain/pages/<name>` | signed-in or `brain_read` token | `brain_routes.rs` | one page, markdown cut at 64 KiB, links/backlinks (200 max) |
 | `GET /api/brain/views` | admin only, own graph; 404 while `NOEVIA_BRAIN_VIEWS_V1` is off | `brain_routes.rs` (phase 2) | the account's graph as the seven kinds with provenance; `scope`, `project`, `kind`, `limit` |
 | `GET/PUT /api/memory/settings` | signed-in, own | `memory_settings.rs` | see S5 |
-| `GET /api/brain/harness/{now,feed,mind,memories,who}` | admin | `brain_harness.rs` | read-only, counts only |
 | `GET/POST /api/embedding` | admin | `embedding-admin`, `embedding-migration` | project and Diary embedding target switch |
 | Chat path (no route of its own) | turn | `chat_native.rs` -> `chat_graph::add_context_guarded` / `after_turn` | read before inference, write after a 3 s settle; cloud fence: no Brain text in a request that leaves the box |
 
@@ -43,7 +41,6 @@ Web: `web/src/v2/data/brain-activity.ts` (status + activity poll), `data/memory-
 2. There is no per-item correction, expiry or deletion today: a Noevia block is replaced on the next write; a user block is permanent; forgetting means editing the markdown. `status::` / `superseded-by::` appear in the design (PR 6a) but are not implemented.
 3. Account isolation today is structural: the graph root is per user dir and per scope folder. No code ranks or searches across accounts.
 4. S6/S7 are separate, unfenced, flat lists with no timestamps per item (only the file's `updatedAt`).
-5. S10 is the only store with decay and retention scoring, and it is local and flagged off.
 
 Conclusion: no schema change is needed. Every kind can be a view (section 4), and the missing semantics can be block properties on the existing markdown plus an index kept beside the view, so no migration is required.
 
@@ -51,13 +48,13 @@ Conclusion: no schema change is needed. Every kind can be a view (section 4), an
 
 | Kind | View over | Selection rule |
 |---|---|---|
-| working | S10 `MindItem` active/waiting; the current chat's page (S1/S2 `type:: chat`) | current chat or active run only |
+| working | The current chat's page (S1/S2 `type:: chat`) | current chat or active run only |
 | episodic | S1/S2 chat pages and journals; S8 transcripts by reference | page `type:: chat`, journal files |
-| semantic | S1/S2 topic pages and `[[linked]]` pages; S10 long-term `Fact` | non-chat, non-project pages |
-| procedural | S2 project `logs/tools.md`, `logs/errors.md`; S10 methods | `log-kind:: tools|errors`, `MethodEntry` |
+| semantic | S1/S2 topic pages and `[[linked]]` pages | non-chat, non-project pages |
+| procedural | S2 project `logs/tools.md`, `logs/errors.md` | `log-kind:: tools|errors` |
 | personal | S6 account memory; S2 `global/pages/Profile.md` | account scope only |
 | project | S7 project memories; S2 project pages, `_index.md`, `logs/decisions.md|outcomes.md` | project scope |
-| reflective | S2 `logs/corrections.md`; S10 `Lesson`; rest-window consolidation output | `log-kind:: corrections`, `MemoryKind::Lesson` |
+| reflective | S2 `logs/corrections.md` | `log-kind:: corrections` |
 
 One item can appear in one kind only; the mapping function (`memory::kind_of`) is a total, tested table.
 

@@ -73,21 +73,8 @@ pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 /// release kit (deploy/release-kit/held-switches.txt) until its flip is reviewed and approved.
 pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
 
-/// Wave 4 Mechanic 1 zero-LLM rhythm tick scheduler switch (strict, off by default).
-pub const RHYTHM_TICK_V1: &str = "NOEVIA_RHYTHM_TICK_V1";
-pub const RHYTHM_TICK_WORKSPACE_ROOT: &str = "NOEVIA_RHYTHM_TICK_WORKSPACE_ROOT";
-pub const RHYTHM_TICK_IMAGE: &str = "NOEVIA_RHYTHM_TICK_IMAGE";
-pub const RHYTHM_TICK_USER: &str = "NOEVIA_RHYTHM_TICK_USER";
-pub const RHYTHM_TICK_INTERVAL_SECS: &str = "NOEVIA_RHYTHM_TICK_INTERVAL_SECS";
-pub const RHYTHM_TICK_TZ: &str = "NOEVIA_RHYTHM_TICK_TZ";
-pub const RHYTHM_TICK_INSTANCE: &str = "NOEVIA_RHYTHM_TICK_INSTANCE";
-pub const RHYTHM_TICK_EXECUTOR_SOCKET: &str = "NOEVIA_RHYTHM_TICK_EXECUTOR_SOCKET";
-pub const RHYTHM_TICK_EXECUTOR_TOKEN_FILE: &str = "NOEVIA_RHYTHM_TICK_EXECUTOR_TOKEN_FILE";
-/// Wave 4 Mechanic 2 Decide-Then-Speak gate switch (strict, off by default).
-pub const DECIDE_SPEAK_V1: &str = "NOEVIA_DECIDE_SPEAK_V1";
-/// Wave 4 Mechanic 3 Attention Budget & Waiting Room switch (strict, off by default).
-pub const ATTENTION_WAITING_ROOM_V1: &str = "NOEVIA_ATTENTION_WAITING_ROOM_V1";
-/// Wave 4 Mechanic 3 optional resident NPU decision brain hook (strict, off by default).
+/// Optional decoupled resident NPU S1 helper hook (strict, off by default).
+/// Requires `NOEVIA_AGENT_PLUGIN_SOCKET` and an explicit validated `NOEVIA_NPU_S1_URL`.
 pub const NPU_ATTENTION_HOOK_V1: &str = "NOEVIA_NPU_ATTENTION_HOOK_V1";
 /// Calibrated NPU web/tool gating policy (#4308) switch (strict, off by default).
 pub const NPU_TOOL_GATE_V1: &str = autorouter::npu_tool_gate::NPU_TOOL_GATE_V1_ENV;
@@ -95,18 +82,6 @@ pub const NPU_TOOL_GATE_V1: &str = autorouter::npu_tool_gate::NPU_TOOL_GATE_V1_E
 pub const NPU_S1_URL: &str = crate::npu_tool_gate::NPU_S1_URL_ENV;
 /// Explicit private/loopback/CGNAT IP-CIDR allowlist for `NOEVIA_NPU_S1_URL` (default empty = loopback only).
 pub const NPU_S1_ALLOWED_CIDRS: &str = crate::npu_tool_gate::NPU_S1_ALLOWED_CIDRS_ENV;
-/// Wave 4 Mechanic 4 Competitive 3-Tier Memory, Liminal One-Liners & Locked-Core Identity switch
-/// (strict, off by default).
-pub const MEMORY_IDENTITY_V1: &str = "NOEVIA_MEMORY_IDENTITY_V1";
-
-/// Validated admin-only server configuration for the background zero-LLM rhythm tick scheduler.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RhythmTickSettings {
-    pub runner: crate::agents_tick::TickRunnerConfig,
-    pub user: String,
-    pub tz: chrono_tz::Tz,
-    pub interval: std::time::Duration,
-}
 
 /// PB29's switch: serve the new UI (v2) at `/` (see `Config::ui_v2_default`). Not held in the release
 /// kit: the release flips it with the normal rollback-dry/flip procedure.
@@ -162,9 +137,6 @@ pub struct Config {
     /// Part 8 task offer signal (`NOEVIA_TASK_OFFER`, strict, off by default): read-only
     /// `POST /api/chat/task-offer` gated by `try_new` membership.
     pub task_offer: bool,
-    /// Brain Handover + Mode 1<->2 + Bounded Mind harness (`NOEVIA_BRAIN_HANDOVER_V1`, strict, off by default):
-    /// admin-only read-only `/api/brain/harness/{now,feed,mind,memories,who}` and atomic local handover store.
-    pub brain_handover_v1: bool,
     /// Brain memory views (`NOEVIA_BRAIN_VIEWS_V1`, strict, off by default): administrator-only
     /// `GET /api/brain/views`, the account's own graph as the seven memory kinds with provenance.
     pub brain_views_v1: bool,
@@ -265,9 +237,6 @@ pub struct Config {
     /// `NOEVIA_WORKSPACE_HERMES_BODY_IDLE_MS` (default 30000, 10..=3600000): per-frame idle read timeout for
     /// non-WS, non-SSE streamed Hermes HTTP responses. Releases the HTTP slot on a stalled upstream.
     pub workspace_hermes_body_idle: std::time::Duration,
-    /// `NOEVIA_WORKSPACE_NOVIE_PLACE=1` + `NOEVIA_WORKSPACE_NOVIE_PLACE_DIR`: read-only static
-    /// workspace directory for `/app/novies-place/` (novies_place_routes.rs). Default off.
-    pub workspace_novies_place: Option<PathBuf>,
     /// `NOEVIA_NOVIE_SCREEN=1` and its four settings: one account watches the screen of Novie's computer
     /// (novie_screen.rs). Default off.
     pub novie_screen: Option<crate::novie_screen::Settings>,
@@ -492,21 +461,9 @@ pub struct Config {
     /// Optional external agent-plugin Unix-socket switch (`NOEVIA_AGENT_PLUGIN_SOCKET`, strictly
     /// OFF when unset/empty; zero autonomy/heartbeat logic in public `noevia`).
     pub agent_plugin: Option<crate::agent_plugin_switch::Config>,
-    /// Wave 4 Mechanic 1 (`NOEVIA_RHYTHM_TICK_V1=1`, strict, off by default): admin-only server
-    /// config for the background zero-LLM rhythm tick scheduler. Requires `NOEVIA_BRAIN_HANDOVER_V1=1`,
-    /// `NOEVIA_AGENTS_FEED=1`, valid compiled tick constants, a non-system/non-Diary absolute
-    /// workspace root, a digest-pinned container image, and a configured target user.
-    pub rhythm_tick: Option<RhythmTickSettings>,
-    /// Wave 4 Mechanic 2 (`NOEVIA_DECIDE_SPEAK_V1=1`, strict, off by default): gates proactive
-    /// autonomous messages through the Decide -> Execute -> Speak pipeline and anti-repetition ring.
-    pub decide_speak_v1: bool,
-    /// Wave 4 Mechanic 3 (`NOEVIA_ATTENTION_WAITING_ROOM_V1=1`, strict, off by default): enforces
-    /// coupled cognitive attention cap + owner interruption budget and enables the Waiting Room API.
-    pub attention_waiting_room_v1: bool,
-    /// Optional resident NPU S1 helper hook (`NOEVIA_NPU_ATTENTION_HOOK_V1=1`, strict, off by
-    /// default). Requires either `NOEVIA_ATTENTION_WAITING_ROOM_V1=1` (in-tree Wave 4 waiting-room
-    /// path) or `NOEVIA_AGENT_PLUGIN_SOCKET` (decoupled generic NPU S1 helper path, which requires
-    /// a valid explicit `NOEVIA_NPU_S1_URL` and CIDR allowlist).
+    /// Optional decoupled resident NPU S1 helper hook (`NOEVIA_NPU_ATTENTION_HOOK_V1=1`, strict,
+    /// off by default; requires `NOEVIA_AGENT_PLUGIN_SOCKET` and a valid explicit
+    /// `NOEVIA_NPU_S1_URL` + CIDR allowlist; zero waiting-room, own-will, or heartbeat logic).
     pub npu_attention_hook_v1: bool,
     /// Calibrated NPU web/tool gating policy (`NOEVIA_NPU_TOOL_GATE_V1=1`, strict, off by default).
     /// Wired into `chat_native.rs` (`crate::npu_tool_gate::apply`) via `autorouter::Autorouter::route_with_npu_tool_gate`.
@@ -515,13 +472,6 @@ pub struct Config {
     pub npu_s1_url: String,
     /// Parsed private/loopback/CGNAT CIDR allowlist (`NOEVIA_NPU_S1_ALLOWED_CIDRS`; empty = loopback only).
     pub npu_s1_allowed_cidrs: Vec<crate::npu_tool_gate::NpuS1Cidr>,
-    /// Wave 4 Mechanic 4 (`NOEVIA_MEMORY_IDENTITY_V1=1`, strict, off by default): enables
-    /// competitive 3-tier memory consolidation, write-once liminal resurfacing, locked-core
-    /// SHA-256 verification, and `/api/agents/{memory,identity}` routes.
-    pub memory_identity_v1: bool,
-    /// Configured owner local timezone (`NOEVIA_RHYTHM_TICK_TZ`, defaults to UTC) used by quiet
-    /// hours in the rhythm tick runner, `decide_gate_feed_post`, and Attention & Waiting Room.
-    pub owner_tz: chrono_tz::Tz,
     /// PB29, NOEVIA_UI_V2_DEFAULT=1: static_files.rs serves `ui-v2.html` for `/` and every client
     /// place and redirects the classic-only paths to `/`. Strict: unset, empty or `0` is off (the
     /// classic client is served, as before); `1` is on; any other value refuses startup (exit 2,
@@ -1051,10 +1001,6 @@ impl Config {
             crate::task_offer_routes::SWITCH,
             get(crate::task_offer_routes::SWITCH).as_deref(),
         )?;
-        let brain_handover_v1 = crate::node_presence::parse_strict(
-            crate::brain_harness::SWITCH,
-            get(crate::brain_harness::SWITCH).as_deref(),
-        )?;
         let brain_views_v1 = crate::node_presence::parse_strict(
             crate::brain_routes::VIEWS_SWITCH,
             get(crate::brain_routes::VIEWS_SWITCH).as_deref(),
@@ -1074,46 +1020,17 @@ impl Config {
         let agents_feed =
             crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
         let agent_plugin = crate::agent_plugin_switch::Config::from_lookup(&get)?;
-        let decide_speak_v1 =
-            crate::node_presence::parse_strict(DECIDE_SPEAK_V1, get(DECIDE_SPEAK_V1).as_deref())?;
-        if decide_speak_v1 {
-            if !brain_handover_v1 || !agents_feed {
-                return Err(format!(
-                    "{DECIDE_SPEAK_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
-                    crate::brain_harness::SWITCH
-                ));
-            }
-            autorouter::decide_speak::verify_compiled_constants().map_err(|_| {
-                format!("{DECIDE_SPEAK_V1}: decide-speak constants mismatch at startup")
-            })?;
-        }
-        let attention_waiting_room_v1 = crate::node_presence::parse_strict(
-            ATTENTION_WAITING_ROOM_V1,
-            get(ATTENTION_WAITING_ROOM_V1).as_deref(),
-        )?;
-        if attention_waiting_room_v1 {
-            if !brain_handover_v1 || !agents_feed {
-                return Err(format!(
-                    "{ATTENTION_WAITING_ROOM_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
-                    crate::brain_harness::SWITCH
-                ));
-            }
-            autorouter::attention::verify_compiled_constants().map_err(|_| {
-                format!("{ATTENTION_WAITING_ROOM_V1}: attention constants mismatch at startup")
-            })?;
-        }
         let npu_attention_hook_v1 = crate::node_presence::parse_strict(
             NPU_ATTENTION_HOOK_V1,
             get(NPU_ATTENTION_HOOK_V1).as_deref(),
         )?;
-        let npu_attention_decoupled =
-            npu_attention_hook_v1 && !attention_waiting_room_v1 && agent_plugin.is_some();
-        if npu_attention_hook_v1 && !attention_waiting_room_v1 && agent_plugin.is_none() {
+        if npu_attention_hook_v1 && agent_plugin.is_none() {
             return Err(format!(
-                "{NPU_ATTENTION_HOOK_V1}=1 requires {ATTENTION_WAITING_ROOM_V1}=1 or {}",
+                "{NPU_ATTENTION_HOOK_V1}=1 requires {}",
                 crate::agent_plugin_switch::SOCKET_ENV
             ));
         }
+        let npu_attention_decoupled = npu_attention_hook_v1;
         let npu_tool_gate_v1 =
             crate::node_presence::parse_strict(NPU_TOOL_GATE_V1, get(NPU_TOOL_GATE_V1).as_deref())?;
         let raw_npu_s1_url = get(NPU_S1_URL)
@@ -1121,7 +1038,7 @@ impl Config {
             .filter(|v| !v.is_empty());
         if npu_attention_decoupled && raw_npu_s1_url.is_none() {
             return Err(format!(
-                "{NPU_ATTENTION_HOOK_V1}=1 without {ATTENTION_WAITING_ROOM_V1}=1 requires {NPU_S1_URL}"
+                "{NPU_ATTENTION_HOOK_V1}=1 requires {NPU_S1_URL}"
             ));
         }
         let npu_s1_url = raw_npu_s1_url
@@ -1142,123 +1059,6 @@ impl Config {
             cidrs
         } else {
             Vec::new()
-        };
-        let memory_identity_v1 = crate::node_presence::parse_strict(
-            MEMORY_IDENTITY_V1,
-            get(MEMORY_IDENTITY_V1).as_deref(),
-        )?;
-        if memory_identity_v1 {
-            if !brain_handover_v1 || !agents_feed {
-                return Err(format!(
-                    "{MEMORY_IDENTITY_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
-                    crate::brain_harness::SWITCH
-                ));
-            }
-            autorouter::memory_identity::verify_compiled_constants().map_err(|_| {
-                format!("{MEMORY_IDENTITY_V1}: memory-identity constants mismatch at startup")
-            })?;
-        }
-        let rhythm_tick_on =
-            crate::node_presence::parse_strict(RHYTHM_TICK_V1, get(RHYTHM_TICK_V1).as_deref())?;
-        let owner_tz: chrono_tz::Tz =
-            if rhythm_tick_on || decide_speak_v1 || attention_waiting_room_v1 || memory_identity_v1
-            {
-                match get(RHYTHM_TICK_TZ).filter(|s| !s.is_empty()) {
-                    None => chrono_tz::UTC,
-                    Some(raw) => raw
-                        .parse::<chrono_tz::Tz>()
-                        .map_err(|_| format!("{RHYTHM_TICK_TZ}: invalid IANA timezone"))?,
-                }
-            } else {
-                chrono_tz::UTC
-            };
-        let rhythm_tick = if rhythm_tick_on {
-            if !brain_handover_v1 || !agents_feed {
-                return Err(format!(
-                    "{RHYTHM_TICK_V1}=1 requires {}=1 and {AGENTS_FEED}=1",
-                    crate::brain_harness::SWITCH
-                ));
-            }
-            autorouter::tick::verify_compiled_constants()
-                .map_err(|_| format!("{RHYTHM_TICK_V1}: tick constants mismatch at startup"))?;
-            let ws_raw = get(RHYTHM_TICK_WORKSPACE_ROOT)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| {
-                    format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_WORKSPACE_ROOT}")
-                })?;
-            let ws_path = crate::agents_tick::validate_workspace_root_config(&ws_raw)
-                .map_err(|_| format!("{RHYTHM_TICK_WORKSPACE_ROOT}: invalid workspace root"))?;
-            let image = get(RHYTHM_TICK_IMAGE)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_IMAGE}"))?;
-            crate::agents_tick::validate_pinned_container_image(&image)
-                .map_err(|_| format!("{RHYTHM_TICK_IMAGE}: must be a pinned @sha256 image"))?;
-            let user = get(RHYTHM_TICK_USER)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("{RHYTHM_TICK_V1}=1 requires {RHYTHM_TICK_USER}"))?;
-            if user.len() > 128 || autorouter::tick::contains_control_chars(&user) {
-                return Err(format!("{RHYTHM_TICK_USER}: invalid account identifier"));
-            }
-            let interval_secs = match get(RHYTHM_TICK_INTERVAL_SECS).filter(|s| !s.is_empty()) {
-                None => crate::agents_tick::DEFAULT_RHYTHM_TICK_INTERVAL_SECS,
-                Some(raw) => raw
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|&v| {
-                        (crate::agents_tick::MIN_RHYTHM_TICK_INTERVAL_SECS
-                            ..=crate::agents_tick::MAX_RHYTHM_TICK_INTERVAL_SECS)
-                            .contains(&v)
-                    })
-                    .ok_or_else(|| {
-                        format!(
-                            "{RHYTHM_TICK_INTERVAL_SECS}: must be {}..={}",
-                            crate::agents_tick::MIN_RHYTHM_TICK_INTERVAL_SECS,
-                            crate::agents_tick::MAX_RHYTHM_TICK_INTERVAL_SECS
-                        )
-                    })?,
-            };
-            let tz = owner_tz;
-            let instance_scope = match get(RHYTHM_TICK_INSTANCE).filter(|s| !s.is_empty()) {
-                None => crate::agents_tick::DEFAULT_TICK_INSTANCE_SCOPE.to_owned(),
-                Some(raw) => {
-                    crate::agents_tick::validate_instance_scope(&raw)
-                        .map_err(|_| format!("{RHYTHM_TICK_INSTANCE}: invalid instance scope"))?;
-                    raw
-                }
-            };
-            let executor = match get(RHYTHM_TICK_EXECUTOR_SOCKET).filter(|s| !s.is_empty()) {
-                None => None,
-                Some(sock_raw) => {
-                    let sock_path = crate::agents_tick::validate_executor_socket_path(&sock_raw)
-                        .map_err(|_| {
-                            format!("{RHYTHM_TICK_EXECUTOR_SOCKET}: invalid executor socket path")
-                        })?;
-                    let tok_path = get(RHYTHM_TICK_EXECUTOR_TOKEN_FILE)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| {
-                            format!(
-                                "{RHYTHM_TICK_EXECUTOR_SOCKET} requires {RHYTHM_TICK_EXECUTOR_TOKEN_FILE}"
-                            )
-                        })?;
-                    let token = crate::agents_tick::read_executor_token_file(&tok_path)
-                        .map_err(|code| format!("{RHYTHM_TICK_EXECUTOR_TOKEN_FILE}: {code}"))?;
-                    Some(crate::agents_tick::TickExecutorClientConfig::new(
-                        sock_path, token,
-                    ))
-                }
-            };
-            let mut runner = crate::agents_tick::TickRunnerConfig::new(ws_path, image);
-            runner.instance_scope = instance_scope;
-            runner.decide_speak_v1 = decide_speak_v1;
-            runner.executor = executor;
-            Some(RhythmTickSettings {
-                runner,
-                user,
-                tz,
-                interval: std::time::Duration::from_secs(interval_secs),
-            })
-        } else {
-            None
         };
         let ui_v2_default =
             crate::node_presence::parse_strict(UI_V2_DEFAULT, get(UI_V2_DEFAULT).as_deref())?;
@@ -1477,10 +1277,6 @@ impl Config {
                 }
             },
         };
-        let workspace_novies_place = crate::novies_place_routes::parse_config(
-            get(crate::novies_place_routes::ENABLE_ENV).as_deref(),
-            get(crate::novies_place_routes::DIR_ENV).as_deref(),
-        )?;
         let novie_screen = crate::novie_screen::Settings::read(&get)?;
         let novie_tab = crate::novie_tab::Settings::read(&get)?;
         let notices_dir = get("UI_DATA_DIR")
@@ -1615,7 +1411,6 @@ impl Config {
             workspace_hermes_token,
             workspace_ws_recheck,
             workspace_hermes_body_idle,
-            workspace_novies_place,
             novie_screen,
             novie_tab,
             notices,
@@ -1673,7 +1468,6 @@ impl Config {
             memory_v2,
             autorouter_v2_shadow,
             task_offer,
-            brain_handover_v1,
             brain_views_v1,
             framing_suggest_native,
             node_presence,
@@ -1808,15 +1602,10 @@ impl Config {
             project_text_search,
             agents_feed,
             agent_plugin,
-            rhythm_tick,
-            decide_speak_v1,
-            attention_waiting_room_v1,
             npu_attention_hook_v1,
             npu_tool_gate_v1,
             npu_s1_url,
             npu_s1_allowed_cidrs,
-            memory_identity_v1,
-            owner_tz,
             ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
@@ -2973,228 +2762,30 @@ mod export_tests {
     }
 
     #[test]
-    fn rhythm_tick_switch_is_strict_off_by_default_and_validates_admin_config() {
+    fn npu_tool_gate_switch_is_strict_off_by_default_and_validates_origin() {
         let base = [
             ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
             ("UI_DATA_DIR", "/tmp"),
         ];
-        assert!(lookup(&base).unwrap().rhythm_tick.is_none());
-
-        // Garbage flag value refused without echoing secret.
-        let mut bad = base.to_vec();
-        bad.push((RHYTHM_TICK_V1, "secret-val"));
-        let err = lookup(&bad).unwrap_err();
-        assert!(err.contains(RHYTHM_TICK_V1));
-        assert!(!err.contains("secret-val"));
-
-        // Turning on without prerequisites or with unpinned image / forbidden root fails closed.
-        let mut missing_prereqs = base.to_vec();
-        missing_prereqs.push((RHYTHM_TICK_V1, "1"));
-        assert!(lookup(&missing_prereqs).is_err());
-
-        let valid_img =
-            "python@sha256:f45f653bdb4fe612ace86462b88f185fbcd54d2a000bff80be87fc09e1605732";
-        let mut bad_img = base.to_vec();
-        bad_img.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (RHYTHM_TICK_V1, "1"),
-            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
-            (RHYTHM_TICK_IMAGE, "python:3-alpine"),
-            (RHYTHM_TICK_USER, "qa-admin"),
-        ]);
-        assert!(lookup(&bad_img).is_err());
-
-        // R6-4: forbidden system roots (including dot/double-slash variants) and canonical Diary
-        // obfuscations are rejected at startup.
-        for bad_ws in [
-            "/var/lib/noevia-diary",
-            "/./etc/pam.d",
-            "//etc//shadow",
-            "/srv/%2564iary/workspace",
-            "/srv/noevia/../../etc",
-        ] {
-            let mut bad_root = base.to_vec();
-            bad_root.extend([
-                (crate::brain_harness::SWITCH, "1"),
-                (AGENTS_FEED, "1"),
-                (RHYTHM_TICK_V1, "1"),
-                (RHYTHM_TICK_WORKSPACE_ROOT, bad_ws),
-                (RHYTHM_TICK_IMAGE, valid_img),
-                (RHYTHM_TICK_USER, "qa-admin"),
-            ]);
-            assert!(
-                lookup(&bad_root).is_err(),
-                "startup config must reject workspace root {bad_ws:?}"
-            );
-        }
-
-        // R6-4: interval below 5 minutes (300s) is rejected.
-        let mut short_interval = base.to_vec();
-        short_interval.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (RHYTHM_TICK_V1, "1"),
-            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
-            (RHYTHM_TICK_IMAGE, valid_img),
-            (RHYTHM_TICK_USER, "qa-admin"),
-            (RHYTHM_TICK_INTERVAL_SECS, "299"),
-        ]);
-        assert!(lookup(&short_interval).is_err());
-
-        // R6-4: invalid IANA timezone and invalid instance scope fail startup.
-        let mut bad_tz = base.to_vec();
-        bad_tz.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (RHYTHM_TICK_V1, "1"),
-            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
-            (RHYTHM_TICK_IMAGE, valid_img),
-            (RHYTHM_TICK_USER, "qa-admin"),
-            (RHYTHM_TICK_TZ, "Mars/Olympus_Mons"),
-        ]);
-        assert!(lookup(&bad_tz).is_err());
-
-        let mut bad_scope = base.to_vec();
-        bad_scope.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (RHYTHM_TICK_V1, "1"),
-            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/noevia-workspace"),
-            (RHYTHM_TICK_IMAGE, valid_img),
-            (RHYTHM_TICK_USER, "qa-admin"),
-            (RHYTHM_TICK_INSTANCE, "bad scope/.."),
-        ]);
-        assert!(lookup(&bad_scope).is_err());
-
-        let mut valid_all = base.to_vec();
-        valid_all.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (RHYTHM_TICK_V1, "1"),
-            (RHYTHM_TICK_WORKSPACE_ROOT, "/srv/./noevia-workspace//"),
-            (RHYTHM_TICK_IMAGE, valid_img),
-            (RHYTHM_TICK_USER, "qa-admin"),
-            (RHYTHM_TICK_INTERVAL_SECS, "900"),
-            (RHYTHM_TICK_TZ, "America/New_York"),
-            (RHYTHM_TICK_INSTANCE, "prod-a"),
-        ]);
-        let parsed = lookup(&valid_all).unwrap().rhythm_tick.unwrap();
-        assert_eq!(
-            parsed.runner.workspace_root,
-            PathBuf::from("/srv/noevia-workspace")
-        );
-        assert_eq!(parsed.runner.container_image, valid_img);
-        assert_eq!(parsed.runner.instance_scope, "prod-a");
-        assert_eq!(parsed.user, "qa-admin");
-        assert!(
-            parsed.runner.executor.is_none(),
-            "unset executor socket keeps legacy local docker path"
-        );
-
-        // Sealed tick executor socket requires a valid token file and non-Diary socket path.
-        let mut sock_no_tok = valid_all.clone();
-        sock_no_tok.push((RHYTHM_TICK_EXECUTOR_SOCKET, "/run/tick-executor/tick.sock"));
-        assert!(lookup(&sock_no_tok).is_err());
-
-        let td = tempfile::tempdir().unwrap();
-        let weak_tok = td.path().join("weak.tok");
-        std::fs::write(&weak_tok, "too-short").unwrap();
-        let mut sock_weak_tok = sock_no_tok.clone();
-        sock_weak_tok.push((RHYTHM_TICK_EXECUTOR_TOKEN_FILE, weak_tok.to_str().unwrap()));
-        assert!(lookup(&sock_weak_tok).is_err());
-
-        let good_tok = td.path().join("good.tok");
-        let secret = "s".repeat(48);
-        std::fs::write(&good_tok, format!("{secret}\n")).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&good_tok, std::fs::Permissions::from_mode(0o640)).unwrap();
-        }
-        let mut bad_diary_sock = valid_all.clone();
-        bad_diary_sock.extend([
-            (RHYTHM_TICK_EXECUTOR_SOCKET, "/var/lib/noevia-diary/t.sock"),
-            (RHYTHM_TICK_EXECUTOR_TOKEN_FILE, good_tok.to_str().unwrap()),
-        ]);
-        assert!(lookup(&bad_diary_sock).is_err());
-
-        let mut valid_exec = valid_all.clone();
-        valid_exec.extend([
-            (RHYTHM_TICK_EXECUTOR_SOCKET, "/run/tick-executor/tick.sock"),
-            (RHYTHM_TICK_EXECUTOR_TOKEN_FILE, good_tok.to_str().unwrap()),
-        ]);
-        let parsed_exec = lookup(&valid_exec).unwrap().rhythm_tick.unwrap();
-        let exec = parsed_exec.runner.executor.unwrap();
-        assert_eq!(
-            exec.socket_path,
-            PathBuf::from("/run/tick-executor/tick.sock")
-        );
-        assert!(!format!("{exec:?}").contains(&secret));
-        assert_eq!(parsed.tz, chrono_tz::America::New_York);
-        assert_eq!(parsed.interval, std::time::Duration::from_secs(900));
-        assert!(!parsed.runner.decide_speak_v1);
-
-        // Wave 4 Mechanic 2: NOEVIA_DECIDE_SPEAK_V1 is strict, off by default, requires prereqs.
-        assert!(!lookup(&base).unwrap().decide_speak_v1);
-        let mut bad_ds = base.to_vec();
-        bad_ds.push((DECIDE_SPEAK_V1, "secret-ds-val"));
-        let ds_err = lookup(&bad_ds).unwrap_err();
-        assert!(ds_err.contains(DECIDE_SPEAK_V1));
-        assert!(!ds_err.contains("secret-ds-val"));
-
-        let mut ds_no_prereqs = base.to_vec();
-        ds_no_prereqs.push((DECIDE_SPEAK_V1, "1"));
-        assert!(lookup(&ds_no_prereqs).is_err());
-
-        valid_all.push((DECIDE_SPEAK_V1, "1"));
-        let parsed_ds = lookup(&valid_all).unwrap();
-        assert!(parsed_ds.decide_speak_v1);
-        assert_eq!(parsed_ds.owner_tz, chrono_tz::America::New_York);
-        assert!(parsed_ds.rhythm_tick.unwrap().runner.decide_speak_v1);
-
-        // r3-LOW-2: owner_tz is wired from NOEVIA_RHYTHM_TICK_TZ even when DECIDE_SPEAK_V1=1 without RHYTHM_TICK_V1.
-        let mut ds_only_tz = base.to_vec();
-        ds_only_tz.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (DECIDE_SPEAK_V1, "1"),
-            (RHYTHM_TICK_TZ, "America/New_York"),
-        ]);
-        let parsed_tz = lookup(&ds_only_tz).unwrap();
-        assert_eq!(parsed_tz.owner_tz, chrono_tz::America::New_York);
-        assert_eq!(lookup(&base).unwrap().owner_tz, chrono_tz::UTC);
-
-        // Wave 4 Mechanic 3: NOEVIA_ATTENTION_WAITING_ROOM_V1 & NOEVIA_NPU_ATTENTION_HOOK_V1
-        // are strict, default OFF, validate prereqs, and never echo invalid values.
         let base_cfg = lookup(&base).unwrap();
-        assert!(!base_cfg.attention_waiting_room_v1);
         assert!(!base_cfg.npu_attention_hook_v1);
+        assert!(base_cfg.agent_plugin.is_none());
 
-        let mut bad_attn = base.to_vec();
-        bad_attn.push((ATTENTION_WAITING_ROOM_V1, "secret-attn-val"));
-        let err_attn = lookup(&bad_attn).unwrap_err();
-        assert!(err_attn.contains(ATTENTION_WAITING_ROOM_V1));
-        assert!(!err_attn.contains("secret-attn-val"));
+        let mut npu_bad = base.to_vec();
+        npu_bad.push((NPU_ATTENTION_HOOK_V1, "secret-npu-val"));
+        let err_npu_bad = lookup(&npu_bad).unwrap_err();
+        assert!(err_npu_bad.contains(NPU_ATTENTION_HOOK_V1));
+        assert!(!err_npu_bad.contains("secret-npu-val"));
 
-        let mut attn_no_prereq = base.to_vec();
-        attn_no_prereq.push((ATTENTION_WAITING_ROOM_V1, "1"));
-        assert!(lookup(&attn_no_prereq).is_err());
+        let mut npu_no_plugin = base.to_vec();
+        npu_no_plugin.push((NPU_ATTENTION_HOOK_V1, "1"));
+        let err_npu_no_plugin = lookup(&npu_no_plugin).unwrap_err();
+        assert!(err_npu_no_plugin.contains(NPU_ATTENTION_HOOK_V1));
+        assert!(err_npu_no_plugin.contains(crate::agent_plugin_switch::SOCKET_ENV));
 
-        let mut npu_no_attn = base.to_vec();
-        npu_no_attn.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (NPU_ATTENTION_HOOK_V1, "1"),
-        ]);
-        let err_npu_no_attn = lookup(&npu_no_attn).unwrap_err();
-        assert!(err_npu_no_attn.contains(NPU_ATTENTION_HOOK_V1));
-        assert!(err_npu_no_attn.contains(ATTENTION_WAITING_ROOM_V1));
-        assert!(err_npu_no_attn.contains(crate::agent_plugin_switch::SOCKET_ENV));
-
-        // Gap #3 decoupled mode: NOEVIA_NPU_ATTENTION_HOOK_V1=1 + NOEVIA_AGENT_PLUGIN_SOCKET
-        // starts cleanly even when all 6 other Wave 4 flags are 0, and requires explicit valid
-        // NOEVIA_NPU_S1_URL / NOEVIA_NPU_S1_ALLOWED_CIDRS (fail-closed if missing or invalid).
+        // Decoupled generic NPU S1 helper mode: NOEVIA_NPU_ATTENTION_HOOK_V1=1 +
+        // NOEVIA_AGENT_PLUGIN_SOCKET requires explicit valid NOEVIA_NPU_S1_URL /
+        // NOEVIA_NPU_S1_ALLOWED_CIDRS (fail-closed if missing or invalid).
         {
             let plugin_dir = tempfile::tempdir().unwrap();
             let tok_path = plugin_dir.path().join("plugin.tok");
@@ -3220,12 +2811,6 @@ mod export_tests {
             let mut decoupled = base.to_vec();
             decoupled.extend([
                 (NPU_ATTENTION_HOOK_V1, "1"),
-                (ATTENTION_WAITING_ROOM_V1, "0"),
-                (crate::brain_harness::SWITCH, "0"),
-                (DECIDE_SPEAK_V1, "0"),
-                (RHYTHM_TICK_V1, "0"),
-                (MEMORY_IDENTITY_V1, "0"),
-                (crate::novies_place_routes::ENABLE_ENV, "0"),
                 (crate::agent_plugin_switch::SOCKET_ENV, sock_str.as_str()),
                 (crate::agent_plugin_switch::TOKEN_FILE_ENV, tok_str.as_str()),
                 (crate::agent_plugin_switch::PEER_UID_ENV, "1000"),
@@ -3259,18 +2844,12 @@ mod export_tests {
             assert!(err_bad_cidr.contains(NPU_S1_ALLOWED_CIDRS));
             assert!(!err_bad_cidr.contains("secret-decoupled-cidr-val"));
 
-            // Valid loopback URL parses cleanly with all 6 other Wave 4 flags OFF.
+            // Valid loopback URL parses cleanly.
             let mut decoupled_ok = decoupled.clone();
             decoupled_ok.push((NPU_S1_URL, "http://127.0.0.1:18096"));
             let parsed_dec = lookup(&decoupled_ok).unwrap();
             assert!(parsed_dec.npu_attention_hook_v1);
             assert!(parsed_dec.agent_plugin.is_some());
-            assert!(!parsed_dec.attention_waiting_room_v1);
-            assert!(!parsed_dec.brain_handover_v1);
-            assert!(!parsed_dec.decide_speak_v1);
-            assert!(parsed_dec.rhythm_tick.is_none());
-            assert!(!parsed_dec.memory_identity_v1);
-            assert!(parsed_dec.workspace_novies_place.is_none());
             assert_eq!(parsed_dec.npu_s1_url, "http://127.0.0.1:18096");
             assert!(parsed_dec.npu_s1_allowed_cidrs.is_empty());
 
@@ -3282,57 +2861,6 @@ mod export_tests {
             assert!(parsed_cgnat.npu_attention_hook_v1);
             assert_eq!(parsed_cgnat.npu_s1_allowed_cidrs.len(), 1);
         }
-
-        // In-tree Wave 4 regression check: with NOEVIA_AGENT_PLUGIN_SOCKET unset and all 7 local
-        // flags ON, behavior is unchanged.
-        {
-            let ws = tempfile::tempdir().unwrap();
-            let place = tempfile::tempdir().unwrap();
-            let img = format!("python@sha256:{}", "b".repeat(64));
-            let ws_str = ws.path().to_str().unwrap().to_owned();
-            let place_str = place.path().to_str().unwrap().to_owned();
-            let mut all_seven = base.to_vec();
-            all_seven.extend([
-                (crate::brain_harness::SWITCH, "1"),
-                (AGENTS_FEED, "1"),
-                (ATTENTION_WAITING_ROOM_V1, "1"),
-                (NPU_ATTENTION_HOOK_V1, "1"),
-                (DECIDE_SPEAK_V1, "1"),
-                (MEMORY_IDENTITY_V1, "1"),
-                (RHYTHM_TICK_V1, "1"),
-                (RHYTHM_TICK_WORKSPACE_ROOT, ws_str.as_str()),
-                (RHYTHM_TICK_IMAGE, img.as_str()),
-                (RHYTHM_TICK_USER, "qa-member"),
-                (crate::novies_place_routes::ENABLE_ENV, "1"),
-                (crate::novies_place_routes::DIR_ENV, place_str.as_str()),
-            ]);
-            let parsed_seven = lookup(&all_seven).unwrap();
-            assert!(parsed_seven.agent_plugin.is_none());
-            assert!(parsed_seven.brain_handover_v1);
-            assert!(parsed_seven.attention_waiting_room_v1);
-            assert!(parsed_seven.npu_attention_hook_v1);
-            assert!(parsed_seven.decide_speak_v1);
-            assert!(parsed_seven.memory_identity_v1);
-            assert!(parsed_seven.rhythm_tick.is_some());
-            assert!(parsed_seven.workspace_novies_place.is_some());
-        }
-
-        let mut attn_ok = base.to_vec();
-        attn_ok.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (ATTENTION_WAITING_ROOM_V1, "1"),
-            (RHYTHM_TICK_TZ, "America/New_York"),
-        ]);
-        let parsed_attn = lookup(&attn_ok).unwrap();
-        assert!(parsed_attn.attention_waiting_room_v1);
-        assert!(!parsed_attn.npu_attention_hook_v1);
-        assert_eq!(parsed_attn.owner_tz, chrono_tz::America::New_York);
-
-        attn_ok.push((NPU_ATTENTION_HOOK_V1, "1"));
-        let parsed_npu = lookup(&attn_ok).unwrap();
-        assert!(parsed_npu.attention_waiting_room_v1);
-        assert!(parsed_npu.npu_attention_hook_v1);
         // Calibrated NPU web/tool gate (#4308): strict default-OFF flag ("", "0", "1", non-echoing Err)
         assert!(!base_cfg.npu_tool_gate_v1);
         let mut tg_empty = base.to_vec();
@@ -3384,29 +2912,6 @@ mod export_tests {
         assert!(err_cidr.contains(NPU_S1_ALLOWED_CIDRS));
         assert!(!err_cidr.contains("secret-bad-cidr-val"));
 
-        // Wave 4 Mechanic 4: NOEVIA_MEMORY_IDENTITY_V1 is strict, default OFF, checks prereqs,
-        // and never echoes invalid values in startup errors.
-        assert!(!base_cfg.memory_identity_v1);
-        let mut bad_mem = base.to_vec();
-        bad_mem.push((MEMORY_IDENTITY_V1, "secret-mem-val"));
-        let err_mem = lookup(&bad_mem).unwrap_err();
-        assert!(err_mem.contains(MEMORY_IDENTITY_V1));
-        assert!(!err_mem.contains("secret-mem-val"));
-
-        let mut mem_no_prereq = base.to_vec();
-        mem_no_prereq.push((MEMORY_IDENTITY_V1, "1"));
-        assert!(lookup(&mem_no_prereq).is_err());
-
-        let mut mem_ok = base.to_vec();
-        mem_ok.extend([
-            (crate::brain_harness::SWITCH, "1"),
-            (AGENTS_FEED, "1"),
-            (MEMORY_IDENTITY_V1, "1"),
-            (RHYTHM_TICK_TZ, "America/New_York"),
-        ]);
-        let parsed_mem = lookup(&mem_ok).unwrap();
-        assert!(parsed_mem.memory_identity_v1);
-        assert_eq!(parsed_mem.owner_tz, chrono_tz::America::New_York);
     }
 
     #[test]
@@ -3550,27 +3055,6 @@ mod export_tests {
         let mut on = base.to_vec();
         on.push((key, "1"));
         assert!(lookup(&on).unwrap().brain_views_v1);
-        for bad in ["true", "on", "2", " 1", "01"] {
-            let mut pairs = base.to_vec();
-            pairs.push((key, bad));
-            assert!(lookup(&pairs).unwrap_err().contains(key), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn brain_handover_v1_switch_is_strict_and_off_by_default() {
-        let base = [
-            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
-            ("UI_DATA_DIR", "/tmp"),
-        ];
-        assert!(!lookup(&base).unwrap().brain_handover_v1);
-        let key = crate::brain_harness::SWITCH;
-        let mut off = base.to_vec();
-        off.push((key, "0"));
-        assert!(!lookup(&off).unwrap().brain_handover_v1);
-        let mut on = base.to_vec();
-        on.push((key, "1"));
-        assert!(lookup(&on).unwrap().brain_handover_v1);
         for bad in ["true", "on", "2", " 1", "01"] {
             let mut pairs = base.to_vec();
             pairs.push((key, bad));

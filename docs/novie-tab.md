@@ -53,7 +53,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 
 | Route under `/api/novie-tab` | Does |
 |---|---|
-| `GET /log?before=` | Her live log, 100 lines a page: how many talks with him run now, and for each line when, how it ended and her own words, if she wrote any. No line says how long it took, and what she does by herself comes only when it is over and she wrote words for it. `log` in `status` is another number when what is shown has changed. Nothing here or there tells of her private time: an older door still sends lines about it, a newer one leaves out the lengths beside it, and the answer is the same as without them. The page never says that she is quiet, and shows nothing of the engine: that moves with whatever she does |
+| `GET /log?before=` | Activity log (100 lines per page): timestamp, status, and optional summary line. Private entries are filtered out at the adapter boundary. |
 | `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
 | `GET /chats` | His talks on this page, the newest first, and which one is open: ids and times, no words |
 | `GET /opening?chat=` | The first words he wrote in one of them, one line of at most 80 characters, or `null`. Opens nothing |
@@ -174,28 +174,6 @@ need no passkey: her door does them for either.
 A second step (a code from an app, or a number shown on an open device) is not in the format yet. When a door asks for one (`code_needed`),
 the page says that this version doesn't know it. Its place is the form in `UsePassword`. A notice on his phone isn't there yet either.
 
-## What she is doing elsewhere
-
-`doing` is asked for every few seconds while her page is in view. `words` are her own, `step` comes from a closed list without
-her Diary, `thread` is the name of his chat with her. The app passes on only what belongs to the kind, whatever the door says:
-place and thread only for `elsewhere`, for `own` nothing but her words, the time and a step she allows, for `here` the time and
-the step, for `night` nothing. The time for `here` is her first sign in this answer, anew after her sleep, and
-nothing while she hasn't begun. An older door leaves fields out; then the page says less. It draws all of it as plain text.
-
-## She writes first
-
-She can put a message into the open chat that answers nothing he wrote. In the history it is an ordinary message with `"began":true`.
-`status` names the newest one in `began`: its id, its time, a `mark` that says which is newer, and whether he has seen it. Never its
-words. `null` means that there is none; a door that is older, or can't say just now, leaves the field out, and the page keeps what it knew.
-
-The page fetches it with the next look at her (on her own page within seconds; on another page of the app every 20 seconds while it is in view, and
-at once when he comes back to it) and shows a dot beside it and on her sign in the menus. The dot goes when the message was
-really in view, from its beginning to its end, by the rule of every question (`web/src/v2/components/use-seen.ts`): never on a hidden page,
-never while it is locked, never under a box or a menu. Then `POST /seen` tells her door, which keeps it for all his devices. With several,
-it goes up to the last one before the first that he hasn't seen. What doesn't arrive is told with the next look. Her door names only the
-newest one, so when there are more the page asks how far he has seen, by telling the very first moment (`0000000000001`), which changes nothing. A message of his counts as
-well. Nothing of it is stored in the browser.
-
 ## When the browser leaves
 
 The answer is read to its end by a task of its own, whether or not a page still listens. A page that
@@ -221,7 +199,7 @@ other and never two together. Her door takes five at once: the one she is at and
 - A message that may not have arrived when the network went is sent once more under the same number. The door
   says a number twice only as "already sent", with its run.
 - A page that is opened later, or on another device, gets what waits from `status`: `waiting` with the run, the
-  number, his own words and why (`behind`, `asleep`, `kept`). What she keeps over a restart can't be taken back. Of a
+  number, his own words and why (`behind`, `kept`). What she keeps over a restart can't be taken back. Of a
   very long message the door gives only the beginning; the page says so and doesn't offer to take it back. An older
   door has no such list; then the page says how many wait.
 
@@ -302,7 +280,7 @@ open, on every page of his. `chat` in `status` names it, and the page goes by th
 | `limit` | She stopped at her step limit and `text` is her own summary. Shown as her answer; no offer to send again |
 | `model`, `too_long`, `door`, `failed` | Says what happened, and that he can ask again |
 
-A code this version doesn't know, or none (an older door), counts as `failed`. `asleep` in the middle of an
+A code this version doesn't know, or none (an older door), counts as `failed`. A pause in the middle of an
 answer says that she goes on when she wakes.
 
 `step` events say what she is doing. The server passes on `step`, `kind`, `title`, `detail`, `since` and

@@ -12,7 +12,7 @@ with the code. This page is the readable version. noevia.html shows the places. 
 |---|---|
 | Bar | Two, see "The new front end" below. |
 | Header | The logo opens her menu. Then the page's name and what she is doing. Inside a task or a code thread: Back. The strip for Pro, the engine and "something is waiting" stays, only when it has something to say. |
-| Her menu | In this order: Search, Her screen, What she made, Her dreams, Her place. Then Channels, Earlier, Workspace, You, and Stop everything. |
+| Her menu | In this order: Search, Her screen, What she made. Then Channels, Earlier, Workspace, You, and Stop everything. |
 
 ## Chat
 | Today | New place |
@@ -57,7 +57,6 @@ until part 5, and nothing of it is dropped without my answer.
 | Search | Talks, tasks, code, what she made, places and settings |
 | Her screen | Full window, zoom, take over, give back, keyboard, paste. The older remote desktop's buttons too. |
 | What she made | Everything with Open and Save |
-| Her place | Her own page and the things she shows: close, make again, a step back or forward, dismiss, cover, add something |
 | Channels | Each channel, New channel, filter, delete, and its specialty |
 | Earlier | Older talks: search by tag, pin, rename, export, move to a project, archive, delete |
 | Projects, Spaces, Assistants | As today |

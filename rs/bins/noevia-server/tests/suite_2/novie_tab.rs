@@ -635,7 +635,7 @@ async fn a_plain_chat_from_the_first_touch_to_the_history() {
 
 #[tokio::test]
 async fn for_everybody_else_the_address_does_not_exist() {
-    // What `GET /api/features` tells whom is checked in tests/novies_place.rs.
+    // `workspaceNoviesPlace` is disabled in public noevia.
     let data = tempfile::tempdir().unwrap();
     accounts(data.path());
     // The other administrator has the Diary too: that is a role, not a person.

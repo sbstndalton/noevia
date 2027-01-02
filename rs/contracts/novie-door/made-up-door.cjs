@@ -992,7 +992,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     } catch (e) { fail(e); }
     return undefined;
   };
-  /** She writes first: a message that answers nothing. The mark says which is newer; two in the same millisecond still differ. */
+  /** Proactive adapter message stub (test double only; ordering mark is monotonic). */
   door.begin = (said) => {
     news = Math.max(Date.now(), news + 1);
     const m = { message: id('m'), at: stamp(news), who: 'novie', text: said, cut: false, pictures: 0, began: true };

@@ -7,12 +7,8 @@ pub mod addon_catalogue;
 pub mod admin_user_routes;
 pub mod agent_plugin_switch;
 pub mod agent_schedules;
-pub mod agents_attention;
-pub mod agents_decide;
-pub mod agents_memory;
 pub mod agents_routes;
 pub mod agents_runner;
-pub mod agents_tick;
 pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
 pub mod ai_machines_routes;
@@ -32,7 +28,6 @@ pub mod autotune_runner;
 pub mod autotune_settings_routes;
 pub mod autotune_snapshots;
 pub mod autotune_untuned_routes;
-pub mod brain_harness;
 pub mod brain_mode_routes;
 pub mod brain_routes;
 pub mod browser_routes;
@@ -309,7 +304,6 @@ pub mod novie_door;
 pub mod novie_hand;
 pub mod novie_screen;
 pub mod novie_tab;
-pub mod novies_place_routes;
 pub mod permission_policy;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
@@ -995,11 +989,6 @@ pub struct App {
     /// GET /api/stats and its shared answer under NOEVIA_RUST_AUTH (M6, #1650; permanent since #1071).
     pub stats: Option<Arc<stats_routes::StatsLayer>>,
     /// GET /api/engine/devices: its shared one-second answer (Engine Live).
-    /// Brain Handover + Mode 1<->2 + Bounded Mind harness state (default OFF via NOEVIA_BRAIN_HANDOVER_V1).
-    pub brain_harness: Arc<brain_harness::BrainHarnessState>,
-    /// Abort-on-drop JoinHandle for the Wave 4 zero-LLM rhythm tick scheduler when enabled (R6-4).
-    #[cfg(unix)]
-    pub rhythm_tick_task: std::sync::Mutex<Option<agents_tick::TickSchedulerHandle>>,
     pub engine_live: engine_devices_routes::Live,
     pub brain_mode: brain_mode_routes::Live,
     /// GET /api/export/conversations: who has an export running or on its way (#1315; export_routes.rs).
@@ -1263,11 +1252,6 @@ impl App {
             routing_mode: Arc::new(tokio::sync::Semaphore::new(4)),
             routing_default: Arc::new(tokio::sync::Semaphore::new(4)),
             export: export_routes::Exports::new(server_export::disk::space()),
-            brain_harness: Arc::new(brain_harness::BrainHarnessState::new(
-                config.brain_handover_v1,
-            )),
-            #[cfg(unix)]
-            rhythm_tick_task: std::sync::Mutex::new(None),
             engine_live: engine_devices_routes::Live::default(),
             brain_mode: brain_mode_routes::Live::default(),
             stats: config.rust_stats.as_ref().map(|engine| {
@@ -1323,20 +1307,6 @@ impl App {
             agents.set_egress_source(Arc::clone(&app.egress_source));
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
             agents.set_tool_host(Arc::new(agents_tools::AppToolHost(Arc::downgrade(&app))));
-            agents.set_tick_harness(Arc::clone(&app.brain_harness));
-            if app.config.decide_speak_v1 {
-                agents.set_decide_speak_v1(true);
-            }
-            if app.config.attention_waiting_room_v1 {
-                agents.set_attention_waiting_room_v1(true);
-            }
-            if app.config.npu_attention_hook_v1 && app.config.attention_waiting_room_v1 {
-                agents.set_npu_attention_hook_v1(true);
-            }
-            if app.config.memory_identity_v1 {
-                agents.set_memory_identity_v1(true);
-            }
-            agents.set_owner_tz(app.config.owner_tz);
             if let Some(plugin_cfg) = app.config.agent_plugin.clone() {
                 agents.set_agent_plugin(plugin_cfg);
             }
@@ -1376,21 +1346,6 @@ impl App {
             }
             if tokio::runtime::Handle::try_current().is_ok() {
                 agents.resume_waiting();
-                #[cfg(unix)]
-                if let Some(rt) = app.config.rhythm_tick.clone() {
-                    if let Ok(handle) = agents_tick::start_rhythm_tick_scheduler(
-                        Arc::downgrade(agents),
-                        Arc::downgrade(&app.brain_harness),
-                        rt.runner,
-                        rt.user,
-                        rt.tz,
-                        rt.interval,
-                    ) {
-                        if let Ok(mut slot) = app.rhythm_tick_task.lock() {
-                            *slot = Some(handle);
-                        }
-                    }
-                }
             }
         }
         if let Some(svc) = app.notices.as_ref() {
@@ -1900,10 +1855,6 @@ async fn handle_request_inner(
         || identity::whatwg_pathname_of(req.uri())
             .as_deref()
             .is_some_and(hermes_diary_bridge::owns);
-    let is_novies_place = novies_place_routes::owns(req.uri().path())
-        || identity::whatwg_pathname_of(req.uri())
-            .as_deref()
-            .is_some_and(novies_place_routes::owns);
     let is_mail_back = app.config.mail_connect.is_some()
         && (mail_connect::is_back_path(req.uri().path())
             || identity::whatwg_pathname_of(req.uri())
@@ -1915,7 +1866,6 @@ async fn handle_request_inner(
             .is_some_and(code_lights::owns);
     if req.method() == Method::HEAD
         && !is_diary_bridge
-        && !is_novies_place
         && !is_mail_back
         && !is_code_lights
         && routes::head_is_get(req.uri().path())
@@ -2043,13 +1993,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         || (req.method() == Method::POST
             && app.flows.is_some()
             && flows_routes::hook_id(top_raw_path).is_some())
-        || (app.config.workspace_novies_place.is_some()
-            && matches!(
-                top_raw_path,
-                novies_place_routes::PREFIX
-                    | novies_place_routes::SNAPSHOT_PATH
-                    | novies_place_routes::META_PATH
-            ));
+;
     // The Hermes workspace asks the same question itself, once it knows whose key it was given and before anything goes on
     // to Hermes (workspace_proxy::serve). Here a phone app's key in a header of its own is still nobody's, and nobody is
     // refused while any key has a lock. Only an address that means what it says: no other route may pick it up on the way.
@@ -2188,17 +2132,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             .await;
         }
     }
-    // Read-only static workspace ("Novie's Place", `/app/novies-place/`): owner session only,
-    // zero egress, zero writes, default OFF unless NOEVIA_WORKSPACE_NOVIE_PLACE=1.
-    if let Some(dir) = app.config.workspace_novies_place.as_ref() {
-        if novies_place_routes::owns(req.uri().path())
-            || identity::whatwg_pathname_of(req.uri())
-                .as_deref()
-                .is_some_and(novies_place_routes::owns)
-        {
-            return novies_place_routes::serve(&app, dir, req).await;
-        }
-    }
     let path = req.uri().path().to_string();
     // A coworker's backing project is the coworker's to change (sbstndalton/noevia#2446): no
     // `/api/projects/{id}...` route, Rust's or Node's, may name it. Checked on the raw path and on
@@ -2240,7 +2173,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                     | routes::Native::QuotaHub
                     | routes::Native::ModsDescribe
                     | routes::Native::Brain
-                    | routes::Native::BrainHarness
                     | routes::Native::EngineDevices
                     | routes::Native::BrainMode
                     | routes::Native::CodePolicy
@@ -2393,7 +2325,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             | routes::Native::QuotaHub
             | routes::Native::ModsDescribe
             | routes::Native::Brain
-            | routes::Native::BrainHarness
             | routes::Native::EngineDevices
             | routes::Native::BrainMode
             | routes::Native::CodePolicy
@@ -2500,29 +2431,11 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         return account_routes::serve(&app, conn, req, p).await;
     }
     // Thin generic external agent-plugin Unix-socket switch (strictly OFF by default).
-    // When NOEVIA_AGENT_PLUGIN_SOCKET is set and local Wave 4 handlers are disabled/absent,
-    // forwards waiting-room/memory/identity/novies-place routes to the authenticated plugin socket.
+    // When NOEVIA_AGENT_PLUGIN_SOCKET is set, forwards plugin-owned routes to the authenticated
+    // plugin socket.
     if let Some(plugin_cfg) = app.config.agent_plugin.as_ref() {
         if let Some(p) = whatwg.as_deref() {
-            let local_wr_active = app.config.attention_waiting_room_v1
-                && (p == "/api/agents/waiting-room" || p.starts_with("/api/agents/waiting-room/"));
-            let local_mem_active = app.config.memory_identity_v1
-                && (p == "/api/agents/memory"
-                    || p == "/api/agents/identity"
-                    || p.starts_with("/api/agents/identity/"));
-            let local_place_active = app.config.workspace_novies_place.is_some()
-                && (p == "/app/novies-place"
-                    || p == "/app/novies-place/"
-                    || p == "/app/novies-place/meta");
-            let local_harness_active =
-                app.config.brain_handover_v1 && p.starts_with("/api/brain/harness/");
-            if agent_plugin_switch::owns(p)
-                && req.uri().path() == p
-                && !local_wr_active
-                && !local_mem_active
-                && !local_place_active
-                && !local_harness_active
-            {
+            if agent_plugin_switch::owns(p) && req.uri().path() == p {
                 let owned_p = p.to_owned();
                 return agent_plugin_switch::serve(&app, plugin_cfg, req, owned_p).await;
             }
@@ -2679,12 +2592,6 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
                 return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
             };
             brain_routes::serve(&app, req, p).await
-        }
-        Some(routes::Native::BrainHarness) => {
-            let Some(p) = whatwg else {
-                return reply::error(StatusCode::BAD_REQUEST, "invalid URL", true);
-            };
-            brain_harness::serve(&app, req, p).await
         }
         Some(routes::Native::EngineDevices) => {
             let Some(p) = whatwg else {

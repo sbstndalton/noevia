@@ -508,7 +508,7 @@ pub async fn serve(app: &Arc<App>, conn: Conn, req: Request<Body>, path: String)
                 r,
             );
             let r = crate::chat_model::with_flag_named(
-                viewer_may_open_workspaces && app.config.workspace_novies_place.is_some(),
+                false,
                 &request.method,
                 &request.path,
                 "workspaceNoviesPlace",
