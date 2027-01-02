@@ -54,7 +54,7 @@ Browser → Noevia's web server → `ssh` → her door → Novie, over the home 
 | Route under `/api/novie-tab` | Does |
 |---|---|
 | `GET /log?before=` | Activity log (100 lines per page): timestamp, status, and optional summary line. Private entries are filtered out at the adapter boundary. |
-| `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what she is up to while she isn't here; what was said |
+| `GET /status`, `GET /history?limit=&before=` | How she is and what runs, and in `doing` what runs in the background; what was said |
 | `GET /chats` | His talks on this page, the newest first, and which one is open: ids and times, no words |
 | `GET /opening?chat=` | The first words he wrote in one of them, one line of at most 80 characters, or `null`. Opens nothing |
 | `POST /new-chat`, `POST /open-chat` | A new talk (`{}`), or back to an older one (`chat`). The answer names the one that is open then; `busy` while she answers |
@@ -281,7 +281,7 @@ open, on every page of his. `chat` in `status` names it, and the page goes by th
 | `model`, `too_long`, `door`, `failed` | Says what happened, and that he can ask again |
 
 A code this version doesn't know, or none (an older door), counts as `failed`. A pause in the middle of an
-answer says that she goes on when she wakes.
+answer says that it resumes when the adapter is back.
 
 `step` events say what she is doing. The server passes on `step`, `kind`, `title`, `detail`, `since` and
 `state` and nothing else: `kind` from a closed list (an unknown one becomes `tool`), `title` and `detail` as

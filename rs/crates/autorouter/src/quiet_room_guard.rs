@@ -1,4 +1,4 @@
-//! Quiet-Room / `agent-computer` security wrapper and policy guard (Builder H28, Wave 4).
+//! Quiet-Room / `agent-computer` security wrapper and policy guard (Builder H28).
 //!
 //! Strictly **OFF by default** (`NOEVIA_QUIET_ROOM_ENABLED=1` required) and **HELD** behind
 //! both Security Monday sign-off and Novie's explicit activation YES before any OpenBot MIT

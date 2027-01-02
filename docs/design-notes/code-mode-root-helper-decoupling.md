@@ -20,10 +20,10 @@ Additionally, while `web` runs as `0:0`, the native egress control key directory
 
 ## 2. Proposed Architecture: Narrow `code-worktree-helper` Sidecar
 
-Follow the same sealed-sidecar boundary pattern proven by `tick-executor` (#4315):
+Follow the same sealed-sidecar boundary pattern proven by `cli-runner`:
 
 1. **Move `verify.sock` to group `10001` (`0:10001 0660`) + `SO_PEERCRED`:**
-   - Run the `verify` sidecar with GID `10001` (or `chown 0:10001` + `0660` on `verify.sock` under a restrictive umask) and check `SO_PEERCRED` UID `== 10001` (matching `tick-executor` and `cli-runner`).
+   - Run the `verify` sidecar with GID `10001` (or `chown 0:10001` + `0660` on `verify.sock` under a restrictive umask) and check `SO_PEERCRED` UID `== 10001` (matching `cli-runner`).
    - Mount `verify-socket` `:ro` into `web` so `web` can `connect()` without unlinking/replacing the socket.
    - Removes the `verify.sock` dependency on `web` running as root completely.
 

@@ -243,7 +243,7 @@ function noteMark(list, leftOut) {
   return `n_${sha(JSON.stringify([list, leftOut])).toString('base64url').slice(0, 22)}`;
 }
 
-/** As her door does it (activity.py, `_left_out` and `_untimed`). */
+/** Adapter activity-log redaction helper (`_left_out` and `_untimed` semantics). */
 function hiding(all) {
   const gone = new Set(), at = (e) => Date.parse(e.at) / 1000;
   for (let e of all.filter((x) => x.kind === 'private')) while (e && !gone.has(e.entry)) { gone.add(e.entry); const { of } = e; e = all.find((x) => x.entry === of); }
@@ -796,7 +796,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
       return [{ event: 'note', note: body.note, title: found.title, text: found.text, cut: !!found.cut, ...(door.older === 'notes_no_names' ? {} : { names }) }];
     },
     /** Her live log (section 17), as a test has set it: `door.log` is `{ number, entries }`, newest first, and one with `open` runs. Without it this is a door from before the log.
-     *  With `hides` it is the door since Dec 29, 2026: her private time is left out with every turn it came out of (`of`), and lines beside it tell no length. */
+     *  With `hides` it is the door since Dec 29, 2026: filtered entries are left out with every turn they came out of (`of`), and lines beside them tell no length. */
     log(body) {
       needPass(body);
       if (door.falsely?.log) return clone(door.falsely.log);
@@ -992,7 +992,7 @@ function makeDoor({ rpId = 'app.example', origins = ['https://app.example'], cha
     } catch (e) { fail(e); }
     return undefined;
   };
-  /** Proactive adapter message stub (test double only; ordering mark is monotonic). */
+  /** Server-initiated adapter message stub (test double only; ordering mark is monotonic). */
   door.begin = (said) => {
     news = Math.max(Date.now(), news + 1);
     const m = { message: id('m'), at: stamp(news), who: 'novie', text: said, cut: false, pictures: 0, began: true };

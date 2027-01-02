@@ -43,12 +43,6 @@ def parse_args(argv=None):
         default=os.environ.get("NOEVIA_EXPECTED_VERSION"),
         help="Optional expected version substring in /api/ready",
     )
-    ap.add_argument(
-        "--expect-handover",
-        choices=["0", "1"],
-        default=os.environ.get("NOEVIA_EXPECT_HANDOVER", "1"),
-        help="Whether plugin-backed /api/brain/harness/tick is expected ON (1) or OFF (0) (default: 1)",
-    )
     args = ap.parse_args(argv)
     missing = [
         name
@@ -163,11 +157,7 @@ def main(argv=None):
     st, _, txt = req(anon, "GET", "/api/code/egress")
     check(st == 401 or refused_by_lock(st, txt), f"#4273 signed-out GET /api/code/egress -> {st} (want 401)")
 
-    # 3. #4308 /api/brain/harness/tick anonymous -> 401/404
-    st, _, txt = req(anon, "GET", "/api/brain/harness/tick")
-    check(st in (401, 404) or refused_by_lock(st, txt), f"#4308 anon GET /api/brain/harness/tick -> {st} (want 401/404)")
-
-    # 4. #4277 /api/web/search and /api/web/fetch inert without minted web_search token
+    # 3. #4277 /api/web/search and /api/web/fetch inert without minted web_search token
     for p, payload in [
         ("/api/web/search", {"query": "noevia synthetic probe"}),
         ("/api/web/fetch", {"urls": ["https://example.com"]}),
@@ -188,9 +178,6 @@ def main(argv=None):
 
     st, _, _ = req(member, "GET", "/api/code/egress")
     check(st == 403, f"#4273 member GET /api/code/egress -> {st} (want 403)")
-
-    st, _, _ = req(member, "GET", "/api/brain/harness/tick")
-    check(st in (403, 404), f"#4308 member GET /api/brain/harness/tick -> {st} (want 403/404)")
 
     st, _, _ = req(member, "POST", "/api/web/search", {"query": "noevia synthetic probe"})
     check(st in (401, 403), f"#4277 member-cookie POST /api/web/search -> {st} (want 401/403)")
@@ -213,13 +200,6 @@ def main(argv=None):
         f"#4273 admin GET /api/code/egress -> {st} cache-control={cc!r} no_leak={no_secret_leak} len={len(txt)}",
     )
 
-    # #4308: admin GET /api/brain/harness/tick depends on plugin/handover route availability
-    st, _, _ = req(admin, "GET", "/api/brain/harness/tick")
-    if args.expect_handover == "1":
-        check(st == 200, f"#4308 admin GET /api/brain/harness/tick -> {st} (want 200 with route ON)")
-    else:
-        check(st in (401, 404), f"#4308 admin GET /api/brain/harness/tick -> {st} (want 401/404 with route OFF)")
-
     # #4277 admin cookie still must not bypass bearer scope
     st, _, _ = req(admin, "POST", "/api/web/search", {"query": "noevia synthetic probe"})
     check(st in (401, 403), f"#4277 admin-cookie POST /api/web/search -> {st} (want 401/403)")
@@ -233,8 +213,7 @@ def main(argv=None):
     flags = (json.loads(txt) if st == 200 else {}).get("flags", {})
     check(
         st == 200,
-        f"GET /api/features status={st} hermesDiaryBridge={flags.get('hermesDiaryBridge')} "
-        f"brainHandover={flags.get('brainHandover')} memoryIdentity={flags.get('memoryIdentity')}",
+        f"GET /api/features status={st} hermesDiaryBridge={flags.get('hermesDiaryBridge')}",
     )
 
     phone_app(check, req, anon, admin, cj_a, base)

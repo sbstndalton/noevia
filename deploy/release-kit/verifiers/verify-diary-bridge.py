@@ -115,23 +115,12 @@ def main(argv=None):
             (st in (403, 404) and ("surface_b_disabled" in txt or "internal_listener_required" in txt)) or refused_by_lock(st, txt),
             f"[on] public GET /api/internal/hermes-diary/v1/months -> {st} body={txt[:120]}",
         )
-        # 5. Wave 4 endpoints still 200
-        for p in []:
-            st, _, _ = req(member, "GET", p)
-            check(st == 200, f"[on] Wave 4 {p} -> {st}")
-        st, _, _ = req(admin, "GET", "/api/brain/harness/now")
-        check(st == 200, f"[on] Wave 4 /api/brain/harness/now -> {st}")
     else:
-        # Off-switch verification: bridge returns 404 bridge_disabled, while Wave 4 stays 200!
+        # Off-switch verification: bridge returns 404 bridge_disabled.
         st, _, txt = req(admin, "GET", "/api/diary/hermes-bridge/status")
         check(st == 404 and "bridge_disabled" in txt, f"[off] GET /api/diary/hermes-bridge/status -> {st} body={txt[:120]}")
         st, _, txt = req(anon, "GET", "/api/internal/hermes-diary/v1/months")
         check(st == 404 and "bridge_disabled" in txt, f"[off] GET /api/internal/hermes-diary/v1/months -> {st} body={txt[:120]}")
-        for p in []:
-            st, _, _ = req(member, "GET", p)
-            check(st == 200, f"[off] Wave 4 {p} remains {st} (want 200)")
-        st, _, _ = req(admin, "GET", "/api/brain/harness/now")
-        check(st == 200, f"[off] Wave 4 /api/brain/harness/now remains {st} (want 200)")
 
     if bad:
         print(f"DIARY_BRIDGE_VERIFY_{mode.upper()}_FAIL bad={bad}")
