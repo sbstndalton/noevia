@@ -292,6 +292,10 @@ pub struct Config {
     /// `NOEVIA_DIARY_ORIGIN`: Option A separate-origin Diary vault policy (diary_origin.rs).
     /// Strictly `None` (no-op) when unset or empty.
     pub diary_origin: Option<crate::diary_origin::DiaryOriginPolicy>,
+    /// `NOEVIA_DIARY_LISTEN`: optional dedicated listener (`127.0.0.1:<port>`, `[::1]:<port>`,
+    /// `0.0.0.0:<port>`, or `[::]:<port>`) serving ONLY `NOEVIA_DIARY_ORIGIN`.
+    /// Strictly `None` (OFF) when unset or empty.
+    pub diary_listen: Option<std::net::SocketAddr>,
     /// `NOEVIA_CODE_LIGHTS=1` and its loopback Code-box upstream (`code_lights.rs`). Default off.
     pub code_lights: Option<crate::code_lights::Settings>,
     /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
@@ -1491,6 +1495,26 @@ impl Config {
                 )
                 .map_err(|e| format!("{}: {}", crate::diary_origin::DIARY_ORIGIN_ENV, e.message))?;
         }
+        let diary_listen = crate::diary_origin::parse_diary_listen_addr(
+            get(crate::diary_origin::DIARY_LISTEN_ENV).as_deref(),
+        )
+        .map_err(|e| format!("{}: {}", crate::diary_origin::DIARY_LISTEN_ENV, e.message))?;
+        if let Some(addr) = diary_listen {
+            if diary_origin.is_none() {
+                return Err(format!(
+                    "{} requires {} to be enabled",
+                    crate::diary_origin::DIARY_LISTEN_ENV,
+                    crate::diary_origin::DIARY_ORIGIN_ENV
+                ));
+            }
+            if addr.port() == port {
+                return Err(format!(
+                    "{} port {} must not collide with main UI_PORT ({port})",
+                    crate::diary_origin::DIARY_LISTEN_ENV,
+                    addr.port()
+                ));
+            }
+        }
         if fork_door.is_some() && t3_bridge.is_some() {
             return Err(format!(
                 "{}=1 cannot be enabled alongside {}=1",
@@ -1581,6 +1605,7 @@ impl Config {
             fork_door,
             t3_bridge,
             diary_origin,
+            diary_listen,
             code_lights,
             mail_connect,
             live_status,
@@ -3712,5 +3737,89 @@ mod export_tests {
                 "expected collision error for {colliding_frame}, got: {err}"
             );
         }
+    }
+
+    #[test]
+    fn diary_listen_defaults_off_and_fails_closed_on_invalid_config() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"),
+            DATA,
+            ("UI_PORT", "8021"),
+            ("PUBLIC_ORIGIN", "https://app.example.test"),
+            ("NOEVIA_DIARY_ORIGIN", "https://diary.example.test"),
+        ];
+
+        // Strictly OFF when unset or empty.
+        assert_eq!(lookup(&base).unwrap().diary_listen, None);
+        let mut empty = base.to_vec();
+        empty.push(("NOEVIA_DIARY_LISTEN", ""));
+        assert_eq!(lookup(&empty).unwrap().diary_listen, None);
+
+        // Accepts loopback (host/tests) and unspecified wildcard (bridged Docker containers where
+        // Compose pins host publishing to 127.0.0.1:<port>:<port>) with a non-zero distinct port.
+        for (raw, expected) in [
+            ("127.0.0.1:8023", "127.0.0.1:8023"),
+            ("[::1]:8023", "[::1]:8023"),
+            ("0.0.0.0:8023", "0.0.0.0:8023"),
+            ("[::]:8023", "[::]:8023"),
+        ] {
+            let mut c = base.to_vec();
+            c.push(("NOEVIA_DIARY_LISTEN", raw));
+            assert_eq!(
+                lookup(&c).unwrap().diary_listen,
+                Some(expected.parse().unwrap()),
+                "expected NOEVIA_DIARY_LISTEN={raw:?} to be accepted"
+            );
+        }
+
+        // Refuses explicit non-loopback non-unspecified IPs (RFC 1918 private, public,
+        // IPv4-mapped IPv6), zero-port, malformed, and whitespace binds.
+        let rfc1918_10 = format!("{}:8023", std::net::Ipv4Addr::new(10, 0, 0, 1));
+        let rfc1918_192 = format!("{}:8023", std::net::Ipv4Addr::new(192, 168, 1, 5));
+        let rfc1918_172 = format!("{}:8023", std::net::Ipv4Addr::new(172, 16, 0, 5));
+        for bad in [
+            rfc1918_10.as_str(),
+            rfc1918_172.as_str(),
+            rfc1918_192.as_str(),
+            "198.51.100.10:8023",
+            "203.0.113.5:8023",
+            "[::ffff:127.0.0.1]:8023",
+            "127.0.0.1:0",
+            "0.0.0.0:0",
+            "localhost:8023",
+            "127.0.0.1",
+            "   ",
+            " 127.0.0.1:8023",
+        ] {
+            let mut c = base.to_vec();
+            c.push(("NOEVIA_DIARY_LISTEN", bad));
+            assert!(
+                lookup(&c).is_err(),
+                "expected NOEVIA_DIARY_LISTEN={bad:?} to fail closed"
+            );
+        }
+
+        // Refuses NOEVIA_DIARY_LISTEN when NOEVIA_DIARY_ORIGIN is unset or empty.
+        let without_origin = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"),
+            DATA,
+            ("UI_PORT", "8021"),
+            ("PUBLIC_ORIGIN", "https://app.example.test"),
+            ("NOEVIA_DIARY_LISTEN", "127.0.0.1:8023"),
+        ];
+        let err = lookup(&without_origin).unwrap_err();
+        assert!(err.contains("NOEVIA_DIARY_ORIGIN"), "{err}");
+
+        // Refuses collision with main UI_PORT.
+        let mut collides = base.to_vec();
+        collides.push(("NOEVIA_DIARY_LISTEN", "127.0.0.1:8021"));
+        let err = lookup(&collides).unwrap_err();
+        assert!(err.contains("UI_PORT"), "{err}");
+
+        // Also refuses IPv6 loopback sharing the main UI_PORT.
+        let mut collides_v6 = base.to_vec();
+        collides_v6.push(("NOEVIA_DIARY_LISTEN", "[::1]:8021"));
+        let err = lookup(&collides_v6).unwrap_err();
+        assert!(err.contains("UI_PORT"), "{err}");
     }
 }
