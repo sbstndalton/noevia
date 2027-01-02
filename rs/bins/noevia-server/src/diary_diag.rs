@@ -1588,40 +1588,40 @@ fn authenticate_and_check_origin(
     state: &DiaryDiagState,
     headers: &HeaderMap,
     is_mutation: bool,
-) -> Result<Identity, Response<Body>> {
+) -> Result<Identity, Box<Response<Body>>> {
     // Reject any Authorization header outright (prevents Bearer/API-key access and header confusion).
     if headers.contains_key(header::AUTHORIZATION) {
-        return Err(diag_error(StatusCode::FORBIDDEN, "bearer_forbidden"));
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "bearer_forbidden")));
     }
 
     let identity = state
         .auth
         .authenticate(headers)
-        .map_err(|status| diag_error(status, "unauthorized"))?;
+        .map_err(|status| Box::new(diag_error(status, "unauthorized")))?;
 
     let csrf_hash = match &identity.credential {
         Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
-        _ => return Err(diag_error(StatusCode::FORBIDDEN, "session_required")),
+        _ => return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "session_required"))),
     };
 
     if identity.user.disabled || !identity.user.diary_enabled || !state.auth.is_authorized(&identity) {
-        return Err(diag_error(StatusCode::FORBIDDEN, "forbidden"));
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden")));
     }
 
     let origin = single_header_str(headers, header::ORIGIN.as_str())
-        .map_err(|_| diag_error(StatusCode::FORBIDDEN, "invalid_origin"))?;
+        .map_err(|_| Box::new(diag_error(StatusCode::FORBIDDEN, "invalid_origin")))?;
     let fetch_site = single_header_str(headers, "sec-fetch-site")
-        .map_err(|_| diag_error(StatusCode::FORBIDDEN, "forbidden_fetch_metadata"))?;
+        .map_err(|_| Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_fetch_metadata")))?;
 
     if !is_mutation {
         if let Some(o) = origin {
             if !is_valid_https_origin(&state.expected_origin) || o != state.expected_origin {
-                return Err(diag_error(StatusCode::FORBIDDEN, "forbidden_origin"));
+                return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_origin")));
             }
         }
         if let Some(site) = fetch_site {
             if !matches!(site, "same-origin" | "none") {
-                return Err(diag_error(StatusCode::FORBIDDEN, "forbidden_origin"));
+                return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_origin")));
             }
         }
         return Ok(identity);
@@ -1631,20 +1631,20 @@ fn authenticate_and_check_origin(
     if !is_valid_https_origin(&state.expected_origin)
         || origin != Some(state.expected_origin.as_str())
     {
-        return Err(diag_error(StatusCode::FORBIDDEN, "forbidden_origin"));
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_origin")));
     }
     if fetch_site != Some("same-origin") {
-        return Err(diag_error(StatusCode::FORBIDDEN, "forbidden_origin"));
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "forbidden_origin")));
     }
     let csrf_token = single_header_str(headers, "x-csrf-token")
-        .map_err(|_| diag_error(StatusCode::FORBIDDEN, "csrf_mismatch"))?
+        .map_err(|_| Box::new(diag_error(StatusCode::FORBIDDEN, "csrf_mismatch")))?
         .unwrap_or("");
     if csrf_token.is_empty() || csrf_hash.is_empty() {
-        return Err(diag_error(StatusCode::FORBIDDEN, "csrf_mismatch"));
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "csrf_mismatch")));
     }
     let computed_hash = server_auth::js::digest(csrf_token);
     if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
-        return Err(diag_error(StatusCode::FORBIDDEN, "csrf_mismatch"));
+        return Err(Box::new(diag_error(StatusCode::FORBIDDEN, "csrf_mismatch")));
     }
 
     Ok(identity)
@@ -1830,7 +1830,7 @@ pub async fn serve_diary_diag_structure(
         return diag_method_not_allowed("GET");
     }
     if let Err(res) = authenticate_and_check_origin(&state, req.headers(), false) {
-        return res;
+        return *res;
     }
     if req.uri().query().is_some_and(|q| !q.is_empty()) {
         return diag_error(StatusCode::BAD_REQUEST, "invalid_query");
@@ -1853,7 +1853,7 @@ pub async fn serve_diary_diag_logs(
         return diag_method_not_allowed("GET");
     }
     if let Err(res) = authenticate_and_check_origin(&state, req.headers(), false) {
-        return res;
+        return *res;
     }
     let limit = match parse_logs_limit(req.uri().query()) {
         Ok(n) => n,
@@ -1882,7 +1882,7 @@ pub async fn serve_diary_diag_delegate_brief(
         return diag_method_not_allowed("POST");
     }
     if let Err(res) = authenticate_and_check_origin(&state, req.headers(), true) {
-        return res;
+        return *res;
     }
     if !has_json_content_type(req.headers()) {
         return diag_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type");
