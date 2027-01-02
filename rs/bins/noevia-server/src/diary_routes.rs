@@ -222,9 +222,7 @@ async fn gate_with_vault(
 
     // Reconcile Origin / Sec-Fetch-Site / CSRF strictly against `v.diary_origin` without
     // widening `ADDITIONAL_TRUSTED_ORIGINS` (so `diary_origin` can never mutate `public_origin`).
-    if let Err(resp) = check_vault_origin_and_csrf(&parts.method, &parts.headers, v) {
-        return Err(resp);
-    }
+    check_vault_origin_and_csrf(&parts.method, &parts.headers, v)?;
 
     let layer = Arc::clone(&app.identity);
     let v_c = v.clone();
