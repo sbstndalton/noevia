@@ -1,12 +1,22 @@
-//! Pure dry-run retention policy planner and hard Deletion Guard (Goal Item 32 Slice 1).
+//! Pure dry-run retention policy planner, hard Deletion Guard, authoritative owner-approval
+//! store with revocation tombstones, and fail-closed Axum handler layer (Goal Item 32 Slices 1–2).
 //!
 //! Strictly OFF by default (`NOEVIA_RETENTION_POLICY` unset or empty) and NOT wired to any live
-//! route. Pure in-memory planning logic: zero `std::fs`, zero `std::process::Command`, zero
-//! deletions, zero network calls, zero live host mutations.
+//! route. Pure in-memory planning and handler logic: zero `std::fs`, zero `std::process::Command`,
+//! zero deletions, zero network calls, zero live host mutations.
 
-use serde::{Deserialize, Serialize};
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity, Role};
 use std::collections::HashSet;
 use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Environment switch enabling the dry-run retention policy planner (unset or empty = OFF).
 pub const RETENTION_POLICY_ENV: &str = "NOEVIA_RETENTION_POLICY";
@@ -22,6 +32,17 @@ pub const MAX_BACKUP_AGE_MS: u64 = MAX_BACKUP_AGE_DAYS * 24 * 60 * 60 * 1000;
 pub const MAX_PATH_BYTES: usize = 1024;
 pub const MAX_ID_LEN: usize = 128;
 pub const MAX_PLAN_ENTRIES: usize = 1024;
+pub const MAX_RETENTION_REQUEST_BYTES: usize = 64 * 1024;
+pub const MAX_OWNER_APPROVALS: usize = 256;
+pub const MAX_APPROVAL_ID_LEN: usize = 64;
+pub const MAX_APPROVAL_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// Security headers stamped on EVERY retention-policy handler response.
+pub const RETENTION_CACHE_CONTROL: &str = "no-store";
+pub const RETENTION_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const RETENTION_X_FRAME_OPTIONS: &str = "DENY";
+pub const RETENTION_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const RETENTION_REFERRER_POLICY: &str = "no-referrer";
 
 /// Feature flag configuration (strictly OFF by default).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,32 +51,35 @@ pub struct RetentionPolicyConfig {
 }
 
 impl RetentionPolicyConfig {
+    fn parse_value(val: Option<&str>) -> Result<Self, RetentionError> {
+        match val {
+            None | Some("") => Ok(Self { enabled: false }),
+            Some("1") => Ok(Self { enabled: true }),
+            Some(_) => Err(RetentionError::InvalidConfig),
+        }
+    }
+
     /// Parse `NOEVIA_RETENTION_POLICY` via a lookup closure.
     /// Unset or `""` -> OFF (`enabled: false`); `"1"` -> ON; anything else -> fail closed.
     pub fn from_lookup<F>(get: &F) -> Result<Self, RetentionError>
     where
         F: Fn(&str) -> Option<String>,
     {
-        match get(RETENTION_POLICY_ENV) {
-            None => Ok(Self { enabled: false }),
-            Some(val) if val.is_empty() => Ok(Self { enabled: false }),
-            Some(val) if val == "1" => Ok(Self { enabled: true }),
-            Some(_) => Err(RetentionError::InvalidConfig),
-        }
+        Self::parse_value(get(RETENTION_POLICY_ENV).as_deref())
     }
 
     pub fn from_env() -> Result<Self, RetentionError> {
         match std::env::var_os(RETENTION_POLICY_ENV) {
-            None => Ok(Self { enabled: false }),
+            None => Self::parse_value(None),
             Some(os_val) => {
                 let s = os_val.to_str().ok_or(RetentionError::InvalidConfig)?;
-                Self::from_lookup(&|_| Some(s.to_owned()))
+                Self::parse_value(Some(s))
             }
         }
     }
 }
 
-/// Structured fail-closed error returned by retention planners.
+/// Structured fail-closed error returned by retention planners and approval store.
 /// Never echoes raw paths or environment values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetentionError {
@@ -64,6 +88,9 @@ pub enum RetentionError {
     TooManyEntries,
     InvalidId,
     DuplicateId,
+    DuplicatePath,
+    InvalidApproval,
+    StatePoisoned,
 }
 
 impl RetentionError {
@@ -74,6 +101,9 @@ impl RetentionError {
             Self::TooManyEntries => "too_many_entries",
             Self::InvalidId => "invalid_id",
             Self::DuplicateId => "duplicate_id",
+            Self::DuplicatePath => "duplicate_path",
+            Self::InvalidApproval => "invalid_approval",
+            Self::StatePoisoned => "state_poisoned",
         }
     }
 }
@@ -507,7 +537,12 @@ pub fn check_deletion_guard(raw: &str) -> Option<ProtectionReason> {
         return Some(ProtectionReason::MalformedOrUnsafePath);
     }
     for seg in &segments {
-        if *seg != seg.trim() || seg.ends_with('.') || *seg == "." || *seg == ".." {
+        if *seg != seg.trim()
+            || seg.ends_with('.')
+            || *seg == "."
+            || *seg == ".."
+            || is_windows_8_3_alias(seg)
+        {
             return Some(ProtectionReason::MalformedOrUnsafePath);
         }
     }
@@ -575,6 +610,45 @@ pub fn check_deletion_guard(raw: &str) -> Option<ProtectionReason> {
     None
 }
 
+fn is_windows_8_3_alias(seg: &str) -> bool {
+    // Blocks Windows 8.3 short-name aliases such as `NOEVIA~1`, `WINDOW~1`, `DIARY~9`, `FOO~1.TXT`.
+    seg.split('.').any(|part| {
+        if let Some((prefix, suffix)) = part.rsplit_once('~') {
+            !prefix.is_empty()
+                && matches!(suffix.len(), 1..=2)
+                && suffix.bytes().all(|b| b.is_ascii_digit())
+                && suffix.bytes().any(|b| b != b'0')
+        } else {
+            false
+        }
+    })
+}
+
+fn canonical_path_key(raw: &str) -> String {
+    if check_deletion_guard(raw).is_some() {
+        return raw.to_owned();
+    }
+    let decoded = match percent_decode_fixed_point(raw) {
+        Ok(d) => d,
+        Err(()) => return raw.to_owned(),
+    };
+    let norm = decoded.replace('\\', "/").to_ascii_lowercase();
+    let mut out = String::with_capacity(norm.len());
+    let mut prev_slash = false;
+    for c in norm.chars() {
+        if c == '/' {
+            if !prev_slash {
+                out.push('/');
+                prev_slash = true;
+            }
+        } else {
+            out.push(c);
+            prev_slash = false;
+        }
+    }
+    out.trim_end_matches('/').to_owned()
+}
+
 /// Returns `true` if `path` is permanently protected by the hard Deletion Guard.
 pub fn is_deletion_guard_protected(path: &str) -> bool {
     check_deletion_guard(path).is_some()
@@ -595,12 +669,16 @@ pub fn plan_old_build_retention(
     }
 
     let mut seen_ids = HashSet::with_capacity(entries.len());
+    let mut seen_paths = HashSet::with_capacity(entries.len());
     for entry in entries {
         if !is_valid_id(&entry.id) {
             return Err(RetentionError::InvalidId);
         }
         if !seen_ids.insert(entry.id.as_str()) {
             return Err(RetentionError::DuplicateId);
+        }
+        if !seen_paths.insert(canonical_path_key(&entry.path)) {
+            return Err(RetentionError::DuplicatePath);
         }
     }
 
@@ -677,12 +755,16 @@ pub fn plan_backup_retention(
     }
 
     let mut seen_ids = HashSet::with_capacity(entries.len());
+    let mut seen_paths = HashSet::with_capacity(entries.len());
     for entry in entries {
         if !is_valid_id(&entry.id) {
             return Err(RetentionError::InvalidId);
         }
         if !seen_ids.insert(entry.id.as_str()) {
             return Err(RetentionError::DuplicateId);
+        }
+        if !seen_paths.insert(canonical_path_key(&entry.path)) {
+            return Err(RetentionError::DuplicatePath);
         }
     }
 
@@ -730,6 +812,597 @@ pub fn plan_backup_retention(
     }
 
     Ok(plan)
+}
+
+/// Authoritative server clock returning epoch milliseconds (never supplied by HTTP clients).
+pub type RetentionClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Default production server clock backed by [`SystemTime::now`].
+/// Fails closed to `u64::MAX` on impossible overflow/skew so approvals cannot validate.
+pub fn system_clock_ms() -> RetentionClock {
+    Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(u64::MAX)
+    })
+}
+
+/// Grouped parameters for [`OwnerDeletionApprovalStore::register_approval`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegisterApprovalInput<'a> {
+    pub approval_id: &'a str,
+    pub exact_path: &'a str,
+    pub exact_size_bytes: u64,
+    pub sole_copy_checked: bool,
+    pub ttl_ms: u64,
+    pub now_ms: u64,
+}
+
+fn is_valid_approval_id(raw: &str) -> bool {
+    if raw.len() < 4 || raw.len() > MAX_APPROVAL_ID_LEN {
+        return false;
+    }
+    let mut bytes = raw.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+struct StoredOwnerApproval {
+    approval_id: String,
+    exact_path: String,
+    exact_size_bytes: u64,
+    sole_copy_checked: bool,
+    issued_at_ms: u64,
+    expires_at_ms: u64,
+    revoked: bool,
+}
+
+#[derive(Default)]
+struct OwnerDeletionApprovalStoreInner {
+    entries: Vec<StoredOwnerApproval>,
+}
+
+impl OwnerDeletionApprovalStoreInner {
+    fn prune_expired(&mut self, now_ms: u64) {
+        // Avoid purging active approvals or tombstones on the fail-closed `u64::MAX` fallback;
+        // `snapshot_active_locked` still returns empty when `now_ms == u64::MAX`.
+        if now_ms == u64::MAX {
+            return;
+        }
+        // Retain unexpired revoked tombstones until original TTL expires so IDs cannot be reused.
+        self.entries.retain(|e| e.expires_at_ms > now_ms);
+    }
+
+    fn snapshot_active_locked(&mut self, now_ms: u64) -> Vec<OwnerDeleteApproval> {
+        self.prune_expired(now_ms);
+        self.entries
+            .iter()
+            .filter(|e| !e.revoked && e.issued_at_ms <= now_ms && now_ms < e.expires_at_ms)
+            .map(|e| OwnerDeleteApproval {
+                exact_path: e.exact_path.clone(),
+                exact_size_bytes: e.exact_size_bytes,
+                sole_copy_checked: e.sole_copy_checked,
+            })
+            .collect()
+    }
+}
+
+/// Authoritative server-owned store of owner exact-list deletion approvals bound to
+/// `(exact_path, exact_size_bytes, sole_copy_checked == true)` with TTL and revocation tombstones.
+#[derive(Clone, Default)]
+pub struct OwnerDeletionApprovalStore(Arc<Mutex<OwnerDeletionApprovalStoreInner>>);
+
+impl OwnerDeletionApprovalStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_approval(
+        &self,
+        input: RegisterApprovalInput<'_>,
+    ) -> Result<(), RetentionError> {
+        if !is_valid_approval_id(input.approval_id)
+            || !input.sole_copy_checked
+            || input.ttl_ms == 0
+            || input.ttl_ms > MAX_APPROVAL_TTL_MS
+            || check_deletion_guard(input.exact_path).is_some()
+        {
+            return Err(RetentionError::InvalidApproval);
+        }
+        let expires_at_ms = input
+            .now_ms
+            .checked_add(input.ttl_ms)
+            .ok_or(RetentionError::InvalidApproval)?;
+        let mut guard = self.0.lock().map_err(|_| RetentionError::StatePoisoned)?;
+        guard.prune_expired(input.now_ms);
+        if guard
+            .entries
+            .iter()
+            .any(|e| e.approval_id == input.approval_id)
+            || guard.entries.len() >= MAX_OWNER_APPROVALS
+        {
+            return Err(RetentionError::InvalidApproval);
+        }
+        guard.entries.push(StoredOwnerApproval {
+            approval_id: input.approval_id.to_owned(),
+            exact_path: input.exact_path.to_owned(),
+            exact_size_bytes: input.exact_size_bytes,
+            sole_copy_checked: input.sole_copy_checked,
+            issued_at_ms: input.now_ms,
+            expires_at_ms,
+            revoked: false,
+        });
+        Ok(())
+    }
+
+    pub fn revoke_approval(&self, approval_id: &str) -> Result<bool, RetentionError> {
+        let mut guard = self.0.lock().map_err(|_| RetentionError::StatePoisoned)?;
+        let mut revoked = false;
+        for entry in &mut guard.entries {
+            if entry.approval_id == approval_id && !entry.revoked {
+                entry.revoked = true;
+                revoked = true;
+            }
+        }
+        Ok(revoked)
+    }
+
+    pub fn active_count(&self, now_ms: u64) -> Result<usize, RetentionError> {
+        let guard = self.0.lock().map_err(|_| RetentionError::StatePoisoned)?;
+        Ok(guard
+            .entries
+            .iter()
+            .filter(|e| !e.revoked && e.issued_at_ms <= now_ms && now_ms < e.expires_at_ms)
+            .count())
+    }
+}
+
+/// Session authenticator and authorization hook for [`retention_policy_router`].
+pub trait RetentionPolicyAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for authenticated owner browser sessions.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+            && identity.user.role == Role::Admin
+            && identity.account_role == Role::Admin
+    }
+}
+
+/// Authoritative shared state for [`retention_policy_router`] (NOT mounted to any live route yet).
+#[derive(Clone)]
+pub struct RetentionPolicyHttpState {
+    pub config: RetentionPolicyConfig,
+    /// Exact canonical lowercase HTTPS origin permitted on requests.
+    pub expected_origin: String,
+    pub auth: Arc<dyn RetentionPolicyAuth>,
+    /// Authoritative server-owned owner exact-list deletion approval store.
+    pub approval_store: OwnerDeletionApprovalStore,
+    /// Authoritative server clock for backup age and approval expiry checks.
+    pub clock: RetentionClock,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanBuildsHttpResponse {
+    dry_run_only: bool,
+    deletions_executed: u64,
+    plan: Vec<BuildPlanItem>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlanBackupsHttpResponse {
+    dry_run_only: bool,
+    deletions_executed: u64,
+    plan: Vec<BackupPlanItem>,
+}
+
+#[derive(Serialize)]
+struct RetentionErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(RETENTION_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(RETENTION_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(RETENTION_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(RETENTION_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(RETENTION_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&RetentionErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+fn authenticate_and_check_origin_and_csrf(
+    state: &RetentionPolicyHttpState,
+    headers: &HeaderMap,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let (safe_status, code) = match status {
+            StatusCode::UNAUTHORIZED => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            _ => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        Box::new(error_response(safe_status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+
+    let csrf_token = single_header_str(headers, "x-csrf-token")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+        .unwrap_or("");
+    if csrf_token.is_empty() || csrf_hash.is_empty() {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "csrf_mismatch",
+        )));
+    }
+    let computed_hash = server_auth::js::digest(csrf_token);
+    if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "csrf_mismatch",
+        )));
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body = match axum::body::to_bytes(req.into_body(), MAX_RETENTION_REQUEST_BYTES).await {
+        Ok(b) => b,
+        Err(err) => {
+            if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                return Err(Box::new(error_response(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "payload_too_large",
+                )));
+            }
+            return Err(Box::new(error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+            )));
+        }
+    };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct EntriesOnlyHttpRequest<T> {
+    entries: Vec<T>,
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for EntriesOnlyHttpRequest<T> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &["entries"];
+
+        struct ReqVisitor<U>(std::marker::PhantomData<U>);
+
+        impl<'de, U: Deserialize<'de>> Visitor<'de> for ReqVisitor<U> {
+            type Value = EntriesOnlyHttpRequest<U>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON object containing only entries")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut entries: Option<Vec<U>> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "entries" => {
+                            if entries.is_some() {
+                                return Err(de::Error::duplicate_field("entries"));
+                            }
+                            entries = Some(map.next_value()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+                Ok(EntriesOnlyHttpRequest {
+                    entries: entries.ok_or_else(|| de::Error::missing_field("entries"))?,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor(std::marker::PhantomData))
+    }
+}
+
+fn map_retention_error(err: RetentionError) -> Response<Body> {
+    let status = match err {
+        RetentionError::Disabled => StatusCode::NOT_FOUND,
+        RetentionError::TooManyEntries => StatusCode::UNPROCESSABLE_ENTITY,
+        RetentionError::DuplicateId | RetentionError::DuplicatePath => StatusCode::CONFLICT,
+        RetentionError::StatePoisoned => StatusCode::INTERNAL_SERVER_ERROR,
+        RetentionError::InvalidConfig | RetentionError::InvalidId | RetentionError::InvalidApproval => {
+            StatusCode::BAD_REQUEST
+        }
+    };
+    error_response(status, err.code())
+}
+
+/// `POST /plan-builds`: strictly dry-run old-build retention planner (`dryRunOnly: true`,
+/// `deletionsExecuted: 0`). Strictly OFF by default (`404` + security headers before auth/body).
+pub async fn serve_plan_builds(
+    State(state): State<RetentionPolicyHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers()) {
+        return *res;
+    }
+    let parsed: EntriesOnlyHttpRequest<BuildEntry> = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    match plan_old_build_retention(state.config, &parsed.entries) {
+        Ok(plan) => json_response(
+            StatusCode::OK,
+            &PlanBuildsHttpResponse {
+                dry_run_only: true,
+                deletions_executed: 0,
+                plan,
+            },
+        ),
+        Err(err) => map_retention_error(err),
+    }
+}
+
+/// `POST /plan-backups`: strictly dry-run backup retention planner bound exclusively to the
+/// server-owned [`OwnerDeletionApprovalStore`] and [`RetentionClock`].
+/// Client-submitted approvals or timestamps are rejected (`400`).
+/// Strictly OFF by default (`404` + security headers before auth/body).
+pub async fn serve_plan_backups(
+    State(state): State<RetentionPolicyHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers()) {
+        return *res;
+    }
+    let parsed: EntriesOnlyHttpRequest<BackupEntry> = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+
+    let (active_approvals, now_ms) = {
+        let mut guard = match state.approval_store.0.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    RetentionError::StatePoisoned.code(),
+                );
+            }
+        };
+        let now_ms = (state.clock)();
+        let approvals = guard.snapshot_active_locked(now_ms);
+        (approvals, now_ms)
+    };
+
+    match plan_backup_retention(state.config, &parsed.entries, &active_approvals, now_ms) {
+        Ok(plan) => json_response(
+            StatusCode::OK,
+            &PlanBackupsHttpResponse {
+                dry_run_only: true,
+                deletions_executed: 0,
+                plan,
+            },
+        ),
+        Err(err) => map_retention_error(err),
+    }
+}
+
+async fn serve_retention_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed dry-run retention policy Axum [`Router`]
+/// (NOT wired to any live server route yet).
+pub fn retention_policy_router(state: RetentionPolicyHttpState) -> Router {
+    Router::new()
+        .route("/plan-builds", any(serve_plan_builds))
+        .route("/plan-backups", any(serve_plan_backups))
+        .fallback(serve_retention_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -875,6 +1548,13 @@ mod tests {
             "/var/run/docker.sock",
             "/",
             "E:\\",
+            // Windows 8.3 short-name aliases.
+            "E:\\NOEVIA~1\\ubuntu",
+            "E:\\WINDOW~1\\Users",
+            "/srv/OPENCL~1/data",
+            "/srv/DIARY~9/entries",
+            "/srv/STRATA~1/target",
+            "/srv/BACKUP~12.TAR",
         ];
         for path in protected_cases {
             assert!(
@@ -1284,6 +1964,69 @@ mod tests {
         assert_eq!(
             plan_old_build_retention(on_cfg(), &bad_id_builds),
             Err(RetentionError::InvalidId)
+        );
+
+        let dup_path_builds = vec![
+            BuildEntry {
+                id: "b-1".to_owned(),
+                path: "E:\\noevia-build\\old-builds\\same".to_owned(),
+                created_at_ms: 2,
+                size_bytes: 1,
+                is_live_active: false,
+                is_rollback_target: false,
+                is_inside_old_builds_root: true,
+            },
+            BuildEntry {
+                id: "b-2".to_owned(),
+                path: "e:/noevia-build/old-builds/same/".to_owned(),
+                created_at_ms: 1,
+                size_bytes: 1,
+                is_live_active: false,
+                is_rollback_target: false,
+                is_inside_old_builds_root: true,
+            },
+        ];
+        assert_eq!(
+            plan_old_build_retention(on_cfg(), &dup_path_builds),
+            Err(RetentionError::DuplicatePath)
+        );
+
+        // Approval store enforces tombstones, sole_copy_checked, Deletion Guard, and u64::MAX safety.
+        let store = OwnerDeletionApprovalStore::new();
+        assert_eq!(
+            store.register_approval(RegisterApprovalInput {
+                approval_id: "appr-guard",
+                exact_path: "E:\\NOEVIA~1\\ubuntu",
+                exact_size_bytes: 100,
+                sole_copy_checked: true,
+                ttl_ms: 60_000,
+                now_ms: BASE_NOW,
+            }),
+            Err(RetentionError::InvalidApproval)
+        );
+        assert!(store
+            .register_approval(RegisterApprovalInput {
+                approval_id: "appr-ok",
+                exact_path: "/srv/backups/noevia-old.tar.zst",
+                exact_size_bytes: 100,
+                sole_copy_checked: true,
+                ttl_ms: 60_000,
+                now_ms: BASE_NOW,
+            })
+            .is_ok());
+        assert_eq!(store.active_count(BASE_NOW), Ok(1));
+        assert_eq!(store.active_count(u64::MAX), Ok(0));
+        assert_eq!(store.revoke_approval("appr-ok"), Ok(true));
+        assert_eq!(
+            store.register_approval(RegisterApprovalInput {
+                approval_id: "appr-ok",
+                exact_path: "/srv/backups/noevia-old.tar.zst",
+                exact_size_bytes: 100,
+                sole_copy_checked: true,
+                ttl_ms: 60_000,
+                now_ms: BASE_NOW + 10_000,
+            }),
+            Err(RetentionError::InvalidApproval)
         );
     }
 }
