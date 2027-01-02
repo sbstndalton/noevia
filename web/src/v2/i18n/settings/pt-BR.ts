@@ -482,6 +482,7 @@ export const PT_BR_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.yourSendKey": "A tecla de envio é definida em Chat.",
   "settings.about.hint": "O que está em execução agora.",
   "settings.about.build": "Esta página (build web)",
+  "settings.about.release": "Versão",
   "settings.about.server": "Servido agora pelo servidor",
   "settings.about.serverHint": "Se for diferente, recarregue para obter a mais recente.",
   "settings.about.unknown": "Desconhecido",

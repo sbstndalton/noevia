@@ -30,7 +30,9 @@ const code = async () => {
     // The app itself is not needed; where it would be drawn it leaves a mark, so a flash of it is seen.
     plugins: [{ name: 'no-app', setup(b) {
       b.onResolve({ filter: /\/shell\/SignedIn$/ }, () => ({ path: 'app', namespace: 'no-app' }));
+      b.onResolve({ filter: /\/shell\/DiaryVaultShell$/ }, () => ({ path: 'vault', namespace: 'no-vault' }));
       b.onLoad({ filter: /.*/, namespace: 'no-app' }, () => ({ contents: 'export function SignedInApp() { window.appDrawn = true; return "THE APP"; }' }));
+      b.onLoad({ filter: /.*/, namespace: 'no-vault' }, () => ({ contents: 'export function DiaryVaultShell() { return null; }' }));
     } }],
   });
   return (await bundle).outputFiles[0].text;

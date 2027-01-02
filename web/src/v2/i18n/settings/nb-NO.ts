@@ -482,6 +482,7 @@ export const NB_NO_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.yourSendKey": "Sendetasten velges under Chat.",
   "settings.about.hint": "Hva som kjører nå.",
   "settings.about.build": "Denne siden (web-bygg)",
+  "settings.about.release": "Utgivelse",
   "settings.about.server": "Levert av serveren nå",
   "settings.about.serverHint": "Hvis det er annerledes, last inn på nytt for å få den nyeste.",
   "settings.about.unknown": "Ukjent",
