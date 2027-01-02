@@ -4376,24 +4376,26 @@ frame-ancestors {PUB}"
             .map_err(|_| DiaryOriginError::new("test_error", "bare body failed"))?;
         assert!(String::from_utf8_lossy(&bare_body).contains("not found"));
 
-        // 2. Anti-confusion: vault cookie paired with conflicting Bearer, public, or legacy session -> 401.
-        for extra in [
-            (header::AUTHORIZATION, "Bearer nvs_fake"),
-            (header::COOKIE, "__Host-noevia_session=other-session"),
-            (header::COOKIE, "cowork_session=legacy-session"),
+        // 2. Anti-confusion: vault cookie paired with conflicting service token (403 from
+        //    `service_scope_pre`), non-service Bearer, public session, or legacy session (401 from
+        //    `gate_with_vault`).
+        for (hdr, val, expected_status) in [
+            (header::AUTHORIZATION, "Bearer nvs_fake", StatusCode::FORBIDDEN),
+            (header::AUTHORIZATION, "Bearer other-token", StatusCode::UNAUTHORIZED),
+            (header::COOKIE, "__Host-noevia_session=other-session", StatusCode::UNAUTHORIZED),
+            (header::COOKIE, "cowork_session=legacy-session", StatusCode::UNAUTHORIZED),
         ] {
-            let mut b = Request::builder()
+            let r = Request::builder()
                 .method(Method::GET)
                 .uri("/api/diary")
                 .header(header::HOST, "diary.example.test")
                 .header("sec-fetch-site", "same-origin")
-                .header(header::COOKIE, &cookie_pair);
-            b = b.header(extra.0, extra.1);
-            let r = b
+                .header(header::COOKIE, &cookie_pair)
+                .header(hdr, val)
                 .body(Body::empty())
                 .map_err(|_| DiaryOriginError::new("test_error", "anti-confusion req failed"))?;
             let res = call_app(&app, conn, r).await;
-            assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+            assert_eq!(res.status(), expected_status, "val={val}");
         }
 
         // 3. Mutating request on diary_origin with exact Origin == diary_origin + matching CSRF
