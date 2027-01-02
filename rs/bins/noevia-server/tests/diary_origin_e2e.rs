@@ -1229,7 +1229,73 @@ async fn revocation_logout_dead_ticket_feature_disable_admin_disable_and_delete(
     assert_eq!(after_del_ticket.status, 401);
     assert!(after_del_ticket.first_header("set-cookie").is_none());
 
-    // F. Stage 6: diary_routes::connectors() refuses disabled-Diary users consistently (OFF mode too).
+    // F. Stage 6: diary_routes::connectors() refuses disabled-Diary users with 404 when Option A
+    // (NOEVIA_DIARY_ORIGIN) is ON, and preserves legacy/Node parity when OFF.
+    let db_on = Connection::open(server_store::db_path(&h.data_dir))?;
+    db_on.execute(
+        "UPDATE user_features SET diary_enabled=0 WHERE user_id=?1",
+        [ADMIN_ID],
+    )?;
+    drop(db_on);
+    let mut adm_csrf_hash = [0u8; 32];
+    adm_csrf_hash.copy_from_slice(Sha256::digest(c_adm.as_bytes()).as_slice());
+    let on_vault = noevia_server::diary_routes::VerifiedVaultAuth {
+        user_id: ADMIN_ID.to_owned(),
+        session_id_hash_hex: server_auth::js::digest(s_adm),
+        credential_epoch: 1,
+        diary_origin: DIARY_ORIGIN.to_owned(),
+        csrf_hash: adm_csrf_hash,
+    };
+    let on_conn = noevia_server::serve::Conn {
+        peer: "127.0.0.1:1".parse()?,
+        local: Some("127.0.0.1:8021".parse()?),
+    };
+    let on_get_req = axum::http::Request::builder()
+        .method("GET")
+        .uri("/api/profile/diary-connectors")
+        .header("host", DIARY_HOST)
+        .header("sec-fetch-site", "same-origin")
+        .body(axum::body::Body::empty())?;
+    let on_get_res = noevia_server::diary_routes::serve_with_vault(
+        &h.app,
+        on_conn,
+        on_get_req,
+        "/api/profile/diary-connectors".to_owned(),
+        Some(on_vault.clone()),
+    )
+    .await;
+    assert_eq!(on_get_res.status().as_u16(), 404);
+    let on_get_body = axum::body::to_bytes(on_get_res.into_body(), 4096).await?;
+    assert!(
+        std::str::from_utf8(&on_get_body)?.contains("Diary add-on is disabled"),
+        "Option A ON GET connectors() body: {:?}",
+        on_get_body
+    );
+    let on_post_req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/profile/diary-connectors")
+        .header("host", DIARY_HOST)
+        .header("origin", DIARY_ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .header("x-csrf-token", c_adm)
+        .header("cookie", format!("{DIARY_CSRF_COOKIE}={c_adm}"))
+        .body(axum::body::Body::empty())?;
+    let on_post_res = noevia_server::diary_routes::serve_with_vault(
+        &h.app,
+        on_conn,
+        on_post_req,
+        "/api/profile/diary-connectors".to_owned(),
+        Some(on_vault),
+    )
+    .await;
+    assert_eq!(on_post_res.status().as_u16(), 404);
+    let on_post_body = axum::body::to_bytes(on_post_res.into_body(), 4096).await?;
+    assert!(
+        std::str::from_utf8(&on_post_body)?.contains("Diary add-on is disabled"),
+        "Option A ON POST connectors() body: {:?}",
+        on_post_body
+    );
+
     let h_off = start_harness(None).await?;
     let (s_off, c_off) = ("off-disabled-sess", "off-disabled-csrf");
     insert_session(&h_off.data_dir, MEMBER_ID, s_off, c_off, Some(now))?;
@@ -1239,6 +1305,7 @@ async fn revocation_logout_dead_ticket_feature_disable_admin_disable_and_delete(
         [MEMBER_ID],
     )?;
     drop(db_off);
+    let off_cookie = format!("__Host-noevia_session={s_off}; __Host-noevia_csrf={c_off}");
     let off_conn_list = raw_http(
         h_off.addr,
         "GET",
@@ -1246,19 +1313,63 @@ async fn revocation_logout_dead_ticket_feature_disable_admin_disable_and_delete(
         &[
             ("host", PUB_HOST),
             ("sec-fetch-site", "same-origin"),
-            (
-                "cookie",
-                &format!("__Host-noevia_session={s_off}; __Host-noevia_csrf={c_off}"),
-            ),
+            ("cookie", &off_cookie),
         ],
         "",
     )
     .await?;
     assert_eq!(
-        off_conn_list.status, 404,
-        "OFF mode connectors() when diary_enabled=0: {} {}",
+        off_conn_list.status, 200,
+        "OFF mode GET connectors() when diary_enabled=0: {} {}",
         off_conn_list.status, off_conn_list.body
     );
+    assert_eq!(off_conn_list.body, r#"{"connectors":[]}"#);
+    let off_conn_empty_post = raw_http(
+        h_off.addr,
+        "POST",
+        "/api/profile/diary-connectors",
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("x-csrf-token", c_off),
+            ("cookie", &off_cookie),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        off_conn_empty_post.status, 400,
+        "OFF mode empty POST connectors() when diary_enabled=0: {} {}",
+        off_conn_empty_post.status, off_conn_empty_post.body
+    );
+    assert!(
+        off_conn_empty_post
+            .body
+            .contains("Connector name required (maximum 80 characters)"),
+        "OFF mode empty POST body: {}",
+        off_conn_empty_post.body
+    );
+    let off_conn_bad_del = raw_http(
+        h_off.addr,
+        "DELETE",
+        "/api/profile/diary-connectors/grid-x",
+        &[
+            ("host", PUB_HOST),
+            ("origin", PUB_ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("x-csrf-token", c_off),
+            ("cookie", &off_cookie),
+        ],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        off_conn_bad_del.status, 404,
+        "OFF mode DELETE connectors/grid-x when diary_enabled=0: {} {}",
+        off_conn_bad_del.status, off_conn_bad_del.body
+    );
+    assert_eq!(off_conn_bad_del.body, r#"{"error":"not found"}"#);
 
     Ok(())
 }
