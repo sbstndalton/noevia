@@ -1886,7 +1886,10 @@ mod tests {
         let data_str = dir.path().to_string_lossy().into_owned();
         let sock_str = sock.to_string_lossy().into_owned();
         let tok_str = tok_path.to_string_lossy().into_owned();
-        let uid_str = nix::unistd::Uid::effective().as_raw().to_string();
+        let uid_str = {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(tok_path).unwrap().uid().to_string()
+        };
         let npu_val = if npu_hook_on { "1" } else { "0" };
         let app_cfg = crate::config::Config::from_lookup(|k| match k {
             "NOEVIA_LEGACY_UPSTREAM" => Some("http://127.0.0.1:9".into()),
