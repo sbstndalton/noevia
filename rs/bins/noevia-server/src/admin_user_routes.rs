@@ -199,6 +199,7 @@ impl Work {
             }
             Ok(Ok(Some(Deleted::LastAdmin))) => return bad(LAST_ADMIN),
             Ok(Ok(Some(Deleted::Done))) => {
+                crate::diary_origin::after_user_deleted(&self.app, &target);
                 crate::notices::on_user_ended_async(&self.app, target.clone()).await;
             }
         }

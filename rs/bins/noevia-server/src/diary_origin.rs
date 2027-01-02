@@ -1995,6 +1995,22 @@ async fn serve_diary_handover_endpoint(
                 .exchange_handover_ticket(policy, &ticket, &parts.headers, now_ms)
             {
                 Ok(exchanged) => {
+                    // Re-check parent session liveness / disabled_at / credential_epoch before
+                    // emitting vault or CSRF cookies. The ticket is already burned atomically; if
+                    // the parent session died within the 15s ticket TTL, purge immediately.
+                    let app_c = Arc::clone(app);
+                    let sid_hex = encode_hex_32(exchanged.session_id_hash());
+                    let uid = exchanged.user_id().to_owned();
+                    let epoch = exchanged.credential_epoch();
+                    let live = tokio::task::spawn_blocking(move || {
+                        diary_parent_session_live_sync(&app_c, &sid_hex, &uid, epoch)
+                    })
+                    .await;
+                    if !matches!(live, Ok(Ok(true))) {
+                        app.diary_vault_handover
+                            .revoke_session(exchanged.session_id_hash());
+                        return diary_json_error(policy, StatusCode::UNAUTHORIZED, "unauthorized");
+                    }
                     let mut res = crate::reply::json(
                         StatusCode::OK,
                         &serde_json::json!({
@@ -2223,6 +2239,64 @@ pub async fn before_sign_out(app: &Arc<crate::App>, creds: &Creds) -> Option<[u8
 pub fn after_sign_out(app: &Arc<crate::App>, session_id_hash: &[u8; 32]) {
     if app.config.diary_origin.is_some() {
         app.diary_vault_handover.revoke_session(session_id_hash);
+    }
+}
+
+/// Instantly purge pending tickets and active Diary vault sessions for a deleted user.
+/// 100% no-op when `NOEVIA_DIARY_ORIGIN` is unset/empty.
+pub fn after_user_deleted(app: &Arc<crate::App>, user_id: &str) {
+    if app.config.diary_origin.is_some() {
+        app.diary_vault_handover.revoke_user_vaults(user_id);
+    }
+}
+
+/// Purge Diary vault sessions/tickets for any snapshotted user whose `user_features.diary_enabled`
+/// row was explicitly turned off (`0` / falsy) via `PUT /api/profile/features`.
+/// Missing `user_features` rows are left untouched here to avoid unintended revocation of accounts
+/// that have not yet written a feature row.
+pub async fn after_features_updated(
+    app: &Arc<crate::App>,
+    before: Vec<(String, [u8; 32], u64)>,
+) {
+    if app.config.diary_origin.is_none() {
+        return;
+    }
+    let mut users: HashSet<String> = HashSet::new();
+    for (uid, _, _) in before {
+        users.insert(uid);
+    }
+    if users.is_empty() {
+        return;
+    }
+    let users_fallback: Vec<String> = users.iter().cloned().collect();
+    let app_c = Arc::clone(app);
+    let disabled_users: Vec<String> = tokio::task::spawn_blocking(move || {
+        use server_auth::js;
+        use server_store::rusqlite::types::Value as SqlValue;
+        let Ok(store) = app_c.identity.store_blocking() else {
+            return users.into_iter().collect();
+        };
+        let mut to_revoke = Vec::new();
+        for uid in users {
+            let row = store.read(|r| {
+                r.row(
+                    "SELECT diary_enabled FROM user_features WHERE user_id=?1",
+                    [uid.as_str()],
+                    |row| row.get::<_, SqlValue>(0),
+                )
+            });
+            match row {
+                Ok(Some(val)) if !js::truthy(&val) => to_revoke.push(uid),
+                Err(_) => to_revoke.push(uid),
+                _ => {}
+            }
+        }
+        to_revoke
+    })
+    .await
+    .unwrap_or(users_fallback);
+    for uid in disabled_users {
+        app.diary_vault_handover.revoke_user_vaults(&uid);
     }
 }
 
