@@ -264,6 +264,9 @@ services:
       NOEVIA_NPU_TOOL_GATE_V1: ${NOEVIA_NPU_TOOL_GATE_V1:-}
       NOEVIA_NPU_S1_URL: ${NOEVIA_NPU_S1_URL:-}
       NOEVIA_NPU_S1_ALLOWED_CIDRS: ${NOEVIA_NPU_S1_ALLOWED_CIDRS:-}
+      # Reversible default coding harness trial switch (Goal Item 60 / H83).
+      # "opencode" (default) | "hermes" (1-step rollback; Hermes stays installed & untouched).
+      NOEVIA_DEFAULT_HARNESS: ${NOEVIA_DEFAULT_HARNESS:-opencode}
       # Owner-explicit read-only Hermes Diary bridge (default OFF, held until Opus review + owner GO;
       # docs/spec-hermes-diary-bridge.md). Requires private-LAN NOEVIA_HERMES_DIARY_ALLOWED_IPS when 1.
       NOEVIA_HERMES_DIARY_BRIDGE: ${NOEVIA_HERMES_DIARY_BRIDGE:-}

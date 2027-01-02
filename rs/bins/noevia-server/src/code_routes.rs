@@ -87,8 +87,8 @@ use code_harness::executor::{Egress, Engine, Fail, Lease};
 use code_harness::pipeline_host::{EngineRoles, Flag, PipeHost, PipeVerify};
 use code_harness::review_gate::{PlannerReview, Reviewer, Unconfigured, Unreachable};
 use code_harness::service::{
-    default_harnesses, parse_repos, parse_user, Inference, Options, Parts, Project, Resolved,
-    Service, Setup, APPROVAL_TIMEOUT,
+    default_harnesses_with_default, parse_repos, parse_user, Harness, Inference, Options, Parts,
+    Project, Resolved, Service, Setup, APPROVAL_TIMEOUT,
 };
 use code_pipeline::driver;
 use engine_admission::{Admission, Ask};
@@ -127,6 +127,8 @@ pub struct Settings {
     pub repos: String,
     pub harness_name: Option<String>,
     pub harness_version: Option<String>,
+    /// Validated `NOEVIA_DEFAULT_HARNESS` fallback used when `CODE_HARNESS_NAME` is unset/blank.
+    pub default_harness: crate::config::DefaultHarness,
     pub endpoint: Option<String>,
     pub command: Option<String>,
     pub args: Vec<String>,
@@ -154,6 +156,7 @@ impl std::fmt::Debug for Settings {
             .field("repos", &self.repos)
             .field("harness_name", &self.harness_name)
             .field("harness_version", &self.harness_version)
+            .field("default_harness", &self.default_harness)
             .field("endpoint", &shown(&self.endpoint))
             .field("command", &self.command)
             .field("args", &self.args)
@@ -176,6 +179,7 @@ impl Settings {
             repos: get("CODE_REPOS").unwrap_or_default(),
             harness_name: get("CODE_HARNESS_NAME"),
             harness_version: get("CODE_HARNESS_VERSION"),
+            default_harness: crate::config::DefaultHarness::default(),
             endpoint: set("CODE_HARNESS_ENDPOINT"),
             command: set("CODE_HARNESS_COMMAND"),
             args: get("CODE_HARNESS_ARGS")
@@ -196,6 +200,16 @@ impl Settings {
             facts: crate::code_facts::Settings::from_lookup(get),
             worktree_helper: None,
         }
+    }
+
+    /// Resolve configured coding harnesses: explicit `CODE_HARNESS_NAME` wins over
+    /// `default_harness` (`NOEVIA_DEFAULT_HARNESS`, defaulting to `opencode`).
+    pub fn resolved_harnesses(&self) -> Vec<Harness> {
+        default_harnesses_with_default(
+            self.harness_name.as_deref(),
+            self.harness_version.as_deref(),
+            self.default_harness.as_str(),
+        )
     }
 
     /// features.cjs `codeSandboxReason(env) === null`: `CODE_HARNESS_ENDPOINT` not blank after JS's
@@ -948,10 +962,7 @@ pub fn service(app: &Arc<App>) -> Arc<Service> {
                 Options {
                     turn_times: Some(crate::chat_prepare_shadow::server_time_zone()),
                     repos: parse_repos(&s.repos),
-                    harnesses: default_harnesses(
-                        s.harness_name.as_deref(),
-                        s.harness_version.as_deref(),
-                    ),
+                    harnesses: s.resolved_harnesses(),
                     sandboxed: s.endpoint.is_some(),
                     transport: s.transport(),
                     tree_root: s.tree_root.clone(),
@@ -2150,5 +2161,92 @@ mod tests {
             ),
             (false, false, false, true)
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resolved_harnesses_uses_default_harness_and_preserves_explicit_override() {
+        let (_dir, app) = front(&[], &[]);
+        let resolved = app.config.code.resolved_harnesses();
+        let first = resolved.first().unwrap();
+        assert_eq!(first.id, "opencode");
+        assert_eq!(first.label, "OpenCode");
+
+        let (_dir, app) = front(&[("NOEVIA_DEFAULT_HARNESS", "hermes")], &[]);
+        let resolved = app.config.code.resolved_harnesses();
+        let first = resolved.first().unwrap();
+        assert_eq!(first.id, "hermes");
+        assert_eq!(first.label, "Hermes");
+
+        let (_dir, app) = front(
+            &[
+                ("NOEVIA_DEFAULT_HARNESS", "hermes"),
+                ("CODE_HARNESS_NAME", "qwen-code"),
+                ("CODE_HARNESS_VERSION", "0.9.0"),
+            ],
+            &[],
+        );
+        let resolved = app.config.code.resolved_harnesses();
+        let first = resolved.first().unwrap();
+        assert_eq!(first.id, "qwen-code");
+        assert_eq!(first.label, "Qwen Code");
+        assert_eq!(first.version.as_deref(), Some("0.9.0"));
+
+        let (_dir, app) = front(
+            &[
+                ("NOEVIA_DEFAULT_HARNESS", "hermes"),
+                ("CODE_HARNESS_NAME", "  "),
+            ],
+            &[],
+        );
+        let resolved = app.config.code.resolved_harnesses();
+        let first = resolved.first().unwrap();
+        assert_eq!(first.id, "hermes");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn default_harness_switch_preserves_existing_hermes_session_reads() {
+        let (dir, app) = front(&[("NOEVIA_DEFAULT_HARNESS", "opencode")], &[]);
+        let tenant = dir.path().join("qa-user");
+        std::fs::create_dir_all(&tenant).unwrap();
+        let store = server_projects::task_store::Store::with(
+            &tenant,
+            server_projects::task_store::Options {
+                kinds: Some(vec!["code".into()]),
+                durable: false,
+                retain_ms: 14.0 * 86_400_000.0,
+                max_jobs: 50,
+            },
+            Box::new(|| 1_000.0),
+            Box::new(|| "11111111-1111-1111-1111-111111111111".to_string()),
+        );
+        let job_id = store
+            .create(server_projects::task_store::NewJob {
+                kind: "code",
+                project_id: Some("proj-1"),
+                parent_id: None,
+                capabilities: &["read_repository".to_string()],
+            })
+            .unwrap();
+        store
+            .append(
+                &job_id,
+                "job.started",
+                JValue::obj([("harness", JValue::Str("hermes".into()))]),
+            )
+            .unwrap();
+        store
+            .append(&job_id, "job.completed", JValue::Obj(Vec::new()))
+            .unwrap();
+        let facts = service(&app).facts(tenant.to_str().unwrap()).unwrap();
+        let JValue::Arr(harnesses) = facts.get("harnesses") else {
+            panic!("expected harnesses array");
+        };
+        assert_eq!(
+            harnesses.first().and_then(|h| h.get("id").as_str()),
+            Some("opencode")
+        );
+        let saved = store.get(&job_id).unwrap().unwrap();
+        assert_eq!(saved.kind.as_str(), Some("code"));
+        assert_eq!(saved.status.as_str(), Some("completed"));
     }
 }
