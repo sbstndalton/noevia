@@ -36,6 +36,7 @@ pub mod gateway;
 pub mod gateway_chat;
 pub mod gateway_embed;
 pub mod loop_window;
+pub mod npu_tool_gate;
 pub mod owner_loop;
 pub mod store_token;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.

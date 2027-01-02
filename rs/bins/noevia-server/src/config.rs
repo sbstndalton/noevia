@@ -73,6 +73,13 @@ pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 /// release kit (deploy/release-kit/held-switches.txt) until its flip is reviewed and approved.
 pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
 
+/// Calibrated NPU web/tool gating policy (#4308) switch (strict, off by default).
+pub const NPU_TOOL_GATE_V1: &str = autorouter::npu_tool_gate::NPU_TOOL_GATE_V1_ENV;
+/// Local-only resident NPU `s1-router` base URL override (default loopback `http://127.0.0.1:18096`).
+pub const NPU_S1_URL: &str = crate::npu_tool_gate::NPU_S1_URL_ENV;
+/// Explicit private/loopback/CGNAT IP-CIDR allowlist for `NOEVIA_NPU_S1_URL` (default empty = loopback only).
+pub const NPU_S1_ALLOWED_CIDRS: &str = crate::npu_tool_gate::NPU_S1_ALLOWED_CIDRS_ENV;
+
 /// PB29's switch: serve the new UI (v2) at `/` (see `Config::ui_v2_default`). Not held in the release
 /// kit: the release flips it with the normal rollback-dry/flip procedure.
 pub const UI_V2_DEFAULT: &str = "NOEVIA_UI_V2_DEFAULT";
@@ -444,6 +451,13 @@ pub struct Config {
     /// off (those paths are not the front's and go to Node like any unlisted one, and nothing of the
     /// agents code runs: no store, no task); `1` is on; any other value refuses startup.
     pub agents_feed: bool,
+    /// Calibrated NPU web/tool gating policy (`NOEVIA_NPU_TOOL_GATE_V1=1`, strict, off by default).
+    /// Wired into `chat_native.rs` (`crate::npu_tool_gate::apply`) via `autorouter::Autorouter::route_with_npu_tool_gate`.
+    pub npu_tool_gate_v1: bool,
+    /// Local-only base URL of the permanently resident NPU `s1-router` (`NOEVIA_NPU_S1_URL`).
+    pub npu_s1_url: String,
+    /// Parsed private/loopback/CGNAT CIDR allowlist (`NOEVIA_NPU_S1_ALLOWED_CIDRS`; empty = loopback only).
+    pub npu_s1_allowed_cidrs: Vec<crate::npu_tool_gate::NpuS1Cidr>,
     /// PB29, NOEVIA_UI_V2_DEFAULT=1: static_files.rs serves `ui-v2.html` for `/` and every client
     /// place and redirects the classic-only paths to `/`. Strict: unset, empty or `0` is off (the
     /// classic client is served, as before); `1` is on; any other value refuses startup (exit 2,
@@ -991,6 +1005,24 @@ impl Config {
         )?;
         let agents_feed =
             crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
+        let npu_tool_gate_v1 =
+            crate::node_presence::parse_strict(NPU_TOOL_GATE_V1, get(NPU_TOOL_GATE_V1).as_deref())?;
+        let npu_s1_url = get(NPU_S1_URL)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| crate::npu_tool_gate::DEFAULT_NPU_S1_URL.to_string());
+        let npu_s1_allowed_cidrs = if npu_tool_gate_v1 {
+            let cidrs =
+                crate::npu_tool_gate::parse_allowed_cidrs(get(NPU_S1_ALLOWED_CIDRS).as_deref())?;
+            if crate::npu_tool_gate::validate_s1_origin(&npu_s1_url, &cidrs).is_err() {
+                return Err(format!(
+                    "{NPU_S1_URL} must be an IP-literal http(s)://ip:port origin in loopback or {NPU_S1_ALLOWED_CIDRS} when {NPU_TOOL_GATE_V1}=1"
+                ));
+            }
+            cidrs
+        } else {
+            Vec::new()
+        };
         let ui_v2_default =
             crate::node_presence::parse_strict(UI_V2_DEFAULT, get(UI_V2_DEFAULT).as_deref())?;
         let node_presence = std::sync::Arc::new(crate::node_presence::NodePresence::new(
@@ -1503,6 +1535,9 @@ impl Config {
             inference_budget,
             project_text_search,
             agents_feed,
+            npu_tool_gate_v1,
+            npu_s1_url,
+            npu_s1_allowed_cidrs,
             ui_v2_default,
             reasoning_defaults: server_reasoning_settings::read::Defaults::from_lookup(&get),
             start_id,
@@ -2656,6 +2691,65 @@ mod export_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn npu_tool_gate_switch_is_strict_off_by_default_and_validates_origin() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9"),
+            ("UI_DATA_DIR", "/tmp"),
+        ];
+        let base_cfg = lookup(&base).unwrap();
+        assert!(!base_cfg.npu_tool_gate_v1);
+        let mut tg_empty = base.to_vec();
+        tg_empty.push((NPU_TOOL_GATE_V1, ""));
+        assert!(!lookup(&tg_empty).unwrap().npu_tool_gate_v1);
+        let mut tg_zero = base.to_vec();
+        tg_zero.push((NPU_TOOL_GATE_V1, "0"));
+        assert!(!lookup(&tg_zero).unwrap().npu_tool_gate_v1);
+        let mut tg_on = base.to_vec();
+        tg_on.push((NPU_TOOL_GATE_V1, "1"));
+        assert!(lookup(&tg_on).unwrap().npu_tool_gate_v1);
+        let mut tg_bad = base.to_vec();
+        tg_bad.push((NPU_TOOL_GATE_V1, "secret-tool-gate-val"));
+        let err_tg = lookup(&tg_bad).unwrap_err();
+        assert!(err_tg.contains(NPU_TOOL_GATE_V1));
+        assert!(!err_tg.contains("secret-tool-gate-val"));
+        let mut tg_ext = base.to_vec();
+        tg_ext.push((NPU_TOOL_GATE_V1, "1"));
+        tg_ext.push((NPU_S1_URL, "https://public.example.com"));
+        let err_ext = lookup(&tg_ext).unwrap_err();
+        assert!(err_ext.contains(NPU_S1_URL));
+        assert!(err_ext.contains(NPU_S1_ALLOWED_CIDRS));
+        assert!(!err_ext.contains("public.example.com"));
+
+        // Hostname URLs (including *.local) are refused; strict IP-literal only.
+        let mut tg_host = base.to_vec();
+        tg_host.push((NPU_TOOL_GATE_V1, "1"));
+        tg_host.push((NPU_S1_URL, "http://s1-router.local:18096")); // host-hygiene: allow local-hostname -- synthetic hostname refusal test
+        assert!(lookup(&tg_host).is_err());
+
+        // CGNAT /32 rejected when allowlist empty, accepted when explicitly allowlisted.
+        let mut tg_cgnat_denied = base.to_vec();
+        tg_cgnat_denied.push((NPU_TOOL_GATE_V1, "1"));
+        tg_cgnat_denied.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist refusal test
+        assert!(lookup(&tg_cgnat_denied).is_err());
+
+        let mut tg_cgnat_ok = base.to_vec();
+        tg_cgnat_ok.push((NPU_TOOL_GATE_V1, "1"));
+        tg_cgnat_ok.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist accept test
+        tg_cgnat_ok.push((NPU_S1_ALLOWED_CIDRS, "100.64.1.2/32")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT CIDR test
+        let ok_cfg = lookup(&tg_cgnat_ok).unwrap();
+        assert_eq!(ok_cfg.npu_s1_allowed_cidrs.len(), 1);
+
+        // Invalid CIDR refuses startup without echoing raw value.
+        let mut tg_bad_cidr = base.to_vec();
+        tg_bad_cidr.push((NPU_TOOL_GATE_V1, "1"));
+        tg_bad_cidr.push((NPU_S1_ALLOWED_CIDRS, "secret-bad-cidr-val"));
+        let err_cidr = lookup(&tg_bad_cidr).unwrap_err();
+        assert!(err_cidr.contains(NPU_S1_ALLOWED_CIDRS));
+        assert!(!err_cidr.contains("secret-bad-cidr-val"));
+
     }
 
     #[test]
