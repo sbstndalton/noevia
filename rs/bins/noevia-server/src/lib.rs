@@ -278,6 +278,7 @@ pub mod source_job_routes;
 pub mod source_storage_io;
 pub mod specialist_runs;
 pub mod specialists_routes;
+pub mod split_brain_vram;
 pub mod static_files;
 pub mod stats_routes;
 #[cfg(feature = "rust-storage-browse")]
