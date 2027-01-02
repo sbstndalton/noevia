@@ -454,11 +454,11 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
     assert_eq!(posture_res.status(), StatusCode::OK);
     assert_security_headers(&posture_res);
     let (posture_json, _) = body_json(posture_res).await;
-    assert_eq!(posture_json["splitOsUserIsolated"], false);
-    assert_eq!(posture_json["h10GuardActive"], false);
-    assert_eq!(posture_json["codeFullWallReady"], false);
-    assert_eq!(posture_json["customRuleCount"], 2);
-    assert_eq!(posture_json["novieCharterUnrestricted"], true);
+    assert_eq!(posture_json.get("splitOsUserIsolated"), Some(&json!(false)));
+    assert_eq!(posture_json.get("h10GuardActive"), Some(&json!(false)));
+    assert_eq!(posture_json.get("codeFullWallReady"), Some(&json!(false)));
+    assert_eq!(posture_json.get("customRuleCount"), Some(&json!(2)));
+    assert_eq!(posture_json.get("novieCharterUnrestricted"), Some(&json!(true)));
 
     let eval_full_closed = closed_app
         .clone()
@@ -477,10 +477,10 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
         .unwrap();
     assert_eq!(eval_full_closed.status(), StatusCode::OK);
     let (dec_closed, _) = body_json(eval_full_closed).await;
-    assert_eq!(dec_closed["effect"], "ask");
-    assert_eq!(dec_closed["reasonCode"], "code_full_wall_incomplete");
-    assert_eq!(dec_closed["downgradedFromFull"], true);
-    assert_eq!(dec_closed["novieCharterUnrestricted"], true);
+    assert_eq!(dec_closed.get("effect"), Some(&json!("ask")));
+    assert_eq!(dec_closed.get("reasonCode"), Some(&json!("code_full_wall_incomplete")));
+    assert_eq!(dec_closed.get("downgradedFromFull"), Some(&json!(true)));
+    assert_eq!(dec_closed.get("novieCharterUnrestricted"), Some(&json!(true)));
 
     // Custom ExecuteCommand Allow clamps to Ask when posture is not ready.
     let eval_custom_exec = closed_app
@@ -499,8 +499,8 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
         .await
         .unwrap();
     let (dec_custom_exec, _) = body_json(eval_custom_exec).await;
-    assert_eq!(dec_custom_exec["effect"], "ask");
-    assert_eq!(dec_custom_exec["reasonCode"], "code_full_wall_incomplete");
+    assert_eq!(dec_custom_exec.get("effect"), Some(&json!("ask")));
+    assert_eq!(dec_custom_exec.get("reasonCode"), Some(&json!("code_full_wall_incomplete")));
 
     // 2. Walled posture (true, true): Code + Full ExecuteCommand allowed, Hard Wall still blocks
     //    with zero raw target path echo in response JSON.
@@ -522,7 +522,7 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
             .unwrap(),
     )
     .await;
-    assert_eq!(posture_open["codeFullWallReady"], true);
+    assert_eq!(posture_open.get("codeFullWallReady"), Some(&json!(true)));
 
     let (dec_open, _) = body_json(
         open_app
@@ -542,8 +542,8 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
             .unwrap(),
     )
     .await;
-    assert_eq!(dec_open["effect"], "allow");
-    assert_eq!(dec_open["downgradedFromFull"], false);
+    assert_eq!(dec_open.get("effect"), Some(&json!("allow")));
+    assert_eq!(dec_open.get("downgradedFromFull"), Some(&json!(false)));
 
     // Custom configured WriteEdit Allow works; missing NetworkEgress falls back to Ask.
     let (dec_custom_write, _) = body_json(
@@ -564,8 +564,8 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
             .unwrap(),
     )
     .await;
-    assert_eq!(dec_custom_write["effect"], "allow");
-    assert_eq!(dec_custom_write["reasonCode"], "custom_rule_applied");
+    assert_eq!(dec_custom_write.get("effect"), Some(&json!("allow")));
+    assert_eq!(dec_custom_write.get("reasonCode"), Some(&json!("custom_rule_applied")));
 
     let (dec_custom_missing, _) = body_json(
         open_app
@@ -585,8 +585,8 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
             .unwrap(),
     )
     .await;
-    assert_eq!(dec_custom_missing["effect"], "ask");
-    assert_eq!(dec_custom_missing["reasonCode"], "nearest_stricter_fallback");
+    assert_eq!(dec_custom_missing.get("effect"), Some(&json!("ask")));
+    assert_eq!(dec_custom_missing.get("reasonCode"), Some(&json!("nearest_stricter_fallback")));
 
     // Hard Wall blocks UNC admin share without echoing raw target or command.
     let unc_target = "//?/UNC/localhost/c$/Windows/win.ini";
@@ -608,9 +608,9 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
             .unwrap(),
     )
     .await;
-    assert_eq!(dec_wall["effect"], "hard_deny_wall");
-    assert_eq!(dec_wall["reasonCode"], "hard_deny_wall");
-    assert_eq!(dec_wall["wallCategory"], "windows_forbidden_drive");
+    assert_eq!(dec_wall.get("effect"), Some(&json!("hard_deny_wall")));
+    assert_eq!(dec_wall.get("reasonCode"), Some(&json!("hard_deny_wall")));
+    assert_eq!(dec_wall.get("wallCategory"), Some(&json!("windows_forbidden_drive")));
     assert!(!raw_wall.contains("localhost"));
     assert!(!raw_wall.contains("win.ini"));
 
@@ -634,8 +634,8 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
             .unwrap(),
     )
     .await;
-    assert_eq!(dec_cmd["effect"], "hard_deny_wall");
-    assert_eq!(dec_cmd["wallCategory"], "secrets_and_credentials");
+    assert_eq!(dec_cmd.get("effect"), Some(&json!("hard_deny_wall")));
+    assert_eq!(dec_cmd.get("wallCategory"), Some(&json!("secrets_and_credentials")));
     assert!(!raw_cmd.contains("shadow"));
 
     // CustomRoomPolicyStore rejects invalid rooms and maps Unknown effect -> Deny.
@@ -672,8 +672,8 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
             .unwrap(),
     )
     .await;
-    assert_eq!(dec_chat["effect"], "deny");
-    assert_eq!(dec_chat["reasonCode"], "deny_chat_tool_free");
+    assert_eq!(dec_chat.get("effect"), Some(&json!("deny")));
+    assert_eq!(dec_chat.get("reasonCode"), Some(&json!("deny_chat_tool_free")));
 
     let (dec_plan, _) = body_json(
         open_app
@@ -693,6 +693,6 @@ async fn server_posture_custom_store_hard_wall_chat_and_plan_mode_enforced_over_
             .unwrap(),
     )
     .await;
-    assert_eq!(dec_plan["effect"], "deny");
-    assert_eq!(dec_plan["reasonCode"], "deny_plan_mode");
+    assert_eq!(dec_plan.get("effect"), Some(&json!("deny")));
+    assert_eq!(dec_plan.get("reasonCode"), Some(&json!("deny_plan_mode")));
 }
