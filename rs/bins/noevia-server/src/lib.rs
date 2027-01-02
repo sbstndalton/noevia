@@ -326,6 +326,7 @@ pub mod try_new;
 pub mod turn_fence;
 pub mod turn_fence_routes;
 pub mod turn_log;
+pub mod update_watch;
 pub mod upkeep;
 pub mod usage_router_routes;
 pub mod usage_routes;
