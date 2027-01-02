@@ -329,6 +329,7 @@ pub mod upkeep;
 pub mod usage_router_routes;
 pub mod usage_routes;
 pub mod usage_writes;
+pub mod video_watcher;
 pub mod web_address_routes;
 pub mod web_chip_turns;
 pub mod web_search_routes;
