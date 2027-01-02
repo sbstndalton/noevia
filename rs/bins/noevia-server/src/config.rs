@@ -73,6 +73,9 @@ pub const PROJECT_TEXT_SEARCH: &str = "NOEVIA_PROJECT_TEXT_SEARCH";
 /// release kit (deploy/release-kit/held-switches.txt) until its flip is reviewed and approved.
 pub const AGENTS_FEED: &str = "NOEVIA_AGENTS_FEED";
 
+/// Optional decoupled resident NPU S1 helper hook (strict, off by default).
+/// Requires `NOEVIA_AGENT_PLUGIN_SOCKET` and an explicit validated `NOEVIA_NPU_S1_URL`.
+pub const NPU_ATTENTION_HOOK_V1: &str = "NOEVIA_NPU_ATTENTION_HOOK_V1";
 /// Calibrated NPU web/tool gating policy (#4308) switch (strict, off by default).
 pub const NPU_TOOL_GATE_V1: &str = autorouter::npu_tool_gate::NPU_TOOL_GATE_V1_ENV;
 /// Local-only resident NPU `s1-router` base URL override (default loopback `http://127.0.0.1:18096`).
@@ -258,6 +261,10 @@ pub struct Config {
     /// `NOEVIA_DIARY_ORIGIN`: Option A separate-origin Diary vault policy (diary_origin.rs).
     /// Strictly `None` (no-op) when unset or empty.
     pub diary_origin: Option<crate::diary_origin::DiaryOriginPolicy>,
+    /// `NOEVIA_DIARY_LISTEN`: optional dedicated listener (`127.0.0.1:<port>`, `[::1]:<port>`,
+    /// `0.0.0.0:<port>`, or `[::]:<port>`) serving ONLY `NOEVIA_DIARY_ORIGIN`.
+    /// Strictly `None` (OFF) when unset or empty.
+    pub diary_listen: Option<std::net::SocketAddr>,
     /// `NOEVIA_CODE_LIGHTS=1` and its loopback Code-box upstream (`code_lights.rs`). Default off.
     pub code_lights: Option<crate::code_lights::Settings>,
     /// `NOEVIA_MAIL_SOCKET`: Unix socket of the isolated mail service for Connect Gmail
@@ -451,6 +458,13 @@ pub struct Config {
     /// off (those paths are not the front's and go to Node like any unlisted one, and nothing of the
     /// agents code runs: no store, no task); `1` is on; any other value refuses startup.
     pub agents_feed: bool,
+    /// Optional external agent-plugin Unix-socket switch (`NOEVIA_AGENT_PLUGIN_SOCKET`, strictly
+    /// OFF when unset/empty; zero autonomy/heartbeat logic in public `noevia`).
+    pub agent_plugin: Option<crate::agent_plugin_switch::Config>,
+    /// Optional decoupled resident NPU S1 helper hook (`NOEVIA_NPU_ATTENTION_HOOK_V1=1`, strict,
+    /// off by default; requires `NOEVIA_AGENT_PLUGIN_SOCKET` and a valid explicit
+    /// `NOEVIA_NPU_S1_URL` + CIDR allowlist; zero waiting-room, own-will, or heartbeat logic).
+    pub npu_attention_hook_v1: bool,
     /// Calibrated NPU web/tool gating policy (`NOEVIA_NPU_TOOL_GATE_V1=1`, strict, off by default).
     /// Wired into `chat_native.rs` (`crate::npu_tool_gate::apply`) via `autorouter::Autorouter::route_with_npu_tool_gate`.
     pub npu_tool_gate_v1: bool,
@@ -1005,18 +1019,41 @@ impl Config {
         )?;
         let agents_feed =
             crate::node_presence::parse_strict(AGENTS_FEED, get(AGENTS_FEED).as_deref())?;
+        let agent_plugin = crate::agent_plugin_switch::Config::from_lookup(&get)?;
+        let npu_attention_hook_v1 = crate::node_presence::parse_strict(
+            NPU_ATTENTION_HOOK_V1,
+            get(NPU_ATTENTION_HOOK_V1).as_deref(),
+        )?;
+        if npu_attention_hook_v1 && agent_plugin.is_none() {
+            return Err(format!(
+                "{NPU_ATTENTION_HOOK_V1}=1 requires {}",
+                crate::agent_plugin_switch::SOCKET_ENV
+            ));
+        }
+        let npu_attention_decoupled = npu_attention_hook_v1;
         let npu_tool_gate_v1 =
             crate::node_presence::parse_strict(NPU_TOOL_GATE_V1, get(NPU_TOOL_GATE_V1).as_deref())?;
-        let npu_s1_url = get(NPU_S1_URL)
+        let raw_npu_s1_url = get(NPU_S1_URL)
             .map(|v| v.trim().to_string())
-            .filter(|v| !v.is_empty())
+            .filter(|v| !v.is_empty());
+        if npu_attention_decoupled && raw_npu_s1_url.is_none() {
+            return Err(format!(
+                "{NPU_ATTENTION_HOOK_V1}=1 requires {NPU_S1_URL}"
+            ));
+        }
+        let npu_s1_url = raw_npu_s1_url
             .unwrap_or_else(|| crate::npu_tool_gate::DEFAULT_NPU_S1_URL.to_string());
-        let npu_s1_allowed_cidrs = if npu_tool_gate_v1 {
+        let npu_s1_allowed_cidrs = if npu_tool_gate_v1 || npu_attention_decoupled {
             let cidrs =
                 crate::npu_tool_gate::parse_allowed_cidrs(get(NPU_S1_ALLOWED_CIDRS).as_deref())?;
             if crate::npu_tool_gate::validate_s1_origin(&npu_s1_url, &cidrs).is_err() {
+                let trigger_desc = match (npu_tool_gate_v1, npu_attention_decoupled) {
+                    (true, true) => format!("{NPU_TOOL_GATE_V1}=1 / {NPU_ATTENTION_HOOK_V1}=1"),
+                    (true, false) => format!("{NPU_TOOL_GATE_V1}=1"),
+                    (false, _) => format!("{NPU_ATTENTION_HOOK_V1}=1"),
+                };
                 return Err(format!(
-                    "{NPU_S1_URL} must be an IP-literal http(s)://ip:port origin in loopback or {NPU_S1_ALLOWED_CIDRS} when {NPU_TOOL_GATE_V1}=1"
+                    "{NPU_S1_URL} must be an IP-literal http(s)://ip:port origin in loopback or {NPU_S1_ALLOWED_CIDRS} when {trigger_desc}"
                 ));
             }
             cidrs
@@ -1266,6 +1303,34 @@ impl Config {
         let t3_bridge = crate::t3_bridge::Settings::read(&get)?;
         let diary_origin = crate::diary_origin::DiaryOriginPolicy::from_lookup(&get)
             .map_err(|e| format!("{}: {}", crate::diary_origin::DIARY_ORIGIN_ENV, e.message))?;
+        if let Some(ref diary_pol) = diary_origin {
+            diary_pol
+                .check_host_collisions(
+                    fork_door.as_ref().map(|f| f.door_host_only.as_str()),
+                    t3_bridge.as_ref().and_then(|t| t.frame_host.as_deref()),
+                )
+                .map_err(|e| format!("{}: {}", crate::diary_origin::DIARY_ORIGIN_ENV, e.message))?;
+        }
+        let diary_listen = crate::diary_origin::parse_diary_listen_addr(
+            get(crate::diary_origin::DIARY_LISTEN_ENV).as_deref(),
+        )
+        .map_err(|e| format!("{}: {}", crate::diary_origin::DIARY_LISTEN_ENV, e.message))?;
+        if let Some(addr) = diary_listen {
+            if diary_origin.is_none() {
+                return Err(format!(
+                    "{} requires {} to be enabled",
+                    crate::diary_origin::DIARY_LISTEN_ENV,
+                    crate::diary_origin::DIARY_ORIGIN_ENV
+                ));
+            }
+            if addr.port() == port {
+                return Err(format!(
+                    "{} port {} must not collide with main UI_PORT ({port})",
+                    crate::diary_origin::DIARY_LISTEN_ENV,
+                    addr.port()
+                ));
+            }
+        }
         if fork_door.is_some() && t3_bridge.is_some() {
             return Err(format!(
                 "{}=1 cannot be enabled alongside {}=1",
@@ -1355,6 +1420,7 @@ impl Config {
             fork_door,
             t3_bridge,
             diary_origin,
+            diary_listen,
             code_lights,
             mail_connect,
             live_status,
@@ -1535,6 +1601,8 @@ impl Config {
             inference_budget,
             project_text_search,
             agents_feed,
+            agent_plugin,
+            npu_attention_hook_v1,
             npu_tool_gate_v1,
             npu_s1_url,
             npu_s1_allowed_cidrs,
@@ -2700,6 +2768,100 @@ mod export_tests {
             ("UI_DATA_DIR", "/tmp"),
         ];
         let base_cfg = lookup(&base).unwrap();
+        assert!(!base_cfg.npu_attention_hook_v1);
+        assert!(base_cfg.agent_plugin.is_none());
+
+        let mut npu_bad = base.to_vec();
+        npu_bad.push((NPU_ATTENTION_HOOK_V1, "secret-npu-val"));
+        let err_npu_bad = lookup(&npu_bad).unwrap_err();
+        assert!(err_npu_bad.contains(NPU_ATTENTION_HOOK_V1));
+        assert!(!err_npu_bad.contains("secret-npu-val"));
+
+        let mut npu_no_plugin = base.to_vec();
+        npu_no_plugin.push((NPU_ATTENTION_HOOK_V1, "1"));
+        let err_npu_no_plugin = lookup(&npu_no_plugin).unwrap_err();
+        assert!(err_npu_no_plugin.contains(NPU_ATTENTION_HOOK_V1));
+        assert!(err_npu_no_plugin.contains(crate::agent_plugin_switch::SOCKET_ENV));
+
+        // Decoupled generic NPU S1 helper mode: NOEVIA_NPU_ATTENTION_HOOK_V1=1 +
+        // NOEVIA_AGENT_PLUGIN_SOCKET requires explicit valid NOEVIA_NPU_S1_URL /
+        // NOEVIA_NPU_S1_ALLOWED_CIDRS (fail-closed if missing or invalid).
+        {
+            let plugin_dir = tempfile::tempdir().unwrap();
+            let tok_path = plugin_dir.path().join("plugin.tok");
+            std::fs::write(
+                &tok_path,
+                "synthetic-decoupled-npu-plugin-token-0123456789abcdef\n",
+            )
+            .unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
+            let sock_str = plugin_dir
+                .path()
+                .join("plugin.sock")
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let tok_str = tok_path.to_str().unwrap().to_owned();
+
+            let mut decoupled = base.to_vec();
+            decoupled.extend([
+                (NPU_ATTENTION_HOOK_V1, "1"),
+                (crate::agent_plugin_switch::SOCKET_ENV, sock_str.as_str()),
+                (crate::agent_plugin_switch::TOKEN_FILE_ENV, tok_str.as_str()),
+                (crate::agent_plugin_switch::PEER_UID_ENV, "1000"),
+            ]);
+
+            // Missing NOEVIA_NPU_S1_URL fails closed.
+            let err_missing_url = lookup(&decoupled).unwrap_err();
+            assert!(err_missing_url.contains(NPU_S1_URL));
+
+            // Public / hostname / unallowlisted CGNAT URLs fail closed without echoing raw value.
+            let mut bad_url = decoupled.clone();
+            bad_url.push((NPU_S1_URL, "https://public.example.com"));
+            let err_bad_url = lookup(&bad_url).unwrap_err();
+            assert!(err_bad_url.contains(NPU_S1_URL));
+            assert!(err_bad_url.contains(NPU_ATTENTION_HOOK_V1));
+            assert!(!err_bad_url.contains("public.example.com"));
+
+            let mut host_url = decoupled.clone();
+            host_url.push((NPU_S1_URL, "http://s1-router.local:18096")); // host-hygiene: allow local-hostname -- synthetic hostname refusal test
+            assert!(lookup(&host_url).is_err());
+
+            let mut cgnat_no_cidr = decoupled.clone();
+            cgnat_no_cidr.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist refusal test
+            assert!(lookup(&cgnat_no_cidr).is_err());
+
+            // Invalid CIDR fails closed without echoing raw value.
+            let mut bad_cidr = decoupled.clone();
+            bad_cidr.push((NPU_S1_URL, "http://127.0.0.1:18096"));
+            bad_cidr.push((NPU_S1_ALLOWED_CIDRS, "secret-decoupled-cidr-val"));
+            let err_bad_cidr = lookup(&bad_cidr).unwrap_err();
+            assert!(err_bad_cidr.contains(NPU_S1_ALLOWED_CIDRS));
+            assert!(!err_bad_cidr.contains("secret-decoupled-cidr-val"));
+
+            // Valid loopback URL parses cleanly.
+            let mut decoupled_ok = decoupled.clone();
+            decoupled_ok.push((NPU_S1_URL, "http://127.0.0.1:18096"));
+            let parsed_dec = lookup(&decoupled_ok).unwrap();
+            assert!(parsed_dec.npu_attention_hook_v1);
+            assert!(parsed_dec.agent_plugin.is_some());
+            assert_eq!(parsed_dec.npu_s1_url, "http://127.0.0.1:18096");
+            assert!(parsed_dec.npu_s1_allowed_cidrs.is_empty());
+
+            // Valid allowlisted CGNAT URL parses cleanly and retains the parsed CIDR.
+            let mut decoupled_cgnat = decoupled;
+            decoupled_cgnat.push((NPU_S1_URL, "http://100.64.1.2:18096")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT allowlist accept test
+            decoupled_cgnat.push((NPU_S1_ALLOWED_CIDRS, "100.64.1.2/32")); // host-hygiene: allow cgnat-tailnet -- synthetic CGNAT CIDR test
+            let parsed_cgnat = lookup(&decoupled_cgnat).unwrap();
+            assert!(parsed_cgnat.npu_attention_hook_v1);
+            assert_eq!(parsed_cgnat.npu_s1_allowed_cidrs.len(), 1);
+        }
+        // Calibrated NPU web/tool gate (#4308): strict default-OFF flag ("", "0", "1", non-echoing Err)
         assert!(!base_cfg.npu_tool_gate_v1);
         let mut tg_empty = base.to_vec();
         tg_empty.push((NPU_TOOL_GATE_V1, ""));
@@ -3166,5 +3328,131 @@ mod export_tests {
             bad.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be"),
             "{bad}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diary_origin_rejects_collision_with_t3_frame_host() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let key_path = dir.path().join("t3.key");
+        std::fs::write(&key_path, "11".repeat(32)).unwrap();
+        std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let key_s = key_path.display().to_string();
+
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"),
+            DATA,
+            ("PUBLIC_ORIGIN", "https://app.example.test"),
+            ("NOEVIA_T3_UNIFIED_BRIDGE", "1"),
+            ("NOEVIA_T3_UPSTREAM_ORIGIN", "http://127.0.0.1:3773"),
+            ("NOEVIA_T3_SIGNING_KEY_FILE", key_s.as_str()),
+        ];
+
+        // Distinct diary and t3 frame hosts pass startup validation.
+        let mut distinct = base.to_vec();
+        distinct.push(("NOEVIA_DIARY_ORIGIN", "https://diary.example.test"));
+        distinct.push(("NOEVIA_T3_FRAME_ORIGIN", "https://next.example.test"));
+        assert!(lookup(&distinct).is_ok());
+
+        // Same hostname (with or without explicit port) fails closed at startup.
+        for colliding_frame in [
+            "https://diary.example.test",
+            "https://diary.example.test:8444",
+        ] {
+            let mut colliding = base.to_vec();
+            colliding.push(("NOEVIA_DIARY_ORIGIN", "https://diary.example.test"));
+            colliding.push(("NOEVIA_T3_FRAME_ORIGIN", colliding_frame));
+            let err = lookup(&colliding).unwrap_err();
+            assert!(
+                err.contains("collides"),
+                "expected collision error for {colliding_frame}, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn diary_listen_defaults_off_and_fails_closed_on_invalid_config() {
+        let base = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"),
+            DATA,
+            ("UI_PORT", "8021"),
+            ("PUBLIC_ORIGIN", "https://app.example.test"),
+            ("NOEVIA_DIARY_ORIGIN", "https://diary.example.test"),
+        ];
+
+        // Strictly OFF when unset or empty.
+        assert_eq!(lookup(&base).unwrap().diary_listen, None);
+        let mut empty = base.to_vec();
+        empty.push(("NOEVIA_DIARY_LISTEN", ""));
+        assert_eq!(lookup(&empty).unwrap().diary_listen, None);
+
+        // Accepts loopback (host/tests) and unspecified wildcard (bridged Docker containers where
+        // Compose pins host publishing to 127.0.0.1:<port>:<port>) with a non-zero distinct port.
+        for (raw, expected) in [
+            ("127.0.0.1:8023", "127.0.0.1:8023"),
+            ("[::1]:8023", "[::1]:8023"),
+            ("0.0.0.0:8023", "0.0.0.0:8023"),
+            ("[::]:8023", "[::]:8023"),
+        ] {
+            let mut c = base.to_vec();
+            c.push(("NOEVIA_DIARY_LISTEN", raw));
+            assert_eq!(
+                lookup(&c).unwrap().diary_listen,
+                Some(expected.parse().unwrap()),
+                "expected NOEVIA_DIARY_LISTEN={raw:?} to be accepted"
+            );
+        }
+
+        // Refuses explicit non-loopback non-unspecified IPs (RFC 1918 private, public,
+        // IPv4-mapped IPv6), zero-port, malformed, and whitespace binds.
+        let rfc1918_10 = format!("{}:8023", std::net::Ipv4Addr::new(10, 0, 0, 1));
+        let rfc1918_192 = format!("{}:8023", std::net::Ipv4Addr::new(192, 168, 1, 5));
+        let rfc1918_172 = format!("{}:8023", std::net::Ipv4Addr::new(172, 16, 0, 5));
+        for bad in [
+            rfc1918_10.as_str(),
+            rfc1918_172.as_str(),
+            rfc1918_192.as_str(),
+            "198.51.100.10:8023",
+            "203.0.113.5:8023",
+            "[::ffff:127.0.0.1]:8023",
+            "127.0.0.1:0",
+            "0.0.0.0:0",
+            "localhost:8023",
+            "127.0.0.1",
+            "   ",
+            " 127.0.0.1:8023",
+        ] {
+            let mut c = base.to_vec();
+            c.push(("NOEVIA_DIARY_LISTEN", bad));
+            assert!(
+                lookup(&c).is_err(),
+                "expected NOEVIA_DIARY_LISTEN={bad:?} to fail closed"
+            );
+        }
+
+        // Refuses NOEVIA_DIARY_LISTEN when NOEVIA_DIARY_ORIGIN is unset or empty.
+        let without_origin = [
+            ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021"),
+            DATA,
+            ("UI_PORT", "8021"),
+            ("PUBLIC_ORIGIN", "https://app.example.test"),
+            ("NOEVIA_DIARY_LISTEN", "127.0.0.1:8023"),
+        ];
+        let err = lookup(&without_origin).unwrap_err();
+        assert!(err.contains("NOEVIA_DIARY_ORIGIN"), "{err}");
+
+        // Refuses collision with main UI_PORT.
+        let mut collides = base.to_vec();
+        collides.push(("NOEVIA_DIARY_LISTEN", "127.0.0.1:8021"));
+        let err = lookup(&collides).unwrap_err();
+        assert!(err.contains("UI_PORT"), "{err}");
+
+        // Also refuses IPv6 loopback sharing the main UI_PORT.
+        let mut collides_v6 = base.to_vec();
+        collides_v6.push(("NOEVIA_DIARY_LISTEN", "[::1]:8021"));
+        let err = lookup(&collides_v6).unwrap_err();
+        assert!(err.contains("UI_PORT"), "{err}");
     }
 }

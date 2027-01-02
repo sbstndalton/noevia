@@ -98,6 +98,26 @@ fn is_key_line(line: &str) -> bool {
     key == KEY
 }
 
+/// Matches either `sleep-idle-seconds` (with optional leading dashes) or the env-var spelling
+/// `LLAMA_ARG_SLEEP_IDLE_SECONDS` (with optional leading dashes / case-insensitive `env.` prefix)
+/// inside a pinned section, so pinning replaces any conflicting idle-sleep directive with a single
+/// `sleep-idle-seconds = -1`.
+fn is_pinned_key_line(line: &str) -> bool {
+    if is_key_line(line) {
+        return true;
+    }
+    let Some((key, _)) = line.trim_start().split_once('=') else {
+        return false;
+    };
+    let stripped = key.trim_end().trim_start_matches('-');
+    let without_env = stripped
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("env."))
+        .and_then(|_| stripped.get(4..))
+        .unwrap_or(stripped);
+    without_env.trim_start_matches('-') == "LLAMA_ARG_SLEEP_IDLE_SECONDS"
+}
+
 /// Parses [`PINNED_ENV`] (comma-separated model section names, trimmed, ignoring blanks and the
 /// global `*` section). Empty or unset returns an empty set (no behavior change).
 pub fn parse_pinned_ids(raw: Option<&str>) -> BTreeSet<String> {
@@ -177,7 +197,7 @@ pub fn apply_with_pinned(
                 placed = true;
             }
             continue;
-        } else if in_pinned && is_key_line(line) {
+        } else if in_pinned && is_pinned_key_line(line) {
             if !pinned_placed {
                 lines.push(pinned_line.clone());
                 pinned_placed = true;
@@ -1480,5 +1500,35 @@ sleep-idle-seconds = 1800
             "[*]\nsleep-idle-seconds = 3600\n\n[Brain-35B]\nsleep-idle-seconds = -1\nmodel = brain.gguf\n\n[Other]\nmodel = other.gguf\n"
         );
         assert!(!updated.contains("sleep-idle-seconds = 0"));
+    }
+
+    #[test]
+    fn pinned_section_replaces_llama_arg_sleep_idle_seconds_spelling() {
+        let pinned = parse_pinned_ids(Some("Brain-35B"));
+        let text = concat!(
+            "[*]\n",
+            "sleep-idle-seconds = 1800\n",
+            "[Brain-35B]\n",
+            "model = brain.gguf\n",
+            "LLAMA_ARG_SLEEP_IDLE_SECONDS = 600\n",
+            "env.LLAMA_ARG_SLEEP_IDLE_SECONDS = 600\n",
+            "--sleep-idle-seconds = 300\n",
+            "[Other]\n",
+            "model = other.gguf\n",
+            "LLAMA_ARG_SLEEP_IDLE_SECONDS = 600\n",
+        );
+        let expected = concat!(
+            "[*]\n",
+            "sleep-idle-seconds = 1800\n",
+            "[Brain-35B]\n",
+            "model = brain.gguf\n",
+            "sleep-idle-seconds = -1\n",
+            "[Other]\n",
+            "model = other.gguf\n",
+            "LLAMA_ARG_SLEEP_IDLE_SECONDS = 600\n",
+        );
+        let once = apply_with_pinned(text, Some(1800), &pinned).unwrap();
+        assert_eq!(once, expected);
+        assert_eq!(apply_with_pinned(&once, Some(1800), &pinned), None);
     }
 }

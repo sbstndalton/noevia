@@ -262,9 +262,17 @@ refused() { [[ "$1" == *401 ]] || { [ "$LOCKS" -ge 1 ] && [ "$1" = "$LOCK_REFUSA
 c="$(curl -s --max-time 5 -w '%{http_code}' "http://127.0.0.1:${WEB_PORT}/api/projects")"
 refused "$c" && ok "projects_refused ${c: -3}" || fail projects_not_401
 O="$(awk -F= '$1=="PUBLIC_ORIGIN"{print $2}' "$A/config/.env")"
+DO="$(awk -F= '$1=="NOEVIA_DIARY_ORIGIN"{print $2}' "$A/config/.env" | tail -n 1)"
 for mp in POST:/api/admin/secrets/rotate PUT:/api/models/idle-unload PUT:/api/models/preset GET:/api/model-manager/settings PUT:/api/routing-default GET:/api/reasoning-settings GET:/api/models/reranker PUT:/api/models/reranker DELETE:/api/models/reranker PUT:/api/auto-roles GET:/api/models/calibration POST:/api/models/reranker GET:/api/models/qa-no-such-model GET:/api/specialists GET:/api/spaces POST:/api/specialists POST:/api/spaces GET:/api/specialists/qa-none/events POST:/api/models/prune-missing POST:/api/chat POST:/api/tool-approvals/ap-qa-none POST:/api/diary/local-exchange POST:/api/models/autotune; do
-  c="$(curl -s --max-time 5 -w '%{http_code}' -X "${mp%%:*}" -H "Origin: $O" -H 'content-type: application/json' --data-binary '{}' "http://127.0.0.1:${WEB_PORT}${mp#*:}")"
-  refused "$c" && ok "signed_out_refused $mp ${c: -3}" || fail "signed_out $mp=${c: -3}"
+  if [ "$mp" = "POST:/api/diary/local-exchange" ] && [ -n "$DO" ]; then
+    mc="$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' -X POST -H "Origin: $O" -H 'content-type: application/json' --data-binary '{}' "http://127.0.0.1:${WEB_PORT}/api/diary/local-exchange")"
+    [ "$mc" = "404" ] && ok "signed_out_option_a_main_404 $mp $mc" || fail "signed_out_option_a_main $mp=$mc"
+    dc="$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' -X POST -H "Origin: $DO" -H 'Sec-Fetch-Site: same-origin' -H 'content-type: application/json' --data-binary '{}' "${DO}/api/diary/local-exchange")"
+    case "$dc" in 401|403) ok "signed_out_option_a_diary_refused $mp $dc" ;; *) fail "signed_out_option_a_diary $mp=$dc" ;; esac
+  else
+    c="$(curl -s --max-time 5 -w '%{http_code}' -X "${mp%%:*}" -H "Origin: $O" -H 'content-type: application/json' --data-binary '{}' "http://127.0.0.1:${WEB_PORT}${mp#*:}")"
+    refused "$c" && ok "signed_out_refused $mp ${c: -3}" || fail "signed_out $mp=${c: -3}"
+  fi
 done
 
 # 6. Web logs + egress control handshake & Stage-3 10001:1006 key shape (hash unchanged)

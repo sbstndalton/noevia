@@ -482,6 +482,7 @@ export const FR_FR_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.yourSendKey": "Votre touche d’envoi se règle dans Chat.",
   "settings.about.hint": "Ce qui tourne en ce moment.",
   "settings.about.build": "Cette page (build web)",
+  "settings.about.release": "Version",
   "settings.about.server": "Servi actuellement par le serveur",
   "settings.about.serverHint": "Si c’est différent, rechargez pour obtenir la plus récente.",
   "settings.about.unknown": "Inconnu",

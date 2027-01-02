@@ -3,7 +3,9 @@
 //! gives to Rust and proxies every other request to Node ([`legacy_proxy`], deleted with Node).
 
 pub mod account_routes;
+pub mod addon_catalogue;
 pub mod admin_user_routes;
+pub mod agent_plugin_switch;
 pub mod agent_schedules;
 pub mod agents_routes;
 pub mod agents_runner;
@@ -82,6 +84,7 @@ pub mod code_net;
 pub mod code_relay;
 pub mod code_routes;
 pub mod code_worktree_helper;
+pub mod admin_checker;
 pub mod config;
 pub mod connector_routes;
 // Track R5: the chat's get_current_time in the front (NOEVIA_RUST_CURRENT_TIME).
@@ -93,6 +96,7 @@ pub mod decision_settings_routes;
 pub mod decision_state;
 pub mod delete_model;
 pub mod diary_backup;
+pub mod diary_diag;
 pub mod diary_origin;
 pub mod earlier_handoff;
 #[cfg(feature = "rust-storage-reads")]
@@ -254,6 +258,7 @@ pub mod reranker_routes;
 pub mod reranker_settings;
 pub mod research_routes;
 mod residual_fallback;
+pub mod retention_policy;
 pub mod retrieval_health;
 pub mod routes;
 pub mod routing_default_routes;
@@ -270,6 +275,7 @@ pub mod source_job_routes;
 pub mod source_storage_io;
 pub mod specialist_runs;
 pub mod specialists_routes;
+pub mod split_brain_vram;
 pub mod static_files;
 pub mod stats_routes;
 #[cfg(feature = "rust-storage-browse")]
@@ -285,17 +291,20 @@ pub mod code_lights;
 pub mod constitution_routes;
 pub mod egress;
 pub mod fork_door;
+pub mod harness_quests;
 pub mod t3_bridge;
 pub mod t3_model_wire;
 pub mod t3_usage_feed;
 pub mod hermes_diary_bridge;
 pub mod mail_connect;
+pub mod mail_quarantine;
 pub mod node_presence;
 pub mod notices;
 pub mod novie_door;
 pub mod novie_hand;
 pub mod novie_screen;
 pub mod novie_tab;
+pub mod permission_policy;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
 pub mod sweep_host;
@@ -314,13 +323,17 @@ pub mod try_new;
 pub mod turn_fence;
 pub mod turn_fence_routes;
 pub mod turn_log;
+pub mod update_watch;
 pub mod upkeep;
+pub mod usage_router;
 pub mod usage_router_routes;
 pub mod usage_routes;
 pub mod usage_writes;
+pub mod video_watcher;
 pub mod web_address_routes;
 pub mod web_chip_turns;
 pub mod web_search_routes;
+pub mod workflow_closet;
 pub mod write_fence;
 
 use axum::body::Body;
@@ -1293,6 +1306,9 @@ impl App {
             agents.set_egress_source(Arc::clone(&app.egress_source));
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
             agents.set_tool_host(Arc::new(agents_tools::AppToolHost(Arc::downgrade(&app))));
+            if let Some(plugin_cfg) = app.config.agent_plugin.clone() {
+                agents.set_agent_plugin(plugin_cfg);
+            }
             // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
             // resume_waiting so restart-resumed and scheduled runs are re-capped too).
             let cap_app = Arc::downgrade(&app);
@@ -1716,7 +1732,11 @@ async fn handle_request(
             }
             let res = match route {
                 diary_origin::AppRoute::DiaryHost => {
-                    Box::pin(diary_origin::serve_diary_origin(&app, conn, req)).await
+                    if app.config.diary_listen.is_some() {
+                        diary_origin::diary_host_on_main_not_found(&app)
+                    } else {
+                        Box::pin(diary_origin::serve_diary_origin(&app, conn, req)).await
+                    }
                 }
                 diary_origin::AppRoute::PublicHandoverMint => {
                     Box::pin(diary_origin::serve_public_handover_mint(&app, req)).await
@@ -2409,6 +2429,17 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
         }
         return account_routes::serve(&app, conn, req, p).await;
     }
+    // Thin generic external agent-plugin Unix-socket switch (strictly OFF by default).
+    // When NOEVIA_AGENT_PLUGIN_SOCKET is set, forwards plugin-owned routes to the authenticated
+    // plugin socket.
+    if let Some(plugin_cfg) = app.config.agent_plugin.as_ref() {
+        if let Some(p) = whatwg.as_deref() {
+            if agent_plugin_switch::owns(p) && req.uri().path() == p {
+                let owned_p = p.to_owned();
+                return agent_plugin_switch::serve(&app, plugin_cfg, req, owned_p).await;
+            }
+        }
+    }
     // Agents S1: with NOEVIA_AGENTS_FEED=1 the front answers /api/agents/* and /api/admin/agents*
     // (agents_routes.rs); unset, they stay unowned paths, Node's.
     if native.is_none()
@@ -2903,6 +2934,7 @@ async fn answer(app: Arc<App>, conn: serve::Conn, mut req: Request<Body>) -> Res
             if is_next_page_html {
                 t3_bridge::allow_frame_src_on_html(&app, &mut res);
             }
+            diary_origin::allow_frame_src_on_html(&app, &mut res);
             res
         }
         // The refusal table (residual_fallback.rs TABLE): a method a route row leaves out, which Node

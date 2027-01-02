@@ -482,6 +482,7 @@ export const DE_DE_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.yourSendKey": "Deine Sendetaste wird unter Chat festgelegt.",
   "settings.about.hint": "Was gerade läuft.",
   "settings.about.build": "Diese Seite (Web-Build)",
+  "settings.about.release": "Version",
   "settings.about.server": "Aktuell vom Server ausgeliefert",
   "settings.about.serverHint": "Weicht das ab, lade neu, um die neuere zu bekommen.",
   "settings.about.unknown": "Unbekannt",

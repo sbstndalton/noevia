@@ -621,6 +621,35 @@ impl Ports for ServerPorts<'_> {
                 .as_ref()
                 .ok_or_else(|| StepError::fixed("The Noevia feed is switched off."))?;
             let now = now_ms();
+            // Generic external agent-plugin hook for non-manual flow runs (OFF when unset).
+            #[cfg(unix)]
+            if self.trigger != "manual" {
+                if let Some(plugin_cfg) = agents.agent_plugin() {
+                    let payload = crate::agent_plugin_switch::decide_flow_payload(
+                        "tasks",
+                        "flow_notify",
+                        "flow-note",
+                        "flow_notify:flow-note",
+                        title,
+                        body,
+                        "update",
+                        false,
+                        agents.local_minute_of_day(now),
+                    );
+                    if let Some(false) = crate::agent_plugin_switch::decide_flow(
+                        plugin_cfg,
+                        self.user,
+                        "tasks",
+                        "flow_notify",
+                        false,
+                        payload,
+                    )
+                    .await
+                    {
+                        return Ok(());
+                    }
+                }
+            }
             let body = json!({ "body": body });
             agents
                 .store

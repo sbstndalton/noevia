@@ -482,6 +482,7 @@ export const NL_NL_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.yourSendKey": "Je verzendtoets stel je in bij Chat.",
   "settings.about.hint": "Wat er nu draait.",
   "settings.about.build": "Deze pagina (webbuild)",
+  "settings.about.release": "Uitgave",
   "settings.about.server": "Nu geleverd door de server",
   "settings.about.serverHint": "Wijkt dit af, laad dan opnieuw om de nieuwere te krijgen.",
   "settings.about.unknown": "Onbekend",

@@ -264,6 +264,24 @@ pub fn bound_cache_ram(cp: &mut Parser, name: &str, cache: (i64, i64)) {
     }
 }
 
+fn check_banned_keys(text: &str) -> Option<Outcome> {
+    let banned: Vec<String> = llamacpp_presets::guard::check(text)
+        .into_iter()
+        .filter(|p| p.what.starts_with("banned key"))
+        .take(3)
+        .map(|p| format!("line {}: {}", p.line, p.what))
+        .collect();
+    (!banned.is_empty()).then(|| {
+        detail(
+            422,
+            &format!(
+                "models.ini would be invalid, nothing was written: {}",
+                banned.join("; ")
+            ),
+        )
+    })
+}
+
 /// `_upsert_section(name, values, extras)` on a parser; `false` where Python raises.
 pub fn upsert(cp: &mut Parser, name: &str, values: &Dict, extras: &str, cache: (i64, i64)) -> bool {
     cp.remove_section(name);
@@ -993,7 +1011,11 @@ impl SectionWrites {
         if !upsert(&mut cp, name, &parsed.values, &parsed.extras, self.cache) {
             return Outcome::Failed;
         }
-        if self.replace_file(&cfg::render(&cp), None, true).is_err() {
+        let rendered = cfg::render(&cp);
+        if let Some(outcome) = check_banned_keys(&rendered) {
+            return outcome;
+        }
+        if self.replace_file(&rendered, None, true).is_err() {
             return Outcome::Failed;
         }
         let saved_items: Vec<(String, String)> = cp.items(name).map(|d| d.0).unwrap_or_default();
@@ -1229,7 +1251,11 @@ impl SectionWrites {
         if !upsert(&mut cp, name, &values, &extras, self.cache) {
             return Outcome::Failed;
         }
-        if self.replace_file(&cfg::render(&cp), None, true).is_err() {
+        let rendered = cfg::render(&cp);
+        if let Some(outcome) = check_banned_keys(&rendered) {
+            return outcome;
+        }
+        if self.replace_file(&rendered, None, true).is_err() {
             return Outcome::Failed;
         }
         match after_write(&self.ini, Some(name)) {
@@ -1363,20 +1389,21 @@ pub fn models_ini_body(body: &Json) -> Result<(String, bool, Option<Fence>), Out
         }
         Err(ParseError::Invalid) => return Err(detail(400, "models.ini text does not parse")),
     }
-    // A duplicate key, which the legacy parse above folds (the last value wins) while the router's own reader may
-    // not: refused as noevia-server's writers refuse it. The editor's other legacy leniences stay as they were.
-    let dupes: Vec<String> = llamacpp_presets::guard::check(&text)
+    // A duplicate or banned disk-cache key, which the legacy parse above accepts while the
+    // router's own reader may not (or which bypasses no-persist): refused as noevia-server's
+    // writers refuse it. The editor's other legacy leniences stay as they were.
+    let problems: Vec<String> = llamacpp_presets::guard::check(&text)
         .into_iter()
-        .filter(|p| p.what.starts_with("duplicate key"))
+        .filter(|p| p.what.starts_with("duplicate key") || p.what.starts_with("banned key"))
         .take(3)
         .map(|p| format!("line {}: {}", p.line, p.what))
         .collect();
-    if !dupes.is_empty() {
+    if !problems.is_empty() {
         return Err(detail(
             422,
             &format!(
                 "models.ini would be invalid, nothing was written: {}",
-                dupes.join("; ")
+                problems.join("; ")
             ),
         ));
     }

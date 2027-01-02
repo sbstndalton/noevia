@@ -412,3 +412,55 @@ fn the_loaders_models_ini_write_refuses_a_duplicate_key_the_lenient_parse_folds(
     let out = models_ini_body(&body("x=1\ny=2\nz=3\n[odd name]\n[odd name]\n")).unwrap_err();
     assert!(!format!("{out:?}").contains("odd name"));
 }
+
+#[test]
+fn banned_disk_cache_keys_are_refused_by_models_ini_body_and_save_section() {
+    let body = |text: &str| Json::Obj(vec![("text".into(), Json::Str(text.into()))]);
+    for line in [
+        "cache-disk = /tmp/kv",
+        "--cache-disk = /tmp/kv",
+        "-cdisk = /tmp/kv",
+        "LLAMA_ARG_CACHE_DISK = /tmp/kv",
+        "env.LLAMA_ARG_CACHE_DISK = /tmp/kv",
+        "slot-save-path = /tmp/slots",
+        "--slot-save-path = /tmp/slots",
+        "LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots",
+        "env.LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots",
+    ] {
+        let text = format!("[a]\nmodel = /models/a.gguf\n{line}\n");
+        let err = models_ini_body(&body(&text)).unwrap_err();
+        assert!(matches!(err, Outcome::Json(422, _)), "expected 422 for {line}, got {err:?}");
+        if let Outcome::Json(status, bytes) = err {
+            assert_eq!(status, 422, "{line}");
+            let s = String::from_utf8(bytes).unwrap();
+            assert!(s.contains("banned key"), "{line}: {s}");
+            assert!(!s.contains("/tmp/"), "{line}: {s}");
+        }
+    }
+
+    // save_section also rejects banned keys injected via extras without rewriting models.ini.
+    let original = "[a]\nmodel = /models/a.gguf\ncache-ram = 1024\n";
+    let (dir, ini) = migration_dir(original);
+    let writes = SectionWrites::new(&ini, (1024, 2048));
+    let (_bytes, rev) = current(&ini).unwrap();
+    let parsed = section_body(
+        "a",
+        &Json::Obj(vec![
+            ("baseRevision".into(), Json::Str(rev.clone())),
+            (
+                "values".into(),
+                Json::Obj(vec![("model".into(), Json::Str("/models/a.gguf".into()))]),
+            ),
+            ("extras".into(), Json::Str("slot-save-path = /tmp/slots".into())),
+        ]),
+    )
+    .unwrap();
+    let out = writes.save_section(
+        "a",
+        &Json::Obj(vec![("baseRevision".into(), Json::Str(rev))]),
+        &parsed,
+    );
+    assert!(matches!(out, Outcome::Json(422, _)), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&ini).unwrap(), original);
+    drop(dir);
+}

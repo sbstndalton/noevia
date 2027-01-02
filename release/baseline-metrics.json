@@ -1,20 +1,20 @@
 {
   "schemaVersion": 1,
-  "release": "V3-0102",
+  "release": "V3-0102.3",
   "semver": "3.0.0",
   "recordedDate": "2027-01-02",
   "status": "baseline-snapshot",
   "metrics": {
     "tests": {
       "rust": {
-        "passed": 5048,
+        "passed": 5675,
         "failed": 0,
         "ignored": 29
       },
       "web_kit": {
-        "suites_passed": 686,
-        "suites_total": 686,
-        "passed": 6206,
+        "suites_passed": 687,
+        "suites_total": 687,
+        "passed": 6214,
         "failed": 0,
         "skipped": 52
       },
@@ -34,10 +34,10 @@
       }
     },
     "startup_and_reply_speed": {
-      "server_boot_ready_ms": null,
+      "server_boot_ready_ms": 83,
       "first_token_latency_ms": null,
       "reference_reply_ms": null,
-      "note": "Pending standardized baseline capture run on reference hardware."
+      "note": "server_boot_ready_ms captured from V3-0102.2 baseline run; first_token_latency_ms and reference_reply_ms pending capture."
     },
     "context_used": {
       "acp_tool_context_trim_tokens": null,
@@ -47,9 +47,9 @@
     },
     "size": {
       "web_dist_bytes": null,
-      "kit_tar_bytes": null,
+      "kit_tar_bytes": 335786824,
       "sidecar_tar_bytes": null,
-      "note": "Populated from verified release build artifacts."
+      "note": "kit_tar_bytes captured from V3-0102.2 verified release build artifact; web_dist_bytes and sidecar_tar_bytes pending capture."
     },
     "engine_tok_s": {
       "solo_steady_state_decode_min": 45.9,

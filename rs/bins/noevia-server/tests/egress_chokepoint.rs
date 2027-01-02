@@ -1042,6 +1042,13 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
+            "bins/noevia-server/src/agent_plugin_switch.rs",
+            (
+                &["UnixStream::connect"][..],
+                "Operator-configured external agent-plugin Unix domain socket (NOEVIA_AGENT_PLUGIN_SOCKET, OFF by default); <=103B non-symlink socket path with Diary/Novie/OpenCloud/system-root refusal, <=0640 token file in Zeroizing, mandatory Linux SO_PEERCRED UID check, server-side auth/role/CSRF/Diary fence before connect, zero TCP/UDP/DNS/external egress",
+            ),
+        ),
+        (
             "bins/noevia-server/src/code_worktree_helper.rs",
             (
                 &["UnixStream::connect"][..],

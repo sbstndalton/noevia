@@ -40,6 +40,32 @@ fn fold(key: &str) -> &str {
         .map_or(key, |f| f.name)
 }
 
+/// Canonical name of a strictly forbidden disk-cache / slot-save key (`--cache-disk`, `-cdisk`,
+/// `LLAMA_ARG_CACHE_DISK`, `--slot-save-path`, `LLAMA_ARG_SLOT_SAVE_PATH`, including `env.`
+/// prefixed spellings, case-insensitive). These flags bypass `X-Noevia-No-Persist` and must never
+/// appear in `models.ini`.
+pub fn banned_disk_cache_key(key: &str) -> Option<&'static str> {
+    let stripped = key.trim().trim_start_matches('-');
+    let without_env = stripped
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("env."))
+        .and_then(|_| stripped.get(4..))
+        .unwrap_or(stripped);
+    let norm = without_env.trim_start_matches('-');
+    if norm.eq_ignore_ascii_case("cache-disk")
+        || norm.eq_ignore_ascii_case("cdisk")
+        || norm.eq_ignore_ascii_case("llama_arg_cache_disk")
+    {
+        Some("cache-disk")
+    } else if norm.eq_ignore_ascii_case("slot-save-path")
+        || norm.eq_ignore_ascii_case("llama_arg_slot_save_path")
+    {
+        Some("slot-save-path")
+    } else {
+        None
+    }
+}
+
 /// The problems of one `models.ini` text, in line order; empty when it passes.
 pub fn check(text: &str) -> Vec<Problem> {
     let mut out = Vec::new();
@@ -99,6 +125,10 @@ pub fn check(text: &str) -> Vec<Problem> {
         let (key, value) = (key.trim(), value.trim());
         if !key_ok(key) {
             p("bad key".to_owned());
+            continue;
+        }
+        if let Some(canonical) = banned_disk_cache_key(key) {
+            p(format!("banned key {key} ({canonical} is forbidden)"));
             continue;
         }
         if !in_section {
@@ -276,5 +306,44 @@ mod tests {
         );
         assert!(s.ends_with("(and 1 more)"), "{s}");
         assert!(!s.contains("secret-value"));
+    }
+
+    #[test]
+    fn banned_disk_cache_and_slot_save_keys_are_refused() {
+        for (line, canonical) in [
+            ("cache-disk = /tmp/kv", "cache-disk"),
+            ("--cache-disk = /tmp/kv", "cache-disk"),
+            ("-cdisk = /tmp/kv", "cache-disk"),
+            ("cdisk =", "cache-disk"),
+            ("LLAMA_ARG_CACHE_DISK = /tmp/kv", "cache-disk"),
+            ("env.LLAMA_ARG_CACHE_DISK = /tmp/kv", "cache-disk"),
+            ("--env.LLAMA_ARG_CACHE_DISK = /tmp/kv", "cache-disk"),
+            ("env.llama_arg_cache_disk = 1", "cache-disk"),
+            ("slot-save-path = /tmp/slots", "slot-save-path"),
+            ("--slot-save-path = /tmp/slots", "slot-save-path"),
+            ("slot-save-path =", "slot-save-path"),
+            ("LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots", "slot-save-path"),
+            ("env.LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots", "slot-save-path"),
+        ] {
+            let text = format!("[a]\nmodel = /models/a.gguf\n{line}\n");
+            let w = whats(&text);
+            assert_eq!(w.len(), 1, "expected 1 problem for {line}: {w:?}");
+            let (first_line, first_what) = w.first().unwrap();
+            assert_eq!(*first_line, 3, "line for {line}");
+            assert!(
+                first_what.starts_with("banned key ") && first_what.contains(canonical),
+                "unexpected message for {line}: {first_what:?}"
+            );
+            assert!(
+                !first_what.contains("/tmp/"),
+                "must not echo value for {line}: {first_what:?}"
+            );
+        }
+        // Banned keys are also refused outside a section.
+        let outside = whats("cache-disk = /tmp/kv\n[a]\nmodel = /models/a.gguf\n");
+        assert_eq!(outside.len(), 1);
+        assert!(outside.first().unwrap().1.starts_with("banned key "));
+        // Safe RAM cache key continues to pass.
+        assert!(check("[a]\nmodel = /models/a.gguf\ncache-ram = 8192\n").is_empty());
     }
 }

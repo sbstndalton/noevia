@@ -482,6 +482,7 @@ export const SV_SE_SETTINGS: Record<SettingsKey, string> = {
   "settings.keys.yourSendKey": "Din sändtangent ställs in under Chatt.",
   "settings.about.hint": "Vad som körs just nu.",
   "settings.about.build": "Den här sidan (webbygge)",
+  "settings.about.release": "Version",
   "settings.about.server": "Levereras nu av servern",
   "settings.about.serverHint": "Skiljer det sig, ladda om för att få den nyare.",
   "settings.about.unknown": "Okänd",

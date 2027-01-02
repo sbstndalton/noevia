@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Refresh contracts/http/corpus from the contract-corpus artifact of a noevia-core CI run
+# Refresh contracts/http/corpus from the contract-corpus artifact of a noevia CI run
 # (the "Record the synthetic HTTP contract corpus" step of the Server tests job).
 #
-#   tools/contracts/refresh-corpus.sh <noevia-core run id>
+#   tools/contracts/refresh-corpus.sh <noevia actions run id>
 #
 # The corpus is synthetic (throwaway data dir, mock model and Diary) and already normalised by
 # the recorder; this re-checks that no raw cookie or bearer value slipped through before it lands.
 set -euo pipefail
-run="${1:?usage: refresh-corpus.sh <noevia-core actions run id>}"
+run="${1:?usage: refresh-corpus.sh <noevia actions run id>}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 dest="$root/contracts/http/corpus"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-gh run download "$run" --repo sbstndalton/noevia-core --name contract-corpus --dir "$tmp/c"
+gh run download "$run" --repo sbstndalton/noevia --name contract-corpus --dir "$tmp/c"
 [ -f "$tmp/c/manifest.json" ] || { echo "artifact has no manifest.json" >&2; exit 1; }
 # A cookie value or bearer credential that is not a placeholder (a challenge such as
 # `WWW-Authenticate: Bearer realm="cowork"` is not a credential).
@@ -49,4 +49,4 @@ rm -rf "$dest"
 mkdir -p "$dest"
 cp -R "$tmp/c/." "$dest/"
 echo "$run" > "$dest/SOURCE_RUN"
-echo "corpus: $(ls "$dest/exchanges" | wc -l | tr -d ' ') exchanges from noevia-core run $run"
+echo "corpus: $(ls "$dest/exchanges" | wc -l | tr -d ' ') exchanges from noevia run $run"

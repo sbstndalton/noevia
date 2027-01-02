@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "release": "V3-0102",
+  "release": "V3-0102.3",
   "semver": "3.0.0",
   "status": "approved",
   "format": "V<major>-MMDD[.N]",
@@ -8,7 +8,7 @@
   "components": {
     "server": {
       "path": "rs/",
-      "release": "V3-0102",
+      "release": "V3-0102.3",
       "semver": "3.0.0",
       "packages": [
         "noevia-server",
@@ -19,7 +19,7 @@
     },
     "web": {
       "path": "web/",
-      "release": "V3-0102",
+      "release": "V3-0102.3",
       "semver": "3.0.0",
       "packages": [
         "noevia-web",
@@ -29,7 +29,7 @@
       ]
     },
     "t3": {
-      "release": "V3-0102",
+      "release": "V3-0102.3",
       "semver": "3.0.0",
       "upstream": "pingdotgg/t3code",
       "license": "MIT",
@@ -37,14 +37,14 @@
     },
     "harness": {
       "path": "rs/crates/code-harness",
-      "release": "V3-0102",
+      "release": "V3-0102.3",
       "semver": "3.0.0",
       "upstream": "OpenBot Duet",
       "license": "MIT",
       "pin": "6d1919a3b5"
     },
     "engine": {
-      "release": "V3-0102",
+      "release": "V3-0102.3",
       "semver": "3.0.0",
       "repository": "sbstndalton/llama-fork-thing",
       "license": "MIT",

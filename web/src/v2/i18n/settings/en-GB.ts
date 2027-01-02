@@ -480,6 +480,7 @@ export const EN_GB_SETTINGS = {
   "settings.keys.close": "Close a dialog or stop editing",
   "settings.keys.yourSendKey": "Your send key is set in Chat.",
   "settings.about.hint": "What is running right now.",
+  "settings.about.release": "Release",
   "settings.about.build": "This page (web build)",
   "settings.about.server": "Served by the server now",
   "settings.about.serverHint": "If this differs from the page, reload to get the newer one.",

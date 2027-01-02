@@ -408,6 +408,8 @@ pub struct Service {
     tool_host: std::sync::OnceLock<Arc<dyn crate::agents_tools::ToolHost>>,
     /// Single-use per-run tool approval registry (noevia#4238).
     approvals: Arc<crate::approval_registry::Registry>,
+    /// Optional external agent-plugin Unix-socket switch (strictly OFF / `None` by default).
+    agent_plugin: std::sync::OnceLock<crate::agent_plugin_switch::Config>,
     /// Set once the App exists (#4202 MED-A, NIT-A, NIT-C): resolves a user's active member
     /// effort cap at dispatch time (`Some(max)` for non-admins, `None` for admins).
     effort_cap: std::sync::OnceLock<EffortCapResolver>,
@@ -924,6 +926,7 @@ impl Service {
             tool_host: std::sync::OnceLock::new(),
             data_dir: std::sync::OnceLock::new(),
             approvals: Arc::new(crate::approval_registry::Registry::new(None)),
+            agent_plugin: std::sync::OnceLock::new(),
             effort_cap: std::sync::OnceLock::new(),
             egress_source: std::sync::OnceLock::new(),
             held,
@@ -1025,6 +1028,27 @@ impl Service {
         self.tool_host.get().map(Arc::clone)
     }
 
+    /// Registers the optional external agent-plugin switch config (strictly OFF when unset).
+    pub fn set_agent_plugin(&self, cfg: crate::agent_plugin_switch::Config) {
+        let _ = self.agent_plugin.set(cfg);
+    }
+
+    /// Returns the external agent-plugin config when `NOEVIA_AGENT_PLUGIN_SOCKET` is configured.
+    #[must_use]
+    pub fn agent_plugin(&self) -> Option<&crate::agent_plugin_switch::Config> {
+        self.agent_plugin.get()
+    }
+
+    /// Current UTC minute of day (`0..=1439`) for generic hook payloads.
+    #[must_use]
+    pub fn local_minute_of_day(&self, now_ms: i64) -> u32 {
+        use chrono::{TimeZone as _, Timelike as _};
+        chrono::Utc
+            .timestamp_millis_opt(now_ms)
+            .single()
+            .map(|dt| dt.hour() * 60 + dt.minute())
+            .unwrap_or(720)
+    }
     /// Lookup the approval kind registered for `(user, approval_id)` (for routes & tests).
     #[must_use]
     pub fn approval_kind(
@@ -3075,6 +3099,15 @@ impl Service {
                 Some(b) => (b, "model"),
                 None => (brief::fallback(&f), "facts"),
             };
+            // Generic external agent-plugin brief-line hook (strictly OFF when unset; <= 150 ms).
+            #[cfg(unix)]
+            if let Some(plugin_cfg) = self.agent_plugin() {
+                if let Some(line) =
+                    crate::agent_plugin_switch::brief_line(plugin_cfg, user, false).await
+                {
+                    b.points.push(line);
+                }
+            }
             self.step(user, run, "step.completed", "write", Some(source));
             // 5. post
             if self.paused(user) || *cancel.borrow() {
@@ -3082,6 +3115,52 @@ impl Service {
             }
             self.step(user, run, "step.started", "post", None);
             let now = crate::identity::now_ms();
+            // Generic external agent-plugin hook for non-manual briefings (OFF when unset).
+            #[cfg(unix)]
+            {
+                let is_scheduled_brief = self
+                    .store
+                    .run(user, run)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.trigger != "manual");
+                if is_scheduled_brief {
+                    if let Some(plugin_cfg) = self.agent_plugin() {
+                        let md_preview = format_brief_markdown(&b);
+                        let payload = crate::agent_plugin_switch::decide_flow_payload(
+                            BRIEF_CHANNEL,
+                            "brief_nudge",
+                            "scheduled-brief",
+                            "brief_nudge:scheduled-brief",
+                            &b.title,
+                            &md_preview,
+                            "briefing",
+                            true,
+                            self.local_minute_of_day(now),
+                        );
+                        if let Some(false) = crate::agent_plugin_switch::decide_flow(
+                            plugin_cfg,
+                            user,
+                            BRIEF_CHANNEL,
+                            "brief_nudge",
+                            false,
+                            payload,
+                        )
+                        .await
+                        {
+                            let _ = self.store.finish(
+                                user,
+                                run,
+                                "done",
+                                Some("plugin_suppressed"),
+                                now,
+                            );
+                            self.step(user, run, "step.completed", "post", Some("suppressed"));
+                            return Ok(());
+                        }
+                    }
+                }
+            }
             // The brief and the run's end in one transaction: a run that ended meanwhile (cancelled,
             // stopped, interrupted) posts nothing.
             let posted = self

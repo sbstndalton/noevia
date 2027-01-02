@@ -25,6 +25,7 @@ function makeHandler({ agents = true, workspaces = false } = {}) {
     if (rel.startsWith('/api/agents/settings')) return { paused: false, fullAuto: false, dailyTokenCap: 0, usedToday: 0, runTokenCap: 0, maxRunSecs: 0 };
     if (rel.startsWith('/api/agents/feed')) return { items: [], next: null };
     if (rel.startsWith('/api/code/active')) return { tasks: [] };
+    if (rel === '/api/diary/handover') return new Response(JSON.stringify({ error: 'not_found' }), { status: 404, headers: { 'content-type': 'application/json' } });
     if (rel.startsWith('/api/diary')) return { entries: [], enabled: true };
     if (rel === '/app/hermes/' && workspaces) {
       return new Response('<!doctype html><title>Hermes</title>', { status: 200, headers: { 'content-type': 'text/html', 'x-noevia-workspace': 'hermes' } });
