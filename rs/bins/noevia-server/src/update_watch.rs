@@ -484,15 +484,20 @@ fn parse_pinned_sha256(raw: &str) -> Option<String> {
     Some(hex_part.to_owned())
 }
 
-fn ct_eq_bytes(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    let ha = server_auth::js::digest(a);
+    let hb = server_auth::js::digest(b);
+    server_auth::js::ct_eq(&ha, &hb)
+}
+
+struct VerifyAndBurnInput<'a> {
+    component: TrackedComponent,
+    target_ref: &'a str,
+    pinned_sha256: &'a str,
+    affects_novie_runtime: bool,
+    security_review_receipt_id: &'a str,
+    novie_yes_receipt_id: Option<&'a str>,
+    now_ms: u64,
 }
 
 struct StoredUpdateReceipt {
@@ -536,9 +541,9 @@ impl UpdateReceiptStoreInner {
         let mut matched_idx: Option<usize> = None;
         // Full scan without early exit to avoid timing leaks on receipt lookup.
         for (idx, entry) in self.entries.iter().enumerate() {
-            let id_eq = ct_eq_bytes(entry.receipt_id.as_bytes(), receipt_id.as_bytes());
-            let ref_eq = ct_eq_bytes(entry.target_ref.as_bytes(), target_ref.as_bytes());
-            let sha_eq = ct_eq_bytes(entry.pinned_sha256.as_bytes(), pinned_sha256.as_bytes());
+            let id_eq = ct_eq_str(&entry.receipt_id, receipt_id);
+            let ref_eq = ct_eq_str(&entry.target_ref, target_ref);
+            let sha_eq = ct_eq_str(&entry.pinned_sha256, pinned_sha256);
             if id_eq
                 && ref_eq
                 && sha_eq
@@ -557,38 +562,32 @@ impl UpdateReceiptStoreInner {
 
     fn verify_and_burn_locked(
         &mut self,
-        component: TrackedComponent,
-        target_ref: &str,
-        pinned_sha256: &str,
-        affects_novie_runtime: bool,
-        security_review_receipt_id: &str,
-        novie_yes_receipt_id: Option<&str>,
-        now_ms: u64,
+        input: VerifyAndBurnInput<'_>,
     ) -> Result<Option<String>, UpdateWatchError> {
-        self.prune_expired(now_ms);
+        self.prune_expired(input.now_ms);
 
         let Some(sec_idx) = self.verify_index_locked(
-            security_review_receipt_id,
+            input.security_review_receipt_id,
             ReceiptKind::SecurityReview,
-            component,
-            target_ref,
-            pinned_sha256,
-            now_ms,
+            input.component,
+            input.target_ref,
+            input.pinned_sha256,
+            input.now_ms,
         ) else {
             return Err(UpdateWatchError::SecurityReviewRequired);
         };
 
-        let novie_match = if affects_novie_runtime {
-            let Some(nid) = novie_yes_receipt_id else {
+        let novie_match = if input.affects_novie_runtime {
+            let Some(nid) = input.novie_yes_receipt_id else {
                 return Err(UpdateWatchError::NovieConsentRequired);
             };
             let Some(novie_idx) = self.verify_index_locked(
                 nid,
                 ReceiptKind::NovieYes,
-                component,
-                target_ref,
-                pinned_sha256,
-                now_ms,
+                input.component,
+                input.target_ref,
+                input.pinned_sha256,
+                input.now_ms,
             ) else {
                 return Err(UpdateWatchError::NovieConsentRequired);
             };
@@ -775,15 +774,15 @@ impl UpdateApplyGate {
             .lock()
             .map_err(|_| UpdateWatchError::StatePoisoned)?;
         let now_ms = clock();
-        let verified_novie_id = guard.verify_and_burn_locked(
-            req.component,
-            target_ref.as_str(),
-            &pinned_sha256,
+        let verified_novie_id = guard.verify_and_burn_locked(VerifyAndBurnInput {
+            component: req.component,
+            target_ref: target_ref.as_str(),
+            pinned_sha256: &pinned_sha256,
             affects_novie_runtime,
-            &req.security_review_receipt_id,
-            req.novie_yes_receipt_id.as_deref(),
+            security_review_receipt_id: &req.security_review_receipt_id,
+            novie_yes_receipt_id: req.novie_yes_receipt_id.as_deref(),
             now_ms,
-        )?;
+        })?;
 
         Ok(UpdateApplyApproved {
             component: req.component,
@@ -1298,15 +1297,15 @@ pub async fn serve_update_watch_evaluate_apply(
         }
     };
     let now_ms = (state.clock)();
-    let verified_novie_id = match receipt_guard.verify_and_burn_locked(
-        parsed.component,
-        target_ref.as_str(),
-        &pinned_sha256,
+    let verified_novie_id = match receipt_guard.verify_and_burn_locked(VerifyAndBurnInput {
+        component: parsed.component,
+        target_ref: target_ref.as_str(),
+        pinned_sha256: &pinned_sha256,
         affects_novie_runtime,
-        &parsed.security_review_receipt_id,
-        parsed.novie_yes_receipt_id.as_deref(),
+        security_review_receipt_id: &parsed.security_review_receipt_id,
+        novie_yes_receipt_id: parsed.novie_yes_receipt_id.as_deref(),
         now_ms,
-    ) {
+    }) {
         Ok(nid) => nid,
         Err(err) => return error_response(StatusCode::FORBIDDEN, err.code()),
     };
