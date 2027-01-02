@@ -130,6 +130,21 @@ pub fn told(error: &str, cause: Option<&str>) -> (String, JValue) {
     )
 }
 
+/// What the person (or a project's chat model, which may be in the cloud) is shown for a task's
+/// recorded `error`: `null` when nullish, the text itself when it is a [`plain`] sentence, else
+/// the fixed [`UNKNOWN`] sentence. Matches `core/server/code-tasks.cjs` `plainFailure` (noevia#4701).
+pub fn plain_failure(error: &JValue) -> JValue {
+    if error.is_nullish() {
+        return JValue::Null;
+    }
+    let text = js_json::to_js_string(error).unwrap_or_default();
+    if plain(&text) {
+        JValue::Str(text)
+    } else {
+        JValue::Str(UNKNOWN.into())
+    }
+}
+
 /// Puts `failure` into a failed task's view, and a plain sentence into its `error`. Any other task's stays.
 pub fn tell(job: &Job, view: &mut JValue) {
     let (Some("failed"), JValue::Obj(items)) = (job.status.as_str(), view) else {
