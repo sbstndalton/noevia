@@ -257,7 +257,7 @@ async fn off_by_default_returns_404_with_security_headers_before_auth() {
         enabled: true,
         registry: CodeWorkflowRegistry::new(false),
         expected_origin: ORIGIN.to_owned(),
-        auth: Arc::clone(&auth),
+        auth: Arc::clone(&auth) as Arc<dyn CodeWorkflowsAuth>,
     };
     let (status, body, _) = read_json(
         code_workflows_router(mixed)
@@ -534,6 +534,12 @@ async fn create_list_plan_archive_roundtrip_safety_guards_and_cap_enforced_over_
         listed.get("max_workflows").and_then(Value::as_u64),
         Some(MAX_WORKFLOWS as u64)
     );
+    assert_eq!(
+        listed
+            .get("novie_charter_unrestricted")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
     assert!(!listed_text.contains("master_prompt"));
 
     // Build deterministic topological plan.
@@ -667,7 +673,23 @@ async fn create_list_plan_archive_roundtrip_safety_guards_and_cap_enforced_over_
         archived.get("status").and_then(Value::as_str),
         Some("archived")
     );
-    let (st, _, _) = read_json(
+    // Double-archive and plan on archived workflow both return 409 Conflict.
+    let (st, body, _) = read_json(
+        app.clone()
+            .oneshot(authed_post(
+                "/workflows/archive",
+                r#"{"workflow_id":"wf-alpha"}"#.to_owned(),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(
+        body.get("error").and_then(Value::as_str),
+        Some("workflow_archived")
+    );
+    let (st, body, _) = read_json(
         app.clone()
             .oneshot(authed_post("/workflows/plan", plan_req.to_string()))
             .await
@@ -675,6 +697,10 @@ async fn create_list_plan_archive_roundtrip_safety_guards_and_cap_enforced_over_
     )
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(
+        body.get("error").and_then(Value::as_str),
+        Some("workflow_archived")
+    );
 
     // Fill registry to MAX_WORKFLOWS and assert overflow returns 409 Conflict.
     for i in 1..MAX_WORKFLOWS {
