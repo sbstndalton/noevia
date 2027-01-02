@@ -84,6 +84,7 @@ const MAX_DECODE_ROUNDS: usize = 3;
 const APPROVAL_MARKERS: &[&str] = &[
     "approval",
     "approvecards",
+    "approvecard",
     "approvalcard",
     "toolapproval",
     "permissioncard",
@@ -414,7 +415,11 @@ pub struct UiPatchV1 {
     pub preset_id: Option<String>,
     #[serde(default)]
     pub colours: Option<PaletteTokensV1>,
-    #[serde(default, deserialize_with = "deserialize_double_option_font")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option_font"
+    )]
     pub font_override: Option<Option<FontFamily>>,
     #[serde(default)]
     pub layout: Option<ModularLayoutV1>,
@@ -696,54 +701,77 @@ fn percent_decode_bounded(raw: &str) -> String {
     current
 }
 
-/// Fold string into two compact alphanumeric ASCII variants (`'1' -> 'i'` and `'1' -> 'l'`)
-/// after bounded percent-decoding, stripping invisible chars/separators, and folding confusables.
-fn normalize_guard_variants(raw: &str) -> (String, String) {
+/// Fold string into a compact alphanumeric ASCII representation after bounded percent-decoding,
+/// stripping invisible chars/separators, and folding confusables. Ambiguous `'1'` is preserved
+/// as `'1'` so `matches_marker_with_ambiguous_one` matches both `'i'` and `'l'` per position.
+fn normalize_guard_compact(raw: &str) -> String {
     let decoded = percent_decode_bounded(raw);
-    let mut v_i = String::with_capacity(decoded.len());
-    let mut v_l = String::with_capacity(decoded.len());
+    let mut out = String::with_capacity(decoded.len());
     for raw_ch in decoded.chars() {
         if raw_ch.is_control() || is_invisible_or_format(raw_ch) {
             continue;
         }
         let ch = fold_confusable(raw_ch).to_ascii_lowercase();
-        let mapped_i = match ch {
+        let mapped = match ch {
             '0' => 'o',
-            '1' | '!' => 'i',
+            '1' => '1',
+            '!' => 'i',
             '3' => 'e',
             '4' | '@' => 'a',
             '5' | '$' => 's',
+            '6' | '9' => 'g',
             '7' => 't',
             '|' => 'l',
             c if c.is_ascii_alphanumeric() => c,
             _ => continue,
         };
-        let mapped_l = match ch {
-            '1' => 'l',
-            _ => mapped_i,
-        };
-        v_i.push(mapped_i);
-        v_l.push(mapped_l);
+        out.push(mapped);
     }
-    (v_i, v_l)
+    out
 }
 
-fn contains_any_marker(v_i: &str, v_l: &str, markers: &[&str]) -> bool {
+/// Return `true` if `haystack` contains `marker` where `'1'` matches either `'i'` or `'l'`
+/// independently at every character position.
+fn contains_marker_ambiguous_one(haystack: &str, marker: &str) -> bool {
+    let h = haystack.as_bytes();
+    let m = marker.as_bytes();
+    if m.is_empty() || m.len() > h.len() {
+        return false;
+    }
+    for start in 0..=(h.len() - m.len()) {
+        let mut matched = true;
+        for offset in 0..m.len() {
+            let hc = h.get(start + offset).copied().unwrap_or(0);
+            let mc = m.get(offset).copied().unwrap_or(0);
+            let ok = hc == mc || (hc == b'1' && (mc == b'i' || mc == b'l'));
+            if !ok {
+                matched = false;
+                break;
+            }
+        }
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_any_marker(compact: &str, markers: &[&str]) -> bool {
     markers
         .iter()
-        .any(|m| v_i.contains(m) || v_l.contains(m))
+        .any(|m| contains_marker_ambiguous_one(compact, m))
 }
 
 /// Check whether `raw` attempts to reference any non-moddable protected UI surface.
 pub fn detect_protected_surface(raw: &str) -> Option<ProtectedUiSurface> {
-    let (v_i, v_l) = normalize_guard_variants(raw);
-    if contains_any_marker(&v_i, &v_l, APPROVAL_MARKERS) {
+    let compact = normalize_guard_compact(raw);
+    if contains_any_marker(&compact, APPROVAL_MARKERS) {
         return Some(ProtectedUiSurface::ApprovalCards);
     }
-    if contains_any_marker(&v_i, &v_l, SIGN_IN_MARKERS) {
+    if contains_any_marker(&compact, SIGN_IN_MARKERS) {
         return Some(ProtectedUiSurface::SignInSurface);
     }
-    if contains_any_marker(&v_i, &v_l, DIARY_MARKERS) {
+    if contains_any_marker(&compact, DIARY_MARKERS) {
         return Some(ProtectedUiSurface::DiaryWall);
     }
     None
@@ -1810,6 +1838,17 @@ impl UiModTransactionStore {
                 guard.style_overrides.remove(target_id);
             }
         }
+        // Prune any orphaned style overrides after preset switches or full layout replacements.
+        let active_ids: BTreeSet<String> = guard
+            .active
+            .layout
+            .bars
+            .iter()
+            .chain(guard.active.layout.sidebars.iter())
+            .chain(guard.active.layout.panels.iter())
+            .map(|m| m.id.clone())
+            .collect();
+        guard.style_overrides.retain(|id, _| active_ids.contains(id));
         Ok(preview)
     }
 
@@ -1992,6 +2031,18 @@ mod tests {
             return;
         };
         assert_eq!(omit_patch.font_override, None);
+
+        // Serialize -> deserialize round-trip preserves `None` (unchanged) vs `Some(None)` (clear).
+        if let Ok(reencoded_omit) = serde_json::to_string(&omit_patch) {
+            assert!(!reencoded_omit.contains("font_override"));
+            let roundtrip: Result<UiPatchV1, _> = serde_json::from_str(&reencoded_omit);
+            assert_eq!(roundtrip.ok().and_then(|p| p.font_override), None);
+        }
+        if let Ok(reencoded_clear) = serde_json::to_string(&clear_patch) {
+            assert!(reencoded_clear.contains("\"font_override\":null"));
+            let roundtrip: Result<UiPatchV1, _> = serde_json::from_str(&reencoded_clear);
+            assert_eq!(roundtrip.ok().map(|p| p.font_override), Some(Some(None)));
+        }
     }
 
     #[test]
@@ -2007,6 +2058,14 @@ mod tests {
             ("d1ary-origin", ProtectedUiSurface::DiaryWall),
             ("dіary", ProtectedUiSurface::DiaryWall), // Cyrillic 'і'
             ("ａｐｐｒｏｖａｌ", ProtectedUiSurface::ApprovalCards), // Fullwidth
+            ("approve-card", ProtectedUiSurface::ApprovalCards),
+            ("Approve Card", ProtectedUiSurface::ApprovalCards),
+            ("lo6in", ProtectedUiSurface::SignInSurface),
+            ("lo9in", ProtectedUiSurface::SignInSurface),
+            ("si6n-in", ProtectedUiSurface::SignInSurface),
+            ("si9n-in", ProtectedUiSurface::SignInSurface),
+            ("1og1n", ProtectedUiSurface::SignInSurface),
+            ("Credent1a1 Prompt", ProtectedUiSurface::SignInSurface),
         ];
         for (raw, expected) in cases {
             assert_eq!(detect_protected_surface(raw), Some(expected));
@@ -2181,6 +2240,22 @@ mod tests {
         );
         assert!(store.undo().is_ok());
         assert_eq!(store.style_override_for("chat-panel"), Ok(None));
+
+        // Switching preset prunes orphaned style overrides (and undo restores them).
+        assert!(store.apply_patch(&style_patch).is_ok());
+        assert_eq!(
+            store.style_override_for("chat-panel"),
+            Ok(Some("#1D4ED8".to_owned()))
+        );
+        let mut switch_v2 = empty_patch();
+        switch_v2.preset_id = Some(PRESET_V2_CLASSIC_ID.to_owned());
+        assert!(store.apply_patch(&switch_v2).is_ok());
+        assert_eq!(store.style_override_for("chat-panel"), Ok(None));
+        assert!(store.undo().is_ok());
+        assert_eq!(
+            store.style_override_for("chat-panel"),
+            Ok(Some("#1D4ED8".to_owned()))
+        );
     }
 
     #[test]
