@@ -310,6 +310,7 @@ pub mod novie_hand;
 pub mod novie_screen;
 pub mod novie_tab;
 pub mod novies_place_routes;
+pub mod permission_policy;
 #[cfg(feature = "rust-storage-browse")]
 pub mod storage_tools_call;
 pub mod sweep_host;
