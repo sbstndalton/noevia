@@ -1135,7 +1135,7 @@ fn is_obfuscated_command(prog_base: &str, args: &[String]) -> bool {
     if prog_base == "sed"
         && args
             .iter()
-            .any(|a| a == "-e" || a.starts_with("-e") || a.contains("/e"))
+            .any(|a| a.starts_with("-e") || a.contains("/e"))
     {
         return true;
     }
@@ -1488,8 +1488,8 @@ mod tests {
         let synth_diary = format!("/var/lib/{}", "noevia-diary");
         let synth_diary_ro = format!("/var/lib/{}", "diaryro");
         let synth_private_home = format!("/{}/{}", "home", "novie");
-        let synth_quoted_diary = format!("/var/lib/'noevia-di'ary");
-        let synth_encoded_ssh = format!("/tmp/%2e%73%73%68/config");
+        let synth_quoted_diary = "/var/lib/'noevia-di'ary";
+        let synth_encoded_ssh = "/tmp/%2e%73%73%68/config";
         let synth_traversal_home = format!("/tmp/../{}/{}", "home", "novie");
         let synth_ssh = format!("~/{}", ".ssh");
         let synth_sudoers = format!("/etc/{}", "sudoers");
@@ -1504,7 +1504,7 @@ mod tests {
                 HardDenyReason::DiaryPath,
             ),
             (
-                CommandSpec::try_new("ls", &[synth_quoted_diary.as_str()], "/")?,
+                CommandSpec::try_new("ls", &[synth_quoted_diary], "/")?,
                 HardDenyReason::DiaryPath,
             ),
             (
@@ -1520,7 +1520,7 @@ mod tests {
                 HardDenyReason::SshOrAuthConfig,
             ),
             (
-                CommandSpec::try_new("cat", &[synth_encoded_ssh.as_str()], "/")?,
+                CommandSpec::try_new("cat", &[synth_encoded_ssh], "/")?,
                 HardDenyReason::SshOrAuthConfig,
             ),
             (
