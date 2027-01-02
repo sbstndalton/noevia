@@ -188,15 +188,18 @@ pub enum Ensured {
 }
 
 /// Create `path` atomically with mode `0600` holding a new random 32-byte P-256 scalar if it does
-/// not already exist, following `server_auth::secrets::ensure_key`: write and sync to a `0600`
-/// `O_CREAT|O_EXCL|O_NOFOLLOW` temp file beside it, publish via hard link (`linkat`), unlink the
-/// temp file, and `fsync` the parent directory.
+/// not already exist, inspired by `server_auth::secrets::ensure_key` but publishing via
+/// `renameat2(RENAME_NOREPLACE)` instead of `linkat` + `unlinkat` so the target inode never
+/// transiently has `st_nlink == 2` while concurrent callers run `load_from_file`: write and sync
+/// to a `0600` `O_CREAT|O_EXCL|O_NOFOLLOW` temp file beside it, publish atomically with
+/// `RenameFlags::NOREPLACE`, unlink the temp file if it was not published, and `fsync` the parent
+/// directory.
 ///
 /// Two concurrent callers both finish with `Ok` and the same winning key. An existing symlink,
 /// hard-linked file, loose-mode file, or empty/partial/invalid file is refused with a plain error
 /// and NEVER replaced silently. Never prints private key material.
 pub fn ensure_key_file(path: &Path) -> Result<Ensured, &'static str> {
-    use rustix::fs::{linkat, open, openat, unlinkat, AtFlags, Mode, OFlags};
+    use rustix::fs::{open, openat, renameat_with, unlinkat, AtFlags, Mode, OFlags, RenameFlags};
     if !path.is_absolute() {
         return Err("key file path must be absolute");
     }
@@ -249,16 +252,23 @@ pub fn ensure_key_file(path: &Path) -> Result<Ensured, &'static str> {
         .and_then(|()| out.sync_all())
         .map_err(|_| "cannot write VAPID key file");
     let published = written.and_then(|()| {
-        match linkat(&dir, tmp.as_str(), &dir, file_name, AtFlags::empty()) {
+        match renameat_with(
+            &dir,
+            tmp.as_str(),
+            &dir,
+            file_name,
+            RenameFlags::NOREPLACE,
+        ) {
             Ok(()) => Ok(Ensured::Created),
             // Another process published a key first: validate and keep theirs.
             Err(rustix::io::Errno::EXIST) => check_existing(),
             Err(_) => Err("cannot publish VAPID key file"),
         }
     });
-    let _ = unlinkat(&dir, tmp.as_str(), AtFlags::empty());
     if published == Ok(Ensured::Created) {
         rustix::fs::fsync(&dir).map_err(|_| "cannot sync VAPID key directory")?;
+    } else {
+        let _ = unlinkat(&dir, tmp.as_str(), AtFlags::empty());
     }
     published
 }
