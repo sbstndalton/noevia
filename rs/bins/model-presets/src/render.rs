@@ -4,10 +4,10 @@
 //! Never restarts services.
 
 use crate::registry::{
-    escape_control_chars, has_control_or_bom, has_ini_control_or_bom, is_safe_ini_token,
-    is_safe_ini_value_field, is_tiered_kv_allowed, is_tiered_kv_env_key, is_valid_env_key,
-    is_valid_section_id, is_valid_threshold_key, parse_split_mode, Capabilities, ModelPreset,
-    PresetStatus, Registry,
+    escape_control_chars, has_control_or_bom, has_ini_control_or_bom, is_banned_disk_cache_env_key,
+    is_safe_ini_token, is_safe_ini_value_field, is_tiered_kv_allowed, is_tiered_kv_env_key,
+    is_valid_env_key, is_valid_section_id, is_valid_threshold_key, parse_split_mode, Capabilities,
+    ModelPreset, PresetStatus, Registry,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1583,6 +1583,12 @@ pub fn render_models_ini_section(
         if !seen_env_keys.insert(k.trim().to_ascii_lowercase()) {
             return Err(format!(
                 "INVALID_ENV_KEY: duplicate env key '{}' differing only by case",
+                escape_control_chars(k)
+            ));
+        }
+        if is_banned_disk_cache_env_key(k) {
+            return Err(format!(
+                "DISK_CACHE_REFUSED: disk-cache env key '{}' is strictly forbidden",
                 escape_control_chars(k)
             ));
         }

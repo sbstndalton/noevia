@@ -1472,6 +1472,31 @@ impl Gate {
         }
     }
 
+    /// Refreshes the router listing (coalesced via `self.unknown_read`, bounded by `limit`) and
+    /// checks whether `model` appears in that fresh listing (`Scheduler::lists`, never
+    /// `Scheduler::knows`, so a missing initial listing fails closed). Returns `None` on timeout
+    /// or when the refresh fails, preventing startup-race and stale/reassigned-alias bypasses on
+    /// pinned-model unloads.
+    pub(crate) async fn confirm_known_within(
+        self: &Arc<Self>,
+        model: &str,
+        limit: Duration,
+    ) -> Option<bool> {
+        let gate = Arc::clone(self);
+        let before = gate.lock().sched.listing_ticket();
+        let refresh = async move {
+            let _guard = gate.unknown_read.lock().await;
+            if gate.lock().sched.listing_ticket() > before {
+                return true;
+            }
+            gate.refresh_listing().await
+        };
+        match tokio::time::timeout(limit, refresh).await {
+            Ok(true) => Some(self.lock().sched.lists(model)),
+            Ok(false) | Err(_) => None,
+        }
+    }
+
     /// Reads the listing again when it does not list `name`, or when none was read yet.
     pub(crate) async fn read_listing_for(self: &Arc<Self>, name: &str) {
         if self.lock().sched.listing_ticket() == 0 {

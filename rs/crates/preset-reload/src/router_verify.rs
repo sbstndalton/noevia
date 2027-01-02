@@ -76,6 +76,26 @@ fn is_router_reserved_key(canonical_key: &str) -> bool {
     )
 }
 
+/// Strictly forbidden disk-cache / slot-save keys (`--cache-disk`, `-cdisk`,
+/// `LLAMA_ARG_CACHE_DISK`, `--slot-save-path`, `LLAMA_ARG_SLOT_SAVE_PATH`, including
+/// case-insensitive `env.` prefixed spellings).
+/// Reload verification always fails closed if any of these appear in `models.ini` or in the
+/// router's reported `status.preset`.
+fn is_banned_disk_cache_key(key: &str) -> bool {
+    let stripped = key.trim().trim_start_matches('-');
+    let without_env = stripped
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("env."))
+        .and_then(|_| stripped.get(4..))
+        .unwrap_or(stripped);
+    let norm = without_env.trim_start_matches('-');
+    norm.eq_ignore_ascii_case("cache-disk")
+        || norm.eq_ignore_ascii_case("cdisk")
+        || norm.eq_ignore_ascii_case("llama_arg_cache_disk")
+        || norm.eq_ignore_ascii_case("slot-save-path")
+        || norm.eq_ignore_ascii_case("llama_arg_slot_save_path")
+}
+
 /// Blocked `env.*` variable names (`common/preset.cpp`).
 fn is_valid_env_name(name: &str) -> bool {
     let mut bytes = name.bytes();
@@ -338,7 +358,7 @@ fn parse_models_ini_section(lines: &[&str]) -> Result<ParsedSection, Ambiguity> 
             return Err(Ambiguity::Line);
         }
         if let Some(env_name) = key.strip_prefix("env.") {
-            if !is_valid_env_name(env_name) {
+            if !is_valid_env_name(env_name) || is_banned_disk_cache_key(env_name) {
                 return Err(Ambiguity::Line);
             }
             if out
@@ -350,6 +370,9 @@ fn parse_models_ini_section(lines: &[&str]) -> Result<ParsedSection, Ambiguity> 
             }
             continue;
         }
+        if is_banned_disk_cache_key(key) {
+            return Err(Ambiguity::Line);
+        }
         let (canon_key, canon_val) = if let Some(pos) = negated_alias(key) {
             let b = parse_bool(val).ok_or(Ambiguity::Line)?;
             (pos.to_owned(), if b { "false" } else { "true" }.to_owned())
@@ -358,7 +381,7 @@ fn parse_models_ini_section(lines: &[&str]) -> Result<ParsedSection, Ambiguity> 
         } else {
             (key.to_owned(), val.to_owned())
         };
-        if is_router_reserved_key(&canon_key) {
+        if is_router_reserved_key(&canon_key) || is_banned_disk_cache_key(&canon_key) {
             return Err(Ambiguity::Line);
         }
         // Fail closed unconditionally whenever `tags` appears (even `tags = `), because
@@ -402,7 +425,7 @@ fn parse_router_preset(expected_id: &str, text: &str) -> Result<ParsedSection, A
             return Err(Ambiguity::Line);
         };
         if let Some(env_name) = key.strip_prefix("env.") {
-            if !is_valid_env_name(env_name) {
+            if !is_valid_env_name(env_name) || is_banned_disk_cache_key(env_name) {
                 return Err(Ambiguity::Line);
             }
             if out
@@ -413,6 +436,9 @@ fn parse_router_preset(expected_id: &str, text: &str) -> Result<ParsedSection, A
                 return Err(Ambiguity::Line);
             }
             continue;
+        }
+        if is_banned_disk_cache_key(key) {
+            return Err(Ambiguity::Line);
         }
         if is_compare_ignored(key) {
             continue;
@@ -819,5 +845,52 @@ threads-batch = 16
             ),
             Verdict::Ambiguous(_)
         ));
+    }
+
+    #[test]
+    fn banned_disk_cache_keys_fail_closed_in_ini_and_router_preset() {
+        let empty = Vec::new();
+        let rows = brain_rows(&empty);
+        let overlays = [("metrics", "1")];
+
+        for line in [
+            "cache-disk = /tmp/kv",
+            "cdisk = /tmp/kv",
+            "LLAMA_ARG_CACHE_DISK = /tmp/kv",
+            "env.LLAMA_ARG_CACHE_DISK = /tmp/kv",
+            "ENV.LLAMA_ARG_CACHE_DISK = /tmp/kv",
+            "slot-save-path = /tmp/slots",
+            "LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots",
+            "env.LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots",
+            "Env.LLAMA_ARG_SLOT_SAVE_PATH = /tmp/slots",
+        ] {
+            let cur = format!("{INI_BASE}{line}\n");
+            assert!(
+                matches!(
+                    check_against_router(&cur, &rows, &["Synthetic-Brain".into()], &overlays),
+                    Verdict::Ambiguous(Ambiguity::Line)
+                ),
+                "banned key must fail closed in models.ini: {line}"
+            );
+            let bad_preset = format!("{ROUTER_BRAIN_PRESET}{line}\n");
+            let bad_rows = vec![RouterRow {
+                id: "Synthetic-Brain",
+                source: Some("preset"),
+                preset: Some(&bad_preset),
+                tags: Some(&empty),
+            }];
+            assert!(
+                matches!(
+                    check_against_router(
+                        INI_BASE,
+                        &bad_rows,
+                        &["Synthetic-Brain".into()],
+                        &overlays
+                    ),
+                    Verdict::Ambiguous(Ambiguity::Line)
+                ),
+                "banned key must fail closed in router status.preset: {line}"
+            );
+        }
     }
 }
