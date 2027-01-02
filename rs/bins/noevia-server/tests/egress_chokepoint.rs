@@ -1042,13 +1042,6 @@ fn workspace_allowlist() -> BTreeMap<&'static str, (&'static [&'static str], &'s
             ),
         ),
         (
-            "bins/noevia-server/src/agents_tick.rs",
-            (
-                &["Command::new", "UnixStream::connect"][..],
-                "Local system process probe + authenticated Unix domain socket to sealed tick executor sidecar (no TCP/UDP/DNS/external egress)",
-            ),
-        ),
-        (
             "bins/noevia-server/src/code_worktree_helper.rs",
             (
                 &["UnixStream::connect"][..],
@@ -1584,7 +1577,6 @@ fn bare_spawn_daemon_allowlist() -> HashSet<&'static str> {
         "novie_door.rs",
         "code_relay.rs",
         // Non-tenant background maintenance / local inference / admission / storage daemons
-        "agents_tick.rs",
         "autoengine_tune.rs",
         "autotune_runner.rs",
         "chat_admission.rs",

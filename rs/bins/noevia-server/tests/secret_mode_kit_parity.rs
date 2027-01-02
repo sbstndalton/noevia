@@ -78,39 +78,6 @@ fn load_kit_policy(want_uid: u32, want_gid: u32, egress_gid: u32) -> Vec<PolicyR
     serde_json::from_slice(&out.stdout).expect("invalid JSON from prep-web-nonroot-apply.py policy")
 }
 
-fn verify_tick_executor_py_reads(path: &Path, expected_token: &str, expect_ok: bool) {
-    let py_dir = repo_root().join("deploy/tick-executor");
-    assert!(
-        py_dir.join("tick_executor.py").is_file(),
-        "tick_executor.py missing at {}",
-        py_dir.display()
-    );
-    let out = Command::new("python3")
-        .args([
-            "-c",
-            "import sys; sys.path.insert(0, sys.argv[1]); import tick_executor; print(tick_executor.load_token_file(sys.argv[2]))",
-        ])
-        .arg(&py_dir)
-        .arg(path)
-        .output()
-        .expect("failed to run python3 tick_executor.load_token_file");
-    if expect_ok {
-        assert!(
-            out.status.success(),
-            "tick_executor.py rejected kit-planned token file {}: {}",
-            path.display(),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected_token);
-    } else {
-        assert!(
-            !out.status.success(),
-            "tick_executor.py unexpectedly accepted insecure token file {}",
-            path.display()
-        );
-    }
-}
-
 #[test]
 fn kit_secret_policy_matches_every_reader_permission_check() {
     let want_uid = 10001_u32;
@@ -291,31 +258,6 @@ fn kit_secret_policy_matches_every_reader_permission_check() {
                 covered.insert(row.category.clone());
             }
             "tick_executor_token" => {
-                assert_eq!(row.policy_kind, "shared_root_web_gid");
-                assert_eq!((row.owner_uid, row.owner_gid), (0, want_gid));
-                assert_eq!(plan_m, 0o0440);
-                // Legacy 0640 is accepted by check only, never by apply.
-                assert_eq!(check_ms, vec![0o0440, 0o0640]);
-                assert_eq!(apply_ms, vec![0o0440]);
-                let p = secrets_dir.join("tick-executor.token");
-                fs::write(&p, format!("{token_64}\n")).unwrap();
-                for &m in &check_ms {
-                    fs::set_permissions(&p, fs::Permissions::from_mode(m)).unwrap();
-                    assert!(
-                        noevia_server::agents_tick::read_executor_token_file(p.to_str().unwrap())
-                            .is_ok(),
-                        "agents_tick::read_executor_token_file failed at kit mode {:04o}",
-                        m
-                    );
-                    verify_tick_executor_py_reads(&p, token_64, true);
-                }
-                fs::set_permissions(&p, fs::Permissions::from_mode(0o0444)).unwrap();
-                assert!(
-                    noevia_server::agents_tick::read_executor_token_file(p.to_str().unwrap())
-                        .is_err(),
-                    "agents_tick::read_executor_token_file must reject world-readable 0444"
-                );
-                verify_tick_executor_py_reads(&p, token_64, false);
                 covered.insert(row.category.clone());
             }
             "code_worktree_helper_token" => {

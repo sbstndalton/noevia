@@ -5,12 +5,8 @@
 pub mod account_routes;
 pub mod admin_user_routes;
 pub mod agent_schedules;
-pub mod agents_attention;
-pub mod agents_decide;
-pub mod agents_memory;
 pub mod agents_routes;
 pub mod agents_runner;
-pub mod agents_tick;
 pub mod agents_tools;
 #[cfg(feature = "rust-storage-reads")]
 pub mod ai_machines_routes;
@@ -41,7 +37,6 @@ pub mod gateway;
 pub mod gateway_chat;
 pub mod gateway_embed;
 pub mod loop_window;
-pub mod npu_tool_gate;
 pub mod owner_loop;
 pub mod store_token;
 // sbstndalton/noevia-rs#843 R-c: `Authorization: Bearer <key>` built wiped and sent sensitive.
@@ -983,9 +978,6 @@ pub struct App {
     /// GET /api/engine/devices: its shared one-second answer (Engine Live).
     /// Brain Handover + Mode 1<->2 + Bounded Mind harness state (default OFF via NOEVIA_BRAIN_HANDOVER_V1).
     pub brain_harness: Arc<brain_harness::BrainHarnessState>,
-    /// Abort-on-drop JoinHandle for the Wave 4 zero-LLM rhythm tick scheduler when enabled (R6-4).
-    #[cfg(unix)]
-    pub rhythm_tick_task: std::sync::Mutex<Option<agents_tick::TickSchedulerHandle>>,
     pub engine_live: engine_devices_routes::Live,
     pub brain_mode: brain_mode_routes::Live,
     /// GET /api/export/conversations: who has an export running or on its way (#1315; export_routes.rs).
@@ -1252,8 +1244,6 @@ impl App {
             brain_harness: Arc::new(brain_harness::BrainHarnessState::new(
                 config.brain_handover_v1,
             )),
-            #[cfg(unix)]
-            rhythm_tick_task: std::sync::Mutex::new(None),
             engine_live: engine_devices_routes::Live::default(),
             brain_mode: brain_mode_routes::Live::default(),
             stats: config.rust_stats.as_ref().map(|engine| {
@@ -1309,20 +1299,6 @@ impl App {
             agents.set_egress_source(Arc::clone(&app.egress_source));
             agents.set_loader(Arc::new(agents_runner::AppLoader(Arc::downgrade(&app))));
             agents.set_tool_host(Arc::new(agents_tools::AppToolHost(Arc::downgrade(&app))));
-            agents.set_tick_harness(Arc::clone(&app.brain_harness));
-            if app.config.decide_speak_v1 {
-                agents.set_decide_speak_v1(true);
-            }
-            if app.config.attention_waiting_room_v1 {
-                agents.set_attention_waiting_room_v1(true);
-            }
-            if app.config.npu_attention_hook_v1 {
-                agents.set_npu_attention_hook_v1(true);
-            }
-            if app.config.memory_identity_v1 {
-                agents.set_memory_identity_v1(true);
-            }
-            agents.set_owner_tz(app.config.owner_tz);
             // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
             // resume_waiting so restart-resumed and scheduled runs are re-capped too).
             let cap_app = Arc::downgrade(&app);
@@ -1359,21 +1335,6 @@ impl App {
             }
             if tokio::runtime::Handle::try_current().is_ok() {
                 agents.resume_waiting();
-                #[cfg(unix)]
-                if let Some(rt) = app.config.rhythm_tick.clone() {
-                    if let Ok(handle) = agents_tick::start_rhythm_tick_scheduler(
-                        Arc::downgrade(agents),
-                        Arc::downgrade(&app.brain_harness),
-                        rt.runner,
-                        rt.user,
-                        rt.tz,
-                        rt.interval,
-                    ) {
-                        if let Ok(mut slot) = app.rhythm_tick_task.lock() {
-                            *slot = Some(handle);
-                        }
-                    }
-                }
             }
         }
         if let Some(svc) = app.notices.as_ref() {

@@ -11,8 +11,6 @@ bash -n "$DIR/tests/test-verifiers.sh"
 echo "PASS: bash -n"
 
 for py in \
-  "$DIR/verify-rhythm-tick.py" \
-  "$DIR/verify-wave4-step.py" \
   "$DIR/verify-diary-bridge.py" \
   "$DIR/live-smoke.py" \
   "$DIR/verify-never-expire.py"; do
@@ -62,8 +60,6 @@ echo "PASS: node --check"
 # 2. --help / arg parsing checks
 bash "$DIR/post-stage3.sh" --help >/dev/null
 bash "$DIR/verify-web-supervisor.sh" --help >/dev/null
-python3 "$DIR/verify-rhythm-tick.py" --help >/dev/null
-python3 "$DIR/verify-wave4-step.py" --help >/dev/null
 python3 "$DIR/verify-diary-bridge.py" --help >/dev/null
 python3 "$DIR/live-smoke.py" --help >/dev/null
 python3 "$DIR/verify-never-expire.py" --help >/dev/null
@@ -78,8 +74,6 @@ echo "PASS: --help on all verifiers"
 ! bash "$DIR/post-stage3.sh" >/dev/null 2>&1
 ! bash "$DIR/verify-web-supervisor.sh" >/dev/null 2>&1
 ! bash "$DIR/verify-web-supervisor.sh" --expect-active bogus cowork-web:test >/dev/null 2>&1
-! python3 "$DIR/verify-rhythm-tick.py" --since 2026-01-01T00:00:00Z --expect-v1 1 >/dev/null 2>&1
-! python3 "$DIR/verify-wave4-step.py" step3b >/dev/null 2>&1
 ! python3 "$DIR/verify-diary-bridge.py" on >/dev/null 2>&1
 ! python3 "$DIR/live-smoke.py" >/dev/null 2>&1
 ! python3 "$DIR/verify-never-expire.py" >/dev/null 2>&1
@@ -176,17 +170,6 @@ bad = [s for s in used_scopes if s not in valid_scopes]
 assert not bad, f"invalid scopes in verify-never-expire.py: {bad} (valid: {sorted(valid_scopes)})"
 print(f"PASS: verify-never-expire.py scopes valid: {used_scopes}")
 
-# 6b. Check verify-rhythm-tick.py build_kit_conf_cmd preserves $1 and $2 safely
-spec = importlib.util.spec_from_file_location("verify_rhythm_tick", vdir / "verify-rhythm-tick.py")
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-cmd = mod.build_kit_conf_cmd("/path/with space/kit.conf")
-parts = shlex.split(cmd)
-expected_awk = '$1=="WEB_HARDENING_MODE"{print $2}'
-assert "$1" in cmd and "$2" in cmd, f"expected $1 and $2 in command: {cmd!r}"
-assert f"'{expected_awk}'" in cmd, f"awk program not single-quoted: {cmd!r}"
-assert parts == ["awk", "-F=", expected_awk, "/path/with space/kit.conf"], f"unexpected parsed command: {parts!r}"
-print("PASS: verify-rhythm-tick.py build_kit_conf_cmd preserves $1/$2")
 PY
 
 echo "ALL_VERIFIER_TESTS_PASS"
