@@ -7255,6 +7255,8 @@ img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
             .unwrap()
             .to_owned();
         let frame_cookie_hdr = format!("{FRAME_COOKIE}={frame_cookie_val}");
+        // Record baseline hits after handover reachability probe; novie status must add 0 hits.
+        let hits_after_handover = hits.load(Ordering::SeqCst);
 
         // 2. Diary query -> 403 diary_forbidden.
         let (st, _, body) = send_oneshot(
@@ -7341,7 +7343,11 @@ img-src 'sha256-DUa0KIBXmcnsIiLdOkShgnM3QOYOeL1955aTI3JI4Q4='"
         assert_eq!(st, StatusCode::FORBIDDEN, "frame tainted body={body}");
         assert!(body.contains("diary_tainted_external_refused"), "frame tainted body={body}");
 
-        assert_eq!(hits.load(Ordering::SeqCst), 0, "upstream must never be touched for novie status");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            hits_after_handover,
+            "upstream must never be touched for novie status"
+        );
         srv.abort();
     }
 }
