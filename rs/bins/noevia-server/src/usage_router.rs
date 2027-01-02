@@ -1,13 +1,24 @@
-//! Pure deterministic usage routing and burn-rate pacing decision engine
-//! (Goal Items 47w & 47k Slice 1).
+//! Pure deterministic usage routing, burn-rate pacing decision engine, authoritative
+//! server-owned quota snapshot store, and fail-closed Axum handler layer
+//! (Goal Items 47w & 47k Slices 1–2).
 //!
 //! Strictly OFF by default (`NOEVIA_USAGE_ROUTER` unset or empty) and NOT wired to any live
 //! route. Pure overflow-safe `u64` basis-point (`0..=10_000`) logic: zero floats, zero network
 //! calls, zero `std::fs`, zero `std::process::Command`, zero plan/credit/account mutations.
+//! Note: distinct from `autorouter::usage_router` used by `usage_router_routes.rs`.
 
-use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode};
+use axum::routing::any;
+use axum::Router;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use server_auth::{Credential, Identity, Role};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Environment switch enabling the usage router decision engine (unset or empty = OFF).
 pub const USAGE_ROUTER_ENV: &str = "NOEVIA_USAGE_ROUTER";
@@ -30,6 +41,15 @@ pub const PACING_PENALTY_BPS: u64 = 3_000;
 /// Hard bounds on inputs.
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_MODEL_ID_LEN: usize = 128;
+pub const MAX_USAGE_ROUTER_REQUEST_BYTES: usize = 32 * 1024;
+pub const RETRY_AFTER_SECONDS: &str = "60";
+
+/// Security headers stamped on EVERY usage-router handler response.
+pub const USAGE_ROUTER_CACHE_CONTROL: &str = "no-store";
+pub const USAGE_ROUTER_X_CONTENT_TYPE_OPTIONS: &str = "nosniff";
+pub const USAGE_ROUTER_X_FRAME_OPTIONS: &str = "DENY";
+pub const USAGE_ROUTER_CSP: &str = "default-src 'none'; frame-ancestors 'none'";
+pub const USAGE_ROUTER_REFERRER_POLICY: &str = "no-referrer";
 
 /// Feature flag configuration (strictly OFF by default).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,6 +102,7 @@ pub enum UsageRouteError {
     ClaudeHardStop,
     ClaudeBlockedForCodingRole,
     NoEligibleCandidate,
+    StatePoisoned,
 }
 
 impl UsageRouteError {
@@ -99,6 +120,7 @@ impl UsageRouteError {
             Self::ClaudeHardStop => "claude_hard_stop",
             Self::ClaudeBlockedForCodingRole => "claude_blocked_for_coding_role",
             Self::NoEligibleCandidate => "no_eligible_candidate",
+            Self::StatePoisoned => "state_poisoned",
         }
     }
 }
@@ -309,6 +331,26 @@ fn validate_candidate_bounds(c: &RouteCandidate) -> Result<(), UsageRouteError> 
     Ok(())
 }
 
+/// Exact overflow-safe integer cross-multiplication check for pacing overflow:
+/// `window_used_bps * 10_000 > (10_000 - reserve_bps) * window_elapsed_bps`.
+/// Eliminates sub-bps floor rounding inherent in `compute_projected_burn_bps`.
+pub fn is_over_pacing(
+    window_used_bps: u64,
+    window_elapsed_bps: u64,
+    reserve_bps: u64,
+) -> Option<bool> {
+    if window_used_bps > BPS_SCALE || window_elapsed_bps > BPS_SCALE || reserve_bps >= BPS_SCALE {
+        return None;
+    }
+    let budget_bps = BPS_SCALE.saturating_sub(reserve_bps);
+    if window_elapsed_bps == 0 {
+        return Some(window_used_bps > 0);
+    }
+    let lhs = window_used_bps.checked_mul(BPS_SCALE)?;
+    let rhs = budget_bps.checked_mul(window_elapsed_bps)?;
+    Some(lhs > rhs)
+}
+
 /// Compute overflow-safe projected end-of-window burn in basis points.
 /// Returns `None` if inputs exceed `BPS_SCALE`.
 /// When `window_elapsed_bps == 0`: returns `Some(0)` if `window_used_bps == 0`, else `Some(u64::MAX)`.
@@ -434,7 +476,12 @@ pub fn select_route(
         } else {
             BPS_SCALE
         };
-        let pacing_deferred = c.provider.is_cloud() && projected_burn_bps > budget_bps;
+        let pacing_deferred = if c.provider.is_cloud() {
+            is_over_pacing(q.window_used_bps, q.window_elapsed_bps, q.reserve_bps)
+                .ok_or(UsageRouteError::InvalidQuota)?
+        } else {
+            false
+        };
         let pacing_penalty_bps = if pacing_deferred {
             PACING_PENALTY_BPS
         } else {
@@ -532,6 +579,723 @@ pub fn select_route(
         reset_credits_used: false,
         skipped,
     })
+}
+
+/// Authoritative server clock returning epoch milliseconds (never supplied by HTTP clients).
+pub type RoutingClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Default production server clock backed by [`SystemTime::now`].
+/// Fails closed to `u64::MAX` on impossible overflow/skew so cloud quotas report stale.
+pub fn system_clock_ms() -> RoutingClock {
+    Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(u64::MAX)
+    })
+}
+
+/// Server-owned candidate model specification registered in [`QuotaSnapshotStore`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerCandidateSpec {
+    pub model_id: String,
+    pub provider: ProviderKind,
+    pub capability_score_bps: u64,
+    pub healthy: bool,
+}
+
+struct StoredProviderQuota {
+    snapshot: ProviderQuotaSnapshot,
+    observed_at_ms: u64,
+    max_age_ms: u64,
+}
+
+impl StoredProviderQuota {
+    fn effective_snapshot(&self, now_ms: u64) -> ProviderQuotaSnapshot {
+        let mut snap = self.snapshot;
+        if now_ms == u64::MAX
+            || now_ms < self.observed_at_ms
+            || now_ms.saturating_sub(self.observed_at_ms) > self.max_age_ms
+        {
+            snap.stale = true;
+        }
+        snap
+    }
+}
+
+/// Redacted provider quota status returned by `GET /quota-status`.
+/// Never contains credentials, tokens, account IDs, or raw timestamps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedactedProviderQuotaStatus {
+    pub provider: ProviderKind,
+    pub window_headroom_bps: u64,
+    pub weekly_headroom_bps: u64,
+    pub projected_burn_bps: u64,
+    pub pacing_deferred: bool,
+    pub claude_hard_stop_active: bool,
+    pub stale: bool,
+    pub paid_extra_allowed: bool,
+    pub reset_credits_used: bool,
+}
+
+#[derive(Default)]
+struct QuotaSnapshotStoreInner {
+    models: Vec<ServerCandidateSpec>,
+    quotas: HashMap<ProviderKind, StoredProviderQuota>,
+}
+
+fn zero_quota(stale: bool) -> ProviderQuotaSnapshot {
+    ProviderQuotaSnapshot {
+        window_used_bps: 0,
+        window_elapsed_bps: 0,
+        weekly_used_bps: 0,
+        reserve_bps: 0,
+        stale,
+        reset_credits_available: false,
+        paid_extra_enabled: false,
+    }
+}
+
+fn validate_quota_snapshot(q: ProviderQuotaSnapshot) -> Result<(), UsageRouteError> {
+    if q.window_used_bps > BPS_SCALE
+        || q.window_elapsed_bps > BPS_SCALE
+        || q.weekly_used_bps > BPS_SCALE
+        || q.reserve_bps >= BPS_SCALE
+    {
+        return Err(UsageRouteError::InvalidQuota);
+    }
+    Ok(())
+}
+
+/// Authoritative server-owned store of candidate models and provider quota snapshots.
+/// HTTP clients can never supply or override quota percentages, capabilities, or timestamps.
+#[derive(Clone, Default)]
+pub struct QuotaSnapshotStore(Arc<Mutex<QuotaSnapshotStoreInner>>);
+
+impl QuotaSnapshotStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn replace_models(&self, models: Vec<ServerCandidateSpec>) -> Result<(), UsageRouteError> {
+        if models.len() > MAX_CANDIDATES {
+            return Err(UsageRouteError::TooManyCandidates);
+        }
+        let mut seen: HashSet<(ProviderKind, &str)> = HashSet::with_capacity(models.len());
+        for m in &models {
+            if !is_valid_model_id(&m.model_id) {
+                return Err(UsageRouteError::InvalidModelId);
+            }
+            if m.capability_score_bps > BPS_SCALE {
+                return Err(UsageRouteError::InvalidQuota);
+            }
+            if !seen.insert((m.provider, m.model_id.as_str())) {
+                return Err(UsageRouteError::DuplicateCandidate);
+            }
+        }
+        let mut guard = self.0.lock().map_err(|_| UsageRouteError::StatePoisoned)?;
+        guard.models = models;
+        Ok(())
+    }
+
+    pub fn upsert_quota(
+        &self,
+        provider: ProviderKind,
+        snapshot: ProviderQuotaSnapshot,
+        observed_at_ms: u64,
+        max_age_ms: u64,
+    ) -> Result<(), UsageRouteError> {
+        validate_quota_snapshot(snapshot)?;
+        if max_age_ms == 0 {
+            return Err(UsageRouteError::InvalidQuota);
+        }
+        let mut guard = self.0.lock().map_err(|_| UsageRouteError::StatePoisoned)?;
+        guard.quotas.insert(
+            provider,
+            StoredProviderQuota {
+                snapshot,
+                observed_at_ms,
+                max_age_ms,
+            },
+        );
+        Ok(())
+    }
+
+    fn resolve_candidates(
+        &self,
+        model_ids: Option<&[String]>,
+        now_ms: u64,
+    ) -> Result<Vec<RouteCandidate>, UsageRouteError> {
+        let guard = self.0.lock().map_err(|_| UsageRouteError::StatePoisoned)?;
+        let selected: Vec<&ServerCandidateSpec> = match model_ids {
+            None => guard.models.iter().collect(),
+            Some(ids) => {
+                if ids.is_empty() {
+                    return Err(UsageRouteError::NoCandidates);
+                }
+                if ids.len() > MAX_CANDIDATES {
+                    return Err(UsageRouteError::TooManyCandidates);
+                }
+                let mut seen_ids = HashSet::with_capacity(ids.len());
+                let mut out = Vec::with_capacity(ids.len());
+                for id in ids {
+                    if !is_valid_model_id(id) {
+                        return Err(UsageRouteError::InvalidModelId);
+                    }
+                    if !seen_ids.insert(id.as_str()) {
+                        return Err(UsageRouteError::DuplicateCandidate);
+                    }
+                    let matched: Vec<&ServerCandidateSpec> =
+                        guard.models.iter().filter(|m| m.model_id == *id).collect();
+                    if matched.is_empty() {
+                        return Err(UsageRouteError::NoCandidates);
+                    }
+                    out.extend(matched);
+                }
+                out
+            }
+        };
+
+        let mut candidates = Vec::with_capacity(selected.len());
+        for spec in selected {
+            let quota = match guard.quotas.get(&spec.provider) {
+                Some(stored) => stored.effective_snapshot(now_ms),
+                None => zero_quota(spec.provider.is_cloud()),
+            };
+            candidates.push(RouteCandidate {
+                model_id: spec.model_id.clone(),
+                provider: spec.provider,
+                capability_score_bps: spec.capability_score_bps,
+                quota,
+                healthy: spec.healthy,
+            });
+        }
+        Ok(candidates)
+    }
+
+    fn redacted_status_rows(
+        &self,
+        now_ms: u64,
+    ) -> Result<Vec<RedactedProviderQuotaStatus>, UsageRouteError> {
+        let guard = self.0.lock().map_err(|_| UsageRouteError::StatePoisoned)?;
+        let mut rows = Vec::with_capacity(guard.quotas.len());
+        for (&provider, stored) in &guard.quotas {
+            let eff = stored.effective_snapshot(now_ms);
+            let budget_bps = BPS_SCALE.saturating_sub(eff.reserve_bps);
+            let window_headroom_bps = budget_bps.saturating_sub(eff.window_used_bps);
+            let weekly_headroom_bps = budget_bps.saturating_sub(eff.weekly_used_bps);
+            let projected_burn_bps =
+                compute_projected_burn_bps(eff.window_used_bps, eff.window_elapsed_bps)
+                    .unwrap_or(u64::MAX);
+            let pacing_deferred =
+                is_over_pacing(eff.window_used_bps, eff.window_elapsed_bps, eff.reserve_bps)
+                    .unwrap_or(true);
+            let claude_hard_stop_active =
+                provider.is_claude() && eff.weekly_used_bps >= CLAUDE_HARD_STOP_BPS;
+            rows.push(RedactedProviderQuotaStatus {
+                provider,
+                window_headroom_bps,
+                weekly_headroom_bps,
+                projected_burn_bps,
+                pacing_deferred,
+                claude_hard_stop_active,
+                stale: eff.stale,
+                paid_extra_allowed: false,
+                reset_credits_used: false,
+            });
+        }
+        rows.sort_by_key(|r| r.provider.tie_order());
+        Ok(rows)
+    }
+}
+
+/// Session authenticator and authorization hook for [`usage_router_http_router`].
+pub trait UsageRouterAuth: Send + Sync {
+    /// Extract verified identity from request headers (`401` if missing/invalid).
+    fn authenticate(&self, headers: &HeaderMap) -> Result<Identity, StatusCode>;
+
+    /// Fail-closed authorization predicate for authenticated owner browser sessions.
+    fn is_authorized(&self, identity: &Identity) -> bool {
+        !identity.user.disabled
+            && identity.user.role == Role::Admin
+            && identity.account_role == Role::Admin
+    }
+}
+
+/// Authoritative shared state for [`usage_router_http_router`]
+/// (NOT mounted to any live server route yet).
+#[derive(Clone)]
+pub struct UsageRouterHttpState {
+    pub config: UsageRouterConfig,
+    /// Exact canonical lowercase HTTPS origin permitted on `GET` and `POST` requests.
+    pub expected_origin: String,
+    pub auth: Arc<dyn UsageRouterAuth>,
+    /// Authoritative server-owned model & provider quota snapshot store.
+    pub store: QuotaSnapshotStore,
+    /// Authoritative server clock for quota freshness checks.
+    pub clock: RoutingClock,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QuotaStatusHttpResponse {
+    providers: Vec<RedactedProviderQuotaStatus>,
+    paid_extra_allowed: bool,
+    reset_credits_used: bool,
+}
+
+#[derive(Serialize)]
+struct UsageRouterErrorBody<'a> {
+    error: &'a str,
+}
+
+fn apply_security_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(USAGE_ROUTER_CACHE_CONTROL),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static(USAGE_ROUTER_X_CONTENT_TYPE_OPTIONS),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static(USAGE_ROUTER_X_FRAME_OPTIONS),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(USAGE_ROUTER_CSP),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static(USAGE_ROUTER_REFERRER_POLICY),
+    );
+}
+
+fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Body> {
+    let body_bytes = match serde_json::to_vec(payload) {
+        Ok(b) => b,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "serialization_error"),
+    };
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn error_response(status: StatusCode, code: &'static str) -> Response<Body> {
+    let body_bytes = serde_json::to_vec(&UsageRouterErrorBody { error: code })
+        .unwrap_or_else(|_| br#"{"error":"internal_error"}"#.to_vec());
+    let len = body_bytes.len();
+    let mut res = Response::new(Body::from(body_bytes));
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    apply_security_headers(h);
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    res
+}
+
+fn service_unavailable(code: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::SERVICE_UNAVAILABLE, code);
+    res.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static(RETRY_AFTER_SECONDS));
+    res
+}
+
+fn method_not_allowed(allowed: &'static str) -> Response<Body> {
+    let mut res = error_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allowed));
+    res
+}
+
+fn single_header_str<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ()> {
+    let mut iter = headers.get_all(name).iter();
+    let Some(first) = iter.next() else {
+        return Ok(None);
+    };
+    if iter.next().is_some() {
+        return Err(());
+    }
+    first.to_str().map(Some).map_err(|_| ())
+}
+
+fn is_valid_https_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@', ' ', '\\']) {
+        return false;
+    }
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    for label in host.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        let bytes = label.as_bytes();
+        let Some(&first) = bytes.first() else {
+            return false;
+        };
+        let Some(&last) = bytes.last() else {
+            return false;
+        };
+        if !(first.is_ascii_lowercase() || first.is_ascii_digit())
+            || !(last.is_ascii_lowercase() || last.is_ascii_digit())
+            || !bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        {
+            return false;
+        }
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && !p.starts_with('0')
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0 && n != 443)
+        }
+    }
+}
+
+fn has_json_content_type(headers: &HeaderMap) -> bool {
+    let Ok(Some(raw)) = single_header_str(headers, header::CONTENT_TYPE.as_str()) else {
+        return false;
+    };
+    let mut parts = raw.split(';');
+    let Some(media_raw) = parts.next() else {
+        return false;
+    };
+    if !media_raw.trim().eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, None) => true,
+        (Some(param), None) => param.trim().eq_ignore_ascii_case("charset=utf-8"),
+        _ => false,
+    }
+}
+
+fn authenticate_and_check_origin_and_csrf(
+    state: &UsageRouterHttpState,
+    headers: &HeaderMap,
+    require_csrf: bool,
+) -> Result<Identity, Box<Response<Body>>> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "bearer_forbidden",
+        )));
+    }
+    let identity = state.auth.authenticate(headers).map_err(|status| {
+        let (safe_status, code) = match status {
+            StatusCode::UNAUTHORIZED => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            _ => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        Box::new(error_response(safe_status, code))
+    })?;
+    let csrf_hash = match &identity.credential {
+        Credential::Session { csrf_hash, .. } => csrf_hash.as_str(),
+        _ => {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "session_required",
+            )));
+        }
+    };
+    if identity.user.disabled || !state.auth.is_authorized(&identity) {
+        return Err(Box::new(error_response(StatusCode::FORBIDDEN, "forbidden")));
+    }
+
+    let origin = single_header_str(headers, header::ORIGIN.as_str())
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if !is_valid_https_origin(&state.expected_origin)
+        || origin != Some(state.expected_origin.as_str())
+    {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    let fetch_site = single_header_str(headers, "sec-fetch-site")
+        .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "forbidden_origin")))?;
+    if fetch_site != Some("same-origin") {
+        return Err(Box::new(error_response(
+            StatusCode::FORBIDDEN,
+            "forbidden_origin",
+        )));
+    }
+    if require_csrf {
+        let csrf_token = single_header_str(headers, "x-csrf-token")
+            .map_err(|_| Box::new(error_response(StatusCode::FORBIDDEN, "csrf_mismatch")))?
+            .unwrap_or("");
+        if csrf_token.is_empty() || csrf_hash.is_empty() {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+        let computed_hash = server_auth::js::digest(csrf_token);
+        if !server_auth::js::ct_eq(&computed_hash, csrf_hash) {
+            return Err(Box::new(error_response(
+                StatusCode::FORBIDDEN,
+                "csrf_mismatch",
+            )));
+        }
+    }
+    Ok(identity)
+}
+
+async fn read_bounded_json_body<T>(req: Request) -> Result<T, Box<Response<Body>>>
+where
+    T: for<'de> Deserialize<'de>,
+{
+    if !has_json_content_type(req.headers()) {
+        return Err(Box::new(error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_media_type",
+        )));
+    }
+    let raw_body =
+        match axum::body::to_bytes(req.into_body(), MAX_USAGE_ROUTER_REQUEST_BYTES).await {
+            Ok(b) => b,
+            Err(err) => {
+                if err.into_inner().is::<http_body_util::LengthLimitError>() {
+                    return Err(Box::new(error_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "payload_too_large",
+                    )));
+                }
+                return Err(Box::new(error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                )));
+            }
+        };
+    if raw_body.is_empty() || raw_body.contains(&0u8) {
+        return Err(Box::new(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        )));
+    }
+    serde_json::from_slice(&raw_body)
+        .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
+}
+
+struct SelectRouteHttpRequest {
+    role: TaskRole,
+    sensitivity: DataSensitivity,
+    targets_novie_live_runtime: bool,
+    model_ids: Option<Vec<String>>,
+}
+
+impl<'de> Deserialize<'de> for SelectRouteHttpRequest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        const FIELDS: &[&str] = &[
+            "role",
+            "sensitivity",
+            "targetsNovieLiveRuntime",
+            "modelIds",
+        ];
+
+        struct ReqVisitor;
+
+        impl<'de> Visitor<'de> for ReqVisitor {
+            type Value = SelectRouteHttpRequest;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a strict JSON object with role, sensitivity, targetsNovieLiveRuntime, and optional modelIds",
+                )
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut role: Option<TaskRole> = None;
+                let mut sensitivity: Option<DataSensitivity> = None;
+                let mut targets_novie_live_runtime: Option<bool> = None;
+                let mut model_ids_seen = false;
+                let mut model_ids: Option<Vec<String>> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "role" => {
+                            if role.is_some() {
+                                return Err(de::Error::duplicate_field("role"));
+                            }
+                            role = Some(map.next_value()?);
+                        }
+                        "sensitivity" => {
+                            if sensitivity.is_some() {
+                                return Err(de::Error::duplicate_field("sensitivity"));
+                            }
+                            sensitivity = Some(map.next_value()?);
+                        }
+                        "targetsNovieLiveRuntime" => {
+                            if targets_novie_live_runtime.is_some() {
+                                return Err(de::Error::duplicate_field("targetsNovieLiveRuntime"));
+                            }
+                            targets_novie_live_runtime = Some(map.next_value()?);
+                        }
+                        "modelIds" => {
+                            if model_ids_seen {
+                                return Err(de::Error::duplicate_field("modelIds"));
+                            }
+                            model_ids_seen = true;
+                            model_ids = map.next_value()?;
+                        }
+                        other => return Err(de::Error::unknown_field(other, FIELDS)),
+                    }
+                }
+
+                Ok(SelectRouteHttpRequest {
+                    role: role.ok_or_else(|| de::Error::missing_field("role"))?,
+                    sensitivity: sensitivity
+                        .ok_or_else(|| de::Error::missing_field("sensitivity"))?,
+                    targets_novie_live_runtime: targets_novie_live_runtime
+                        .ok_or_else(|| de::Error::missing_field("targetsNovieLiveRuntime"))?,
+                    model_ids,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ReqVisitor)
+    }
+}
+
+fn map_route_error(err: UsageRouteError) -> Response<Body> {
+    match err {
+        UsageRouteError::Disabled => error_response(StatusCode::NOT_FOUND, err.code()),
+        UsageRouteError::CloudForbiddenForSensitiveScope
+        | UsageRouteError::NovieConsentRequired
+        | UsageRouteError::ClaudeBlockedForCodingRole => {
+            error_response(StatusCode::FORBIDDEN, err.code())
+        }
+        UsageRouteError::NoEligibleCandidate | UsageRouteError::ClaudeHardStop => {
+            service_unavailable(err.code())
+        }
+        UsageRouteError::TooManyCandidates => {
+            error_response(StatusCode::UNPROCESSABLE_ENTITY, err.code())
+        }
+        UsageRouteError::StatePoisoned => {
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, err.code())
+        }
+        UsageRouteError::InvalidConfig
+        | UsageRouteError::NoCandidates
+        | UsageRouteError::DuplicateCandidate
+        | UsageRouteError::InvalidModelId
+        | UsageRouteError::InvalidQuota => error_response(StatusCode::BAD_REQUEST, err.code()),
+    }
+}
+
+/// `GET /quota-status`: returns redacted server-owned provider quota headroom and hard-stop
+/// flags (zero credentials, tokens, account IDs, or raw timestamps).
+/// Strictly OFF by default (`404` + security headers before touching method/auth).
+pub async fn serve_quota_status(
+    State(state): State<UsageRouterHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::GET {
+        return method_not_allowed("GET");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), false) {
+        return *res;
+    }
+    let now_ms = (state.clock)();
+    match state.store.redacted_status_rows(now_ms) {
+        Ok(providers) => json_response(
+            StatusCode::OK,
+            &QuotaStatusHttpResponse {
+                providers,
+                paid_extra_allowed: false,
+                reset_credits_used: false,
+            },
+        ),
+        Err(err) => map_route_error(err),
+    }
+}
+
+/// `POST /select-route`: selects a model strictly against the server-owned
+/// [`QuotaSnapshotStore`] and [`RoutingClock`]. Client-supplied quota snapshots, timestamps,
+/// `paidExtraAllowed`, or `resetCreditsUsed` fields are rejected (`400`).
+/// Strictly OFF by default (`404` + security headers before touching method/auth/body).
+pub async fn serve_select_route(
+    State(state): State<UsageRouterHttpState>,
+    req: Request,
+) -> Response<Body> {
+    if !state.config.enabled {
+        return error_response(StatusCode::NOT_FOUND, "disabled");
+    }
+    if req.method() != Method::POST {
+        return method_not_allowed("POST");
+    }
+    if let Err(res) = authenticate_and_check_origin_and_csrf(&state, req.headers(), true) {
+        return *res;
+    }
+    let parsed: SelectRouteHttpRequest = match read_bounded_json_body(req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
+    };
+    let now_ms = (state.clock)();
+    let candidates = match state
+        .store
+        .resolve_candidates(parsed.model_ids.as_deref(), now_ms)
+    {
+        Ok(c) => c,
+        Err(err) => return map_route_error(err),
+    };
+    let route_req = RouteRequest {
+        role: parsed.role,
+        sensitivity: parsed.sensitivity,
+        targets_novie_live_runtime: parsed.targets_novie_live_runtime,
+        candidates,
+    };
+    match select_route(state.config, &route_req) {
+        Ok(decision) => json_response(StatusCode::OK, &decision),
+        Err(err) => map_route_error(err),
+    }
+}
+
+async fn serve_usage_router_not_found() -> Response<Body> {
+    error_response(StatusCode::NOT_FOUND, "not_found")
+}
+
+/// Build the fail-closed usage-router Axum [`Router`]
+/// (NOT wired to any live server route yet).
+pub fn usage_router_http_router(state: UsageRouterHttpState) -> Router {
+    Router::new()
+        .route("/select-route", any(serve_select_route))
+        .route("/quota-status", any(serve_quota_status))
+        .fallback(serve_usage_router_not_found)
+        .with_state(state)
 }
 
 #[cfg(test)]
@@ -888,6 +1652,78 @@ mod tests {
             r#"{"role":"general_chat","sensitivity":"public","targetsNovieLiveRuntime":false,"candidates":[],"extra":1}"#
         )
         .is_err());
+
+        // Sub-bps floor-rounding pacing check (exact cross-multiplication catches 9699/9998 > 9700/10000).
+        assert_eq!(compute_projected_burn_bps(9_699, 9_998), Some(9_700));
+        assert_eq!(is_over_pacing(9_699, 9_998, 300), Some(true));
+        let sub_bps_req = RouteRequest {
+            role: TaskRole::Research,
+            sensitivity: DataSensitivity::Public,
+            targets_novie_live_runtime: false,
+            candidates: vec![cand(
+                "gemini-sub-bps",
+                ProviderKind::Gemini,
+                9_000,
+                fresh_quota(9_699, 9_998, 5_000, 300),
+            )],
+        };
+        assert!(select_route(on_cfg(), &sub_bps_req)?.pacing_deferred);
+
+        // elapsed == 0 with used > 0 triggers pacing_deferred in select_route.
+        let zero_elap_req = RouteRequest {
+            role: TaskRole::Research,
+            sensitivity: DataSensitivity::Public,
+            targets_novie_live_runtime: false,
+            candidates: vec![cand(
+                "gemini-zero-elap",
+                ProviderKind::Gemini,
+                9_000,
+                fresh_quota(100, 0, 100, 300),
+            )],
+        };
+        assert!(select_route(on_cfg(), &zero_elap_req)?.pacing_deferred);
+
+        // Non-Claude weekly_used_bps >= budget_bps exhausted.
+        let weekly_ex_req = RouteRequest {
+            role: TaskRole::Research,
+            sensitivity: DataSensitivity::Public,
+            targets_novie_live_runtime: false,
+            candidates: vec![cand(
+                "gemini-weekly-ex",
+                ProviderKind::Gemini,
+                9_000,
+                fresh_quota(1_000, 5_000, 9_700, 300),
+            )],
+        };
+        assert_eq!(
+            select_route(on_cfg(), &weekly_ex_req),
+            Err(UsageRouteError::NoEligibleCandidate)
+        );
+
+        // UnknownCloud refused under sensitive scope + #[serde(other)] fallback checks.
+        let unk_sens: DataSensitivity = serde_json::from_str("\"top_secret\"")
+            .map_err(|_| UsageRouteError::InvalidConfig)?;
+        assert_eq!(unk_sens, DataSensitivity::Unknown);
+        let unk_prov: ProviderKind = serde_json::from_str("\"mystery_cloud\"")
+            .map_err(|_| UsageRouteError::InvalidConfig)?;
+        assert_eq!(unk_prov, ProviderKind::UnknownCloud);
+        assert_eq!(
+            select_route(
+                on_cfg(),
+                &RouteRequest {
+                    role: TaskRole::GeneralChat,
+                    sensitivity: unk_sens,
+                    targets_novie_live_runtime: false,
+                    candidates: vec![cand(
+                        "mystery-1",
+                        unk_prov,
+                        9_000,
+                        fresh_quota(0, 5_000, 0, 0),
+                    )],
+                }
+            ),
+            Err(UsageRouteError::CloudForbiddenForSensitiveScope)
+        );
         Ok(())
     }
 }
