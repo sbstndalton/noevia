@@ -1326,6 +1326,9 @@ impl App {
                 agents.set_memory_identity_v1(true);
             }
             agents.set_owner_tz(app.config.owner_tz);
+            if let Some(plugin_cfg) = app.config.agent_plugin.clone() {
+                agents.set_agent_plugin(plugin_cfg);
+            }
             // #4202 MED-A, NIT-A, NIT-C: enforce the member effort cap at dispatch time (before
             // resume_waiting so restart-resumed and scheduled runs are re-capped too).
             let cap_app = Arc::downgrade(&app);

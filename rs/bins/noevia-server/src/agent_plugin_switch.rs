@@ -570,7 +570,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
         }),
         (&Method::GET | &Method::HEAD, ["app", "novies-place"] | ["app", "novies-place", ""]) => {
             Some(MappedRoute {
-                plugin_path: "/v1/place/".to_owned(),
+                plugin_path: "/app/novies-place/".to_owned(),
                 requires_admin: true,
                 requires_manual_owner: false,
                 is_embedded_place: true,
@@ -579,7 +579,7 @@ fn map_route(method: &Method, path: &str) -> Option<MappedRoute> {
             })
         }
         (&Method::GET | &Method::HEAD, ["app", "novies-place", "meta"]) => Some(MappedRoute {
-            plugin_path: "/v1/place/meta".to_owned(),
+            plugin_path: "/app/novies-place/meta".to_owned(),
             requires_admin: true,
             requires_manual_owner: false,
             is_embedded_place: true,
@@ -647,6 +647,26 @@ fn header_is_diary_or_temp(parts: &axum::http::request::Parts) -> bool {
                 }
                 Err(_) => return true,
             }
+        }
+    }
+    for val in parts.headers.get_all("x-noevia-privacy") {
+        match val.to_str() {
+            Ok(s) => {
+                let low = s.trim().to_ascii_lowercase();
+                if matches!(
+                    low.as_str(),
+                    "diary"
+                        | "diary_private"
+                        | "diaryprivate"
+                        | "private"
+                        | "temporary"
+                        | "no-record"
+                        | "temp"
+                ) {
+                    return true;
+                }
+            }
+            Err(_) => return true,
         }
     }
     false
@@ -762,7 +782,7 @@ async fn round_trip(
             }
             raw.extend_from_slice(&chunk[..n]);
         }
-        parse_http_response(&raw, max_reply_bytes)
+        parse_http_response(&raw, max_reply_bytes, method == "HEAD")
     };
 
     tokio::time::timeout(timeout, fut)
@@ -770,7 +790,11 @@ async fn round_trip(
         .map_err(|_| "plugin_timeout")?
 }
 
-fn parse_http_response(raw: &[u8], max_body_bytes: usize) -> Result<PluginHttpResponse, &'static str> {
+fn parse_http_response(
+    raw: &[u8],
+    max_body_bytes: usize,
+    is_head: bool,
+) -> Result<PluginHttpResponse, &'static str> {
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -809,7 +833,11 @@ fn parse_http_response(raw: &[u8], max_body_bytes: usize) -> Result<PluginHttpRe
             }
         }
     }
-    if let Some(expected_len) = content_length {
+    if is_head {
+        if !body.is_empty() {
+            return Err("truncated_or_extra_body");
+        }
+    } else if let Some(expected_len) = content_length {
         if body.len() != expected_len {
             return Err("truncated_or_extra_body");
         }
@@ -818,6 +846,68 @@ fn parse_http_response(raw: &[u8], max_body_bytes: usize) -> Result<PluginHttpRe
         status,
         content_type,
         body: body.to_vec(),
+    })
+}
+
+/// Sanitize and truncate a wire-format string field for `decide_flow` (no autonomy logic).
+fn sanitize_hook_field(raw: &str, max_chars: usize, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        fallback.chars().take(max_chars).collect()
+    } else {
+        trimmed.chars().take(max_chars).collect()
+    }
+}
+
+/// Compute lowercase 64-hex SHA-256 digest for `decide_flow`'s `world_state_hash` wire field.
+fn sha256_hex(input: &[u8]) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(input);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+/// Build the flat JSON wire payload expected by `POST /v1/hooks/decide-flow`.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn decide_flow_payload(
+    channel: &str,
+    family: &str,
+    target_id: &str,
+    signature: &str,
+    title: &str,
+    body_text: &str,
+    kind: &str,
+    is_brief: bool,
+    local_minute_of_day: u32,
+) -> Value {
+    let mut hash_input = Vec::with_capacity(title.len() + 1 + body_text.len());
+    hash_input.extend_from_slice(title.as_bytes());
+    hash_input.push(0);
+    hash_input.extend_from_slice(body_text.as_bytes());
+    let title_clean = sanitize_hook_field(title, 160, "Update");
+    let summary_clean = sanitize_hook_field(body_text, 400, &title_clean);
+    let rationale_clean = sanitize_hook_field(&format!("{title_clean}: {summary_clean}"), 512, &title_clean);
+    json!({
+        "channel": sanitize_hook_field(channel, 64, "proactive"),
+        "family": sanitize_hook_field(family, 64, "thread_followup"),
+        "target_id": sanitize_hook_field(target_id, 128, "item"),
+        "signature": sanitize_hook_field(signature, 128, "event"),
+        "world_state_hash": sha256_hex(&hash_input),
+        "rationale": rationale_clean,
+        "title": title_clean,
+        "summary": summary_clean,
+        "kind": sanitize_hook_field(kind, 32, "update"),
+        "is_brief": is_brief,
+        "local_minute_of_day": local_minute_of_day.min(1439),
     })
 }
 
@@ -845,13 +935,24 @@ pub async fn decide_flow(
     if is_diary_or_temp || crate::egress::is_current_context_tainted_async().await {
         return None;
     }
-    let body_val = json!({
-        "schemaVersion": 1,
-        "userId": user_id,
-        "channel": channel,
-        "family": family,
-        "payload": payload,
-    });
+    if !id_ok(user_id) {
+        return None;
+    }
+    let body_val = match payload {
+        Value::Object(mut map) => {
+            map.entry("schemaVersion".to_owned()).or_insert_with(|| json!(1));
+            map.entry("channel".to_owned()).or_insert_with(|| json!(channel));
+            map.entry("family".to_owned()).or_insert_with(|| json!(family));
+            Value::Object(map)
+        }
+        other => json!({
+            "schemaVersion": 1,
+            "userId": user_id,
+            "channel": channel,
+            "family": family,
+            "payload": other,
+        }),
+    };
     let encoded = serde_json::to_vec(&body_val).ok()?;
     if encoded.len() > MAX_REQUEST_BODY_BYTES {
         return None;
@@ -865,7 +966,7 @@ pub async fn decide_flow(
         cfg,
         "POST",
         "/v1/hooks/decide-flow",
-        &[("content-type", "application/json")],
+        &[("content-type", "application/json"), ("x-noevia-user", user_id)],
         &encoded,
         HOOK_DEADLINE,
         4096,
@@ -876,7 +977,13 @@ pub async fn decide_flow(
         return None;
     }
     let parsed: Value = serde_json::from_slice(&resp.body).ok()?;
-    parsed.get("allow").and_then(Value::as_bool)
+    parsed.get("allow").and_then(Value::as_bool).or_else(|| {
+        match parsed.get("decision").and_then(Value::as_str) {
+            Some("notify_owner") => Some(true),
+            Some("silent" | "defer_to_waiting_room") => Some(false),
+            _ => None,
+        }
+    })
 }
 
 /// Bounded (`<= 150 ms`) optional single-line brief hook (`GET /v1/hooks/brief-line`).
@@ -906,7 +1013,16 @@ pub async fn brief_line(cfg: &Config, user_id: &str, is_diary_or_temp: bool) -> 
         return None;
     }
     let parsed: Value = serde_json::from_slice(&resp.body).ok()?;
-    let line = parsed.get("line").and_then(Value::as_str)?.trim();
+    let line = parsed
+        .get("line")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            parsed
+                .get("lines")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.iter().find_map(Value::as_str))
+        })?
+        .trim();
     if line.is_empty() || has_control_chars(line) || touches_diary_or_temp(line) {
         return None;
     }
@@ -1028,6 +1144,9 @@ pub async fn serve(app: &Arc<App>, cfg: &Config, req: Request<Body>, path: Strin
         ("x-noevia-role", role_str),
         ("x-noevia-trigger", trigger_str),
     ];
+    if is_session {
+        headers.push(("x-noevia-credential", "session"));
+    }
     if let Some(ct) = parts
         .headers
         .get(header::CONTENT_TYPE)
@@ -1198,18 +1317,33 @@ mod tests {
             .unwrap();
         let (parts, _) = req.into_parts();
         assert!(header_is_diary_or_temp(&parts));
+
+        let priv_req = Request::builder()
+            .uri("/api/agents/waiting-room")
+            .header("x-noevia-privacy", "diary")
+            .body(())
+            .unwrap();
+        let (priv_parts, _) = priv_req.into_parts();
+        assert!(header_is_diary_or_temp(&priv_parts));
     }
 
     #[test]
     fn parse_http_response_rejects_chunked_and_truncated_bodies() {
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
         assert_eq!(
-            parse_http_response(chunked, 4096).unwrap_err(),
+            parse_http_response(chunked, 4096, false).unwrap_err(),
             "chunked_encoding_forbidden"
         );
         let truncated = b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nshort";
         assert_eq!(
-            parse_http_response(truncated, 4096).unwrap_err(),
+            parse_http_response(truncated, 4096, false).unwrap_err(),
+            "truncated_or_extra_body"
+        );
+        let head_ok = b"HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n";
+        assert_eq!(parse_http_response(head_ok, 4096, true).unwrap().status, 200);
+        let head_bad = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody";
+        assert_eq!(
+            parse_http_response(head_bad, 4096, true).unwrap_err(),
             "truncated_or_extra_body"
         );
     }
@@ -1229,7 +1363,7 @@ mod tests {
         assert!(bh.requires_admin);
 
         let np = map_route(&Method::GET, "/app/novies-place/").unwrap();
-        assert_eq!(np.plugin_path, "/v1/place/");
+        assert_eq!(np.plugin_path, "/app/novies-place/");
         assert!(np.requires_admin && np.is_embedded_place && np.is_html);
 
         assert!(map_route(&Method::GET, "/api/agents/waiting-room/../secret").is_none());
@@ -1263,9 +1397,18 @@ mod tests {
                 } else if req.starts_with("GET /v1/health ") {
                     ("200 OK", r#"{"ok":true}"#)
                 } else if req.starts_with("POST /v1/hooks/decide-flow ") {
-                    ("200 OK", r#"{"allow":true}"#)
+                    let has_user = req
+                        .lines()
+                        .any(|l| l.eq_ignore_ascii_case("x-noevia-user: user-1"));
+                    if !has_user {
+                        ("400 Bad Request", r#"{"error":"missing_user"}"#)
+                    } else if req.contains("silent-check") {
+                        ("200 OK", r#"{"ok":true,"decision":"silent"}"#)
+                    } else {
+                        ("200 OK", r#"{"ok":true,"decision":"notify_owner"}"#)
+                    }
                 } else if req.starts_with("GET /v1/hooks/brief-line ") {
-                    ("200 OK", r#"{"line":"One queued update ready."}"#)
+                    ("200 OK", r#"{"ok":true,"lines":["One queued update ready."]}"#)
                 } else {
                     ("404 Not Found", r#"{"error":"not_found"}"#)
                 };
@@ -1287,10 +1430,28 @@ mod tests {
         let cfg = Config::new(sock.clone(), Zeroizing::new(TEST_TOKEN.to_owned()), None);
         let server = spawn_mock_plugin(sock.clone(), 0).await;
 
-        // 1. Health, decide_flow, and brief_line work on clean inputs.
+        // 1. Health, decide_flow (decision string + x-noevia-user), and brief_line (lines[0]) work on clean inputs.
         assert!(health(&cfg).await);
         assert_eq!(
-            decide_flow(&cfg, "user-1", "tasks", "flow", false, json!({"ok": true})).await,
+            decide_flow(
+                &cfg,
+                "user-1",
+                "tasks",
+                "flow",
+                false,
+                decide_flow_payload(
+                    "tasks",
+                    "flow",
+                    "t1",
+                    "sig",
+                    "Hello",
+                    "World",
+                    "update",
+                    false,
+                    720,
+                ),
+            )
+            .await,
             Some(true)
         );
         assert_eq!(

@@ -479,6 +479,8 @@ pub struct Service {
     memory_gen_fallback: std::sync::atomic::AtomicU64,
     /// Configured owner local timezone for Decide-Then-Speak & Attention quiet-hours evaluation.
     owner_tz: Mutex<chrono_tz::Tz>,
+    /// Optional external agent-plugin Unix-socket switch (strictly OFF / `None` by default).
+    agent_plugin: std::sync::OnceLock<crate::agent_plugin_switch::Config>,
     /// Terminal approval-execution receipts keyed by `approval_id` (`r2-HIGH-1`).
     decide_approval_receipts: Mutex<HashMap<String, DecideApprovalReceipt>>,
     /// Set once the App exists (#4202 MED-A, NIT-A, NIT-C): resolves a user's active member
@@ -1024,6 +1026,7 @@ impl Service {
             memory_async_flight: Arc::new(tokio::sync::Mutex::new(())),
             memory_gen_fallback: std::sync::atomic::AtomicU64::new(1),
             owner_tz: Mutex::new(chrono_tz::UTC),
+            agent_plugin: std::sync::OnceLock::new(),
             decide_approval_receipts: Mutex::new(HashMap::new()),
             effort_cap: std::sync::OnceLock::new(),
             egress_source: std::sync::OnceLock::new(),
@@ -1274,6 +1277,31 @@ impl Service {
     #[must_use]
     pub fn owner_tz(&self) -> chrono_tz::Tz {
         self.owner_tz.lock().map(|g| *g).unwrap_or(chrono_tz::UTC)
+    }
+
+    /// Registers the optional external agent-plugin switch config (strictly OFF when unset).
+    pub fn set_agent_plugin(&self, cfg: crate::agent_plugin_switch::Config) {
+        let _ = self.agent_plugin.set(cfg);
+    }
+
+    /// Returns the external agent-plugin config when `NOEVIA_AGENT_PLUGIN_SOCKET` is configured.
+    #[must_use]
+    pub fn agent_plugin(&self) -> Option<&crate::agent_plugin_switch::Config> {
+        self.agent_plugin.get()
+    }
+
+    /// Current local minute of day (`0..=1439`) in the configured owner timezone.
+    #[must_use]
+    pub fn local_minute_of_day(&self, now_ms: i64) -> u32 {
+        use chrono::{TimeZone as _, Timelike as _};
+        chrono::Utc
+            .timestamp_millis_opt(now_ms)
+            .single()
+            .map(|dt| {
+                let local = dt.with_timezone(&self.owner_tz());
+                local.hour() * 60 + local.minute()
+            })
+            .unwrap_or(720)
     }
 
     #[cfg(test)]
@@ -4496,6 +4524,17 @@ impl Service {
                     b.points.push(mem_line);
                 }
             }
+            // Generic external agent-plugin brief-line hook (strictly OFF when unset; <= 150 ms).
+            #[cfg(unix)]
+            if !self.attention_waiting_room_v1() && !self.memory_identity_v1() {
+                if let Some(plugin_cfg) = self.agent_plugin() {
+                    if let Some(line) =
+                        crate::agent_plugin_switch::brief_line(plugin_cfg, user, false).await
+                    {
+                        b.points.push(line);
+                    }
+                }
+            }
             self.step(user, run, "step.completed", "write", Some(source));
             // 5. post
             if self.paused(user) || *cancel.borrow() {
@@ -4537,6 +4576,38 @@ impl Service {
                         return Err(Stop::Failed("diary_denied"));
                     }
                     Err(_) => return Err(Stop::Cancelled),
+                }
+            } else if is_scheduled_brief {
+                #[cfg(unix)]
+                if let Some(plugin_cfg) = self.agent_plugin() {
+                    let md_preview = format_brief_markdown(&b);
+                    let payload = crate::agent_plugin_switch::decide_flow_payload(
+                        BRIEF_CHANNEL,
+                        "brief_nudge",
+                        "scheduled-brief",
+                        "brief_nudge:scheduled-brief",
+                        &b.title,
+                        &md_preview,
+                        "briefing",
+                        true,
+                        self.local_minute_of_day(now),
+                    );
+                    if let Some(false) = crate::agent_plugin_switch::decide_flow(
+                        plugin_cfg,
+                        user,
+                        BRIEF_CHANNEL,
+                        "brief_nudge",
+                        false,
+                        payload,
+                    )
+                    .await
+                    {
+                        let _ =
+                            self.store
+                                .finish(user, run, "done", Some("decide_suppressed"), now);
+                        self.step(user, run, "step.completed", "post", Some("suppressed"));
+                        return Ok(());
+                    }
                 }
             }
             // The brief and the run's end in one transaction: a run that ended meanwhile (cancelled,
