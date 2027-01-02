@@ -233,18 +233,31 @@ async fn auth_csrf_origin_headers_content_type_bounds_and_forged_fields_fail_clo
     let (state, _) = make_state(true, false);
     let app = workflow_closet_router(state);
 
-    // Wrong method -> 405 + Allow + security headers.
-    let bad_method = app
-        .clone()
-        .oneshot(get_req("/render-plan", Some(COOKIE_ALICE), Some(ORIGIN), Some("same-origin")))
-        .await
-        .unwrap();
-    assert_eq!(bad_method.status(), StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(
-        bad_method.headers().get(header::ALLOW).and_then(|v| v.to_str().ok()),
-        Some("POST")
-    );
-    assert_security_headers(&bad_method);
+    // Wrong method on all 4 endpoints -> 405 + Allow + security headers.
+    for (method, uri, allow) in [
+        (Method::POST, "/templates", "GET"),
+        (Method::GET, "/render-plan", "POST"),
+        (Method::GET, "/compare-benchmark", "POST"),
+        (Method::GET, "/activity-audit", "POST"),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED, "uri={uri}");
+        assert_eq!(
+            res.headers().get(header::ALLOW).and_then(|v| v.to_str().ok()),
+            Some(allow)
+        );
+        assert_security_headers(&res);
+    }
 
     // Authorization header refused on GET and POST (403).
     let bearer_get = Request::builder()
@@ -283,14 +296,60 @@ async fn auth_csrf_origin_headers_content_type_bounds_and_forged_fields_fail_clo
         assert_security_headers(&res);
     }
 
-    let diary_cookie_req = get_req(
-        "/templates",
-        Some("wc_session=alice-valid; __Host-noevia_diary_vault=abc"),
-        Some(ORIGIN),
-        Some("same-origin"),
-    );
+    for diary_cookie in [
+        "wc_session=alice-valid; __Host-noevia_diary_vault=abc",
+        "wc_session=alice-valid; noevia-diary=1",
+        "wc_session=alice-valid; private_time=1",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(get_req(
+                "/templates",
+                Some(diary_cookie),
+                Some(ORIGIN),
+                Some("same-origin"),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_security_headers(&res);
+    }
+
+    // Non-UTF-8 Cookie header fails closed (403).
+    let non_utf8_cookie = Request::builder()
+        .method(Method::GET)
+        .uri("/templates")
+        .header(header::COOKIE, HeaderValue::from_bytes(b"wc_session=\xff\xfe").unwrap())
+        .header(header::ORIGIN, ORIGIN)
+        .header("sec-fetch-site", "same-origin")
+        .body(Body::empty())
+        .unwrap();
+    let non_utf8_res = app.clone().oneshot(non_utf8_cookie).await.unwrap();
+    assert_eq!(non_utf8_res.status(), StatusCode::FORBIDDEN);
+    assert_security_headers(&non_utf8_res);
+
+    // Wrong, missing, non-canonical, or duplicate Origin / Sec-Fetch-Site -> 403.
+    for (origin, site) in [
+        (None, Some("same-origin")),
+        (Some("http://engine.example.test"), Some("same-origin")),
+        (Some("https://evil.example.test"), Some("same-origin")),
+        (Some(ORIGIN), Some("cross-site")),
+        (Some(ORIGIN), None),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(get_req("/templates", Some(COOKIE_ALICE), origin, site))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN);
+        assert_security_headers(&res);
+    }
+    let mut dup_origin = get_req("/templates", Some(COOKIE_ALICE), Some(ORIGIN), Some("same-origin"));
+    dup_origin
+        .headers_mut()
+        .append(header::ORIGIN, HeaderValue::from_static(ORIGIN));
     assert_eq!(
-        app.clone().oneshot(diary_cookie_req).await.unwrap().status(),
+        app.clone().oneshot(dup_origin).await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
 
@@ -334,6 +393,39 @@ async fn auth_csrf_origin_headers_content_type_bounds_and_forged_fields_fail_clo
         app.clone().oneshot(wrong_csrf).await.unwrap().status(),
         StatusCode::FORBIDDEN
     );
+    let mut dup_csrf = post_json("/render-plan", valid_part_render_body());
+    dup_csrf
+        .headers_mut()
+        .append("x-csrf-token", HeaderValue::from_static(CSRF_TOKEN));
+    assert_eq!(
+        app.clone().oneshot(dup_csrf).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Content-Type: application/json; charset=utf-8 -> 200; missing/text/plain/duplicate -> 415.
+    let mut ct_utf8 = post_json("/render-plan", valid_part_render_body());
+    ct_utf8.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    assert_eq!(
+        app.clone().oneshot(ct_utf8).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let mut missing_ct = post_json("/render-plan", valid_part_render_body());
+    missing_ct.headers_mut().remove(header::CONTENT_TYPE);
+    assert_eq!(
+        app.clone().oneshot(missing_ct).await.unwrap().status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    let mut dup_ct = post_json("/render-plan", valid_part_render_body());
+    dup_ct
+        .headers_mut()
+        .append(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    assert_eq!(
+        app.clone().oneshot(dup_ct).await.unwrap().status(),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
 
     // Bad Content-Type -> 415; oversized -> 413; exact 32 KiB -> 200.
     let mut bad_ct = post_json("/render-plan", valid_part_render_body());
@@ -368,10 +460,15 @@ async fn auth_csrf_origin_headers_content_type_bounds_and_forged_fields_fail_clo
         StatusCode::PAYLOAD_TOO_LARGE
     );
 
-    // Duplicate / escaped-duplicate / forged server-owned fields -> 400.
+    // Empty, NUL, duplicate, escaped-duplicate (top-level & filledBlanks), extra BlankValue field, and forged server-owned fields -> 400.
     for raw in [
+        b"".to_vec(),
+        b"{\"templateId\":\"make_3d_printed_part\",\"filledBlanks\":{},\"mode\":\"fixed_steps_only\"}\0".to_vec(),
         br#"{"templateId":"make_3d_printed_part","templateId":"make_mould","filledBlanks":{},"mode":"fixed_steps_only"}"#.to_vec(),
         br#"{"templateId":"make_3d_printed_part","\u0074emplateId":"make_mould","filledBlanks":{},"mode":"fixed_steps_only"}"#.to_vec(),
+        br#"{"templateId":"make_3d_printed_part","filledBlanks":{"part_name":{"kind":"text","value":"noevia-diary"},"part_name":{"kind":"text","value":"safe"}},"mode":"fixed_steps_only"}"#.to_vec(),
+        br#"{"templateId":"make_3d_printed_part","filledBlanks":{"part_name":{"kind":"text","value":"noevia-diary"},"\u0070art_name":{"kind":"text","value":"safe"}},"mode":"fixed_steps_only"}"#.to_vec(),
+        br#"{"templateId":"make_3d_printed_part","filledBlanks":{"part_name":{"kind":"text","value":"clip","extra":1}},"mode":"fixed_steps_only"}"#.to_vec(),
         br#"{"templateId":"make_3d_printed_part","filledBlanks":{},"mode":"fixed_steps_only","template":{}}"#.to_vec(),
         br#"{"input":{"sourceKind":"workflow_summary","activityLabel":"x","isRepeatable":true,"hasFixedIo":true,"deterministicPossible":true,"needsJudgmentOrCoordination":false,"requiresPhysicalOnlyStep":false,"personalCreativeOrSensitive":false,"hasPhysicalImprovementOpportunity":false},"optInEnabled":true}"#.to_vec(),
     ] {
@@ -454,6 +551,7 @@ async fn all_four_endpoints_enforce_server_opt_in_and_redact_sensitive_payloads(
         .await
         .unwrap();
     assert_eq!(wall_res.status(), StatusCode::FORBIDDEN);
+    assert_security_headers(&wall_res);
     let (wall_json, wall_raw) = body_json(wall_res).await;
     assert_eq!(wall_json.get("error"), Some(&json!("unsafe_url")));
     assert!(!wall_raw.contains("987654"));
@@ -512,6 +610,7 @@ async fn all_four_endpoints_enforce_server_opt_in_and_redact_sensitive_payloads(
         .await
         .unwrap();
     assert_eq!(audit_diary.status(), StatusCode::FORBIDDEN);
+    assert_security_headers(&audit_diary);
     let (audit_err, audit_raw) = body_json(audit_diary).await;
     assert_eq!(
         audit_err.get("error"),

@@ -273,7 +273,7 @@ pub struct WorkflowTemplate {
 
 /// Typed value supplied by the user to fill a blank.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BlankValue {
     Text(String),
     DimensionMm(u32),
@@ -1028,6 +1028,7 @@ fn validate_safe_url(raw: &str) -> Result<String, WorkflowClosetError> {
     let host = match authority.split_once(':') {
         Some((h, port)) => {
             if port.is_empty()
+                || port.starts_with('0')
                 || !port.bytes().all(|b| b.is_ascii_digit())
                 || port.parse::<u16>().ok().is_none_or(|p| p == 0)
             {
@@ -1709,14 +1710,20 @@ fn has_forbidden_context_header(headers: &HeaderMap) -> bool {
             return true;
         }
         if name == header::COOKIE {
-            if let Ok(raw_cookie) = val.to_str() {
-                let low = raw_cookie.to_ascii_lowercase();
-                if low.contains("noevia_diary")
-                    || low.contains("diary_vault")
-                    || low.contains("temp_session")
-                {
-                    return true;
-                }
+            let Ok(raw_cookie) = val.to_str() else {
+                // Fail closed on non-UTF-8 Cookie headers rather than skipping inspection.
+                return true;
+            };
+            let low = raw_cookie.to_ascii_lowercase();
+            if low.contains("diary")
+                || low.contains("private-time")
+                || low.contains("private_time")
+                || low.contains("temp-session")
+                || low.contains("temp_session")
+                || low.contains("testing-mode")
+                || low.contains("testing_mode")
+            {
+                return true;
             }
         }
     }
@@ -1835,6 +1842,45 @@ where
         .map_err(|_| Box::new(error_response(StatusCode::BAD_REQUEST, "invalid_request")))
 }
 
+struct StrictFilledBlanks(BTreeMap<String, BlankValue>);
+
+impl<'de> Deserialize<'de> for StrictFilledBlanks {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct BlanksVisitor;
+
+        impl<'de> Visitor<'de> for BlanksVisitor {
+            type Value = StrictFilledBlanks;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a strict JSON map of unique blank keys bounded by MAX_BLANKS_PER_REQUEST")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut out: BTreeMap<String, BlankValue> = BTreeMap::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if out.contains_key(&key) {
+                        return Err(de::Error::custom("duplicate blank key"));
+                    }
+                    if out.len() >= MAX_BLANKS_PER_REQUEST {
+                        return Err(de::Error::custom("too many blanks"));
+                    }
+                    let val: BlankValue = map.next_value()?;
+                    out.insert(key, val);
+                }
+                Ok(StrictFilledBlanks(out))
+            }
+        }
+
+        deserializer.deserialize_map(BlanksVisitor)
+    }
+}
+
 struct RenderPlanHttpRequest {
     template_id: BuiltInWorkflowId,
     filled_blanks: BTreeMap<String, BlankValue>,
@@ -1862,7 +1908,7 @@ impl<'de> Deserialize<'de> for RenderPlanHttpRequest {
                 A: MapAccess<'de>,
             {
                 let mut template_id: Option<BuiltInWorkflowId> = None;
-                let mut filled_blanks: Option<BTreeMap<String, BlankValue>> = None;
+                let mut filled_blanks: Option<StrictFilledBlanks> = None;
                 let mut mode: Option<WorkflowExecutionMode> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
@@ -1892,7 +1938,8 @@ impl<'de> Deserialize<'de> for RenderPlanHttpRequest {
                 Ok(RenderPlanHttpRequest {
                     template_id: template_id.ok_or_else(|| de::Error::missing_field("templateId"))?,
                     filled_blanks: filled_blanks
-                        .ok_or_else(|| de::Error::missing_field("filledBlanks"))?,
+                        .ok_or_else(|| de::Error::missing_field("filledBlanks"))?
+                        .0,
                     mode: mode.ok_or_else(|| de::Error::missing_field("mode"))?,
                 })
             }
