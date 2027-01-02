@@ -355,7 +355,11 @@ async fn default_off_leaves_public_diary_and_handover_untouched() -> TestResult 
         h.addr,
         "GET",
         "/api/diary/context",
-        &[("host", PUB_HOST), ("cookie", &cookie)],
+        &[
+            ("host", PUB_HOST),
+            ("sec-fetch-site", "same-origin"),
+            ("cookie", &cookie),
+        ],
         "",
     )
     .await?;
@@ -442,7 +446,11 @@ async fn full_option_a_lifecycle_headers_cookies_and_connector() -> TestResult {
         h.addr,
         "GET",
         "/api/auth/session",
-        &[("host", PUB_HOST), ("cookie", &pub_cookie)],
+        &[
+            ("host", PUB_HOST),
+            ("sec-fetch-site", "same-origin"),
+            ("cookie", &pub_cookie),
+        ],
         "",
     )
     .await?;
