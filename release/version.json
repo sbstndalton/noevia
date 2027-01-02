@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "release": "V3-0102",
+  "semver": "3.0.0",
+  "status": "approved",
+  "format": "V<major>-MMDD[.N]",
+  "baselineMetricsFile": "release/baseline-metrics.json",
+  "components": {
+    "server": {
+      "path": "rs/",
+      "release": "V3-0102",
+      "semver": "3.0.0",
+      "packages": [
+        "noevia-server",
+        "cli-runner",
+        "noevia-diary",
+        "egress-proxy"
+      ]
+    },
+    "web": {
+      "path": "web/",
+      "release": "V3-0102",
+      "semver": "3.0.0",
+      "packages": [
+        "noevia-web",
+        "@noevia/look",
+        "cowork-ui-server",
+        "n8n-nodes-noevia"
+      ]
+    },
+    "t3": {
+      "release": "V3-0102",
+      "semver": "3.0.0",
+      "upstream": "pingdotgg/t3code",
+      "license": "MIT",
+      "baseCommit": "ff787d1fed"
+    },
+    "harness": {
+      "path": "rs/crates/code-harness",
+      "release": "V3-0102",
+      "semver": "3.0.0",
+      "upstream": "OpenBot Duet",
+      "license": "MIT",
+      "pin": "6d1919a3b5"
+    },
+    "engine": {
+      "release": "V3-0102",
+      "semver": "3.0.0",
+      "repository": "sbstndalton/llama-fork-thing",
+      "license": "MIT",
+      "ref": "main",
+      "commit": "e7494455825c1a3fcc4e3d634167cdf87588d5ec"
+    }
+  }
+}

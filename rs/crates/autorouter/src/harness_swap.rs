@@ -151,7 +151,6 @@ pub enum ModelHarnessId {
     NoeviaNative,
     Hermes,
     Pi,
-    #[serde(rename = "opencode", alias = "open_code")]
     OpenCode,
     DeepSeekHarness,
     Custom(String),
@@ -165,50 +164,9 @@ impl ModelHarnessId {
             Self::NoeviaNative => "noevia_native".to_owned(),
             Self::Hermes => "hermes".to_owned(),
             Self::Pi => "pi".to_owned(),
-            Self::OpenCode => "opencode".to_owned(),
+            Self::OpenCode => "open_code".to_owned(),
             Self::DeepSeekHarness => "deep_seek_harness".to_owned(),
             Self::Custom(name) => format!("custom:{name}"),
-        }
-    }
-
-    /// Parse a harness identifier string into its canonical [`ModelHarnessId`].
-    ///
-    /// Accepts both `"opencode"` and legacy alias `"open_code"`, normalizing both to
-    /// [`ModelHarnessId::OpenCode`] (canonical key `"opencode"`).
-    pub fn parse_canonical_id(raw: &str) -> Result<Self, HarnessSwapError> {
-        let trimmed = raw.trim();
-        let id = match trimmed {
-            "noevia_native" => Self::NoeviaNative,
-            "hermes" => Self::Hermes,
-            "pi" => Self::Pi,
-            "opencode" | "open_code" => Self::OpenCode,
-            "deep_seek_harness" => Self::DeepSeekHarness,
-            other => {
-                if let Some(custom) = other.strip_prefix("custom:") {
-                    Self::Custom(custom.to_owned())
-                } else {
-                    return Err(HarnessSwapError::InvalidHarnessId(
-                        "unknown harness identifier".to_owned(),
-                    ));
-                }
-            }
-        };
-        id.validate()?;
-        Ok(id)
-    }
-
-    /// Default deterministic tie-breaker priority when all bench scores and latency
-    /// metrics are equal. Prefers `"opencode"` over `"hermes"` while keeping
-    /// first-party `NoeviaNative` first.
-    #[must_use]
-    pub const fn default_tie_break_rank(&self) -> u8 {
-        match self {
-            Self::NoeviaNative => 0,
-            Self::OpenCode => 1,
-            Self::Pi => 2,
-            Self::Hermes => 3,
-            Self::DeepSeekHarness => 4,
-            Self::Custom(_) => 5,
         }
     }
 
@@ -1343,13 +1301,7 @@ fn compare_records_deterministic(
         .then_with(|| a.mean_tokens_used.total_cmp(&b.mean_tokens_used))
         // 7. Tie-breaker 4: lower wall time wins.
         .then_with(|| a.mean_wall_time_ms.total_cmp(&b.mean_wall_time_ms))
-        // 8. Final deterministic tie-breaker: default harness priority (prefers opencode
-        // over hermes), then canonical harness ID order.
-        .then_with(|| {
-            a.harness_id
-                .default_tie_break_rank()
-                .cmp(&b.harness_id.default_tie_break_rank())
-        })
+        // 8. Final deterministic tie-breaker: canonical harness ID order.
         .then_with(|| a.harness_id.cmp(&b.harness_id))
 }
 
@@ -1530,90 +1482,5 @@ mod tests {
         assert_eq!(estimate_kv_cache_miss_ms(0), 0);
         assert!(estimate_kv_cache_miss_ms(1) >= 1);
         assert!(estimate_kv_cache_miss_ms(4_096) >= estimate_kv_cache_miss_ms(1_024));
-    }
-
-    #[test]
-    fn opencode_canonical_id_and_alias_normalization() -> Result<(), String> {
-        assert_eq!(ModelHarnessId::OpenCode.canonical_id(), "opencode");
-        assert_eq!(
-            ModelHarnessId::parse_canonical_id("opencode").map_err(|e| e.to_string())?,
-            ModelHarnessId::OpenCode
-        );
-        assert_eq!(
-            ModelHarnessId::parse_canonical_id("open_code").map_err(|e| e.to_string())?,
-            ModelHarnessId::OpenCode
-        );
-        assert_eq!(
-            ModelHarnessId::parse_canonical_id(" open_code ").map_err(|e| e.to_string())?,
-            ModelHarnessId::OpenCode
-        );
-        assert_eq!(
-            ModelHarnessId::parse_canonical_id("hermes").map_err(|e| e.to_string())?,
-            ModelHarnessId::Hermes
-        );
-        assert_eq!(
-            ModelHarnessId::parse_canonical_id("custom:trial-1").map_err(|e| e.to_string())?,
-            ModelHarnessId::Custom("trial-1".to_owned())
-        );
-
-        let serialized =
-            serde_json::to_string(&ModelHarnessId::OpenCode).map_err(|e| e.to_string())?;
-        assert_eq!(serialized, "\"opencode\"");
-        let from_canonical: ModelHarnessId =
-            serde_json::from_str("\"opencode\"").map_err(|e| e.to_string())?;
-        assert_eq!(from_canonical, ModelHarnessId::OpenCode);
-        let from_alias: ModelHarnessId =
-            serde_json::from_str("\"open_code\"").map_err(|e| e.to_string())?;
-        assert_eq!(from_alias, ModelHarnessId::OpenCode);
-
-        let err = ModelHarnessId::parse_canonical_id("SECRET_BAD_HARNESS")
-            .err()
-            .ok_or_else(|| "expected error".to_owned())?
-            .to_string();
-        assert!(!err.contains("SECRET_BAD_HARNESS"));
-        Ok(())
-    }
-
-    #[test]
-    fn opencode_wins_default_tie_breaker_over_hermes() -> Result<(), String> {
-        let make = |harness_id: ModelHarnessId| HarnessBenchScore {
-            run_id: "r1".to_owned(),
-            task_id: "CODE-TIE-01".to_owned(),
-            section: HarnessSection::Code,
-            harness_id,
-            license_gate: HarnessLicenseGate::Mit,
-            resident_model_slot: "slot-primary".to_owned(),
-            model_reloads: 0,
-            finished_right: 1,
-            tool_call_faults: 0,
-            stuck_count: 0,
-            wall_time_ms: 8_000,
-            tokens_used: 2_000,
-            kv_reread_cost: 512,
-            first_post_swap_ttft_ms: 200,
-            stop_left_count: Some(0),
-            plan_mode_edit_violation: false,
-            chat_tool_call_violation: false,
-        };
-        let opencode = make(ModelHarnessId::OpenCode);
-        let hermes = make(ModelHarnessId::Hermes);
-        let native = make(ModelHarnessId::NoeviaNative);
-
-        let cmp_a =
-            compare_harnesses_side_by_side(&hermes, &opencode).map_err(|e| e.to_string())?;
-        assert_eq!(cmp_a.winner, Some(ModelHarnessId::OpenCode));
-        let cmp_b =
-            compare_harnesses_side_by_side(&opencode, &hermes).map_err(|e| e.to_string())?;
-        assert_eq!(cmp_b.winner, Some(ModelHarnessId::OpenCode));
-
-        let ranking = rank_harnesses_for_section(HarnessSection::Code, &[hermes, opencode], 1)
-            .map_err(|e| e.to_string())?;
-        assert_eq!(ranking.routing_winner, Some(ModelHarnessId::OpenCode));
-
-        let cmp_native =
-            compare_harnesses_side_by_side(&make(ModelHarnessId::OpenCode), &native)
-                .map_err(|e| e.to_string())?;
-        assert_eq!(cmp_native.winner, Some(ModelHarnessId::NoeviaNative));
-        Ok(())
     }
 }

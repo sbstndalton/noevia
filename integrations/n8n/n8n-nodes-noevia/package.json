@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-noevia",
-  "version": "0.1.0",
+  "version": "3.0.0",
   "description": "n8n community node for Noevia: send a chat message, run the daily brief agent, read a brain page. Plain CommonJS, no build step.",
   "license": "UNLICENSED",
   "private": true,

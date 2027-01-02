@@ -115,40 +115,6 @@ pub const UI_V2_DEFAULT: &str = "NOEVIA_UI_V2_DEFAULT";
 /// Switch for legacy `cowork_*` cookie names (default on; `0` disables reading/setting and clears them).
 pub const OLD_COOKIE_NAMES: &str = "NOEVIA_OLD_COOKIE_NAMES";
 
-/// Reversible default coding harness switch (Goal Item 60 / H83).
-/// Unset, empty, or `"opencode"` selects [`DefaultHarness::OpenCode`]; `"hermes"` rolls back to
-/// [`DefaultHarness::Hermes`]. Any other value refuses startup without echoing the raw value.
-pub const DEFAULT_HARNESS: &str = "NOEVIA_DEFAULT_HARNESS";
-
-/// Validated value of [`DEFAULT_HARNESS`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DefaultHarness {
-    #[default]
-    OpenCode,
-    Hermes,
-}
-
-impl DefaultHarness {
-    /// Canonical lowercase identifier for this default harness.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::OpenCode => "opencode",
-            Self::Hermes => "hermes",
-        }
-    }
-}
-
-/// Strictly parse `NOEVIA_DEFAULT_HARNESS` (case-sensitive; fails closed without echoing raw input).
-pub fn parse_default_harness(raw: Option<&str>) -> Result<DefaultHarness, String> {
-    match raw {
-        None | Some("") | Some("opencode") => Ok(DefaultHarness::OpenCode),
-        Some("hermes") => Ok(DefaultHarness::Hermes),
-        Some(_) => {
-            Err("NOEVIA_DEFAULT_HARNESS must be unset, empty, 'opencode', or 'hermes'".into())
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Config {
     pub approval_revocation: crate::approval_revocation::Revoker,
@@ -445,8 +411,6 @@ pub struct Config {
     pub code_egress: Option<crate::code_egress::Settings>,
     /// Code mode's deployment configuration and the executor switch (code_routes.rs).
     pub code: crate::code_routes::Settings,
-    /// Validated `NOEVIA_DEFAULT_HARNESS` trial switch (`opencode` default, `hermes` 1-step rollback).
-    pub default_harness: DefaultHarness,
     /// Browser tasks in the front (browser_routes.rs, `NOEVIA_RUST_BROWSER=1`).
     pub browser: crate::browser_routes::Settings,
     /// Task facts answered here instead of on Node's loopback bridge (task_routes.rs,
@@ -1558,7 +1522,6 @@ impl Config {
         let usage_router_api = crate::usage_router_routes::parse_switch(
             get(crate::usage_router_routes::SWITCH).as_deref(),
         )?;
-        let default_harness = parse_default_harness(get(DEFAULT_HARNESS).as_deref())?;
         let trusted_device = server_account::trusted_devices::parse_switch(
             get(server_account::trusted_devices::ENV).as_deref(),
         )?;
@@ -1566,7 +1529,6 @@ impl Config {
         Ok(Config {
             quota_hub,
             usage_router_api,
-            default_harness,
             trusted_device,
             t3_usage_feed,
             system_one_deadline_ms,
@@ -1738,7 +1700,6 @@ impl Config {
             code_egress: crate::code_egress::Settings::from_lookup(&get)?,
             code: {
                 let mut code = crate::code_routes::Settings::from_lookup(&get);
-                code.default_harness = default_harness;
                 code.worktree_helper = crate::code_worktree_helper::Client::from_env_lookup(&get)?;
                 // sbstndalton/noevia#4174: refuse Code spawn mode (CODE_HARNESS_COMMAND without
                 // CODE_HARNESS_ENDPOINT) when a store secret exists unless explicitly opted in.
@@ -3701,52 +3662,5 @@ mod export_tests {
             bad.contains("NOEVIA_ALLOW_UNSAFE_CODE_SPAWN must be"),
             "{bad}"
         );
-    }
-
-    #[test]
-    fn default_harness_defaults_to_opencode_and_allows_hermes_rollback() {
-        let up = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021");
-        assert_eq!(DefaultHarness::default(), DefaultHarness::OpenCode);
-        assert_eq!(DefaultHarness::OpenCode.as_str(), "opencode");
-        assert_eq!(DefaultHarness::Hermes.as_str(), "hermes");
-
-        let unset = lookup(&[up, DATA]).unwrap();
-        assert_eq!(unset.default_harness, DefaultHarness::OpenCode);
-        assert_eq!(unset.code.default_harness, DefaultHarness::OpenCode);
-
-        let empty = lookup(&[up, DATA, (DEFAULT_HARNESS, "")]).unwrap();
-        assert_eq!(empty.default_harness, DefaultHarness::OpenCode);
-        assert_eq!(empty.code.default_harness, DefaultHarness::OpenCode);
-
-        let opencode = lookup(&[up, DATA, (DEFAULT_HARNESS, "opencode")]).unwrap();
-        assert_eq!(opencode.default_harness, DefaultHarness::OpenCode);
-        assert_eq!(opencode.code.default_harness, DefaultHarness::OpenCode);
-
-        let hermes = lookup(&[up, DATA, (DEFAULT_HARNESS, "hermes")]).unwrap();
-        assert_eq!(hermes.default_harness, DefaultHarness::Hermes);
-        assert_eq!(hermes.code.default_harness, DefaultHarness::Hermes);
-    }
-
-    #[test]
-    fn default_harness_rejects_invalid_values_without_echoing_raw() {
-        let up = ("NOEVIA_LEGACY_UPSTREAM", "http://127.0.0.1:9021");
-        let expected = "NOEVIA_DEFAULT_HARNESS must be unset, empty, 'opencode', or 'hermes'";
-        for bad in [
-            "OpenCode",
-            "OPENCODE",
-            "Hermes",
-            "HERMES",
-            " opencode",
-            "opencode ",
-            " hermes",
-            "open_code",
-            "pi",
-            "opencode;rm -rf /",
-            "SECRET_PROBE_VAL_1234",
-        ] {
-            let err = lookup(&[up, DATA, (DEFAULT_HARNESS, bad)]).unwrap_err();
-            assert_eq!(err, expected, "unexpected error for {bad:?}");
-            assert!(!err.contains(bad), "error echoed raw value {bad:?}");
-        }
     }
 }
