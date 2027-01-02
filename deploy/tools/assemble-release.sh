@@ -36,26 +36,29 @@
 #   NOEVIA_{WEB,CORE,SERVICES}_REF = self      -> exported from apps/web and services/ at <noevia-sha>
 #     (only commits from before the cutover have those paths; a lock without NOEVIA_SERVICES_REF,
 #     i.e. any commit before #952, means self). This keeps old SHAs assemblable for rollback.
-#   NOEVIA_{WEB,CORE,SERVICES}_REF = <40 hex>  -> anonymous https tarball from
-#     codeload.github.com/sbstndalton/noevia-web|noevia-core|noevia-services, verified against
-#     NOEVIA_{WEB,CORE,SERVICES}_SHA256, which a pinned ref requires (checked before download). The repo root becomes web/, core/
+#   NOEVIA_{WEB,CORE,SERVICES}_REF = <40 hex>  -> exported from a local bare git mirror under
+#     NOEVIA_SPLIT_MIRROR_ROOT (<root>/<repo>/<repo>.git or <root>/<repo>.git) for pre-consolidation
+#     noevia-web|noevia-core|noevia-services commits, verified against NOEVIA_{WEB,CORE,SERVICES}_SHA256,
+#     which a pinned ref requires (checked before archiving). The repo root becomes web/, core/
 #     or services/. The path map is the one tools/repo-split extracts with.
+#     Split GitHub repos are retired: there is zero network download; unset/missing mirror fails closed.
 #
 # MONOREPO LAYOUT (repo consolidation, 2026-11-28): a release/versions.lock that says NOEVIA_LAYOUT=monorepo
 # pins no component. web/, core/, services/ and rs/ are directories of this repo (imported with full history by
-# git subtree) and are exported from <noevia-sha> itself, so the release carries no codeload download, no read
+# git subtree) and are exported from <noevia-sha> itself, so the release carries no external archive, no read
 # token and no cross-repo pin; noevia/ is this repo at <noevia-sha> without those four directories, so the tree
 # has the same shape as before and build-web-release.sh, the server's releases/<sha>/ and every pairing guard
 # below are unchanged. Byte-pinned Rust snapshots (core/server/dav-parse.lock's NOEVIA_RS_REF) stay pinned, but
 # to a noevia-rs commit inside this repo's own history: it must be an ancestor of <noevia-sha> and is exported
 # with git archive into rs-pins/<ref>/, which build/web.Dockerfile copies instead of downloading. Locks without
-# NOEVIA_LAYOUT (every commit from before the consolidation) assemble exactly as before, for rollback.
+# NOEVIA_LAYOUT (every commit from before the consolidation) assemble from local bare mirrors via
+# NOEVIA_SPLIT_MIRROR_ROOT for rollback (never over the network).
 # Phase 2: every other image build context that builds from rs-pins/ (services/<sidecar>, core/code-sandbox,
 # noevia/deploy/egress-proxy, noevia/deploy/cli-runner) gets each snapshot it pins as <context>/rs-pins/<ref>.tar,
 # a git archive of a commit in this repo's history whose sha256 must equal the one its Dockerfile (or lock) declares (lib/context-pins.sh). Those
 # tars are hard links to one copy. A context whose Dockerfile does not mention rs-pins/ (a monorepo commit from before
-# phase 2) is left alone: it still downloads its pin with the gh_read secret, as before. The non-monorepo codeload
-# path below (fetch_remote) is kept only to re-assemble pre-consolidation commits (rollback).
+# phase 2) is left alone: it still expects its older build-time pin mechanism. The non-monorepo mirror path below
+# (export_split_mirror) is kept only to re-assemble pre-consolidation commits (rollback).
 #
 # Build (no push): docker build -f noevia/build/web.Dockerfile --build-arg COWORK_VERSION=<sha> <tree>
 set -euo pipefail
@@ -64,9 +67,6 @@ die() { echo "assemble-release: $*" >&2; exit 1; }
 # Shared strict detector for ownership pairing guards (see lib/rs-capability.md).
 rs_capability_lib="$(cd -- "$(dirname -- "$0")" && pwd)/lib/rs-capability.cjs"
 . "$(dirname -- "$rs_capability_lib")/rs-capability.sh"
-# Authenticated codeload fetches of the private repos (gh_read_curl; token by key name only, see lib/gh-read.sh).
-# Used only to re-assemble a pre-consolidation commit (rollback); the monorepo layout never downloads.
-. "$(dirname -- "$rs_capability_lib")/gh-read.sh"
 # Monorepo phase 2: the image contexts' byte-pinned snapshots, staged from this repo's history (ctx_pins_stage).
 . "$(dirname -- "$rs_capability_lib")/context-pins.sh"
 # A source file without its comment lines: a pairing check that reads code must not be satisfied by a
@@ -318,7 +318,7 @@ sha256_of() {
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-# #3157: ceilings on one downloaded release archive, the same numbers as LIMITS in
+# #3157: ceilings on one archived release snapshot, the same numbers as LIMITS in
 # rs/crates/release-assemble/src/tar.rs. At c3780c8b the whole monorepo is 52 MB as tar.gz, 428 MB as tar and
 # 8 797 members (rs/ alone 31 MB, 313 MB, 5 244), so these leave about 5x room in size and 11x in members.
 # The NOEVIA_RELEASE_* variables can only lower a ceiling (the tests use them), never raise it.
@@ -329,16 +329,35 @@ release_tgz_max="$(release_limit "${NOEVIA_RELEASE_TGZ_MAX_BYTES:-}" $((256 * 10
 release_tar_max="$(release_limit "${NOEVIA_RELEASE_TAR_MAX_BYTES:-}" $((2048 * 1024 * 1024)))"
 release_tar_members="$(release_limit "${NOEVIA_RELEASE_TAR_MAX_MEMBERS:-}" 100000)"
 
-# Fetch sbstndalton/<repo_name> at a pinned 40-hex ref into <dest> (repo root -> dest). The archive is refused
-# before anything reaches <dest> when it is over a ceiling: compressed bytes (curl stops the download, and the
-# file is measured again), then, after the checksum, the expanded tar stream and its member count, each read
-# only up to the ceiling plus one.
-fetch_remote() {
-  local repo_name="$1" ref="$2" want_sum="$3" dest="$4" tgz n
+# Export a pre-consolidation split repository (<repo_name>) at a pinned 40-hex ref from a local bare git mirror
+# under NOEVIA_SPLIT_MIRROR_ROOT (<root>/<repo>/<repo>.git or <root>/<repo>.git) into <dest> (repo root -> dest).
+# No network downloads are made: the retired GitHub split repos are never contacted. Fails closed when
+# NOEVIA_SPLIT_MIRROR_ROOT is unset/missing, the mirror or commit is missing, the SHA-256 does not match
+# versions.lock, or the archive exceeds a release ceiling (checked before anything reaches <dest>).
+export_split_mirror() {
+  local repo_name="$1" ref="$2" want_sum="$3" dest="$4" mirror_root mirror tgz n
+  case "$repo_name" in
+    noevia-web|noevia-core|noevia-services|noevia-rs) ;;
+    *) die "unsupported split repository: $repo_name" ;;
+  esac
+  mirror_root="${NOEVIA_SPLIT_MIRROR_ROOT:-}"
+  mirror_root="${mirror_root%/}"
+  [ -n "$mirror_root" ] \
+    || die "cannot assemble pre-consolidation $repo_name at $ref: split GitHub repos are retired; set NOEVIA_SPLIT_MIRROR_ROOT to a local directory with bare <repo>/<repo>.git or <repo>.git mirrors"
+  [ -d "$mirror_root" ] \
+    || die "NOEVIA_SPLIT_MIRROR_ROOT does not exist or is not a directory: $mirror_root"
+  if [ -d "$mirror_root/$repo_name/$repo_name.git" ]; then
+    mirror="$mirror_root/$repo_name/$repo_name.git"
+  elif [ -d "$mirror_root/$repo_name.git" ]; then
+    mirror="$mirror_root/$repo_name.git"
+  else
+    die "local mirror for $repo_name not found under NOEVIA_SPLIT_MIRROR_ROOT (checked $mirror_root/$repo_name/$repo_name.git and $mirror_root/$repo_name.git)"
+  fi
+  [ "$(git -C "$mirror" cat-file -t "$ref" 2>/dev/null)" = commit ] \
+    || die "$repo_name commit $ref not found in local mirror $mirror"
   tgz="$work/$repo_name.tar.gz"
-  gh_read_curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-filesize "$release_tgz_max" -o "$tgz" \
-    "https://codeload.github.com/sbstndalton/$repo_name/tar.gz/$ref" \
-    || die "could not download $repo_name at $ref"
+  git -C "$mirror" archive --format=tar.gz --prefix="$repo_name-$ref/" "$ref" > "$tgz" \
+    || die "could not archive $repo_name at $ref from local mirror $mirror"
   n="$(wc -c < "$tgz" | tr -d ' ')"
   [ "$n" -le "$release_tgz_max" ] \
     || die "$repo_name tarball at $ref is over the release archive limit of $release_tgz_max compressed bytes"
@@ -367,7 +386,7 @@ resolve_component() {
     printf '%s' "$full_sha"
   elif [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
     [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || die "${key}_REF is pinned but ${key}_SHA256 is missing or not 64 lowercase hex"
-    fetch_remote "$repo_name" "$ref" "$sum" "$dest"
+    export_split_mirror "$repo_name" "$ref" "$sum" "$dest"
     printf '%s' "$ref"
   else
     die "${key}_REF in versions.lock at $sha must be 'self' or a 40-char lowercase sha, got: '${ref}'"
@@ -452,7 +471,7 @@ else
   if [ -n "$rs_sum" ]; then
     [[ "$rs_ref" =~ ^[0-9a-f]{40}$ ]] || die "NOEVIA_RS_REF in versions.lock at $sha must be a 40-char lowercase sha, got: '${rs_ref}'"
     [[ "$rs_sum" =~ ^[0-9a-f]{64}$ ]] || die "NOEVIA_RS_SHA256 in versions.lock at $sha is not 64 lowercase hex"
-    fetch_remote noevia-rs "$rs_ref" "$rs_sum" "$tree/rs"
+    export_split_mirror noevia-rs "$rs_ref" "$rs_sum" "$tree/rs"
     [ -f "$tree/rs/Cargo.toml" ] || die "noevia-rs at $rs_ref has no Cargo.toml"
     rs_sha="$rs_ref"
   fi
