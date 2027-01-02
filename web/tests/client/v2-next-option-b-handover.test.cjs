@@ -343,3 +343,341 @@ test('option-b: NextTopLevelHandover performs 1-hop navigate, recovers on 503 Re
     }
   });
 });
+
+test('pb250: isNextTopLevelHandoverBlocked enforces Diary, Noevia-exclusive Settings, and locked Novie Tasks walls', async () => {
+  const { isNextTopLevelHandoverBlocked } = await server.ssrLoadModule('/src/v2/next/menu/code/t3-bridge.ts');
+
+  // Hard Diary wall
+  for (const [surface, hash] of [
+    ['diary', '#/agents'],
+    ['chat', '#/diary'],
+    ['chat', '#/diary/2027-01-01'],
+    ['chat', '#/%64iary'],
+    ['chat', '#/notes-to-check'],
+    ['settings', '#/journal'],
+    ['chat', '#/code?thread=../diary'],
+  ]) {
+    assert.equal(isNextTopLevelHandoverBlocked({ surface, hash, herAt: 'open' }), true, `expected blocked for diary ${surface} ${hash}`);
+  }
+
+  // Noevia-exclusive Settings panes (exact, subpaths, trailing/repeated slashes, query/fragment, uppercase)
+  for (const hash of [
+    '#/settings/privacy',
+    '#/settings/privacy/',
+    '#/settings/privacy/keys',
+    '#/SETTINGS//PRIVACY/?tab=1#top',
+    '#/settings/appearance',
+    '#/settings/appearance/theme',
+    '#/SETTINGS/APPEARANCE/',
+    '#/settings/about',
+    '#/settings/about/licenses',
+    '#/settings/about#notices',
+    '#/settings/account',
+    '#/settings/account/security',
+    '#/SETTINGS/ACCOUNT?from=menu',
+  ]) {
+    assert.equal(isNextTopLevelHandoverBlocked({ surface: 'settings', hash, herAt: 'open' }), true, `expected blocked for exclusive settings ${hash}`);
+    assert.equal(isNextTopLevelHandoverBlocked({ surface: 'settings', hash, herAt: 'locked' }), true, `expected blocked for exclusive settings (locked) ${hash}`);
+  }
+
+  // Locked Novie Tasks wall: blocked unless herAt === 'open'
+  for (const hash of ['#/agents/our-tasks', '#/agents/our-tasks/task-1', '#/agents/tasks', '#/AGENTS//OUR-TASKS/?tab=open']) {
+    for (const herAt of [undefined, null, 'checking', 'locked', 'unreachable']) {
+      assert.equal(
+        isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt }),
+        true,
+        `expected blocked for ${hash} with herAt=${String(herAt)}`,
+      );
+    }
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt: 'open' }),
+      false,
+      `expected allowed for ${hash} with herAt=open`,
+    );
+  }
+
+  // Allowed hashes (even while Novie is locked/checking)
+  for (const hash of [
+    '',
+    '#',
+    '#/',
+    '#/chat',
+    '#/code',
+    '#/tasks',
+    '#/agents',
+    '#/settings',
+    '#/settings/providers',
+    '#/settings/schedules',
+    '#/settings/models',
+    '#/settings/notices',
+    '#/settings/usage',
+    '#/settings/accounts-ai',
+    '#/settings/accounts-ai#providers',
+    '#/settings/agents-automation',
+    '#/settings/engine',
+  ]) {
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt: 'locked' }),
+      false,
+      `expected allowed for ${JSON.stringify(hash)} while locked`,
+    );
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt: 'open' }),
+      false,
+      `expected allowed for ${JSON.stringify(hash)} while open`,
+    );
+  }
+});
+
+test('pb250-r3 B1: isNextTopLevelHandoverBlocked closes percent-encoding and over-encoding bypasses', async () => {
+  const { isNextTopLevelHandoverBlocked } = await server.ssrLoadModule('/src/v2/next/menu/code/t3-bridge.ts');
+
+  // Percent-encoded and double-encoded exclusive Settings panes -> always blocked.
+  for (const hash of [
+    '#/settings/%70rivacy',
+    '#/settings/%2570rivacy',
+    '#/settings/privacy%3Fx=1',
+    '#/settings/%61ppearance',
+    '#/settings/%2561bout',
+    '#/settings/%61ccount',
+    '#/settings/%252525252570rivacy', // over-encoded -> fail closed
+    '#/settings/%ZZbad', // malformed URIError -> fail closed
+  ]) {
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'settings', hash, herAt: 'open' }),
+      true,
+      `expected blocked (open) for ${hash}`,
+    );
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'settings', hash, herAt: 'locked' }),
+      true,
+      `expected blocked (locked) for ${hash}`,
+    );
+  }
+
+  // Percent-encoded locked Novie Tasks panes -> blocked while locked, allowed when open.
+  for (const hash of ['#/agents/%6fur-tasks', '#/agents/%74asks']) {
+    for (const herAt of [undefined, null, 'checking', 'locked', 'unreachable']) {
+      assert.equal(
+        isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt }),
+        true,
+        `expected blocked for ${hash} with herAt=${String(herAt)}`,
+      );
+    }
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt: 'open' }),
+      false,
+      `expected allowed for ${hash} with herAt=open`,
+    );
+  }
+
+  // Plain allowed routes remain unblocked.
+  for (const hash of ['#/chat', '#/code', '#/tasks', '#/agents', '#/settings', '#/settings/providers']) {
+    assert.equal(
+      isNextTopLevelHandoverBlocked({ surface: 'agents', hash, herAt: 'locked' }),
+      false,
+      `expected allowed for ${hash}`,
+    );
+  }
+});
+
+test('pb250-r3 B2: NextTopLevelHandover resets startedRef on StrictMode double-mount and mid-flight abort', async () => {
+  // 1. <StrictMode> double-mount must complete handover cleanly instead of stranding.
+  {
+    let statusCalls = 0;
+    const postedTargets = [];
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash: '#/chat',
+      handler: (rel, method, body) => {
+        if (rel === '/api/t3/status') {
+          statusCalls += 1;
+          return TOP_LEVEL_ON;
+        }
+        if (rel === HANDOVER_PATH && method === 'POST') {
+          postedTargets.push(body?.targetPath);
+          return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#strict_mode_ticket`, frameOrigin: TARGET_ORIGIN });
+        }
+        return undefined;
+      },
+    }, async (d) => {
+      document.cookie = `cowork_csrf=${VALID_CSRF}; Path=/`;
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(
+        d.React.StrictMode,
+        null,
+        d.React.createElement(NextTopLevelHandover, { surface: 'chat', onNavigate: (u) => navs.push(u) }),
+      ));
+      await d.waitFor(() => navs.length === 1, { what: 'StrictMode handover completion' });
+      assert.equal(navs[0], `${TARGET_ORIGIN}/t3/_handover#strict_mode_ticket`);
+      assert.ok(statusCalls >= 1, 'expected at least 1 status fetch under StrictMode');
+      assert.deepEqual(postedTargets, ['/t3/?room=chat']);
+    });
+  }
+
+  // 2. Allowed (#/chat, fetch pending) -> blocked (#/settings/privacy, aborts) -> allowed (#/settings/providers) completes.
+  {
+    let statusCalls = 0;
+    let firstSignal = null;
+    let resolveFirstFetch = null;
+    const postedTargets = [];
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash: '#/chat',
+      handler: (rel, method, body) => {
+        if (rel === HANDOVER_PATH && method === 'POST') {
+          postedTargets.push(body?.targetPath);
+          return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#midflight_recover_ticket`, frameOrigin: TARGET_ORIGIN });
+        }
+        return undefined;
+      },
+    }, async (d) => {
+      const origFetch = global.fetch;
+      global.fetch = async (input, init = {}) => {
+        const rel = String(input).replace(/^https?:\/\/[^/]+/, '');
+        if (rel === '/api/t3/status') {
+          statusCalls += 1;
+          if (statusCalls === 1) {
+            firstSignal = init.signal || null;
+            return new Promise((resolve) => {
+              resolveFirstFetch = () => resolve(jsonRes(TOP_LEVEL_ON));
+            });
+          }
+          return jsonRes(TOP_LEVEL_ON);
+        }
+        return origFetch(input, init);
+      };
+      try {
+        document.cookie = `cowork_csrf=${VALID_CSRF}; Path=/`;
+        const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+        await d.mount(d.React.createElement(NextTopLevelHandover, {
+          surface: 'chat',
+          onNavigate: (u) => navs.push(u),
+        }));
+        await d.waitFor(() => statusCalls === 1, { what: 'first pending /api/t3/status fetch' });
+        assert.ok(firstSignal, 'expected AbortSignal on /api/t3/status fetch');
+        assert.equal(firstSignal.aborted, false, 'first fetch should still be in flight');
+
+        // Navigate to blocked exclusive settings pane mid-flight -> aborts run 1.
+        await d.act(async () => {
+          window.location.hash = '#/settings/privacy';
+          window.dispatchEvent(new window.HashChangeEvent('hashchange'));
+        });
+        assert.equal(firstSignal.aborted, true, 'switching to blocked route must abort in-flight fetch');
+        assert.deepEqual(navs, []);
+        if (resolveFirstFetch) resolveFirstFetch();
+        await tick(25);
+        assert.deepEqual(navs, [], 'aborted first fetch must never navigate');
+
+        // Navigate back to allowed route -> must fetch again and complete handover.
+        await d.act(async () => {
+          window.location.hash = '#/settings/providers';
+          window.dispatchEvent(new window.HashChangeEvent('hashchange'));
+        });
+        await d.waitFor(() => navs.length === 1, { what: 'handover after returning from blocked route' });
+        assert.equal(statusCalls, 2, 'expected second /api/t3/status fetch after returning to allowed route');
+        assert.deepEqual(postedTargets, ['/t3/settings']);
+        assert.equal(navs[0], `${TARGET_ORIGIN}/t3/_handover#midflight_recover_ticket`);
+      } finally {
+        global.fetch = origFetch;
+      }
+    });
+  }
+});
+
+test('pb250: NextTopLevelHandover zero fetches on exclusive Settings & locked Novie Tasks, unblocks cleanly when eligible or unlocked', async () => {
+  const { tellHer } = await server.ssrLoadModule('/src/v2/data/novie-mood.ts');
+  const closedHer = (at) => ({ at, mood: null, working: false, running: false, asleepOver: false, wrote: false, stop: null });
+
+  // 1. All 4 Noevia-exclusive settings panes -> 0 /api/t3/status, 0 /api/t3/handover, 0 navigate.
+  for (const hash of ['#/settings/privacy', '#/settings/appearance', '#/settings/about', '#/settings/account']) {
+    let statusCalls = 0;
+    let handoverCalls = 0;
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash,
+      handler: (rel) => {
+        if (rel === '/api/t3/status') { statusCalls += 1; return TOP_LEVEL_ON; }
+        if (rel === HANDOVER_PATH) { handoverCalls += 1; return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#never` }); }
+        return undefined;
+      },
+    }, async (d) => {
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, { surface: 'settings', onNavigate: (u) => navs.push(u) }));
+      await tick(35);
+      assert.equal(statusCalls, 0, `${hash}: expected 0 /api/t3/status`);
+      assert.equal(handoverCalls, 0, `${hash}: expected 0 /api/t3/handover`);
+      assert.deepEqual(navs, []);
+    });
+  }
+
+  // 2. Navigating from blocked #/settings/privacy -> allowed #/settings/providers triggers handover once.
+  {
+    let statusCalls = 0;
+    const postedTargets = [];
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash: '#/settings/privacy',
+      handler: (rel, method, body) => {
+        if (rel === '/api/t3/status') { statusCalls += 1; return TOP_LEVEL_ON; }
+        if (rel === HANDOVER_PATH && method === 'POST') {
+          postedTargets.push(body?.targetPath);
+          return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#settings_ok_ticket`, frameOrigin: TARGET_ORIGIN });
+        }
+        return undefined;
+      },
+    }, async (d) => {
+      document.cookie = `cowork_csrf=${VALID_CSRF}; Path=/`;
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, { surface: 'settings', onNavigate: (u) => navs.push(u) }));
+      await tick(35);
+      assert.equal(statusCalls, 0, 'blocked initial mount makes 0 status calls');
+
+      window.location.hash = '#/settings/providers';
+      window.dispatchEvent(new window.HashChangeEvent('hashchange'));
+      await d.waitFor(() => navs.length === 1, { what: 'handover after leaving exclusive settings pane' });
+      assert.equal(statusCalls, 1);
+      assert.deepEqual(postedTargets, ['/t3/settings']);
+    });
+  }
+
+  // 3. Locked Novie on #/agents/our-tasks makes 0 calls, then unlocking (herAt='open') runs ONCE and targets /t3/tasks.
+  {
+    let statusCalls = 0;
+    const postedTargets = [];
+    const navs = [];
+    await withDom(server, {
+      role: 'admin',
+      hash: '#/agents/our-tasks',
+      handler: (rel, method, body) => {
+        if (rel === '/api/t3/status') { statusCalls += 1; return TOP_LEVEL_ON; }
+        if (rel === HANDOVER_PATH && method === 'POST') {
+          postedTargets.push(body?.targetPath);
+          return jsonRes({ handoverUrl: `${TARGET_ORIGIN}/t3/_handover#tasks_unlock_ticket`, frameOrigin: TARGET_ORIGIN });
+        }
+        return undefined;
+      },
+    }, async (d) => {
+      const moodMod = await d.ssr('/src/v2/data/novie-mood.ts');
+      moodMod.tellHer(closedHer('locked'));
+      document.cookie = `cowork_csrf=${VALID_CSRF}; Path=/`;
+      const { NextTopLevelHandover } = await d.ssr('/src/v2/next/NextTopLevelHandover.tsx');
+      await d.mount(d.React.createElement(NextTopLevelHandover, { surface: 'agents', onNavigate: (u) => navs.push(u) }));
+      await tick(35);
+      assert.equal(statusCalls, 0, 'locked Novie on our-tasks makes 0 status calls');
+      assert.deepEqual(postedTargets, []);
+
+      moodMod.tellHer(closedHer('open'));
+      await d.waitFor(() => navs.length === 1, { what: 'handover after Novie unlock' });
+      assert.equal(statusCalls, 1);
+      assert.deepEqual(postedTargets, ['/t3/tasks']);
+      moodMod.tellHer(closedHer('checking'));
+    });
+  }
+
+  tellHer(closedHer('checking'));
+});

@@ -330,6 +330,102 @@ async function run() {
       check(pageErrors.length === 0, '503 recovery: 0 pageerror', pageErrors);
       await ctx.close();
     }
+
+    // 6. pb250 zero-fetch wall: topLevel: true on /next#/settings/privacy -> 0 /api/t3/status, 0 handover, 0 redirect.
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await login(ctx, base);
+      const page = await ctx.newPage();
+      const pageErrors = [];
+      let statusCalls = 0;
+      let handoverCalls = 0;
+      const redirected = [];
+      page.on('pageerror', (e) => pageErrors.push(String(e)));
+
+      await page.route(`${TARGET_ORIGIN}/**`, async (route) => {
+        redirected.push(route.request().url());
+        await route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>Should never land</h1>' });
+      });
+      await page.route('**/api/t3/status', async (route) => {
+        statusCalls += 1;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            enabled: true,
+            ready: true,
+            topLevel: true,
+            basePath: '/t3',
+            origin: TARGET_ORIGIN,
+            handoverPath: HANDOVER_PATH,
+            authMode: 'noevia-handover',
+            modes: ['code', 'chat', 'settings', 'tasks'],
+          }),
+        });
+      });
+      await page.route(`**${HANDOVER_PATH}`, async (route) => {
+        handoverCalls += 1;
+        await route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+      });
+
+      await page.goto(`${base}/next#/settings/privacy`, { waitUntil: 'domcontentloaded' });
+      await page.locator('[data-settings-page]').waitFor({ timeout: 20000 });
+      await wait(WAIT_MS);
+      check(statusCalls === 0, 'privacy wall: 0 /api/t3/status calls', statusCalls);
+      check(handoverCalls === 0, 'privacy wall: 0 /api/t3/handover calls', handoverCalls);
+      check(redirected.length === 0, 'privacy wall: 0 redirect', redirected);
+      check(page.url().startsWith(`${base}/next#/settings/privacy`), 'privacy wall: stays on /next#/settings/privacy', page.url());
+      check(pageErrors.length === 0, 'privacy wall: 0 pageerror', pageErrors);
+      await ctx.close();
+    }
+
+    // 7. pb250 zero-fetch wall: topLevel: true on locked /next#/agents/our-tasks -> 0 /api/t3/status, 0 handover, 0 redirect.
+    {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await login(ctx, base);
+      const page = await ctx.newPage();
+      const pageErrors = [];
+      let statusCalls = 0;
+      let handoverCalls = 0;
+      const redirected = [];
+      page.on('pageerror', (e) => pageErrors.push(String(e)));
+
+      await page.route(`${TARGET_ORIGIN}/**`, async (route) => {
+        redirected.push(route.request().url());
+        await route.fulfill({ status: 200, contentType: 'text/html', body: '<h1>Should never land</h1>' });
+      });
+      await page.route('**/api/t3/status', async (route) => {
+        statusCalls += 1;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            enabled: true,
+            ready: true,
+            topLevel: true,
+            basePath: '/t3',
+            origin: TARGET_ORIGIN,
+            handoverPath: HANDOVER_PATH,
+            authMode: 'noevia-handover',
+            modes: ['code', 'chat', 'settings', 'tasks'],
+          }),
+        });
+      });
+      await page.route(`**${HANDOVER_PATH}`, async (route) => {
+        handoverCalls += 1;
+        await route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
+      });
+
+      await page.goto(`${base}/next#/agents/our-tasks`, { waitUntil: 'domcontentloaded' });
+      await page.locator('[data-nav="next"]').waitFor({ timeout: 20000 });
+      await wait(WAIT_MS);
+      check(statusCalls === 0, 'locked our-tasks wall: 0 /api/t3/status calls', statusCalls);
+      check(handoverCalls === 0, 'locked our-tasks wall: 0 /api/t3/handover calls', handoverCalls);
+      check(redirected.length === 0, 'locked our-tasks wall: 0 redirect', redirected);
+      check(page.url().startsWith(`${base}/next#/agents/our-tasks`), 'locked our-tasks wall: stays on /next#/agents/our-tasks', page.url());
+      check(pageErrors.length === 0, 'locked our-tasks wall: 0 pageerror', pageErrors);
+      await ctx.close();
+    }
   } finally {
     child.kill();
     await browser.close();
