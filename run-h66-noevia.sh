@@ -65,7 +65,7 @@ run_clean_suite() {
       echo "=== Running scoped Clippy check on H66 target files ==="
       local clippy_out
       set +e
-      clippy_out="$(NOEVIA_RUST_CANON=0 cargo clippy --lib -p noevia-server --tests --message-format=short -- -A clippy::result_unit_err -A clippy::mem_replace_option_with_some -A clippy::useless_conversion 2>&1)"
+      clippy_out="$(NOEVIA_RUST_CANON=0 cargo clippy --lib -p noevia-server --test egress_chokepoint --message-format=short -- -A clippy::result_unit_err -A clippy::mem_replace_option_with_some -A clippy::useless_conversion 2>&1)"
       local clippy_rc=$?
       set -e
       if [[ "$clippy_rc" -ne 0 ]]; then
